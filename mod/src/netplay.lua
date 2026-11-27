@@ -3584,6 +3584,11 @@ do
 							-- （它看到 is_dead 变真会自己播 death 并登记腐烂）。在刚建好的单位上直接播 death 会被出场状态盖掉，
 							-- 2026-11-27 实测表现为站着不动的虫子。
 							if not item.reused then
+								R.dead_watch = R.dead_watch or { t0 = os.clock(), units = {} }
+								local w = R.dead_watch.units
+								if #w < 4 then
+									w[#w + 1] = { unit = unit, gid = item.go_id, z0 = Unit.world_position(unit, 0).z }
+								end
 								return true
 							end
 							local est = EntityAux.state(unit, "enemy")
@@ -3660,7 +3665,7 @@ do
 		end
 		-- 带上第几次拖进度，免得日志 60 秒内同样内容只记一次（hb_log.lua）把后面几次吞掉
 		local seek_no = R.player and R.player.stats and R.player.stats.seeks or 0
-		log_msg(sformat("Seek 已死单位同步: 第%d次 尸体=%d 隐藏退路=%d 总计=%d 跳过钻地出场=%d",
+		log_msg(sformat("Seek 已死单位同步: 第%d次 尸体=%d 隐藏退路=%d 总计=%d 改站立出场=%d",
 			seek_no, corpse_cnt, hide_cnt, #dead_list, R.dead_spawn_skips or 0), "INFO")
 		R.dead_spawn_skips = 0
 	end
@@ -5801,6 +5806,31 @@ do
 							end
 						end
 						local r1, r2 = orig_upd(self, sim_dt, ...)
+						-- 诊断：拖进度新建的死虫 1 秒后是什么状态（2026-11-27 用户报站着不动 + 出场特效）
+						if R.dead_watch and os.clock() - R.dead_watch.t0 > 1.0 then
+							local dw = R.dead_watch
+							R.dead_watch = nil
+							pcall(function()
+								for _, w in ipairs(dw.units) do
+									local u = w.unit
+									if u and Unit.alive(u) then
+										local est = EntityAux.state(u, "enemy")
+										local hst = EntityAux.state(u, "health")
+										local anim = ""
+										if Unit.animation_get_state then
+											local okA, s1, s2, s3, s4 = pcall(Unit.animation_get_state, u)
+											anim = okA and table.concat({ tostring(s1), tostring(s2), tostring(s3), tostring(s4) }, ",") or "err"
+										end
+										log_msg(sformat("死虫诊断 gid=%s was_dead=%s is_dead=%s 出场=%s 可见=%s z %.2f->%.2f 动画=%s",
+											tostring(w.gid), tostring(est and est.was_dead), tostring(hst and hst.is_dead),
+											tostring(est and est.spawn_event), tostring(Unit.is_visible and Unit.is_visible(u)),
+											w.z0 or 0, Unit.world_position(u, 0).z, anim), "INFO")
+									else
+										log_msg("死虫诊断 gid=" .. tostring(w.gid) .. " 单位已不在", "INFO")
+									end
+								end
+							end)
+						end
 						-- 兜底：Hud.update 这一帧没画到进度条时，从这里画（实测 Hud 路径没出图）
 						if R.ui.drawn_frame ~= R.frame_no then
 							local ok_b, err_b = pcall(BarUI.update_and_draw, self.hud, "state_game")
@@ -5936,32 +5966,31 @@ do
 			end
 		end
 
-		-- EnemyComponent.setup_slave：拖进度时补建的、目标时刻已经死了的虫子，不播钻地出场
-		-- 原版只在 health_state.is_dead 为假时播 spawn_events（【源码】lua__components__enemy_component.lua:607-610），
-		-- 但从机血量组件刚建好时 is_dead 恒为 false（health_component.lua:183），要等下一帧 update_slaves 才变真。
-		-- 所以建好时先按血量临时标死，跳过出场动画；之后还原，让原版 update_slaves / EnemyComponent.update_slaves
-		-- 自己走"set_dead → 播 death 倒地 → 登记腐烂"（health_component.lua:335-345, enemy_component.lua:1102-1117）。
+		-- EnemyComponent.setup_slave：拖进度时补建的、目标时刻已经死了的虫子，不钻地出场
+		-- 原版建从机时播 spawn_events[state.spawn_event]，默认是 "default"（虫子 = spawn_dig 钻地出来，带泥土特效），
+		-- 巡逻生成用 "patrol"（= idle，直接站着）（【源码】lua__components__enemy_component.lua:524-527, 607-610；
+		-- 敌人设置 spawn_events = { default = "spawn_dig", patrol = "idle" }）。
+		-- 第一版（e37b700）整个跳过出场：动画停在初始状态接不上 death，虫子照样站着，用户实测没好。
+		-- 现在改为：死虫的出场换成 patrol（idle，无特效），动画进入正常站立状态，之后原版 EnemyComponent.update_slaves
+		-- 看到 is_dead 变真自己播 death 倒地、登记腐烂（enemy_component.lua:1102-1117）。没有 patrol 的敌人保持原样。
 		local ec = rawget(_G, "EnemyComponent")
 		if raw_type(ec) == "table" and not R.hooked.EnemyComponent then
 			R.hooked.EnemyComponent = true
 			local orig_setup = ec.setup_slave
 			if raw_type(orig_setup) == "function" then
-				ec.setup_slave = function(self, unit, ...)
-					local hst, was_flag
-					if R.active and EntityAux and EntityAux.state then
+				ec.setup_slave = function(self, unit, ext, ...)
+					if R.active and EntityAux and EntityAux.state and raw_type(ext) == "table" then
 						local ok_h, h = pcall(EntityAux.state, unit, "health")
+						local st = ext.state
+						local evs = ext.settings and ext.settings.enemy_info and ext.settings.enemy_info.spawn_events
 						if ok_h and raw_type(h) == "table" and raw_type(h.hitpoints) == "number"
-							and raw_type(h.constitution) == "number" and h.hitpoints <= h.constitution and not h.is_dead then
-							hst, was_flag = h, h.is_dead
-							h.is_dead = true
+							and raw_type(h.constitution) == "number" and h.hitpoints <= h.constitution
+							and raw_type(st) == "table" and raw_type(evs) == "table" and evs.patrol then
+							st.spawn_event = "patrol"
+							R.dead_spawn_skips = (R.dead_spawn_skips or 0) + 1
 						end
 					end
-					local r1, r2 = orig_setup(self, unit, ...)
-					if hst then
-						hst.is_dead = was_flag
-						R.dead_spawn_skips = (R.dead_spawn_skips or 0) + 1
-					end
-					return r1, r2
+					return orig_setup(self, unit, ext, ...)
 				end
 			end
 		end
