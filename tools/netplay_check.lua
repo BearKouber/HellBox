@@ -227,21 +227,32 @@ do
 end
 
 print(sformat(
-	"[OK] sample.nrec 顺序播放完成：records=%d create=%d update=%d destroy=%d migrate=%d rpc_ok=%d rpc_block=%d",
+	"[OK] sample.nrec 顺序播放完成：records=%d create=%d update=%d destroy=%d migrate=%d rpc_ok=%d rpc_block=%d%s",
 	seq_player.stats.records_consumed,
 	seq_player.stats.go_created,
 	seq_player.stats.go_updated,
 	seq_player.stats.go_destroyed,
 	seq_player.stats.go_migrated,
 	seq_player.stats.rpc_dispatched,
-	seq_player.stats.rpc_blocked
+	seq_player.stats.rpc_blocked,
+	(not seq_player.is_server_rec) and sformat(
+		" rpc_client_to_drop=%d rpc_client_dedup=%d rpc_client_master_only=%d",
+		seq_player.stats.rpc_client_to_dropped or 0,
+		seq_player.stats.rpc_client_deduped or 0,
+		seq_player.stats.rpc_client_master_only or 0
+	) or ""
 ))
 if sample.footer then
 	check(seq_player.stats.go_created == sample.footer.counts.go_create, "go_create 计数与 Footer 一致")
 	check(seq_player.stats.go_updated == sample.footer.counts.go_update, "go_update 计数与 Footer 一致")
 	check(seq_player.stats.go_destroyed == sample.footer.counts.go_destroy, "go_destroy 计数与 Footer 一致")
 	check(seq_player.stats.go_migrated == sample.footer.counts.go_migrate, "go_migrate 计数与 Footer 一致")
-	check(seq_player.stats.rpc_dispatched + seq_player.stats.rpc_blocked == sample.footer.counts.rpc, "RPC 总数与 Footer 一致")
+	local rpc_accounted = seq_player.stats.rpc_dispatched
+		+ seq_player.stats.rpc_blocked
+		+ (seq_player.stats.rpc_client_to_dropped or 0)
+		+ (seq_player.stats.rpc_client_deduped or 0)
+		+ (seq_player.stats.rpc_client_master_only or 0)
+	check(rpc_accounted == sample.footer.counts.rpc, "RPC 总数与 Footer 一致")
 end
 
 -- 2b. 构造乱序前后跳序列（尾→头→中→尾→前→后→各关键帧），逐时刻比对

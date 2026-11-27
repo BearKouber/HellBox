@@ -423,7 +423,7 @@ def match_recording_detail(
             x[1].filename,
         ),
     )
-    role = "房主录" if best.is_server else "客机录（暂不能回放）"
+    role = "房主录" if best.is_server else "客机录"
     return best, f"匹配到 {best.filename}（结束时间差 {best_delta:.1f} 秒，{role}）"
 
 

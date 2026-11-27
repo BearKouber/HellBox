@@ -249,7 +249,7 @@ class ResultRow(ui.Clickable):
         p.fillRect(0, self.height() - 1, self.width(), 1, ui.qc(ui.DOT))
         _paint_cols(p, self.rect(), self.texts, ui.f_zh(10, True), [w for _c, w in COLS])
         if self.rec is not None:
-            tri_color = ui.GOOD if self.rec.is_server else ui.MUTED
+            tri_color = ui.GOOD
             tx = self.width() - 34
             cy = self.height() // 2
             for i in range(6):
@@ -417,17 +417,15 @@ class ResultsPage(Page):
             self.btn_replay.set_enabled(False)
             note = tr("这局没有录像") if netrec_index.is_recording_enabled() else tr("这局没有录像（录制没开）")
             self.replay_note.config(text=note, fg=ui.MUTED)
-        elif not rec.is_server:
-            self.btn_replay.set_enabled(False)
-            self.replay_note.config(text=tr("加入别人房间的局暂时不能回放"), fg=ui.MUTED)
         else:
             self.btn_replay.set_enabled(True)
             if not (keep_feedback and self.replay_triggered):
-                self.replay_note.config(text="", fg=ui.MUTED)
+                note = "" if rec.is_server else tr("客机录")
+                self.replay_note.config(text=note, fg=ui.MUTED)
 
     def _start_replay(self):
         rec = self.opened_rec
-        if rec is None or not rec.is_server:
+        if rec is None:
             return
         if not rec.path.is_file():
             self.recs = self.rec_index.scan()

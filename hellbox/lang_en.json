@@ -3898,6 +3898,7 @@
 "这局没有录像": "No recording for this mission",
 "这局没有录像（录制没开）": "No recording for this mission (recording is off)",
 "加入别人房间的局暂时不能回放": "Matches joined as a client can't be replayed yet",
+"客机录": "Client rec",
 "游戏启动后到飞船会自动开始回放": "Replay will start automatically once you reach the ship",
 "回到飞船后会自动开始回放": "Replay will start automatically when you return to the ship",
 "找不到这局的录像文件": "Recording file for this mission was not found"

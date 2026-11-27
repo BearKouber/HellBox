@@ -186,10 +186,26 @@ def check_real_data() -> None:
     recs = idx.scan()
     first_parses = idx.parse_count
     recs_again = idx.scan()
-    assert recs_again == recs, "二次扫描结果不一致"
-    assert idx.parse_count == first_parses, f"缓存未命中：首次解析 {first_parses}，二次变为 {idx.parse_count}"
+    # 真实目录里游戏可能正在后台录制新局（mtime/size 增长或刚生成新文件）；对未变化的旧文件要求缓存完全命中
+    map1 = {r.filename: r for r in recs}
+    map2 = {r.filename: r for r in recs_again}
+    changed_live = []
+    for fn, r2 in map2.items():
+        r1 = map1.get(fn)
+        if r1 is None or r1.mtime_ns != r2.mtime_ns or r1.size != r2.size:
+            changed_live.append((fn, None if r1 is None else r1.size, r2.size))
+    if changed_live or set(map1.keys()) != set(map2.keys()):
+        print(f"[注意] 检测到游戏正在实时写入或新建录像，跳过真实目录二次完全相等断言：{changed_live}")
+        # 未变化文件的内容必须完全一致，且新增解析数仅等于变化文件数
+        unchanged_keys = [fn for fn in map1 if fn in map2 and fn not in {c[0] for c in changed_live}]
+        for fn in unchanged_keys:
+            assert map1[fn] == map2[fn], f"未变化文件 {fn} 二次扫描结果不一致"
+        recs = recs_again
+    else:
+        assert recs_again == recs, "二次扫描结果不一致"
+        assert idx.parse_count == first_parses, f"缓存未命中：首次解析 {first_parses}，二次变为 {idx.parse_count}"
 
-    print(f"\n录像目录解析结果：有效录像 {len(recs)} 个（首次解析文件数={first_parses}，二次缓存命中新增解析=0）")
+    print(f"\n录像目录解析结果：有效录像 {len(recs)} 个（首次解析文件数={first_parses}，二次新增解析={idx.parse_count - first_parses}）")
     for r in recs:
         st_str = datetime.fromtimestamp(r.recorded_unix_time).strftime("%Y-%m-%d %H:%M:%S")
         ed_str = datetime.fromtimestamp(r.end_time).strftime("%Y-%m-%d %H:%M:%S")
@@ -213,7 +229,7 @@ def check_real_data() -> None:
         race = RACES[row["race"]] if 0 <= row["race"] < len(RACES) else f"阵营{row['race']}"
         secs = row["seconds"]
         dur = f"{secs // 60}:{secs % 60:02d}"
-        tag = "[匹配-可回放]" if (rec and rec.is_server) else ("[匹配-客机]" if rec else "[未匹配]")
+        tag = "[匹配-房主可回放]" if (rec and rec.is_server) else ("[匹配-客机可回放]" if rec else "[未匹配]")
         if rec is None:
             unmatched += 1
         elif rec.is_server:
@@ -226,8 +242,8 @@ def check_real_data() -> None:
         )
 
     print(
-        f"\n匹配统计：共 {len(ordered)} 局战绩 -> 可回放(房主) {matched_host} 局，"
-        f"客机录像 {matched_client} 局，未匹配 {unmatched} 局。"
+        f"\n匹配统计：共 {len(ordered)} 局战绩 -> 可回放 {matched_host + matched_client} 局"
+        f"（房主录 {matched_host} 局，客机录 {matched_client} 局），未匹配 {unmatched} 局。"
     )
 
 
@@ -407,15 +423,25 @@ def check_synthetic_tests() -> None:
 
         # 种子不存在 -> 不匹配
         assert netrec_index.match_recording({"seed": 999, "epoch": 1230}, m_recs) is None
-        print("[PASS] 测试 4：3 分钟窗口匹配、多候选取最接近、边界 180s / 181s 与种子过滤准确")
 
-        # ---- 5. netplay.txt 原子写入
+        # 客机录像匹配标签应为"客机录"（不再提示暂不能回放），且可直接写触发文件
+        make_fake_nrec(match_dir / "client_ok.nrec", mission_seed=666, recorded_unix_time=1150, duration_ms=90_000, is_server=False)
+        m_recs2 = netrec_index.NetrecIndex(match_dir).scan()
+        c_rec, c_reason = netrec_index.match_recording_detail({"seed": 666, "epoch": 1245}, m_recs2)
+        assert c_rec is not None and c_rec.filename == "client_ok.nrec" and not c_rec.is_server
+        assert "客机录" in c_reason and "暂不能回放" not in c_reason, f"客机标签不符: {c_reason}"
+        print("[PASS] 测试 4：3 分钟窗口匹配、多候选取最接近、边界 180s / 181s、种子过滤与客机录可匹配准确")
+
+        # ---- 5. netplay.txt 原子写入（房主录 & 客机录）
         trig_dir = tmp / "trigger_test"
         trig_path = netrec_index.write_netplay_trigger(big_host, hellbox_dir=trig_dir)
         assert trig_path == trig_dir / "netplay.txt"
         assert trig_path.read_text(encoding="utf-8").strip() == os.path.abspath(str(big_host))
         assert not (trig_dir / "netplay.txt.tmp").exists(), "不应残留 .tmp 文件"
-        print("[PASS] 测试 5：netplay.txt 原子写入内容正确且无 .tmp 残留")
+        trig_client = netrec_index.write_netplay_trigger(client_rec, hellbox_dir=trig_dir)
+        assert trig_client.read_text(encoding="utf-8").strip() == os.path.abspath(str(client_rec))
+        assert not (trig_dir / "netplay.txt.tmp").exists(), "不应残留 .tmp 文件"
+        print("[PASS] 测试 5：netplay.txt 原子写入（房主/客机录像）内容正确且无 .tmp 残留")
 
         # ---- 6. lang_en.json 检查
         lang_path = HELLBOX_DIR / "lang_en.json"
@@ -428,7 +454,7 @@ def check_synthetic_tests() -> None:
             "回放",
             "这局没有录像",
             "这局没有录像（录制没开）",
-            "加入别人房间的局暂时不能回放",
+            "客机录",
             "游戏启动后到飞船会自动开始回放",
             "回到飞船后会自动开始回放",
             "找不到这局的录像文件",

@@ -26,6 +26,7 @@ do
 		FLUSH_BYTES = 32768,           --【暂定】写盘缓冲刷新阈值（32 KB）
 		INLINE_STR_MIN_LEN = 128,      --【暂定】超过此字节数的一次性字符串不入字典，走 INLINE_STR
 		INVALID_GO_ID = 65535,         --【源码】foundation__lua__util__network_util.lua:1 INVALID_GAME_OBJECT_ID = 65535
+		CLIENT_G_FIX_REV = 1,          --【暂定】任务 G 客机录制补全版本标记（不改 .nrec v1 格式）
 	}
 
 	-- 记录类型编号（与 delivery/format.md 严格一致）
@@ -874,7 +875,7 @@ do
 		local pflags = (rnd and 1 or 0) + (is_owned and 2 or 0)
 
 		local key = tostring(slot) .. "|" .. tostring(owner_peer or "") .. "|" .. name_s
-		S.roster[key] = {
+		local entry = {
 			slot_index = slot,
 			flags = pflags,
 			xp = xp,
@@ -882,6 +883,11 @@ do
 			name = name_s,
 			platform = plat_s,
 		}
+		S.roster[key] = entry
+		-- 以实际创建过的 player_mission 为准记录确认花名册，避免热加入时的槽位 1 占位条目残留在文件尾
+		if S.confirmed_roster then
+			S.confirmed_roster[go_id] = entry
+		end
 
 		ensure_frame_anchor()
 		local owner_sid = intern_str(owner_peer)
@@ -1243,27 +1249,49 @@ do
 		local es = sg and sg.entity_storage
 		local ea = rawget(_G, "EntityAux")
 
-		-- 2a. 已毁关卡实体【源码】lua__states__state_game.lua:2872-2874 (rpc_sync_deleted_level_entity)
+		-- 2a. 已毁关卡实体【源码】lua__states__state_game.lua:2872-2874, 3461-3469
+		-- 客机热加入收到的 rpc_sync_deleted_level_entity 不会写入 sg.destroyed_level_units，需合并 S.synced_destroyed_levels
 		local destroyed_levels = {}
+		local dl_seen = {}
 		if sg and raw_type(sg.destroyed_level_units) == "table" then
 			for i = 1, #sg.destroyed_level_units do
 				local lid = sg.destroyed_level_units[i]
-				if raw_type(lid) == "number" then
+				if raw_type(lid) == "number" and not dl_seen[lid] then
+					dl_seen[lid] = true
+					destroyed_levels[#destroyed_levels + 1] = lid
+				end
+			end
+		end
+		if S.synced_destroyed_levels then
+			for lid in pairs(S.synced_destroyed_levels) do
+				if raw_type(lid) == "number" and not dl_seen[lid] then
+					dl_seen[lid] = true
 					destroyed_levels[#destroyed_levels + 1] = lid
 				end
 			end
 		end
 
-		-- 2b. 已发现隐藏目标【源码】lua__states__state_game.lua:2876 (rpc_sync_found_hidden_objectives)
+		-- 2b. 已发现隐藏目标【源码】lua__states__state_game.lua:2876 & lua__managers__mission_manager.lua:703-713
+		-- 客机热加入收到的 rpc_sync_found_hidden_objectives 不会写入 mm.found_hidden_objectives，需合并 S.synced_found_hidden
 		local found_hidden = {}
+		local fh_seen = {}
 		if sg and sg.mission_manager and sg.mission_manager.get_found_hidden_objectives then
 			local ok_h, hlist = pcall(sg.mission_manager.get_found_hidden_objectives, sg.mission_manager)
 			if ok_h and raw_type(hlist) == "table" then
 				for i = 1, #hlist do
 					local hidx = hlist[i]
-					if raw_type(hidx) == "number" then
+					if raw_type(hidx) == "number" and not fh_seen[hidx] then
+						fh_seen[hidx] = true
 						found_hidden[#found_hidden + 1] = hidx
 					end
+				end
+			end
+		end
+		if S.synced_found_hidden then
+			for hidx in pairs(S.synced_found_hidden) do
+				if raw_type(hidx) == "number" and not fh_seen[hidx] then
+					fh_seen[hidx] = true
+					found_hidden[#found_hidden + 1] = hidx
 				end
 			end
 		end
@@ -1332,7 +1360,8 @@ do
 			end
 		end
 
-		-- 2d. 搬运/交互任务状态【源码】objective_carry_object_component.lua:699 & objective_interact_object_component.lua:1189
+		-- 2d. 搬运/交互任务状态【源码】objective_carry_object_component.lua:231,603,699 & objective_interact_object_component.lua:315,836,1189
+		-- 客机 slave 收到 rpc_on_mission_state_changed 时写入 forced_mission_state，需一并检查
 		local mission_states = {}
 		if em and es then
 			local obj_comps = { "objective_carry_object", "objective_interact_object" }
@@ -1344,10 +1373,17 @@ do
 						local gid = es:go_id(unit)
 						if gid and gid ~= CFG.INVALID_GO_ID and S.alive_objs[gid] then
 							local st = get_comp_state_safe(ea, unit, cname, sctx)
-							if raw_type(st) == "table" and st.mission_state and st.mission_state ~= "pending" then
-								local ms_int = MISSION_STATE_TO_INT[st.mission_state] or (raw_type(st.mission_state) == "number" and st.mission_state or 0)
-								if ms_int ~= 0 then
-									mission_states[#mission_states + 1] = { gid, ms_int }
+							if raw_type(st) == "table" then
+								local ms_val = st.mission_state
+								if (not ms_val or ms_val == "pending" or ms_val == 0)
+									and st.forced_mission_state and st.forced_mission_state ~= "pending" and st.forced_mission_state ~= 0 then
+									ms_val = st.forced_mission_state
+								end
+								if ms_val and ms_val ~= "pending" then
+									local ms_int = MISSION_STATE_TO_INT[ms_val] or (raw_type(ms_val) == "number" and ms_val or 0)
+									if ms_int ~= 0 then
+										mission_states[#mission_states + 1] = { gid, ms_int }
+									end
 								end
 							end
 						end
@@ -1647,10 +1683,21 @@ do
 			local body_bytes = sess.file_bytes
 			local avg_ms = sess.perf_measured_frames > 0 and (sess.perf_total_ms / sess.perf_measured_frames) or 0
 
-			-- 组装完整玩家花名册
+			-- 组装完整玩家花名册（优先使用实局 player_mission 确认过的花名册，避免热加入初始占位条目撞槽位 1）
 			local roster_arr = {}
-			for _, r in pairs(sess.roster) do
-				roster_arr[#roster_arr + 1] = r
+			if sess.confirmed_roster and next(sess.confirmed_roster) ~= nil then
+				local dedup = {}
+				for _, r in pairs(sess.confirmed_roster) do
+					local dkey = tostring(r.slot_index) .. "|" .. tostring(r.owner_peer or "") .. "|" .. tostring(r.name or "")
+					dedup[dkey] = r
+				end
+				for _, r in pairs(dedup) do
+					roster_arr[#roster_arr + 1] = r
+				end
+			else
+				for _, r in pairs(sess.roster) do
+					roster_arr[#roster_arr + 1] = r
+				end
 			end
 			tsort(roster_arr, function(a, b)
 				if a.slot_index ~= b.slot_index then
@@ -1840,6 +1887,9 @@ do
 			remote_data_gos = {},
 			type_index_lookup = {},
 			roster = {},
+			confirmed_roster = {},
+			synced_destroyed_levels = {},
+			synced_found_hidden = {},
 			kf_index = {},
 			kf_count = 0,
 			frame = 0,
@@ -1997,7 +2047,20 @@ do
 						local r1, r2 = orig_rpc(r, sender_peer, ...)
 						if is_remote and active and S then
 							local t0 = now_sec()
-							local ok, err = pcall(record_rpc, 1, TMODE.RECEIVED, sender_peer, rpc_name, { S.my_peer_id }, raw_args or {}, n_args)
+							local ok, err = pcall(function()
+								-- 客机热加入收到的已毁关卡 / 已发现隐藏目标补发：缓存供关键帧 Section 2 合并写出
+								if rpc_name == "rpc_sync_deleted_level_entity" and raw_args and raw_type(raw_args[1]) == "number" then
+									S.synced_destroyed_levels[raw_args[1]] = true
+								elseif rpc_name == "rpc_sync_found_hidden_objectives" and raw_args and raw_type(raw_args[1]) == "table" then
+									for i = 1, #raw_args[1] do
+										local hidx = raw_args[1][i]
+										if raw_type(hidx) == "number" then
+											S.synced_found_hidden[hidx] = true
+										end
+									end
+								end
+								record_rpc(1, TMODE.RECEIVED, sender_peer, rpc_name, { S.my_peer_id }, raw_args or {}, n_args)
+							end)
 							if S then S.frame_cpu_sec = S.frame_cpu_sec + (now_sec() - t0) end
 							if not ok then abort_recording(err) end
 						end
@@ -2431,6 +2494,7 @@ do
 				local ok, err = pcall(function()
 					local session = S.session
 					local batched_fn = GameSession.game_object_field_batched
+					local owner_fn = GameSession.game_object_owner
 					local go_id_fn = EntityAux.go_id
 					local go_type_fn = EntityAux.go_type
 					local cnames = S.tmp_names
@@ -2439,6 +2503,16 @@ do
 						local go_id = go_id_fn(unit)
 						local obj = go_id and S.alive_objs[go_id]
 						if obj then
+							-- 捕获远端两节点之间互迁（如房主迁给另一客机，receiver 不会收到 migrated_to_me/away）
+							if owner_fn then
+								local ok_ow, cur_owner = pcall(owner_fn, session, go_id)
+								if ok_ow and cur_owner ~= nil then
+									local cur_s = tostring(cur_owner)
+									if cur_s ~= "" and cur_s ~= obj.owner_peer then
+										emit_go_migrate(go_id, cur_s, obj.owner_peer)
+									end
+								end
+							end
 							local go_type = go_type_fn(unit) or obj.go_type
 							local farr = SCHEMA.go_fields_arrays[go_type]
 							if farr then

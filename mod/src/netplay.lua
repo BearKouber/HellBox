@@ -87,6 +87,61 @@ do
 		MENU_STATE_INVALID = 0, -- 【源码】lua__states__state_menu.lua:139
 		MENU_STATE_HOST_IN_CAMPAIGN = 6, -- 【源码】lua__states__state_menu.lua:145
 		HUD_LAYER = 950, -- 【暂定】回放进度条图层（高于 FadeManager 900，暂停/淡出仍可见）
+		CLIENT_G_REPLAY_REV = 1, -- 【暂定】任务 G 客机录像回放支持版本标记
+	}
+
+	-- RPC 目标模式（与 netrec.lua / foundation__lua__network__network_router.lua 一致）
+	local TMODE = {
+		ALL = 0, -- 【源码】foundation__lua__network__network_router.lua
+		OTHERS = 1,
+		OTHERS_EXCEPT = 2,
+		TO = 3,
+		SPECIFIED = 4,
+		RECEIVED = 5,
+	}
+
+	-- 客机录像中允许放行的 direction=0 / TMODE.TO 从机状态同步回复白名单
+	-- （这些 RPC 既会广播也会按需单发回复队友请求，且均在目标从机上生效；回放端会按对象/槽位值去重）
+	-- 【源码】inventory_component.lua:955,966; character/enemy_component.lua:game_object_sync_done;
+	--         extract_beacon_component.lua:393; objective_interact/carry/fortify_object_component.lua
+	local CLIENT_DIR0_TO_ALLOW = {
+		rpc_stratagem_info = true,
+		rpc_grenade_info = true,
+		rpc_animation_state = true,
+		rpc_extraction_countdown = true,
+		rpc_on_mission_state_changed = true,
+		rpc_update_objectve = true,
+		rpc_update_autodrop_time_left = true,
+	}
+
+	-- 客机录像中已知仅操作 master 或仅房主执行的 RPC（回放端全从机且非房主，执行必为空操作，直接静默跳过并计数）
+	-- 【源码】逐条核对 lua__components__*.lua 与 lua__states__state_game.lua 全部 RPC 处理函数
+	local CLIENT_MASTER_ONLY_RPCS = {
+		rpc_on_patrol_alert = true,
+		rpc_on_add_group_members = true,
+		rpc_on_patrol_info = true,
+		rpc_on_encounter_alarm = true,
+		rpc_make_lz = true,
+		rpc_extract_avatar_enter = true,
+		rpc_on_exit_interact = true,
+		rpc_on_interact_acknowledge = true,
+		rpc_give_weapon = true,
+		rpc_give_backpack = true,
+		rpc_give_ammunition = true,
+		rpc_give_stratagem = true,
+		rpc_ammo_backpack_used = true,
+		rpc_firearm_reload_assisted_done = true,
+		rpc_on_enter_seat = true,
+		rpc_on_exit_seat = true,
+		rpc_on_exit_seat_blocked = true,
+		rpc_on_enter_dialogue = true,
+		rpc_on_exit_dialogue = true,
+		rpc_on_fast_forward_dialogue = true,
+		rpc_on_next_dialogue = true,
+		rpc_arm_explosive = true,
+		rpc_stratagems_disabled_area_changed = true,
+		rpc_stationary_new_controller_unit = true,
+		rpc_set_seat_locked = true,
 	}
 
 	local REC = {
@@ -970,6 +1025,50 @@ do
 		return dict, kf_index, roster, duration_ms, total_frames, last_valid_end
 	end
 
+	-- 清洗热加入客机录像花名册：老录制器会在槽位 1 残留本机初始占位条目，与真实槽位重复并撞房主槽位 1
+	local function sanitize_roster(roster)
+		if raw_type(roster) ~= "table" or #roster <= 1 then
+			return roster or {}
+		end
+		local max_slot_for_pn = {}
+		for i = 1, #roster do
+			local p = roster[i]
+			local peer = p.peer_id or p.owner_peer or ""
+			local name = p.name or ""
+			local slot = p.slot_index or i
+			if peer ~= "" and name ~= "" then
+				local pk = peer .. "\0" .. name
+				if not max_slot_for_pn[pk] or slot > max_slot_for_pn[pk] then
+					max_slot_for_pn[pk] = slot
+				end
+			end
+		end
+		local out = {}
+		local seen = {}
+		for i = 1, #roster do
+			local p = roster[i]
+			local peer = p.peer_id or p.owner_peer or ""
+			local name = p.name or ""
+			local slot = p.slot_index or i
+			local pk = (peer ~= "" and name ~= "") and (peer .. "\0" .. name) or nil
+			local is_stale_slot1 = (slot == 1 and pk ~= nil and (max_slot_for_pn[pk] or 1) > 1)
+			local exact_key = tostring(slot) .. "\0" .. peer .. "\0" .. name
+			if not is_stale_slot1 and not seen[exact_key] then
+				seen[exact_key] = true
+				out[#out + 1] = p
+			end
+		end
+		if #out == 0 then
+			return roster
+		end
+		tsort(out, function(a, b)
+			local sa, sb = a.slot_index or 99, b.slot_index or 99
+			if sa ~= sb then return sa < sb end
+			return (a.name or "") < (b.name or "")
+		end)
+		return out
+	end
+
 	local function open_nrec_stream(stream, path_label)
 		local hdr, body_start_or_err = parse_header(stream)
 		if not hdr then
@@ -1018,6 +1117,8 @@ do
 				roster[i] = hdr.initial_players[i]
 			end
 		end
+		local raw_roster_count = #roster
+		roster = sanitize_roster(roster)
 
 		-- 确保 kf_index 按 t_ms 升序
 		if #kf_index > 1 then
@@ -1037,6 +1138,7 @@ do
 			dict = dict,
 			kf_index = kf_index,
 			roster = roster,
+			raw_roster_count = raw_roster_count,
 			duration_ms = duration_ms,
 			total_frames = total_frames,
 			body_start = body_start,
@@ -1973,10 +2075,30 @@ do
 					self:_push_marker("extract", t_ms, o.go_id, nil, { level_id = o.identifier, go_type = o.go_type })
 				end
 			end
-		elseif fname == "name" and raw_type(fval) == "string" and fval ~= "" then
-			o.player_name = fval
-			if o.avatar_gid and o.avatar_gid ~= CFG.INVALID_GO_ID then
-				self.avatar_to_name[o.avatar_gid] = fval
+		elseif fname == "name" then
+			local nm_str = nil
+			if raw_type(fval) == "string" and fval ~= "" then
+				nm_str = fval
+			elseif raw_type(fval) == "table" and #fval > 0 then
+				-- player_mission.name 在 .nrec 中存为 UTF-8 字节数组
+				local cs = {}
+				for i = 1, #fval do
+					local b = fval[i]
+					if raw_type(b) == "number" and b > 0 and b <= 255 then
+						cs[#cs + 1] = schar(b)
+					elseif b == 0 then
+						break
+					end
+				end
+				if #cs > 0 then
+					nm_str = tconcat(cs)
+				end
+			end
+			if nm_str and nm_str ~= "" then
+				o.player_name = nm_str
+				if o.avatar_gid and o.avatar_gid ~= CFG.INVALID_GO_ID then
+					self.avatar_to_name[o.avatar_gid] = nm_str
+				end
 			end
 		elseif fname == "avatar_unit" and raw_type(fval) == "number" then
 			o.avatar_gid = fval
@@ -2166,17 +2288,35 @@ do
 	ReplayPlayer.__index = ReplayPlayer
 
 	local function build_peer_mapper(nrec, real_my_peer)
-		local raw_host = nrec.header.host_peer_id or ""
+		local hdr = nrec.header or {}
+		local raw_host = hdr.host_peer_id or ""
+		local raw_local = hdr.local_peer_id or ""
+		local is_server_rec = (hdr.is_server ~= false)
+
+		-- 虚拟房主 ID：若房主为空或与本机真玩家撞车，使用 "__replay_host__"；
+		-- 客机录像中若录像人自己与本机真玩家撞车（且不是房主），映射为 "__replay_self__"，绝不与房主或真玩家合并。
+		local vhost
+		if raw_host == "" then
+			vhost = "__replay_host__"
+		elseif real_my_peer and real_my_peer ~= "" and raw_host == real_my_peer then
+			vhost = is_server_rec and "__replay_self__" or "__replay_host__"
+		else
+			vhost = raw_host
+		end
+
 		local function map_peer(raw_p)
 			if not raw_p or raw_p == "" then
-				return "__replay_host__"
+				return vhost
+			end
+			if raw_host ~= "" and raw_p == raw_host then
+				return vhost
 			end
 			if real_my_peer and real_my_peer ~= "" and raw_p == real_my_peer then
 				return "__replay_self__"
 			end
 			return raw_p
 		end
-		local vhost = map_peer(raw_host)
+
 		local peer_set = {}
 		local peer_list = {}
 		local function add_peer(p)
@@ -2187,16 +2327,52 @@ do
 			end
 		end
 		add_peer(raw_host)
+		if raw_local ~= "" then
+			add_peer(raw_local)
+		end
 		for i = 1, #nrec.roster do
 			add_peer(nrec.roster[i].peer_id or nrec.roster[i].owner_peer)
 		end
 		return map_peer, vhost, peer_list
 	end
 
+	-- 构造客机模式下状态同步回复 RPC 的去重键与值指纹
+	local function sync_rpc_slot_and_sig(rname, args, arg_count)
+		local n = arg_count or #args
+		local gid = args and args[1]
+		local slot_key
+		if rname == "rpc_stratagem_info" then
+			slot_key = rname .. ":" .. tostring(gid) .. ":" .. tostring(args and args[2])
+		else
+			slot_key = rname .. ":" .. tostring(gid)
+		end
+		local parts = {}
+		for i = 1, n do
+			local v = args[i]
+			if raw_type(v) == "table" then
+				if v._nt == "v3" then
+					parts[i] = sformat("v3:%.3f,%.3f,%.3f", v.x or 0, v.y or 0, v.z or 0)
+				elseif v._nt == "q" then
+					parts[i] = sformat("q:%.3f,%.3f,%.3f,%.3f", v.x or 0, v.y or 0, v.z or 0, v.w or 0)
+				elseif v._nt == "v2" then
+					parts[i] = sformat("v2:%.3f,%.3f", v.x or 0, v.y or 0)
+				else
+					local sub = {}
+					for j = 1, #v do sub[j] = tostring(v[j]) end
+					parts[i] = "[" .. tconcat(sub, ",") .. "]"
+				end
+			else
+				parts[i] = tostring(v)
+			end
+		end
+		return slot_key, tconcat(parts, "|")
+	end
+
 	function ReplayPlayer.new(nrec, opts)
 		opts = opts or {}
 		local real_my_peer = opts.real_my_peer or "__local_spectator__"
 		local map_peer, vhost, peer_list = build_peer_mapper(nrec, real_my_peer)
+		local is_server_rec = not (nrec.header and nrec.header.is_server == false)
 		local vsession = VirtualGameSession.new({
 			host_peer = vhost,
 			my_peer = real_my_peer,
@@ -2209,6 +2385,7 @@ do
 		nrec:seek_to_body_start()
 		return setmetatable({
 			nrec = nrec,
+			is_server_rec = is_server_rec,
 			vsession = vsession,
 			adapter = opts.adapter or {},
 			map_peer = map_peer,
@@ -2228,17 +2405,59 @@ do
 			last_camera_pos = nil,
 			live_destroyed_levels = {}, -- [level_id] = true
 			level_first_change_ms = {}, -- [level_id] = 首次单向变化时刻（ms）
+			_client_sync_cache = {}, -- 客机模式状态同步回复去重表：[slot_key] = last_sig
 			stats = {
 				records_consumed = 0,
 				go_created = 0,
 				go_updated = 0,
+				go_update_orphan = 0,
 				go_destroyed = 0,
 				go_migrated = 0,
 				rpc_dispatched = 0,
 				rpc_blocked = 0,
+				rpc_client_to_dropped = 0,
+				rpc_client_deduped = 0,
+				rpc_client_master_only = 0,
 				seeks = 0,
 			},
 		}, ReplayPlayer)
+	end
+
+	-- 客机录像专用 RPC 方向过滤与同值去重（房主录像不调用，保持原路径零变更）
+	-- 返回: allow(bool), drop_reason(nil | "to_drop" | "dedup" | "master_only")
+	function ReplayPlayer:filter_client_rpc(rec, is_seek)
+		local rname = rec.rpc_name
+		local dir = rec.direction
+		local tmode = rec.target_mode
+		if dir == 0 then
+			if tmode == TMODE.TO then
+				if not CLIENT_DIR0_TO_ALLOW[rname] then
+					return false, "to_drop"
+				end
+				if not is_seek then
+					local skey, sig = sync_rpc_slot_and_sig(rname, rec.args, rec.arg_count)
+					if self._client_sync_cache[skey] == sig then
+						return false, "dedup"
+					end
+					self._client_sync_cache[skey] = sig
+				end
+				return true, nil
+			else
+				if CLIENT_MASTER_ONLY_RPCS[rname] then
+					return false, "master_only"
+				end
+				if not is_seek and CLIENT_DIR0_TO_ALLOW[rname] then
+					local skey, sig = sync_rpc_slot_and_sig(rname, rec.args, rec.arg_count)
+					self._client_sync_cache[skey] = sig
+				end
+				return true, nil
+			end
+		else
+			if CLIENT_MASTER_ONLY_RPCS[rname] then
+				return false, "master_only"
+			end
+			return true, nil
+		end
 	end
 
 	function ReplayPlayer:set_level_first_changes(tbl)
@@ -2328,7 +2547,10 @@ do
 		elseif rtype == REC.GO_UPDATE then
 			local prev_obj = vs.objects[rec.go_id]
 			local check_lvl = prev_obj and prev_obj.kind == 2 and prev_obj.fields and prev_obj.fields.identifier
-			vs:replay_update(rec.go_id, rec.updates)
+			local ok_upd = vs:replay_update(rec.go_id, rec.updates)
+			if not ok_upd then
+				st.go_update_orphan = st.go_update_orphan + 1
+			end
 			st.go_updated = st.go_updated + 1
 			if check_lvl then
 				for i = 1, #rec.updates do
@@ -2357,6 +2579,15 @@ do
 				ad.on_go_destroyed(rec.go_id, destroyer)
 			end
 			vs:replay_destroy(rec.go_id)
+			if not self.is_server_rec and next(self._client_sync_cache) ~= nil then
+				local pfx = ":" .. tostring(rec.go_id)
+				local pfx2 = pfx .. ":"
+				for k in pairs(self._client_sync_cache) do
+					if ssub(k, -#pfx) == pfx or sfind(k, pfx2, 1, true) then
+						self._client_sync_cache[k] = nil
+					end
+				end
+			end
 			st.go_destroyed = st.go_destroyed + 1
 		elseif rtype == REC.RPC then
 			local rname = rec.rpc_name
@@ -2374,6 +2605,19 @@ do
 				end
 				st.rpc_dispatched = st.rpc_dispatched + 1
 				return
+			end
+			if not self.is_server_rec then
+				local allow, reason = self:filter_client_rpc(rec, false)
+				if not allow then
+					if reason == "to_drop" then
+						st.rpc_client_to_dropped = st.rpc_client_to_dropped + 1
+					elseif reason == "dedup" then
+						st.rpc_client_deduped = st.rpc_client_deduped + 1
+					else
+						st.rpc_client_master_only = st.rpc_client_master_only + 1
+					end
+					return
+				end
 			end
 			if rname == "rpc_sync_deleted_level_entity" then
 				local lid = rec.args[1]
@@ -2471,6 +2715,7 @@ do
 
 		self.is_seeking = true
 		self.stats.seeks = self.stats.seeks + 1
+		self._client_sync_cache = {}
 
 		-- 1) 二分查找 <= target_ms 的最近关键帧
 		local _kf_idx, kf_entry = self:find_keyframe_index(target_ms)
@@ -2624,7 +2869,16 @@ do
 				local rcls = classify_rpc(rname)
 				local sender = self.map_peer(rec.sender_peer)
 				local a = rec.args
-				if rcls == "mission_done" then
+				local skip_client = false
+				if not self.is_server_rec and rcls ~= "block" and rcls ~= "mission_done" then
+					local allow = self:filter_client_rpc(rec, true)
+					if not allow then
+						skip_client = true
+					end
+				end
+				if skip_client then
+					-- 客机模式非白名单单发/纯 master RPC，快进阶段同样忽略
+				elseif rcls == "mission_done" then
 					ff_mission_outcome = (a[1] and true or false) and "COMPLETED" or "FAILED"
 				elseif rcls == "state" then
 					if rname == "rpc_stratagem_info" and raw_type(a[1]) == "number" then
@@ -2803,8 +3057,21 @@ do
 		-- 3c) 将 VirtualGameSession 替换为目标态（全量置 dirty）
 		vs:replay_replace_all(target_objs)
 
-		-- 3d) 补建缺失实体（严格按依赖顺序：0 pre_defined → 2 level → 1 dynamic → 3 parented）
-		local create_order = { [0] = 1, [2] = 2, [1] = 3, [3] = 4 }
+		-- 3d) 补建缺失实体（严格按依赖顺序：0 pre_defined → 2 level → 1 宿主 dynamic → 1 挂载装备/武器 dynamic → 3 parented）
+		local function seek_create_rank(obj)
+			local k = obj.kind
+			if k == 0 then return 1 end
+			if k == 2 then return 2 end
+			if k == 1 then
+				local f = obj.fields
+				if f and (f.wielder ~= nil or f.owner_unit ~= nil) then
+					return 4
+				end
+				return 3
+			end
+			if k == 3 then return 5 end
+			return 6
+		end
 		local to_create = {}
 		for gid, obj in pairs(target_objs) do
 			if not reused[gid] then
@@ -2812,7 +3079,7 @@ do
 			end
 		end
 		tsort(to_create, function(a, b)
-			local oa, ob = create_order[a.kind] or 5, create_order[b.kind] or 5
+			local oa, ob = seek_create_rank(a), seek_create_rank(b)
 			if oa ~= ob then return oa < ob end
 			return a.go_id < b.go_id
 		end)
@@ -2871,34 +3138,40 @@ do
 				ad.on_rpc("rpc_patrol_positions", vh, { ppos, pamt }, 2)
 			end
 			for gid, slots in pairs(strat_map) do
-				if target_objs[gid] then
+				local tobj = target_objs[gid]
+				if tobj then
+					local s_peer = tobj.owner_peer or vh
 					for slot_i, e in pairs(slots) do
 						local cd_int = mmin(1023, mmax(0, floor((e.cooldown_timer or 0) + 0.5)))
-						ad.on_rpc("rpc_stratagem_info", vh, { gid, slot_i, e.stratagem_id, e.upgrade_value, cd_int }, 5)
+						ad.on_rpc("rpc_stratagem_info", s_peer, { gid, slot_i, e.stratagem_id, e.upgrade_value, cd_int }, 5)
 					end
 				end
 			end
 			for gid, gpath in pairs(gren_map) do
-				if target_objs[gid] and gpath ~= "" then
-					ad.on_rpc("rpc_grenade_info", vh, { gid, gpath }, 2)
+				local tobj = target_objs[gid]
+				if tobj and gpath ~= "" then
+					ad.on_rpc("rpc_grenade_info", tobj.owner_peer or vh, { gid, gpath }, 2)
 				end
 			end
 			for gid, ms in pairs(mstate_map) do
-				if target_objs[gid] then
-					ad.on_rpc("rpc_on_mission_state_changed", vh, { gid, ms }, 2)
+				local tobj = target_objs[gid]
+				if tobj then
+					ad.on_rpc("rpc_on_mission_state_changed", tobj.owner_peer or vh, { gid, ms }, 2)
 				end
 			end
 			for gid, astate in pairs(anim_map) do
 				-- 目标态已死亡的单位绝不补发死前关键帧的站立/移动动画，避免把尸体拉回站立
-				if target_objs[gid] and astate and not CoreUtil.is_target_dead_in_shadow(target_objs[gid]) then
-					ad.on_rpc("rpc_animation_state", vh, { gid, astate }, 2)
+				local tobj = target_objs[gid]
+				if tobj and astate and not CoreUtil.is_target_dead_in_shadow(tobj) then
+					ad.on_rpc("rpc_animation_state", tobj.owner_peer or vh, { gid, astate }, 2)
 				end
 			end
 			for gid, ec in pairs(extract_map) do
-				if target_objs[gid] then
+				local tobj = target_objs[gid]
+				if tobj then
 					local t_int = mmin(127, mmax(0, floor((ec.timer or 0) + 0.5)))
 					local tot_int = mmin(127, mmax(0, floor((ec.total_time or 0) + 0.5)))
-					ad.on_rpc("rpc_extraction_countdown", vh, { gid, t_int, tot_int }, 3)
+					ad.on_rpc("rpc_extraction_countdown", tobj.owner_peer or vh, { gid, t_int, tot_int }, 3)
 				end
 			end
 			for gid, sender in pairs(ff_reset_beacons) do
@@ -2907,10 +3180,12 @@ do
 				end
 			end
 			for gid, fe in pairs(fortify_map) do
-				if target_objs[gid] then
-					ad.on_rpc("rpc_update_objectve", vh, { gid, fe.current_wave or 0, fe.capture_time_left_ms or 0, fe.all_waves_spawned and true or false }, 4)
+				local tobj = target_objs[gid]
+				if tobj then
+					local s_peer = tobj.owner_peer or vh
+					ad.on_rpc("rpc_update_objectve", s_peer, { gid, fe.current_wave or 0, fe.capture_time_left_ms or 0, fe.all_waves_spawned and true or false }, 4)
 					if fe.autodrop_time_left and fe.autodrop_time_left > 0 then
-						ad.on_rpc("rpc_update_autodrop_time_left", vh, { gid, floor(fe.autodrop_time_left + 0.5) }, 2)
+						ad.on_rpc("rpc_update_autodrop_time_left", s_peer, { gid, floor(fe.autodrop_time_left + 0.5) }, 2)
 					end
 				end
 			end
@@ -2987,8 +3262,13 @@ do
 		CFG = CFG,
 		REC = REC,
 		VTYPE = VTYPE,
+		TMODE = TMODE,
 		RPC_CLASS = RPC_CLASS,
+		CLIENT_DIR0_TO_ALLOW = CLIENT_DIR0_TO_ALLOW,
+		CLIENT_MASTER_ONLY_RPCS = CLIENT_MASTER_ONLY_RPCS,
 		classify_rpc = classify_rpc,
+		sanitize_roster = sanitize_roster,
+		build_peer_mapper = build_peer_mapper,
 		clone_shadow = clone_shadow,
 		shadow_equal = shadow_equal,
 		decode_f32le = decode_f32le,
@@ -3025,6 +3305,7 @@ do
 		last_cmd_poll = 0,
 		consumed_trigger_path = nil, -- 防止退出回放回到飞船后立刻循环重播
 		has_faded_in = false,
+		snapped_first_char = false,
 		fade_in_timer = 0,
 		real_dt = 0,
 		post_seek_nudge_frames = 0,
@@ -3752,6 +4033,7 @@ do
 		R.spawner = nil
 		R.in_game = false
 		R.has_faded_in = false
+		R.snapped_first_char = false
 		R.fade_in_timer = 0
 		R.post_seek_nudge_frames = 0
 		R.post_seek_dead_nudge = 0
@@ -4179,14 +4461,28 @@ do
 		-- 需求 4：确认打开录像即将进入回放，立即删除 netplay.txt（失败则改名为 netplay-done.txt）
 		consume_trigger_file()
 
+		local host_display_name = "REPLAY"
+		for i = 1, #active_players do
+			if active_players[i].peer_id == player.virtual_host_peer and active_players[i].name ~= "" then
+				host_display_name = active_players[i].name
+				break
+			end
+		end
+		if host_display_name == "REPLAY" and #active_players > 0 then
+			host_display_name = active_players[1].name
+		end
+
 		log_msg(sformat(
-			"启动回放: %s | seed=%d pg=%s dur=%.1fs kfs=%d roster=%d footer=%s",
+			"启动回放: %s | role=%s hotjoin=%s seed=%d pg=%s dur=%.1fs kfs=%d roster=%d(raw=%d) footer=%s",
 			tostring(nrec_path),
+			hdr.is_server and "host" or "client",
+			tostring(hdr.hotjoined_game and true or false),
 			hdr.mission_seed or 0,
 			tostring(pg_seed),
 			(nrec.duration_ms or 0) / 1000,
 			#nrec.kf_index,
 			#active_players,
+			nrec.raw_roster_count or #active_players,
 			tostring(nrec.has_footer)
 		), "INFO")
 
@@ -4202,7 +4498,7 @@ do
 			active_players = active_players,
 			reserved_slots = {},
 			game_id = hdr.game_id or "",
-			host_name = (#active_players > 0 and active_players[1].name) or "REPLAY",
+			host_name = host_display_name,
 		}
 
 		local ok_c, err_c = pcall(sm.change_state, sm, "transition", params)
@@ -5724,6 +6020,7 @@ do
 							R.spawner = self.entity_spawner
 							R.in_game = true
 							R.has_faded_in = false
+							R.snapped_first_char = false
 							R.fade_in_timer = 0
 							R.real_dt = 0
 							R.post_seek_nudge_frames = 0
@@ -5828,11 +6125,20 @@ do
 							if x or R.fade_in_timer >= 0.25 then
 								R.has_faded_in = true
 								self.has_faded_in = true
+								if x then R.snapped_first_char = true end
 								snap_camera_now(R.player and R.player.last_camera_pos)
 								if self.fade_manager then
 									self.fade_manager:fade_in(CFG.FADE_IN_DURATION)
 								end
 								log_msg("观战首帧淡入已触发", "INFO")
+							end
+						elseif not R.snapped_first_char then
+							-- 客机热加入录像前几百毫秒尚无实体，首名角色同步出现后立即对齐镜头避免从原点横扫地图
+							local x, _y = get_preferred_camera_pos(nil)
+							if x then
+								R.snapped_first_char = true
+								snap_camera_now(nil)
+								log_msg("首名角色同步就绪，已自动对齐观战镜头", "INFO")
 							end
 						end
 						-- 防止任何原版逻辑把 wants_exit 置真踢去结算页
