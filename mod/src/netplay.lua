@@ -73,7 +73,7 @@ do
 		AUTOFIRE_TICK_MS = 160, -- 【暂定】全自动持续开火计次节流间隔（毫秒）
 		COLOR_YELLOW = { 255, 255, 190, 17 }, -- 【源码】lua__settings__hud_settings.lua:47,58,68 / lua__managers__mission_manager.lua:568
 		COLOR_BG = { 166, 0, 0, 0 }, -- 【暂定】65% 不透明深黑底板
-		COLOR_UNPLAYED = { 90, 255, 255, 255 }, -- 【暂定】未播放波形（白色约 35% 不透明）
+		COLOR_UNPLAYED = { 90, 200, 200, 200 }, -- 【暂定】未播放波形（白色约 35% 不透明）
 		COLOR_MARK_DEATH = { 255, 229, 72, 77 }, -- 【暂定】关键时刻：潜兵死亡（红）
 		COLOR_MARK_OBJECTIVE = { 255, 111, 207, 111 }, -- 【暂定】关键时刻：任务完成（绿）
 		COLOR_MARK_REINFORCE = { 255, 90, 160, 255 }, -- 【暂定】关键时刻：叫增援（蓝）
@@ -4202,6 +4202,12 @@ do
 	end
 
 	local BarUI = {}
+	-- 和原版 HUD 一致：字体用 HUD 默认的 body_large（【源码】lua__hud__hud.lua:198），文字灰白 200（hud.lua:1697）
+	BarUI.FONT = "body_large"
+	-- 原版 HUD 面板：basicbox_01 九宫格贴图，白色 150 透明度着色（【源码】lua__hud__hud.lua:831, 888-900）
+	BarUI.PANEL_ALPHA = 150
+	local function hud_text_color(a) return Color(a or 255, 200, 200, 200) end
+	local function hud_panel_color(a) return Color(a or BarUI.PANEL_ALPHA, 255, 255, 255) end
 
 	-- 只记一次的诊断（进度条没画出来时用来判断卡在哪一步）
 	local function bar_diag_once(key, msg)
@@ -4220,6 +4226,10 @@ do
 
 	local function make_color(rgba, alpha_override)
 		return Color(alpha_override or rgba[1], rgba[2], rgba[3], rgba[4])
+	end
+
+	function BarUI.request_seek(ms)
+		R.ui.pending_seek_ms = ms
 	end
 
 	function BarUI.toggle_esc()
@@ -4297,7 +4307,7 @@ do
 		-- 检测字体是否支持全角乘号 "×"，不支持自动回退 "x"
 		if gui and gui.get_text_extents then
 			local ok_e, w = pcall(function()
-				gui:set_current_font("body")
+				gui:set_current_font(BarUI.FONT)
 				gui:set_ignore_size_scale(false)
 				local rw = gui:get_text_extents("\195\151")
 				return rw
@@ -4316,7 +4326,7 @@ do
 		end
 		local ok, w, h = pcall(function()
 			gui:set_ignore_size_scale(false)
-			gui:set_current_font("body")
+			gui:set_current_font(BarUI.FONT)
 			local rw, rh = gui:get_text_extents(str)
 			local sc = (raw_type(gui.ui_scale) == "number" and gui.ui_scale > 0) and gui.ui_scale or 1
 			return (rw or 0) * sc, (rh or 16) * sc
@@ -4330,7 +4340,7 @@ do
 	function BarUI.draw_text_px(gui, str, x, y, z, color, shadow_alpha)
 		gui:set_ignore_position_scale(true)
 		gui:set_ignore_size_scale(false)
-		gui:set_current_font("body")
+		gui:set_current_font(BarUI.FONT)
 		if shadow_alpha and shadow_alpha > 0 then
 			gui:text(str, Vector3(x + 1, y - 1, z - 0.1), Color(shadow_alpha, 0, 0, 0))
 		end
@@ -4344,16 +4354,22 @@ do
 		gui:rect(Vector3(x, y, z), Vector2(w, h), color)
 	end
 
-	function BarUI.draw_box_bordered(gui, x, y, w, h, z, bg_col, border_col, top_accent_col)
-		BarUI.draw_rect_px(gui, x, y, w, h, z, bg_col)
-		if border_col then
-			BarUI.draw_rect_px(gui, x, y, w, 1, z + 0.2, border_col)
-			BarUI.draw_rect_px(gui, x, y + h - 1, w, 1, z + 0.2, top_accent_col or border_col)
-			BarUI.draw_rect_px(gui, x, y, 1, h, z + 0.2, border_col)
-			BarUI.draw_rect_px(gui, x + w - 1, y, 1, h, z + 0.2, border_col)
-		elseif top_accent_col then
-			BarUI.draw_rect_px(gui, x, y + h - 1, w, 1, z + 0.2, top_accent_col)
-		end
+	-- 按原版 Hud.draw_panel 的九宫格画法画面板（像素坐标版，【源码】lua__hud__hud.lua:888-900）
+	function BarUI.draw_panel_px(gui, x, y, w, h, z, col)
+		if w <= 0 or h <= 0 then return end
+		gui:set_ignore_position_scale(true)
+		gui:set_ignore_size_scale(true)
+		local u2, v3 = 2 / 16, 1 / 256
+		gui:image("basicbox_01", Vector3(x - 2, y - 1, z), Vector2(2, h + 1), col, Vector2(0, v3), Vector2(u2, 1 - v3))
+		gui:image("basicbox_01", Vector3(x - 2, y + h, z), Vector2(w + 4, 1), col, Vector2(u2, 1 - v3), Vector2(1 - u2, 1))
+		gui:image("basicbox_01", Vector3(x + w, y - 1, z), Vector2(2, h + 1), col, Vector2(1 - u2, v3), Vector2(1, 1 - v3))
+		gui:image("basicbox_01", Vector3(x - 2, y - 1, z), Vector2(w + 4, 1), col, Vector2(u2, 0), Vector2(1 - u2, v3))
+		gui:image("basicbox_01", Vector3(x, y, z), Vector2(w, h), col, Vector2(u2 * 2, v3 * 2), Vector2(1 - u2 * 2, 1 - v3 * 2))
+	end
+
+	-- 所有框一律画成原版 HUD 面板；panel_col 只控制面板深浅（白色着色的透明度）
+	function BarUI.draw_box_bordered(gui, x, y, w, h, z, panel_col)
+		BarUI.draw_panel_px(gui, x, y, w, h, z, panel_col or hud_panel_color())
 	end
 
 	-- 纯 rect 绘播放三角形（不依赖字体图标）
@@ -4453,7 +4469,7 @@ do
 		return CFG.COLOR_MARK_EXTRACT
 	end
 
-	function BarUI.read_mouse()
+	function BarUI.read_mouse(gui)
 		local m = rawget(_G, "Mouse")
 		if not m or not m.axis or not m.axis_index then
 			return nil, nil, false
@@ -4478,6 +4494,21 @@ do
 			end
 		end
 		if ok_p and raw_type(mx) == "number" and raw_type(my) == "number" then
+			-- 鼠标坐标是整个窗口的，画面（视口）在窗口里可能有偏移；原版菜单读鼠标后先减掉视口偏移
+			-- 【源码】lua__menu__menu_screen_base.lua:1087-1097（viewport:window() 第 3、4 个返回值）
+			local vp = gui and gui.viewport_proxy
+			if vp and vp.window then
+				local ok_w, vw, vh, ox, oy = pcall(vp.window, vp)
+				if ok_w then
+					if not R.logged_vp_offset then
+						R.logged_vp_offset = true
+						log_msg(sformat("进度条诊断: 视口 %sx%s 偏移 x=%s y=%s 鼠标原始=%.0f,%.0f",
+							tostring(vw), tostring(vh), tostring(ox), tostring(oy), mx, my), "INFO")
+					end
+					if raw_type(ox) == "number" then mx = mx - ox end
+					if raw_type(oy) == "number" then my = my - oy end
+				end
+			end
 			return mx, my, left_down
 		end
 		return nil, nil, left_down
@@ -4575,7 +4606,7 @@ do
 
 		local ui = R.ui
 		local now = os.clock()
-		local mx, my, left_down = BarUI.read_mouse()
+		local mx, my, left_down = BarUI.read_mouse(gui)
 		local has_mouse = (mx ~= nil and my ~= nil)
 		if has_mouse then
 			if ui.has_mouse then
@@ -4633,7 +4664,7 @@ do
 				local tw, th = BarUI.measure_text(gui, t_str)
 				local tx = mmin(sw - tw - floor(14 * s), slim_x + slim_w + floor(10 * s))
 				local ty = mmax(4, floor(slim_y + slim_h * 0.5 - th * 0.35))
-				BarUI.draw_text_px(gui, t_str, tx, ty, layer + 1, Color(210, 235, 235, 235), 180)
+				BarUI.draw_text_px(gui, t_str, tx, ty, layer + 1, hud_text_color(), 180)
 				return
 			end
 
@@ -4734,17 +4765,17 @@ do
 				elseif h_spd then
 					BarUI.cycle_speed(p)
 				elseif h_exit then
-					exit_replay_to_ship("BAR_EXIT")
+					R.ui.pending_exit = true
 					return
 				elseif hovered_marker and my >= (mark_tip_y - 3) then
-					p:seek(hovered_marker.t_ms)
+					BarUI.request_seek(hovered_marker.t_ms)
 					return
 				elseif h_track then
 					ui.dragging = true
 					ui.drag_ms = x_to_ms(mx)
 					ui.last_live_scrub = now
 					if CFG.LIVE_SCRUB then
-						p:seek(ui.drag_ms)
+						BarUI.request_seek(ui.drag_ms)
 					end
 				end
 			elseif ui.dragging then
@@ -4754,12 +4785,12 @@ do
 				if left_down then
 					if CFG.LIVE_SCRUB and (now - ui.last_live_scrub) >= CFG.LIVE_SCRUB_INTERVAL then
 						ui.last_live_scrub = now
-						p:seek(ui.drag_ms)
+						BarUI.request_seek(ui.drag_ms)
 					end
 				elseif just_released or not left_down then
 					ui.dragging = false
-					p:seek(ui.drag_ms)
-					cur_ms = mmin(dur, mmax(0, p.time_ms or ui.drag_ms))
+					BarUI.request_seek(ui.drag_ms)
+					cur_ms = mmin(dur, mmax(0, ui.drag_ms or p.time_ms or 0))
 					cur_frac = cur_ms / dur
 				end
 			end
@@ -4768,9 +4799,7 @@ do
 			local y_col = make_color(CFG.COLOR_YELLOW)
 			BarUI.draw_box_bordered(
 				gui, bar_x, bar_y, bar_w, bar_h, layer,
-				make_color(CFG.COLOR_BG),
-				Color(145, 70, 70, 75),
-				Color(185, CFG.COLOR_YELLOW[2], CFG.COLOR_YELLOW[3], CFG.COLOR_YELLOW[4])
+				hud_panel_color()
 			)
 
 			-- 2) 顶边外侧精简状态栏（镜头、任务结果、快捷键提示）
@@ -4783,15 +4812,14 @@ do
 			if sc and not sc.done then
 				meta_str = meta_str .. (ui.is_chinese and "  |  波形扫描中..." or "  |  Scanning...")
 			end
-			BarUI.draw_text_px(gui, meta_str, bar_x + 4, bar_y + bar_h + floor(4 * s), layer + 1, Color(210, 230, 230, 235), 180)
+			BarUI.draw_text_px(gui, meta_str, bar_x + 4, bar_y + bar_h + floor(4 * s), layer + 1, hud_text_color(), 180)
 
 			-- 3) 左侧播放/暂停图形按钮 + 时间文字
 			BarUI.draw_box_bordered(
 				gui, play_x, btn_y, play_w, btn_h, layer + 1,
-				h_play and Color(160, 55, 50, 25) or Color(120, 28, 30, 34),
-				h_play and y_col or Color(140, 120, 125, 130)
+				h_play and hud_panel_color(230) or hud_panel_color(90)
 			)
-			local icon_col = h_play and y_col or Color(245, 245, 245, 245)
+			local icon_col = h_play and y_col or hud_text_color()
 			local icon_sz = floor(btn_h * 0.54)
 			if p.paused or p.ended then
 				BarUI.draw_play_icon(gui, play_x + play_w * 0.5, btn_y + btn_h * 0.5, icon_sz, layer + 2, icon_col)
@@ -4800,33 +4828,31 @@ do
 			end
 			BarUI.draw_text_px(
 				gui, time_str, time_x, floor(bar_y + bar_h * 0.5 - time_h * 0.34),
-				layer + 2, Color(245, 245, 245, 248), 180
+				layer + 2, hud_text_color(), nil
 			)
 
 			-- 4) 右侧倍速按钮 + 退出回放按钮
 			BarUI.draw_box_bordered(
 				gui, spd_x, btn_y, spd_w, btn_h, layer + 1,
-				h_spd and Color(160, 55, 50, 25) or Color(120, 28, 30, 34),
-				h_spd and y_col or Color(140, 120, 125, 130)
+				h_spd and hud_panel_color(230) or hud_panel_color(90)
 			)
 			local act_spd_w = BarUI.measure_text(gui, spd_label)
 			BarUI.draw_text_px(
 				gui, spd_label,
 				floor(spd_x + (spd_w - act_spd_w) * 0.5),
 				floor(btn_y + btn_h * 0.5 - spd_th * 0.34),
-				layer + 2, h_spd and y_col or Color(245, 245, 245, 245), 160
+				layer + 2, h_spd and y_col or hud_text_color(), nil
 			)
 
 			BarUI.draw_box_bordered(
 				gui, exit_x, btn_y, exit_w, btn_h, layer + 1,
-				h_exit and Color(185, 110, 28, 32) or Color(120, 42, 26, 28),
-				h_exit and Color(255, 235, 95, 95) or Color(150, 150, 85, 85)
+				h_exit and hud_panel_color(230) or hud_panel_color(90)
 			)
 			BarUI.draw_text_px(
 				gui, exit_label,
 				floor(exit_x + (exit_w - exit_tw) * 0.5),
 				floor(btn_y + btn_h * 0.5 - exit_th * 0.34),
-				layer + 2, h_exit and Color(255, 255, 235, 235) or Color(235, 230, 225, 225), 160
+				layer + 2, h_exit and Color(255, 255, 100, 100) or hud_text_color(), nil
 			)
 
 			-- 5) 中间战斗强度波形（上下对称声调条；扫描未完前画平线）
@@ -4937,11 +4963,11 @@ do
 				if box_x < bar_x then box_x = bar_x end
 				if box_x + box_w > bar_x + bar_w then box_x = bar_x + bar_w - box_w end
 				local box_y = bar_y + bar_h + floor(6 * s)
-				BarUI.draw_box_bordered(gui, box_x, box_y, box_w, box_h, layer + 4, Color(220, 12, 14, 18), tip_border)
+				BarUI.draw_box_bordered(gui, box_x, box_y, box_w, box_h, layer + 4, hud_panel_color(220))
 				BarUI.draw_text_px(
 					gui, tip_text,
 					floor(box_x + 7 * s), floor(box_y + box_h * 0.5 - tth * 0.34),
-					layer + 4.5, Color(255, 248, 248, 248), 160
+					layer + 4.5, hud_text_color(), nil
 				)
 			end
 
@@ -4967,6 +4993,18 @@ do
 	local function handle_replay_keyboard()
 		local p = R.player
 		if not p then return end
+		-- 进度条（鼠标）请求的退出 / 跳转留到这里（每帧开头）执行，和键盘跳转同一个时机；
+		-- 2026-11-27 实测在画界面途中直接跳转后闪退过一次
+		if R.ui.pending_exit then
+			R.ui.pending_exit = nil
+			exit_replay_to_ship("BAR_EXIT")
+			return
+		end
+		if R.ui.pending_seek_ms then
+			local ms = R.ui.pending_seek_ms
+			R.ui.pending_seek_ms = nil
+			p:seek(ms)
+		end
 		local k = ensure_keys_resolved()
 
 		-- 需求 3：ESC 改为展开/收起进度条与指针（不再直接退出回放）
