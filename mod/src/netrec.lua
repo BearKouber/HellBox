@@ -138,12 +138,11 @@ do
 		BYTE[i] = char(i)
 	end
 
+	-- 只量录制代码自己的耗时。Application.time_since_launch() 一帧内不变（2026-11-27 实录 8636 帧耗时全是 0），
+	-- 改用 os.clock()（游戏 message_manager 也用它；Windows 下精度约 1 毫秒，多帧平均仍可信）
+	local os_clock = os.clock
 	local function now_sec()
-		local app = rawget(_G, "Application")
-		if app and app.time_since_launch then
-			return app.time_since_launch()
-		end
-		return os.clock()
+		return os_clock()
 	end
 
 	local function log_msg(msg, level)
