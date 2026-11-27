@@ -4203,6 +4203,14 @@ do
 
 	local BarUI = {}
 
+	-- 只记一次的诊断（进度条没画出来时用来判断卡在哪一步）
+	local function bar_diag_once(key, msg)
+		R.bar_diag = R.bar_diag or {}
+		if R.bar_diag[key] then return end
+		R.bar_diag[key] = true
+		log_msg("进度条诊断: " .. msg, "INFO")
+	end
+
 	local function format_mmss(ms)
 		local total_s = floor(mmax(0, ms or 0) / 1000)
 		local m = floor(total_s / 60)
@@ -4245,6 +4253,9 @@ do
 		ui.dragging = false
 		ui.bar_visible = true
 		ui.cursor_shown = false
+		ui.drawn_frame = -1
+		R.frame_no = R.frame_no or 0
+		R.bar_diag = nil
 	end
 
 	-- 同步原版 CursorManager（【源码】lua__managers__cursor_manager.lua / lua__states__state_game.lua:186-188, 1787-1789）
@@ -4259,6 +4270,9 @@ do
 			if cm.set_cursor then pcall(cm.set_cursor, cm, "hud/cursors/menu") end
 			if cm.set_show_cursor then pcall(cm.set_show_cursor, cm, true) end
 			if cm.set_clip_cursor then pcall(cm.set_clip_cursor, cm, false) end
+			if not ui.cursor_shown then
+				bar_diag_once("cursor_show", "叫原版显示鼠标指针 shown=" .. tostring(rawget(cm, "shown")))
+			end
 			ui.cursor_shown = true
 		elseif ui.cursor_shown then
 			if cm.set_show_cursor then pcall(cm.set_show_cursor, cm, false) end
@@ -4536,11 +4550,23 @@ do
 		end
 	end
 
-	function BarUI.update_and_draw(hud_inst)
+	function BarUI.update_and_draw(hud_inst, src)
 		local p = R.player
-		if not p or not hud_inst then return end
+		if not p then bar_diag_once("no_player", "R.player 为空，跳过（来源=" .. tostring(src) .. "）") return end
+		if not hud_inst then bar_diag_once("no_hud", "没有 Hud 实例（来源=" .. tostring(src) .. "）") return end
+		-- 同一帧只画一次（Hud.update 和 StateGame.update 两条路都会调到）
+		if R.ui.drawn_frame == R.frame_no then return end
 		local gui = hud_inst.hd_gui
-		if not gui or not gui.rect or not gui.text then return end
+		if not gui or not gui.rect or not gui.text then
+			bar_diag_once("no_gui", "Hud 没有 hd_gui（来源=" .. tostring(src) .. "）")
+			return
+		end
+		R.ui.drawn_frame = R.frame_no
+		if not R.bar_diag or not R.bar_diag["first_" .. tostring(src)] then
+			local sr = gui.screen_resolution
+			bar_diag_once("first_" .. tostring(src), sformat("首次绘制 来源=%s 分辨率=%sx%s 缩放=%s",
+				tostring(src), tostring(sr and sr.width), tostring(sr and sr.height), tostring(gui.ui_scale)))
+		end
 
 		-- 每帧分帧推进扫描器（已扫完则 0 开销）
 		BarUI.tick_scanner(CFG.SCAN_FRAME_BUDGET_SEC)
@@ -5657,6 +5683,7 @@ do
 				sg.pre_update = function(self, dt, ...)
 					if R.active and R.in_game and R.state_game == self then
 						R.real_dt = raw_type(dt) == "number" and dt or 0
+						R.frame_no = (R.frame_no or 0) + 1
 						local ok_i, err_i = pcall(function()
 							handle_replay_keyboard()
 							local now = os.clock()
@@ -5726,6 +5753,11 @@ do
 							end
 						end
 						local r1, r2 = orig_upd(self, sim_dt, ...)
+						-- 兜底：Hud.update 这一帧没画到进度条时，从这里画（实测 Hud 路径没出图）
+						if R.ui.drawn_frame ~= R.frame_no then
+							local ok_b, err_b = pcall(BarUI.update_and_draw, self.hud, "state_game")
+							if not ok_b then bar_diag_once("sg_err", "StateGame 路径出错: " .. tostring(err_b)) end
+						end
 						-- 帧末递减 Seek 后置微步进并在结束后关闭死亡音效/血花静音保护
 						if R.post_seek_dead_nudge > 0 then
 							R.post_seek_dead_nudge = R.post_seek_dead_nudge - 1
@@ -5848,7 +5880,8 @@ do
 				hud.update = function(self, ...)
 					local r1, r2 = orig_hud_upd(self, ...)
 					if R.active and R.in_game then
-						BarUI.update_and_draw(self)
+						local ok_b, err_b = pcall(BarUI.update_and_draw, self, "hud")
+						if not ok_b then bar_diag_once("hud_err", "Hud 路径出错: " .. tostring(err_b)) end
 					end
 					return r1, r2
 				end
