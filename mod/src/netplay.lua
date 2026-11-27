@@ -3580,6 +3580,12 @@ do
 
 						-- 3) 敌怪：清非物理碰撞体 + 触发 death 动画 + 登记腐烂；不支持 death 动画则退回隐藏
 						if EntityAux and EntityAux.has_component and EntityAux.has_component(unit, "enemy") then
+							-- 这次拖进度新建的虫子：出场动画已在 setup_slave 跳过，倒地交给原版 EnemyComponent.update_slaves
+							-- （它看到 is_dead 变真会自己播 death 并登记腐烂）。在刚建好的单位上直接播 death 会被出场状态盖掉，
+							-- 2026-11-27 实测表现为站着不动的虫子。
+							if not item.reused then
+								return true
+							end
 							local est = EntityAux.state(unit, "enemy")
 							if raw_type(est) == "table" then
 								est.was_dead = true
@@ -3652,7 +3658,11 @@ do
 		if corpse_cnt > 0 then
 			R.post_seek_dead_nudge = CFG.DEAD_SEEK_NUDGE_FRAMES
 		end
-		log_msg(sformat("Seek 已死单位同步: 尸体=%d 隐藏退路=%d 总计=%d", corpse_cnt, hide_cnt, #dead_list), "INFO")
+		-- 带上第几次拖进度，免得日志 60 秒内同样内容只记一次（hb_log.lua）把后面几次吞掉
+		local seek_no = R.player and R.player.stats and R.player.stats.seeks or 0
+		log_msg(sformat("Seek 已死单位同步: 第%d次 尸体=%d 隐藏退路=%d 总计=%d 跳过钻地出场=%d",
+			seek_no, corpse_cnt, hide_cnt, #dead_list, R.dead_spawn_skips or 0), "INFO")
+		R.dead_spawn_skips = 0
 	end
 
 	-- -------------------------------------------------------------------------
@@ -5920,6 +5930,36 @@ do
 					if R.active and R.in_game then
 						local ok_b, err_b = pcall(BarUI.update_and_draw, self, "hud")
 						if not ok_b then bar_diag_once("hud_err", "Hud 路径出错: " .. tostring(err_b)) end
+					end
+					return r1, r2
+				end
+			end
+		end
+
+		-- EnemyComponent.setup_slave：拖进度时补建的、目标时刻已经死了的虫子，不播钻地出场
+		-- 原版只在 health_state.is_dead 为假时播 spawn_events（【源码】lua__components__enemy_component.lua:607-610），
+		-- 但从机血量组件刚建好时 is_dead 恒为 false（health_component.lua:183），要等下一帧 update_slaves 才变真。
+		-- 所以建好时先按血量临时标死，跳过出场动画；之后还原，让原版 update_slaves / EnemyComponent.update_slaves
+		-- 自己走"set_dead → 播 death 倒地 → 登记腐烂"（health_component.lua:335-345, enemy_component.lua:1102-1117）。
+		local ec = rawget(_G, "EnemyComponent")
+		if raw_type(ec) == "table" and not R.hooked.EnemyComponent then
+			R.hooked.EnemyComponent = true
+			local orig_setup = ec.setup_slave
+			if raw_type(orig_setup) == "function" then
+				ec.setup_slave = function(self, unit, ...)
+					local hst, was_flag
+					if R.active and EntityAux and EntityAux.state then
+						local ok_h, h = pcall(EntityAux.state, unit, "health")
+						if ok_h and raw_type(h) == "table" and raw_type(h.hitpoints) == "number"
+							and raw_type(h.constitution) == "number" and h.hitpoints <= h.constitution and not h.is_dead then
+							hst, was_flag = h, h.is_dead
+							h.is_dead = true
+						end
+					end
+					local r1, r2 = orig_setup(self, unit, ...)
+					if hst then
+						hst.is_dead = was_flag
+						R.dead_spawn_skips = (R.dead_spawn_skips or 0) + 1
 					end
 					return r1, r2
 				end
