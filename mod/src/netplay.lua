@@ -2450,8 +2450,8 @@ do
 	local function ensure_schema_loaded()
 		if R.schema_loaded then return end
 		R.schema_loaded = true
-		-- 2026-11-27：这两个资源游戏里不存在，结果也没人用；require 不存在的资源可能触发引擎断言，直接不加载。
-		do return end
+		-- 2026-11-27 更正：这两个资源游戏里有（ComponentManager.init 自己就 require 字段表），
+		-- 只是不在我们反编译的脚本里。fields_arrays 是每帧位置 / 状态更新的唯一来源，不能关。
 		local ok1, lookup = pcall(require, "lua/generated/game_object_fields_lookup")
 		if ok1 and raw_type(lookup) == "table" then
 			for go_type, fmap in pairs(lookup) do
@@ -2482,6 +2482,10 @@ do
 				end
 			end
 		end
+		local n1, n2 = 0, 0
+		for _ in pairs(R.fields_arrays) do n1 = n1 + 1 end
+		for _ in pairs(R.field_types) do n2 = n2 + 1 end
+		log_msg("字段表加载: fields_lookup=" .. tostring(ok1) .. " 类型数=" .. n1 .. " | game_object_types=" .. tostring(ok2) .. " 类型数=" .. n2, (n1 > 0) and "INFO" or "ERROR")
 	end
 
 	-- -------------------------------------------------------------------------
