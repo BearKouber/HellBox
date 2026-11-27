@@ -40,7 +40,9 @@ OUT_PATCH = OUT + ".patch"
 # 各自文件夹里的备份别的 HellBox 看不到，换一份 HellBox 就「无法识别」；放这里大家都找得到。只放核对过是原版的文件。
 SHARED_BACKUP = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "Arrowhead", "Helldivers", "hellbox",
                              "backup", BUNDLE_NAME)
-LUAJIT = os.path.join(HERE, "..", "tools", "luajit-2.0", "src", "luajit.exe")
+_LOCAL_LUAJIT = os.path.join(HERE, "..", "tools", "luajit-2.0", "src", "luajit.exe")
+_SIBLING_LUAJIT = os.path.join(HERE, "..", "..", "Helldivers", "tools", "luajit-2.0", "src", "luajit.exe")
+LUAJIT = _LOCAL_LUAJIT if os.path.exists(_LOCAL_LUAJIT) else _SIBLING_LUAJIT
 
 # 分屏（2026-11-14）：HalfSugar 写的 CameraCTRL，作者同意收进 HellBox。
 # 它的桥接和我们改的是同一个脚本文件，所以发行版编完我们的脚本后，把分屏模块叠进去，
@@ -68,6 +70,7 @@ PATCHES = {
         "src/ai_menu.lua",  # HD1-009（2026-10-12）：界面表（最上层状态、菜单、光标、结算），挂 WorldManager.update
         "src/ai_mech.lua",  # HD1-012（2026-10-13）：机制表（输入、状态计时、发射器连发、出膛 / 爆炸 / 近战 / 挨打事件），录实机操作用
         "src/hb_log.lua",  # 2026-11-14：HellBox 日志本（HellBoxLog 写 hellbox/logs/game.log），要在用它的脚本前面
+        "src/netrec.lua",  # 2026-11-27 HD1-042：联机数据录制器（原版回放第 1 步，自用，需 hellbox/netrec-on.txt 触发），要在 hb_log 后面
         "src/hb_probe.lua",  # 2026-11-19：闪退探针（一直写 hellbox/logs/game-probe.txt 现在在干什么；没正常退出 = 可能闪退），要在 hb_log 后面
         "src/hellbox_alive.lua",  # 2026-11-25：HellBox 开没开着（心跳 hellbox-alive.txt）；关了数据 / 玩法 / 配装 / 变强按原版，要在用它的脚本前面
         "src/hellbox_8p.lua",  # 2026-11-26 HD1-039：8 人房间的规则（「多人」页开关；关着时什么都不做），要在 hb_log 后面
@@ -213,7 +216,7 @@ def set_carry_vehicle(on):
 
 PRIVATE_SCRIPTS = {
     "ai_bridge.lua", "ai_terrain.lua", "ai_menu.lua", "ai_mech.lua", "ai_test.lua",
-    "ai_calibration.lua", "ai_clock.lua", "ai_overlay.lua",
+    "ai_calibration.lua", "ai_clock.lua", "ai_overlay.lua",  # netrec.lua 不列自用：平时休眠（要 netrec-on.txt），公开打包也带上才能在测试包里录（2026-11-27 HD1-042）
 }
 
 
