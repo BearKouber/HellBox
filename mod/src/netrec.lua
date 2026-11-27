@@ -162,6 +162,17 @@ do
 		if not d then
 			return false
 		end
+		-- 2026-11-27：HellBox 默认开录制后，回放局本身不能再录一遍
+		local np = rawget(_G, "HellBoxNetPlayState")
+		if raw_type(np) == "table" and rawget(np, "active") then
+			return false
+		end
+		-- HellBox 战绩页的开关：netrec-off.txt 在就不录（两个都在以 off 为准）
+		local off = io.open(d .. "netrec-off.txt", "rb")
+		if off then
+			off:close()
+			return false
+		end
 		local f = io.open(d .. "netrec-on.txt", "rb")
 		if not f then
 			return false

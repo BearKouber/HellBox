@@ -3889,5 +3889,16 @@
 "我独自升级": "Solo Leveling",
 "只在单人报复地图生效，其他地图不生效。": "Only works in solo Retaliation missions; no effect on other maps.",
 "不分先后": "In no particular order",
-"91、HalfSugar、吃大份、K-ON!、Kent、QiQi、Lhgrzr、Six、海之星": "91, HalfSugar, 吃大份, K-ON!, Kent, QiQi, Lhgrzr, Six, 海之星"
+"91、HalfSugar、吃大份、K-ON!、Kent、QiQi、Lhgrzr、Six、海之星": "91, HalfSugar, 吃大份, K-ON!, Kent, QiQi, Lhgrzr, Six, 海之星",
+"录下每局（可回放）": "Record every mission (for replay)",
+"开着时进任务会自动录下这局，之后可以在战绩里点「回放」。最多保留最近 100 个录像。": "When on, missions are recorded automatically so you can click Replay in Results. Keeps up to the latest 100 recordings.",
+"已开启每局录制：下次进任务自动录。": "Mission recording enabled: starts on your next mission.",
+"已关闭每局录制。": "Mission recording disabled.",
+"回放": "Replay",
+"这局没有录像": "No recording for this mission",
+"这局没有录像（录制没开）": "No recording for this mission (recording is off)",
+"加入别人房间的局暂时不能回放": "Matches joined as a client can't be replayed yet",
+"游戏启动后到飞船会自动开始回放": "Replay will start automatically once you reach the ship",
+"回到飞船后会自动开始回放": "Replay will start automatically when you return to the ship",
+"找不到这局的录像文件": "Recording file for this mission was not found"
 }

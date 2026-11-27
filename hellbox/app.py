@@ -29,6 +29,7 @@ from PySide6.QtWidgets import QApplication, QStackedWidget, QWidget  # noqa: E40
 import alive  # noqa: E402
 import i18n  # noqa: E402
 import logbook  # noqa: E402
+import netrec_index  # noqa: E402
 import ui  # noqa: E402
 
 VERSION = "V1.10"  # 2026-11-23 版本号改为 1.10（侦察兵改成心肺+受伤50%、经验倍率 1/10000、指针页黑边开关位置）；1.09（权限问题修完：写内存句柄、目录完整性标签、设置直接写）；合并上游 1.07（PR #1 界面文字整理 + 联机限制）； 2026-11-23 用户定：解锁战线三选一（普通星区 / 进攻母星 / 保卫超级地球，假事件不报服务器、能刷新）这一版叫 1.06； 2026-11-22 用户定：解锁其他战线进发布版、选图游戏关着时也在线、打包去掉套娃压缩包这一版叫 1.05； 2026-11-22 用户定：房间名新规矩（[Hex]、鬼城 +3、炼狱）、选图点小地图挑地形、Dive Harder 作者的几处措辞，这一版叫 1.04
@@ -152,6 +153,12 @@ class App(QWidget):
             self._fatal(err)
             return
 
+        if "--check-ui" not in sys.argv:
+            try:
+                netrec_index.ensure_default_recording()
+            except OSError as e:
+                logbook.warn("HellBox", f"netrec init failed: {e}")
+
         from pages import DEV_ONLY, KON_PAGES, NAV, NAV_BOTTOM, PAGES
         self.dev_only = DEV_ONLY
         self.kon_pages = KON_PAGES
@@ -169,6 +176,8 @@ class App(QWidget):
         self.set_dev(self.dev, quiet=True)
         self.show_page(self.pages[0].key)
         self.refresh_status()
+        if "--check-ui" not in sys.argv:
+            self.bg(netrec_index.prune_old_recordings)
         self._poll_game()
 
     # ------------------------------------------------------------ 顶栏

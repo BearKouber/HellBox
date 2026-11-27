@@ -1,0 +1,513 @@
+"""
+战绩回放录像索引与管理（.nrec v1）。
+
+职责：
+1. 录制开关管理：默认在 HellBox 启动时若 netrec-on.txt 与 netrec-off.txt 都不存在，
+   创建 netrec-on.txt；关掉时改名成 netrec-off.txt，打开时再改回；两个都在时以 off 为准。
+2. 轻量扫描录像目录：只读文件头与末尾 16 字节 NEND + Footer 前缀（拿 duration_ms），
+   绝不读取正文；按文件名 + 修改时间 + 大小缓存，读不了的损坏文件跳过不报错。
+3. 战绩行匹配：mission_seed == row["seed"]，且 录像开始时间 + 录像时长 落在 row["epoch"]
+   前后 3 分钟以内；多个符合取时间最接近的。
+4. 触发回放：把 .nrec 完整路径原子写入 netplay.txt（先 .tmp 再 os.replace），
+   复用 pages.record.find_pid 判断游戏是否运行，没开则通过 steam://rungameid/394510 启动。
+5. 旧录像清理：录像目录按修改时间最多保留最近 100 个 .nrec，修改时间在 1 分钟以内的不删。
+"""
+
+from __future__ import annotations
+
+import os
+import struct
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Iterable
+
+MAGIC_HEADER = b"NREC"
+MAGIC_TRAILER = b"NEND"
+FORMAT_VERSION = 1
+REC_FOOTER = 0xFF
+
+STEAM_APP_ID = "394510"
+GAME_EXE = "helldivers.exe"
+
+MATCH_WINDOW_SEC = 180.0      # 前后 3 分钟
+DEFAULT_KEEP = 100            # 最多保留最近 100 个 .nrec
+PROTECT_RECENT_SEC = 60.0     # 修改时间在 1 分钟以内的正在写，不删
+MAX_HEADER_BODY_BYTES = 1024 * 1024  # 防止坏文件宣称超大 header 占内存
+MAX_FALLBACK_DURATION_SEC = 4 * 3600.0
+
+
+def default_hellbox_dir() -> Path:
+    return Path(os.getenv("APPDATA") or Path.home()) / "Arrowhead" / "Helldivers" / "hellbox"
+
+
+def default_netrec_dir(hellbox_dir: Path | str | None = None) -> Path:
+    base = Path(hellbox_dir) if hellbox_dir is not None else default_hellbox_dir()
+    return base / "netrec"
+
+
+def _atomic_write_text(path: Path, text: str, encoding: str = "utf-8") -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = Path(str(path) + ".tmp")
+    with open(tmp, "w", encoding=encoding, newline="\n") as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
+# ---------------------------------------------------------------- 录制开关
+
+def _flag_paths(hellbox_dir: Path | str | None = None) -> tuple[Path, Path]:
+    base = Path(hellbox_dir) if hellbox_dir is not None else default_hellbox_dir()
+    return base / "netrec-on.txt", base / "netrec-off.txt"
+
+
+def is_recording_enabled(hellbox_dir: Path | str | None = None) -> bool:
+    """检查每局录制开关是否开启；两个文件都在时以 netrec-off.txt 为准。"""
+    on_file, off_file = _flag_paths(hellbox_dir)
+    if off_file.is_file():
+        return False
+    return on_file.is_file()
+
+
+def ensure_default_recording(hellbox_dir: Path | str | None = None) -> bool:
+    """启动时调用：netrec-on.txt 与 netrec-off.txt 都不存在时默认建 netrec-on.txt。
+
+    返回是否新建了 netrec-on.txt。
+    """
+    base = Path(hellbox_dir) if hellbox_dir is not None else default_hellbox_dir()
+    on_file, off_file = _flag_paths(base)
+    if not on_file.is_file() and not off_file.is_file():
+        _atomic_write_text(on_file, "on\n", encoding="ascii")
+        default_netrec_dir(base).mkdir(parents=True, exist_ok=True)
+        return True
+    if on_file.is_file() and not off_file.is_file():
+        default_netrec_dir(base).mkdir(parents=True, exist_ok=True)
+    return False
+
+
+def set_recording_enabled(enabled: bool, hellbox_dir: Path | str | None = None) -> bool:
+    """切换录制开关：关掉把 netrec-on.txt 改名成 netrec-off.txt，打开再改回来。"""
+    base = Path(hellbox_dir) if hellbox_dir is not None else default_hellbox_dir()
+    on_file, off_file = _flag_paths(base)
+    base.mkdir(parents=True, exist_ok=True)
+    if enabled:
+        default_netrec_dir(base).mkdir(parents=True, exist_ok=True)
+        if off_file.is_file():
+            # 若两个文件都在，os.replace 会原子覆盖 on_file 并移除 off_file
+            os.replace(off_file, on_file)
+        elif not on_file.is_file():
+            _atomic_write_text(on_file, "on\n", encoding="ascii")
+    else:
+        if on_file.is_file():
+            # 若两个文件都在，os.replace 会原子覆盖 off_file 并移除 on_file
+            os.replace(on_file, off_file)
+        elif not off_file.is_file():
+            _atomic_write_text(off_file, "on\n", encoding="ascii")
+    return is_recording_enabled(base)
+
+
+# ---------------------------------------------------------------- 二进制头读取
+
+class _BufReader:
+    __slots__ = ("buf", "pos", "end")
+
+    def __init__(self, buf: bytes):
+        self.buf = buf
+        self.pos = 0
+        self.end = len(buf)
+
+    def read_bytes(self, n: int) -> bytes:
+        if n < 0 or self.pos + n > self.end:
+            raise EOFError("unexpected EOF")
+        out = self.buf[self.pos:self.pos + n]
+        self.pos += n
+        return out
+
+    def u8(self) -> int:
+        if self.pos + 1 > self.end:
+            raise EOFError("unexpected EOF")
+        v = self.buf[self.pos]
+        self.pos += 1
+        return v
+
+    def u16(self) -> int:
+        return struct.unpack("<H", self.read_bytes(2))[0]
+
+    def u32(self) -> int:
+        return struct.unpack("<I", self.read_bytes(4))[0]
+
+    def f64(self) -> float:
+        return struct.unpack("<d", self.read_bytes(8))[0]
+
+    def uvarint(self) -> int:
+        result = 0
+        shift = 0
+        while True:
+            b = self.u8()
+            result |= (b & 0x7F) << shift
+            if (b & 0x80) == 0:
+                return result
+            shift += 7
+            if shift > 70:
+                raise ValueError("uvarint overflow")
+
+    def raw_str(self) -> str:
+        n = self.uvarint()
+        return self.read_bytes(n).decode("utf-8", errors="replace")
+
+
+@dataclass(frozen=True)
+class NrecMeta:
+    path: Path
+    filename: str
+    mtime: float
+    mtime_ns: int
+    size: int
+    version: int
+    recorded_unix_time: int
+    mission_seed: int
+    provinggrounds_seed: int
+    planet_name: str
+    is_training: bool
+    is_last_mission: bool
+    is_server: bool
+    hotjoined_game: bool
+    players: tuple[str, ...]
+    duration_ms: int | None
+    has_footer: bool
+
+    @property
+    def duration_sec(self) -> float:
+        if self.duration_ms is not None:
+            return self.duration_ms / 1000.0
+        # 无 Footer 残档（如游戏崩溃未收尾）时，若 mtime 合理则用 mtime 估算结束时刻
+        est = self.mtime - self.recorded_unix_time
+        if 0.0 <= est <= MAX_FALLBACK_DURATION_SEC:
+            return est
+        return 0.0
+
+    @property
+    def end_time(self) -> float:
+        return self.recorded_unix_time + self.duration_sec
+
+
+def read_nrec_meta(
+    path: Path | str,
+    *,
+    mtime: float | None = None,
+    mtime_ns: int | None = None,
+    size: int | None = None,
+) -> NrecMeta | None:
+    """只读 .nrec 文件头和末尾 16 字节 NEND + Footer 前缀（绝不读正文）。
+
+    任何无法读取或格式错误的文件返回 None，不抛异常。
+    """
+    p = Path(path)
+    try:
+        with open(p, "rb") as f:
+            if mtime is None or mtime_ns is None or size is None:
+                st = os.fstat(f.fileno())
+                if mtime is None:
+                    mtime = st.st_mtime
+                if mtime_ns is None:
+                    mtime_ns = st.st_mtime_ns
+                if size is None:
+                    size = st.st_size
+            if size < 12:
+                return None
+
+            lead = f.read(12)
+            if len(lead) != 12:
+                return None
+            magic = lead[:4]
+            if magic != MAGIC_HEADER:
+                return None
+            version, _flags, body_len = struct.unpack("<HHI", lead[4:12])
+            if version != FORMAT_VERSION:
+                return None
+            if body_len < 36 or body_len > MAX_HEADER_BODY_BYTES:
+                return None
+            header_end = 12 + body_len
+            if header_end > size:
+                return None
+
+            body = f.read(body_len)
+            if len(body) != body_len:
+                return None
+            hr = _BufReader(body)
+            recorded_unix_time = hr.u32()
+            _base_game_time = hr.f64()
+            _sample_interval_ms = hr.u16()
+            _keyframe_interval_ms = hr.u32()
+            mission_seed = hr.u32()
+            provinggrounds_seed = hr.u32()
+            _planet_region = hr.u16()
+            _planet_reward = hr.u32()
+            hflags = hr.u8()
+            is_training = bool(hflags & 0x01)
+            is_last_mission = bool(hflags & 0x02)
+            is_server = bool(hflags & 0x04)
+            hotjoined_game = bool(hflags & 0x08)
+
+            planet_name = hr.raw_str()
+            _game_id = hr.raw_str()
+            _local_peer_id = hr.raw_str()
+            _host_peer_id = hr.raw_str()
+            _build_game_rev = hr.raw_str()
+            _build_game_hash = hr.raw_str()
+            _build_engine_hash = hr.raw_str()
+            _platform = hr.raw_str()
+
+            pcount = hr.u8()
+            players: list[str] = []
+            for _ in range(pcount):
+                _slot = hr.u8()
+                _pflags = hr.u8()
+                _xp = hr.u32()
+                pname = hr.raw_str()
+                _peer_id = hr.raw_str()
+                _plat = hr.raw_str()
+                players.append(pname)
+
+            # O(1) 读末尾 16 字节 NEND 尾标记，再 seek 到 Footer 开头只读 duration_ms
+            duration_ms: int | None = None
+            has_footer = False
+            if size >= header_end + 16:
+                f.seek(size - 16)
+                tail = f.read(16)
+                if len(tail) == 16 and tail[12:16] == MAGIC_TRAILER:
+                    footer_offset, t_ver, _t_res = struct.unpack("<QHH", tail[:12])
+                    if t_ver == FORMAT_VERSION and header_end <= footer_offset <= size - 16 - 10:
+                        f.seek(footer_offset)
+                        fhead = f.read(24)
+                        try:
+                            fr = _BufReader(fhead)
+                            rec_type = fr.u8()
+                            if rec_type == REC_FOOTER:
+                                payload_len = fr.uvarint()
+                                if payload_len >= 8 and footer_offset + fr.pos + payload_len <= size - 16:
+                                    _total_frames = fr.u32()
+                                    duration_ms = fr.u32()
+                                    has_footer = True
+                        except (EOFError, ValueError, struct.error):
+                            duration_ms = None
+                            has_footer = False
+
+            return NrecMeta(
+                path=p,
+                filename=p.name,
+                mtime=mtime,
+                mtime_ns=mtime_ns,
+                size=size,
+                version=version,
+                recorded_unix_time=recorded_unix_time,
+                mission_seed=mission_seed,
+                provinggrounds_seed=provinggrounds_seed,
+                planet_name=planet_name,
+                is_training=is_training,
+                is_last_mission=is_last_mission,
+                is_server=is_server,
+                hotjoined_game=hotjoined_game,
+                players=tuple(players),
+                duration_ms=duration_ms,
+                has_footer=has_footer,
+            )
+    except (OSError, EOFError, ValueError, struct.error):
+        return None
+
+
+# ---------------------------------------------------------------- 缓存扫描与匹配
+
+class NetrecIndex:
+    """按文件名 + 修改时间缓存的录像目录索引。"""
+
+    def __init__(self, netrec_dir: Path | str | None = None):
+        self.netrec_dir = Path(netrec_dir) if netrec_dir is not None else default_netrec_dir()
+        self._lock = threading.Lock()
+        self._cache: dict[str, tuple[int, int, NrecMeta | None]] = {}
+        self.parse_count = 0
+
+    def clear_cache(self) -> None:
+        with self._lock:
+            self._cache.clear()
+
+    def scan(self) -> list[NrecMeta]:
+        with self._lock:
+            if not self.netrec_dir.is_dir():
+                self._cache.clear()
+                return []
+            seen: set[str] = set()
+            valid: list[NrecMeta] = []
+            try:
+                it = os.scandir(self.netrec_dir)
+            except OSError:
+                return []
+            with it:
+                for entry in it:
+                    name = entry.name
+                    if not name.lower().endswith(".nrec"):
+                        continue
+                    try:
+                        if not entry.is_file():
+                            continue
+                        st = entry.stat()
+                    except OSError:
+                        continue
+                    seen.add(name)
+                    cached = self._cache.get(name)
+                    if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+                        meta = cached[2]
+                    else:
+                        meta = read_nrec_meta(
+                            entry.path,
+                            mtime=st.st_mtime,
+                            mtime_ns=st.st_mtime_ns,
+                            size=st.st_size,
+                        )
+                        self.parse_count += 1
+                        self._cache[name] = (st.st_mtime_ns, st.st_size, meta)
+                    if meta is not None:
+                        valid.append(meta)
+            stale = [k for k in self._cache if k not in seen]
+            for k in stale:
+                del self._cache[k]
+            valid.sort(key=lambda m: (m.mtime_ns, m.filename), reverse=True)
+            return valid
+
+    def match(
+        self,
+        row: dict,
+        entries: list[NrecMeta] | None = None,
+        window_sec: float = MATCH_WINDOW_SEC,
+    ) -> NrecMeta | None:
+        recs = self.scan() if entries is None else entries
+        return match_recording(row, recs, window_sec=window_sec)
+
+
+def match_recording_detail(
+    row: dict,
+    entries: Iterable[NrecMeta],
+    window_sec: float = MATCH_WINDOW_SEC,
+) -> tuple[NrecMeta | None, str]:
+    """为一条战绩匹配最接近的录像，并返回可读诊断原因。"""
+    seed = row.get("seed")
+    epoch = row.get("epoch")
+    if seed is None or epoch is None:
+        return None, "战绩行缺少 seed 或 epoch"
+
+    all_entries = list(entries)
+    if not all_entries:
+        return None, "录像目录里没有可用录像"
+
+    same_seed = [e for e in all_entries if e.mission_seed == seed]
+    if not same_seed:
+        return None, f"没有种子 {seed} 的录像"
+
+    scored = [(abs(e.end_time - epoch), e) for e in same_seed]
+    within = [(delta, e) for delta, e in scored if delta <= window_sec]
+    if not within:
+        min_delta, nearest = min(scored, key=lambda x: x[0])
+        return (
+            None,
+            f"有同种子录像 {nearest.filename}，但结束时间相差 {min_delta:.1f} 秒（超过 {int(window_sec)} 秒窗口）",
+        )
+
+    best_delta, best = min(
+        within,
+        key=lambda x: (
+            x[0],
+            0 if x[1].is_server else 1,
+            0 if x[1].has_footer else 1,
+            -x[1].mtime_ns,
+            x[1].filename,
+        ),
+    )
+    role = "房主录" if best.is_server else "客机录（暂不能回放）"
+    return best, f"匹配到 {best.filename}（结束时间差 {best_delta:.1f} 秒，{role}）"
+
+
+def match_recording(
+    row: dict,
+    entries: Iterable[NrecMeta],
+    window_sec: float = MATCH_WINDOW_SEC,
+) -> NrecMeta | None:
+    rec, _reason = match_recording_detail(row, entries, window_sec=window_sec)
+    return rec
+
+
+# ---------------------------------------------------------------- 触发回放与进程检查
+
+def write_netplay_trigger(nrec_path: Path | str, hellbox_dir: Path | str | None = None) -> Path:
+    """把 .nrec 完整路径原子写入 netplay.txt（先写 .tmp 再 os.replace）。"""
+    base = Path(hellbox_dir) if hellbox_dir is not None else default_hellbox_dir()
+    target = base / "netplay.txt"
+    full_path = os.path.abspath(str(nrec_path))
+    _atomic_write_text(target, full_path + "\n", encoding="utf-8")
+    return target
+
+
+def is_game_running() -> bool:
+    """复用 hellbox/pages/record.py 里基于 ctypes 的进程检查，判断游戏是否在运行。"""
+    from pages.record import find_pid
+    return bool(find_pid(GAME_EXE))
+
+
+def launch_game() -> None:
+    """通过 Steam 协议启动 HELLDIVERS。"""
+    os.startfile(f"steam://rungameid/{STEAM_APP_ID}")
+
+
+# ---------------------------------------------------------------- 旧录像清理
+
+def prune_old_recordings(
+    netrec_dir: Path | str | None = None,
+    *,
+    keep: int = DEFAULT_KEEP,
+    protect_recent_sec: float = PROTECT_RECENT_SEC,
+    now: float | None = None,
+) -> list[Path]:
+    """最多保留最近 keep 个 .nrec（按修改时间），删除最旧的；修改时间在 protect_recent_sec 秒内的不删。"""
+    folder = Path(netrec_dir) if netrec_dir is not None else default_netrec_dir()
+    if not folder.is_dir():
+        return []
+
+    keep = max(0, int(keep))
+    cur_now = time.time() if now is None else float(now)
+    items: list[tuple[float, str, Path]] = []
+    try:
+        it = os.scandir(folder)
+    except OSError:
+        return []
+    with it:
+        for entry in it:
+            if not entry.name.lower().endswith(".nrec"):
+                continue
+            try:
+                if not entry.is_file():
+                    continue
+                st = entry.stat()
+            except OSError:
+                continue
+            items.append((st.st_mtime, entry.name, Path(entry.path)))
+
+    if len(items) <= keep:
+        return []
+
+    items.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    deleted: list[Path] = []
+    for mtime, _name, path in items[keep:]:
+        if cur_now - mtime < protect_recent_sec:
+            continue
+        try:
+            os.remove(path)
+            deleted.append(path)
+        except OSError:
+            continue
+    return deleted
+
+
+def startup_init(hellbox_dir: Path | str | None = None) -> list[Path]:
+    """HellBox 启动时一次性初始化：默认开启录制 + 清理旧录像。"""
+    ensure_default_recording(hellbox_dir)
+    return prune_old_recordings(default_netrec_dir(hellbox_dir))

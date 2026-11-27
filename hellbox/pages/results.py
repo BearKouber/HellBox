@@ -9,6 +9,7 @@ from pathlib import Path
 from PySide6.QtCore import QRect, Qt
 from PySide6.QtGui import QPainter
 
+import netrec_index
 import ui
 from pages.base import Page
 try:
@@ -235,9 +236,9 @@ class HeaderRow(ui.QWidget):
 
 class ResultRow(ui.Clickable):
 
-    def __init__(self, row, stripe, command):
+    def __init__(self, row, stripe, command, rec=None):
         super().__init__()
-        self.row, self.stripe, self.command = row, stripe, command
+        self.row, self.stripe, self.command, self.rec = row, stripe, command, rec
         self.texts = cells(row)
         self.setFixedHeight(32)
 
@@ -247,6 +248,13 @@ class ResultRow(ui.Clickable):
         p.fillRect(self.rect(), ui.qc(bg))
         p.fillRect(0, self.height() - 1, self.width(), 1, ui.qc(ui.DOT))
         _paint_cols(p, self.rect(), self.texts, ui.f_zh(10, True), [w for _c, w in COLS])
+        if self.rec is not None:
+            tri_color = ui.GOOD if self.rec.is_server else ui.MUTED
+            tx = self.width() - 34
+            cy = self.height() // 2
+            for i in range(6):
+                h = 11 - 2 * i
+                p.fillRect(tx + i, cy - h // 2, 1, h, ui.qc(tri_color))
         p.setPen(ui.qc(ui.MUTED))
         p.setFont(ui.f_mono(10, True))
         p.drawText(self.rect().adjusted(0, 0, -12, 0), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, "›")
@@ -283,11 +291,21 @@ class ResultsPage(Page):
 
     def build(self):
         self.rows = {}
+        self.recs = []
+        self.rec_index = netrec_index.NetrecIndex()
         self.reading = False
         self.opened = None
+        self.opened_rec = None
+        self.replay_triggered = False
 
         # ---- 列表
         self.list_card = ui.Card(self.view, "RESULTS", "最近的战斗", fill=ui.MINT)
+        self.rec_on = ui.Var(netrec_index.is_recording_enabled())
+        self.rec_toggle = ui.Toggle(None, self.rec_on, command=self._flip_rec)
+        rec_bar = ui.line(ui.Label(tr("录下每局（可回放）"), font=ui.f_zh(9, True)), 8, self.rec_toggle, stretch=False)
+        ui.hover_help(rec_bar, tr("录下每局（可回放）"),
+                      tr("开着时进任务会自动录下这局，之后可以在战绩里点「回放」。最多保留最近 100 个录像。"))
+        self.list_card.head_lay.addWidget(rec_bar, 0, Qt.AlignmentFlag.AlignVCenter)
         self.filter = ui.Var(-1)
         self.seg = ui.Segmented(None, FILTERS, self.filter, command=lambda _v: self.refresh(), padx=9, pady=4, shadow=3)
         self.list_card.add(self.seg, align=ui.LEFT)
@@ -304,8 +322,17 @@ class ResultsPage(Page):
 
         # ---- 战绩卡片
         self.card = ui.Card(self.view, "REPORT", "战绩卡片", fill=ui.YELLOW)
+        top_bar, top_lay = ui.hbox()
+        vc = Qt.AlignmentFlag.AlignVCenter
         self.btn_back = ui.Button(None, "‹ 返回列表", self.close_detail, padx=10, pady=3)
-        self.card.add(self.btn_back, align=ui.LEFT)
+        self.btn_replay = ui.Button(None, tr("回放"), self._start_replay, kind="primary", padx=12, pady=3)
+        self.replay_note = ui.text(None, "", muted=True, size=9)
+        top_lay.addWidget(self.btn_back, 0, vc)
+        top_lay.addSpacing(12)
+        top_lay.addWidget(self.btn_replay, 0, vc)
+        top_lay.addSpacing(10)
+        top_lay.addWidget(self.replay_note, 1, vc)
+        self.card.add(top_bar)
         self.head = self.card.add(ui.Label("", font=ui.f_zh(15, True)), top=12)
         self.sub = self.card.add(ui.text(self.card.body, "", muted=True, size=10), top=2)
         self.mods = self.card.add(ui.text(self.card.body, "", size=10), top=6)
@@ -324,19 +351,48 @@ class ResultsPage(Page):
 
     PCOLS = [("玩家", 4), ("杀敌", 1), ("死亡", 1), ("误杀", 1), ("命中率", 2), ("样本", 1), ("撤离", 1)]
 
+    # ------------------------------------------------------------ 录制开关
+    def _flip_rec(self):
+        want = bool(self.rec_on.get())
+        try:
+            actual = netrec_index.set_recording_enabled(want)
+        except OSError as e:
+            self.rec_on.set(netrec_index.is_recording_enabled())
+            self.app.say(T("没有完成：{0}", e), "err")
+            return
+        self.rec_on.set(actual)
+        self.app.say(tr("已开启每局录制：下次进任务自动录。") if actual else tr("已关闭每局录制。"), "ok")
+        if self.opened is not None:
+            self._update_replay_bar()
+
+    def on_show(self):
+        cur = netrec_index.is_recording_enabled()
+        if bool(self.rec_on.get()) != cur:
+            self.rec_on.set(cur)
+        if self.opened is not None:
+            self._update_replay_bar(keep_feedback=True)
+
     # ------------------------------------------------------------ 读记录
+    def _load_all(self):
+        return read(), self.rec_index.scan()
+
     def _tick(self):
         if not self.reading:
             self.reading = True
-            self.app.bg(read, self._got)
+            self.app.bg(self._load_all, self._got)
         self.app.after(3000, self._tick)
 
     def _got(self, ok, result):
         self.reading = False
-        if ok and result != self.rows:
-            self.rows = result
-            self.refresh()
-        elif not ok and self.app.current is self:
+        if ok:
+            rows, recs = result
+            changed = rows != self.rows or recs != self.recs
+            self.rows, self.recs = rows, recs
+            if changed:
+                self.refresh()
+                if self.opened is not None:
+                    self._update_replay_bar(keep_feedback=True)
+        elif self.app.current is self:
             self.summary.config(text=T('读取战绩失败：{0}', result))
 
     # ------------------------------------------------------------ 列表
@@ -346,15 +402,69 @@ class ResultsPage(Page):
                        key=lambda r: r["epoch"], reverse=True)
         ui.clear_layout(self.list_lay)
         for i, row in enumerate(shown[:SHOW_MAX]):
-            self.list_lay.addWidget(ResultRow(row, i % 2, self.open_detail))
+            rec = netrec_index.match_recording(row, self.recs)
+            self.list_lay.addWidget(ResultRow(row, i % 2, self.open_detail, rec=rec))
         self.empty.setVisible(not shown)
         recent = shown[:20]
         wins = sum(r["won"] for r in recent)
         self.summary.config(text=T('共 {0} 局 · 最近 {1} 局通关 {2} 局', len(shown), len(recent), wins) if recent else "")
 
+    # ------------------------------------------------------------ 回放
+    def _update_replay_bar(self, keep_feedback=False):
+        rec = netrec_index.match_recording(self.opened, self.recs) if self.opened else None
+        self.opened_rec = rec
+        if rec is None:
+            self.btn_replay.set_enabled(False)
+            note = tr("这局没有录像") if netrec_index.is_recording_enabled() else tr("这局没有录像（录制没开）")
+            self.replay_note.config(text=note, fg=ui.MUTED)
+        elif not rec.is_server:
+            self.btn_replay.set_enabled(False)
+            self.replay_note.config(text=tr("加入别人房间的局暂时不能回放"), fg=ui.MUTED)
+        else:
+            self.btn_replay.set_enabled(True)
+            if not (keep_feedback and self.replay_triggered):
+                self.replay_note.config(text="", fg=ui.MUTED)
+
+    def _start_replay(self):
+        rec = self.opened_rec
+        if rec is None or not rec.is_server:
+            return
+        if not rec.path.is_file():
+            self.recs = self.rec_index.scan()
+            self._update_replay_bar()
+            self.app.say(tr("找不到这局的录像文件"), "err")
+            return
+        try:
+            netrec_index.write_netplay_trigger(rec.path)
+        except OSError as e:
+            self.app.say(T("没有完成：{0}", e), "err")
+            return
+        if netrec_index.is_game_running():
+            msg = tr("回到飞船后会自动开始回放")
+            self.replay_triggered = True
+            self.replay_note.config(text=msg, fg=ui.GOOD)
+            self.app.say(msg, "ok")
+        else:
+            try:
+                netrec_index.launch_game()
+            except OSError as e:
+                err = T("打不开 Steam：{0}", e)
+                self.replay_note.config(text=err, fg=ui.BAD)
+                self.app.say(err, "err")
+                return
+            msg = tr("游戏启动后到飞船会自动开始回放")
+            self.replay_triggered = True
+            self.replay_note.config(text=msg, fg=ui.GOOD)
+            self.app.say(msg, "ok")
+
     # ------------------------------------------------------------ 战绩卡片
     def open_detail(self, row):
         self.opened = row
+        self.replay_triggered = False
+        cur = netrec_index.is_recording_enabled()
+        if bool(self.rec_on.get()) != cur:
+            self.rec_on.set(cur)
+        self._update_replay_bar(keep_feedback=False)
         race = RACES[row["race"]] if 0 <= row["race"] < len(RACES) else "其他"
         word, color = outcome(row)
         self.head.config(text=T('{0} · 难度 {1} · {2}', race, row['difficulty'], word), fg=color)
@@ -391,6 +501,8 @@ class ResultsPage(Page):
 
     def close_detail(self):
         self.opened = None
+        self.opened_rec = None
+        self.replay_triggered = False
         self.card_row.hide()
         self.list_row.show()
 
