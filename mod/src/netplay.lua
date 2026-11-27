@@ -62,6 +62,9 @@ do
 		DEAD_SEEK_MODE = "corpse", -- 【暂定】"corpse" 拖进度后静默呈倒地尸体（首选），"hide" 隐藏已死实体等销毁记录再删（退路）
 		DEAD_SEEK_NUDGE_FRAMES = 4, -- 【暂定】暂停态 Seek 同步已死实体后给 4 帧短步进推进倒地/布娃娃动画
 		DEAD_SEEK_NUDGE_DT = 0.033, -- 【暂定】尸体微步进单帧 dt（秒）
+		SEEK_ALIVE_HP_SENTINEL = 0.0625, -- 拖进度新建的已死敌人先用这个血量按活的建（二进制精确值，便于识别）
+		DEFERRED_KILL_FRAMES = 3, -- 【暂定】按活的建好后过几帧再推真实血量
+		DEFERRED_KILL_NUDGE_FRAMES = 24, -- 【暂定】推真实血量后静音 + 暂停时微步进的帧数（让倒地动作播完）
 		LIVE_SCRUB = false, -- 【暂定】拖动进度条时是否实时 Seek（默认 false：仅画虚影松手才 Seek）
 		LIVE_SCRUB_INTERVAL = 0.25, -- 【暂定】LIVE_SCRUB 开启时的节流间隔（秒）
 		BAR_HIDE_DELAY = 3.0, -- 【暂定】播放中鼠标不动自动收起进度条秒数
@@ -2780,6 +2783,20 @@ do
 			end
 		end
 
+		-- 3b2) 要新建的、目标时刻已死的敌人：先按活的建（血量用哨兵值），过两帧再把真实血量推给游戏，
+		-- 让原版按"刚被打死"的正常流程倒地。直接按死的建，原版的倒地动作在新单位上不生效
+		-- （2026-11-27 实测：站立姿势不动，录像销毁时才消失）。只在实机适配层提供 defer_dead_kill 时启用。
+		local deferred_kills = nil
+		if ad.defer_dead_kill then
+			for gid, obj in pairs(target_objs) do
+				if not reused[gid] and CoreUtil.is_target_dead_in_shadow(obj) and ad.defer_dead_kill(obj) then
+					deferred_kills = deferred_kills or {}
+					deferred_kills[#deferred_kills + 1] = { go_id = gid, hp = obj.fields.hitpoints }
+					obj.fields.hitpoints = CFG.SEEK_ALIVE_HP_SENTINEL
+				end
+			end
+		end
+
 		-- 3c) 将 VirtualGameSession 替换为目标态（全量置 dirty）
 		vs:replay_replace_all(target_objs)
 
@@ -2936,6 +2953,10 @@ do
 			if #dead_targets > 0 then
 				ad.on_sync_dead_units(dead_targets)
 			end
+		end
+
+		if deferred_kills and ad.on_deferred_kills then
+			ad.on_deferred_kills(deferred_kills)
 		end
 
 		if ad.on_sync_objectives_after_seek then
@@ -3953,6 +3974,13 @@ do
 			end,
 			on_sync_dead_units = function(dead_list)
 				DeadSync.sync_dead_units(dead_list)
+			end,
+			defer_dead_kill = function(obj)
+				-- 只管敌人（类型名以 entity_enemy_ 开头；潜兵、载具名里的 enemy_target 不算）
+				return obj.kind == 1 and raw_type(obj.go_type) == "string" and sfind(obj.go_type, "^entity_enemy_") ~= nil
+			end,
+			on_deferred_kills = function(list)
+				R.pending_kills = { list = list, frames = CFG.DEFERRED_KILL_FRAMES }
 			end,
 			on_sync_objectives_after_seek = function(target_objs, mstate_map)
 				LevelRec.sync_objectives_after_seek(target_objs, mstate_map)
@@ -5793,6 +5821,34 @@ do
 							R.logged_objective_release_err = true
 							log_msg("补发任务物件同步信号出错: " .. tostring(err_rel), "WARN")
 						end
+						-- 拖进度时按活的建的已死敌人：过几帧把真实血量推给游戏，原版按"刚被打死"倒地
+						if R.pending_kills then
+							local pk = R.pending_kills
+							pk.frames = pk.frames - 1
+							if pk.frames <= 0 then
+								R.pending_kills = nil
+								local ok_k, err_k = pcall(function()
+									local es = self.entity_storage
+									R.dead_watch = { t0 = os.clock(), units = {} }
+									for _, k in ipairs(pk.list) do
+										-- 中途又拖过进度、对象已不是这只就跳过
+										local o = R.vsession and R.vsession.objects[k.go_id]
+										if o and o.fields.hitpoints == CFG.SEEK_ALIVE_HP_SENTINEL then
+											R.vsession:replay_update(k.go_id, { { "hitpoints", k.hp } })
+											local u = es and es:unit(k.go_id)
+											if u and #R.dead_watch.units < 4 then
+												R.dead_watch.units[#R.dead_watch.units + 1] = { unit = u, gid = k.go_id, z0 = Unit.world_position(u, 0).z }
+											end
+										end
+									end
+									R.suppress_death_fx = false -- 不静音：on_dead 照原版走，先保证倒地真的生效（代价：会响死亡声、冒血花）
+									R.post_seek_dead_nudge = mmax(R.post_seek_dead_nudge or 0, CFG.DEFERRED_KILL_NUDGE_FRAMES)
+									local seek_no = R.player and R.player.stats and R.player.stats.seeks or 0
+									log_msg(sformat("Seek 后补杀已死敌人: 第%d次 %d 只（先按活的建，再推真实血量）", seek_no, #pk.list), "INFO")
+								end)
+								if not ok_k then log_msg("补杀已死敌人出错: " .. tostring(err_k), "WARN") end
+							end
+						end
 						local sim_dt = dt
 						if R.player then
 							if R.player.paused then
@@ -5984,7 +6040,7 @@ do
 						local st = ext.state
 						local evs = ext.settings and ext.settings.enemy_info and ext.settings.enemy_info.spawn_events
 						if ok_h and raw_type(h) == "table" and raw_type(h.hitpoints) == "number"
-							and raw_type(h.constitution) == "number" and h.hitpoints <= h.constitution
+							and raw_type(h.constitution) == "number" and (h.hitpoints <= h.constitution or h.hitpoints == CFG.SEEK_ALIVE_HP_SENTINEL)
 							and raw_type(st) == "table" and raw_type(evs) == "table" and evs.patrol then
 							st.spawn_event = "patrol"
 							R.dead_spawn_skips = (R.dead_spawn_skips or 0) + 1
