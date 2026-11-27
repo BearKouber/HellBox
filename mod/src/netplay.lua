@@ -56,12 +56,31 @@ do
 		SPEED_DEFAULT_IDX = 3, -- 【暂定】默认 1.0x
 		SPEED_MIN = 0.1, -- 【暂定】命令文件允许的最低倍速
 		SPEED_MAX = 8.0, -- 【暂定】命令文件允许的最高倍速
-		SEEK_STEP_SMALL_MS = 10000, -- 【暂定】小键盘 4/6 前后跳 10 秒
-		SEEK_STEP_LARGE_MS = 60000, -- 【暂定】小键盘 1/3 前后跳 60 秒
-		WRECK_RECOVERY_MODE = "clone", -- 【暂定】"clone" 尝试克隆恢复残骸（失败自动降级），"keep_intact" 屏蔽残骸流事件保持完好
+		SEEK_STEP_SMALL_MS = 10000, -- 【暂定】方向键左/右、小键盘 4/6 前后跳 10 秒
+		SEEK_STEP_LARGE_MS = 60000, -- 【暂定】方向键上/下、小键盘 1/3 前后跳 60 秒
+		WRECK_RECOVERY_MODE = "clone", -- 【暂定】"clone" 原地克隆恢复单向变化/残骸关卡物件（失败自动降级），"keep_intact" 屏蔽残骸流事件保持完好
+		DEAD_SEEK_MODE = "corpse", -- 【暂定】"corpse" 拖进度后静默呈倒地尸体（首选），"hide" 隐藏已死实体等销毁记录再删（退路）
+		DEAD_SEEK_NUDGE_FRAMES = 4, -- 【暂定】暂停态 Seek 同步已死实体后给 4 帧短步进推进倒地/布娃娃动画
+		DEAD_SEEK_NUDGE_DT = 0.033, -- 【暂定】尸体微步进单帧 dt（秒）
+		LIVE_SCRUB = false, -- 【暂定】拖动进度条时是否实时 Seek（默认 false：仅画虚影松手才 Seek）
+		LIVE_SCRUB_INTERVAL = 0.25, -- 【暂定】LIVE_SCRUB 开启时的节流间隔（秒）
+		BAR_HIDE_DELAY = 3.0, -- 【暂定】播放中鼠标不动自动收起进度条秒数
+		SCAN_INIT_BUDGET_SEC = 0.12, -- 【暂定】进局初始化时强度扫描预算（秒）
+		SCAN_FRAME_BUDGET_SEC = 0.006, -- 【暂定】未扫完时每帧增量扫描预算（秒）
+		INTENSITY_W_KILL = 3.0, -- 【暂定】战斗强度权重：杀怪
+		INTENSITY_W_STRATAGEM = 2.0, -- 【暂定】战斗强度权重：叫战备
+		INTENSITY_W_FIRE = 0.2, -- 【暂定】战斗强度权重：开火
+		AUTOFIRE_TICK_MS = 160, -- 【暂定】全自动持续开火计次节流间隔（毫秒）
+		COLOR_YELLOW = { 255, 255, 190, 17 }, -- 【源码】lua__settings__hud_settings.lua:47,58,68 / lua__managers__mission_manager.lua:568
+		COLOR_BG = { 166, 0, 0, 0 }, -- 【暂定】65% 不透明深黑底板
+		COLOR_UNPLAYED = { 90, 255, 255, 255 }, -- 【暂定】未播放波形（白色约 35% 不透明）
+		COLOR_MARK_DEATH = { 255, 229, 72, 77 }, -- 【暂定】关键时刻：潜兵死亡（红）
+		COLOR_MARK_OBJECTIVE = { 255, 111, 207, 111 }, -- 【暂定】关键时刻：任务完成（绿）
+		COLOR_MARK_REINFORCE = { 255, 90, 160, 255 }, -- 【暂定】关键时刻：叫增援（蓝）
+		COLOR_MARK_EXTRACT = { 255, 255, 255, 255 }, -- 【暂定】关键时刻：撤离开始（白）
 		MENU_STATE_INVALID = 0, -- 【源码】lua__states__state_menu.lua:139
 		MENU_STATE_HOST_IN_CAMPAIGN = 6, -- 【源码】lua__states__state_menu.lua:145
-		HUD_LAYER = 950, -- 【暂定】角落回放条图层（高于 FadeManager 900，暂停/淡出仍可见）
+		HUD_LAYER = 950, -- 【暂定】回放进度条图层（高于 FadeManager 900，暂停/淡出仍可见）
 	}
 
 	local REC = {
@@ -654,6 +673,39 @@ do
 		return nil, "unknown vtype: " .. tostring(vt)
 	end
 
+	-- 快速零分配跳过字段值（供 IntensityScanner 跳过非关注字段如 position/rotation）
+	function NrecStream:skip_value()
+		local vt, err = self:read_u8()
+		if not vt then return nil, err end
+		if vt == VTYPE.NIL or vt == VTYPE.FALSE or vt == VTYPE.TRUE then
+			return true
+		elseif vt == VTYPE.INT or vt == VTYPE.UINT32 or vt == VTYPE.GOID or vt == VTYPE.STR then
+			local _, e = self:read_uvarint()
+			return e == nil, e
+		elseif vt == VTYPE.F32 then
+			return self:skip(4)
+		elseif vt == VTYPE.F64 or vt == VTYPE.VEC2 then
+			return self:skip(8)
+		elseif vt == VTYPE.VEC3 then
+			return self:skip(12)
+		elseif vt == VTYPE.QUAT then
+			return self:skip(16)
+		elseif vt == VTYPE.INLINE_STR then
+			local n, e = self:read_uvarint()
+			if not n then return nil, e end
+			return self:skip(n)
+		elseif vt == VTYPE.ARRAY then
+			local cnt, e = self:read_uvarint()
+			if not cnt then return nil, e end
+			for _ = 1, cnt do
+				local ok, se = self:skip_value()
+				if not ok then return nil, se end
+			end
+			return true
+		end
+		return nil, "unknown vtype: " .. tostring(vt)
+	end
+
 	-- -------------------------------------------------------------------------
 	-- .nrec 文件解析器（NrecFile）：Header + Footer / 残档扫描 + 记录与关键帧解码
 	-- -------------------------------------------------------------------------
@@ -996,7 +1048,11 @@ do
 
 	function NrecFile.from_string(data, label)
 		local stream = NrecStream.from_string(data)
-		return open_nrec_stream(stream, label or "<memory>")
+		local nf, err = open_nrec_stream(stream, label or "<memory>")
+		if nf then
+			nf._raw_data = data
+		end
+		return nf, err
 	end
 
 	function NrecFile:close()
@@ -1570,6 +1626,534 @@ do
 	end
 
 	-- -------------------------------------------------------------------------
+	-- 纯 Lua 共享判定辅助（CoreUtil）与分块/分帧战斗强度扫描器（IntensityScanner）
+	-- 收敛至表内，避免消耗外层 local 变量配额
+	-- -------------------------------------------------------------------------
+	local CoreUtil = {}
+
+	function CoreUtil.is_enemy_go_type(go_type)
+		if raw_type(go_type) ~= "string" then return false end
+		local cleaned = sgsub(go_type, "enemy_target", "")
+		return sfind(cleaned, "enemy", 1, true) ~= nil and sfind(cleaned, "character", 1, true) == nil
+	end
+
+	function CoreUtil.is_character_go_type(go_type)
+		if raw_type(go_type) ~= "string" then return false end
+		return sfind(go_type, "character", 1, true) ~= nil and not CoreUtil.is_enemy_go_type(go_type)
+	end
+
+	function CoreUtil.is_objective_go_type(go_type)
+		if raw_type(go_type) ~= "string" then return false end
+		return sfind(go_type, "objective", 1, true) ~= nil
+	end
+
+	-- 【源码】lua__components__health_component.lua:173 state.constitution = -(health_info.constitution or 0)
+	-- 敌怪 constitution=0，潜兵有倒地缓冲 constitution=-100（运行时会再用真实 health_state.constitution 复核）
+	function CoreUtil.shadow_constitution(obj)
+		local f = obj and obj.fields
+		if f and raw_type(f.constitution) == "number" then
+			return f.constitution
+		end
+		if CoreUtil.is_character_go_type(obj and obj.go_type) then
+			return -100
+		end
+		return 0
+	end
+
+	function CoreUtil.is_target_dead_in_shadow(obj)
+		local f = obj and obj.fields
+		if not f then return false end
+		local hp = f.hitpoints
+		if raw_type(hp) ~= "number" then
+			return false
+		end
+		return hp <= CoreUtil.shadow_constitution(obj)
+	end
+
+	function CoreUtil.is_target_alive_in_shadow(obj)
+		return not CoreUtil.is_target_dead_in_shadow(obj)
+	end
+
+	function CoreUtil.is_target_level_intact(obj)
+		if not obj or not obj.fields then return true end
+		if CoreUtil.is_target_dead_in_shadow(obj) then return false end
+		local f = obj.fields
+		if raw_type(f.mission_state) == "number" and f.mission_state ~= 0 then return false end
+		if raw_type(f.current_stage_index) == "number" and f.current_stage_index > 1 then return false end
+		if f.activated == true then return false end
+		if raw_type(f.shuttle_state) == "number" and f.shuttle_state > 0 then return false end
+		return true
+	end
+
+	-- 强度扫描关注的开火/攻击 RPC 表（对照 lua__generated__network_messages.lua）
+	CoreUtil.FIRE_RPCS = {
+		rpc_firearm_fire_single = true,
+		rpc_melee = true,
+		rpc_melee_special = true,
+		rpc_arcweapon_hits = true,
+		rpc_arcweapon_shotgun_blast = true,
+		rpc_turret_fire_single = true,
+		rpc_launcher_turret_fire_single = true,
+		rpc_tesla_tower_shoot = true,
+		rpc_enemy_shoot_event = true,
+		rpc_enemy_shoot_single = true,
+		rpc_pattern_shoot_event = true,
+		rpc_artillery = true,
+		rpc_spawn_strike = true,
+		rpc_spawn_strike_position = true,
+	}
+
+	-- 强度扫描关注的实体字段白名单（其余字段零分配 skip_value）
+	CoreUtil.SCAN_WATCH_FIELDS = {
+		hitpoints = true,
+		constitution = true,
+		firing_auto = true,
+		rounds_normalized = true,
+		mission_state = true,
+		current_stage_index = true,
+		activated = true,
+		shuttle_state = true,
+		identifier = true,
+		avatar_unit = true,
+		name = true,
+	}
+
+	-- 强度扫描关注解析参数的 RPC 白名单（其余非 FIRE RPC 直接跳过 payload）
+	CoreUtil.SCAN_WATCH_RPCS = {
+		rpc_activate_stratagem = true,
+		rpc_on_mission_state_changed = true,
+		rpc_animation_event = true,
+	}
+
+	local IntensityScanner = {}
+	IntensityScanner.__index = IntensityScanner
+
+	local function create_scanner_from_parts(stream, body_start, body_end, dict_src, duration_ms, roster)
+		local dict = {}
+		if raw_type(dict_src) == "table" then
+			for k, v in pairs(dict_src) do
+				dict[k] = v
+			end
+		end
+		local peer_to_name = {}
+		if raw_type(roster) == "table" then
+			for i = 1, #roster do
+				local rp = roster[i]
+				local nm = rp.name
+				if raw_type(nm) == "string" and nm ~= "" then
+					if rp.peer_id and rp.peer_id ~= "" then peer_to_name[rp.peer_id] = nm end
+					if rp.owner_peer and rp.owner_peer ~= "" then peer_to_name[rp.owner_peer] = nm end
+				end
+			end
+		end
+		local num_secs = mmax(1, ceil(mmax(0, duration_ms or 0) / 1000))
+		local bins = {}
+		for i = 1, num_secs do
+			bins[i] = { sec = i - 1, kills = 0, stratagems = 0, fires = 0, intensity = 0 }
+		end
+		stream:seek(body_start)
+		return setmetatable({
+			stream = stream,
+			body_start = body_start,
+			body_end = body_end,
+			dict = dict,
+			duration_ms = duration_ms or 0,
+			num_secs = num_secs,
+			bins = bins,
+			markers = {},
+			level_first_change_ms = {}, -- [lid] = 首次单向变化时刻（ms）
+			level_meta = {}, -- [lid] = { go_id, go_type }
+			objs = {}, -- [go_id] = 轻量状态表
+			avatar_to_name = {}, -- [avatar_go_id] = player_name
+			peer_to_name = peer_to_name,
+			obj_complete_seen = {}, -- [go_id] = true（防同目标重复打标）
+			extract_seen_go = {}, -- [go_id] = true
+			cur_t_ms = 0,
+			done = false,
+			records_scanned = 0,
+			max_intensity = 0,
+			peak_sec = 0,
+			total_kills = 0,
+			total_stratagems = 0,
+			total_fires = 0,
+			elapsed_ms = 0,
+		}, IntensityScanner)
+	end
+
+	function IntensityScanner.from_nrec(nrec)
+		if not nrec then return nil, "nil nrec" end
+		local stream, err
+		if nrec._raw_data then
+			stream = NrecStream.from_string(nrec._raw_data)
+		elseif nrec.path and nrec.path ~= "" then
+			stream, err = NrecStream.from_file(nrec.path)
+			if not stream then return nil, err end
+		else
+			return nil, "无法为强度扫描打开独立数据流"
+		end
+		return create_scanner_from_parts(stream, nrec.body_start, nrec.body_end, nrec.dict, nrec.duration_ms, nrec.roster)
+	end
+
+	function IntensityScanner.open_file(path)
+		local nf, err = NrecFile.open(path)
+		if not nf then return nil, err end
+		local sc, serr = IntensityScanner.from_nrec(nf)
+		nf:close()
+		return sc, serr
+	end
+
+	function IntensityScanner:close()
+		if self.stream then
+			self.stream:close()
+			self.stream = nil
+		end
+	end
+
+	function IntensityScanner:_ensure_bin(t_ms)
+		local idx = floor(mmax(0, t_ms) / 1000) + 1
+		if idx > self.num_secs then
+			for i = self.num_secs + 1, idx do
+				self.bins[i] = { sec = i - 1, kills = 0, stratagems = 0, fires = 0, intensity = 0 }
+			end
+			self.num_secs = idx
+		end
+		return self.bins[idx]
+	end
+
+	function IntensityScanner:_note_level_change(lid, t_ms)
+		if raw_type(lid) ~= "number" then return end
+		local prev = self.level_first_change_ms[lid]
+		if prev == nil or t_ms < prev then
+			self.level_first_change_ms[lid] = t_ms
+		end
+	end
+
+	function IntensityScanner:_push_marker(kind, t_ms, go_id, detail, extra)
+		local m = {
+			kind = kind,
+			t_ms = t_ms,
+			go_id = go_id,
+			detail = detail,
+		}
+		if extra then
+			m.level_id = extra.level_id
+			m.go_type = extra.go_type
+		end
+		self.markers[#self.markers + 1] = m
+	end
+
+	function IntensityScanner:_finalize()
+		local w_k = CFG.INTENSITY_W_KILL
+		local w_s = CFG.INTENSITY_W_STRATAGEM
+		local w_f = CFG.INTENSITY_W_FIRE
+		local max_v = 0
+		local peak_s = 0
+		local tk, ts, tf = 0, 0, 0
+		for i = 1, self.num_secs do
+			local b = self.bins[i]
+			local v = b.kills * w_k + b.stratagems * w_s + b.fires * w_f
+			b.intensity = v
+			tk = tk + b.kills
+			ts = ts + b.stratagems
+			tf = tf + b.fires
+			if v > max_v then
+				max_v = v
+				peak_s = b.sec
+			end
+		end
+		self.max_intensity = max_v
+		self.peak_sec = peak_s
+		self.total_kills = tk
+		self.total_stratagems = ts
+		self.total_fires = tf
+		if #self.markers > 1 then
+			tsort(self.markers, function(a, b)
+				if a.t_ms ~= b.t_ms then return a.t_ms < b.t_ms end
+				return (a.go_id or 0) < (b.go_id or 0)
+			end)
+		end
+		self.objs = {}
+		self.done = true
+		self:close()
+	end
+
+	function IntensityScanner:_handle_go_field(o, fname, fval, is_create)
+		local t_ms = self.cur_t_ms
+		if fname == "identifier" and raw_type(fval) == "number" then
+			o.identifier = fval
+			if o.kind == 2 then
+				self.level_meta[fval] = { go_id = o.go_id, go_type = o.go_type }
+			end
+		elseif fname == "constitution" and raw_type(fval) == "number" then
+			o.constitution = fval
+		elseif fname == "hitpoints" and raw_type(fval) == "number" then
+			local prev_hp = o.hp
+			o.hp = fval
+			local con = o.constitution or (o.is_char and -100 or 0)
+			if not is_create and not o.dead_counted and fval <= con and (prev_hp == nil or prev_hp > con) then
+				o.dead_counted = true
+				if o.is_enemy then
+					local bin = self:_ensure_bin(t_ms)
+					bin.kills = bin.kills + 1
+				elseif o.is_char then
+					local pname = self.avatar_to_name[o.go_id] or self.peer_to_name[o.owner_peer]
+					self:_push_marker("death", t_ms, o.go_id, pname, { go_type = o.go_type })
+				end
+			end
+			if not is_create and o.kind == 2 and fval <= con and (prev_hp == nil or prev_hp > con) then
+				self:_note_level_change(o.identifier, t_ms)
+			end
+		elseif fname == "firing_auto" then
+			local was_auto = o.firing_auto == true
+			o.firing_auto = (fval == true)
+			if not is_create and o.firing_auto and (not was_auto or (t_ms - (o.last_autofire_ms or -999999)) >= CFG.AUTOFIRE_TICK_MS) then
+				local bin = self:_ensure_bin(t_ms)
+				bin.fires = bin.fires + 1
+				o.last_autofire_ms = t_ms
+			end
+		elseif fname == "rounds_normalized" and raw_type(fval) == "number" then
+			local prev_r = o.rounds_norm
+			o.rounds_norm = fval
+			if not is_create and o.firing_auto and prev_r ~= nil and fval < prev_r then
+				if (t_ms - (o.last_autofire_ms or -999999)) >= CFG.AUTOFIRE_TICK_MS then
+					local bin = self:_ensure_bin(t_ms)
+					bin.fires = bin.fires + 1
+					o.last_autofire_ms = t_ms
+				end
+			end
+		elseif fname == "mission_state" and raw_type(fval) == "number" then
+			local prev_ms = o.mission_state
+			o.mission_state = fval
+			if not is_create then
+				if o.kind == 2 and fval ~= 0 and (prev_ms == nil or prev_ms == 0) then
+					self:_note_level_change(o.identifier, t_ms)
+				end
+				if o.is_objective and fval == 1 and (prev_ms == nil or prev_ms ~= 1) and not self.obj_complete_seen[o.go_id] then
+					self.obj_complete_seen[o.go_id] = true
+					self:_push_marker("objective", t_ms, o.go_id, nil, { level_id = o.identifier, go_type = o.go_type })
+				end
+			end
+		elseif fname == "current_stage_index" and raw_type(fval) == "number" then
+			local prev_st = o.stage_idx
+			o.stage_idx = fval
+			if not is_create and o.kind == 2 and fval > 1 and (prev_st == nil or prev_st <= 1) then
+				self:_note_level_change(o.identifier, t_ms)
+			end
+		elseif fname == "activated" then
+			local prev_act = o.activated == true
+			o.activated = (fval == true)
+			if not is_create and o.activated and not prev_act then
+				if o.kind == 2 then
+					self:_note_level_change(o.identifier, t_ms)
+				end
+				if o.is_extract_beacon and not self.extract_seen_go[o.go_id] then
+					self.extract_seen_go[o.go_id] = true
+					self:_push_marker("extract", t_ms, o.go_id, nil, { level_id = o.identifier, go_type = o.go_type })
+				end
+			end
+		elseif fname == "shuttle_state" and raw_type(fval) == "number" then
+			local prev_ss = o.shuttle_state or 0
+			o.shuttle_state = fval
+			if not is_create and fval > 0 and prev_ss == 0 then
+				if o.kind == 2 then
+					self:_note_level_change(o.identifier, t_ms)
+				end
+			end
+			-- 【源码】lua__components__objective_extract_lz_component.lua:203,222,234
+			-- shuttle_state==1 仅投放未激活信标，>=2 才真正进入撤离倒计时/穿梭机进场
+			if not is_create and fval >= 2 and prev_ss < 2 then
+				if o.is_extract_lz and not self.extract_seen_go[o.go_id] then
+					self.extract_seen_go[o.go_id] = true
+					self:_push_marker("extract", t_ms, o.go_id, nil, { level_id = o.identifier, go_type = o.go_type })
+				end
+			end
+		elseif fname == "name" and raw_type(fval) == "string" and fval ~= "" then
+			o.player_name = fval
+			if o.avatar_gid and o.avatar_gid ~= CFG.INVALID_GO_ID then
+				self.avatar_to_name[o.avatar_gid] = fval
+			end
+		elseif fname == "avatar_unit" and raw_type(fval) == "number" then
+			o.avatar_gid = fval
+			if fval ~= CFG.INVALID_GO_ID then
+				local nm = o.player_name or self.peer_to_name[o.owner_peer]
+				if nm and nm ~= "" then
+					self.avatar_to_name[fval] = nm
+				end
+			end
+		end
+	end
+
+	-- 分帧增量扫描：传入时间预算（秒），nil/<=0 表示不限时间一次扫完
+	function IntensityScanner:step(budget_sec)
+		if self.done then return true, 1.0 end
+		local s = self.stream
+		if not s then
+			self:_finalize()
+			return true, 1.0
+		end
+		local t0 = os.clock()
+		local has_budget = raw_type(budget_sec) == "number" and budget_sec > 0
+		local dict = self.dict
+		local watch_fields = CoreUtil.SCAN_WATCH_FIELDS
+		local fire_rpcs = CoreUtil.FIRE_RPCS
+		local watch_rpcs = CoreUtil.SCAN_WATCH_RPCS
+		local batch = 0
+
+		while true do
+			local off = s:tell()
+			if off >= self.body_end then
+				self.elapsed_ms = self.elapsed_ms + (os.clock() - t0) * 1000
+				self:_finalize()
+				return true, 1.0
+			end
+			local rtype = s:read_u8()
+			if not rtype or rtype == REC.FOOTER then
+				self.elapsed_ms = self.elapsed_ms + (os.clock() - t0) * 1000
+				self:_finalize()
+				return true, 1.0
+			end
+			local plen = s:read_uvarint()
+			if not plen then
+				self.elapsed_ms = self.elapsed_ms + (os.clock() - t0) * 1000
+				self:_finalize()
+				return true, 1.0
+			end
+			local payload_end = s:tell() + plen
+			if payload_end > self.body_end then
+				self.elapsed_ms = self.elapsed_ms + (os.clock() - t0) * 1000
+				self:_finalize()
+				return true, 1.0
+			end
+
+			self.records_scanned = self.records_scanned + 1
+
+			if rtype == REC.FRAME then
+				self.cur_t_ms = s:read_uvarint() or self.cur_t_ms
+				s:seek(payload_end)
+			elseif rtype == REC.DICT_ADD then
+				local sid = s:read_uvarint()
+				local txt = s:read_raw_str()
+				if sid and txt then dict[sid] = txt end
+				s:seek(payload_end)
+			elseif rtype == REC.GO_CREATE then
+				local go_id = s:read_uvarint()
+				local kind = s:read_u8()
+				local go_type = s:read_str_id(dict)
+				local owner_peer = s:read_str_id(dict)
+				local fcnt = s:read_uvarint() or 0
+				local o = {
+					go_id = go_id,
+					kind = kind,
+					go_type = go_type,
+					owner_peer = owner_peer,
+					is_enemy = CoreUtil.is_enemy_go_type(go_type),
+					is_char = CoreUtil.is_character_go_type(go_type),
+					is_objective = CoreUtil.is_objective_go_type(go_type),
+					is_extract_beacon = (go_type == "entity_extract_beacon"),
+					is_extract_lz = (raw_type(go_type) == "string" and sfind(go_type, "extract_lz", 1, true) ~= nil),
+				}
+				self.objs[go_id] = o
+				for _ = 1, fcnt do
+					local fname = s:read_str_id(dict)
+					if watch_fields[fname] then
+						local fval, ferr = s:read_value(dict)
+						if ferr then break end
+						self:_handle_go_field(o, fname, fval, true)
+					else
+						if not s:skip_value() then break end
+					end
+				end
+				s:seek(payload_end)
+			elseif rtype == REC.GO_UPDATE then
+				local go_id = s:read_uvarint()
+				local _source = s:read_u8()
+				local fcnt = s:read_uvarint() or 0
+				local o = self.objs[go_id]
+				if o then
+					for _ = 1, fcnt do
+						local fname = s:read_str_id(dict)
+						if watch_fields[fname] then
+							local fval, ferr = s:read_value(dict)
+							if ferr then break end
+							self:_handle_go_field(o, fname, fval, false)
+						else
+							if not s:skip_value() then break end
+						end
+					end
+				end
+				s:seek(payload_end)
+			elseif rtype == REC.GO_DESTROY then
+				local go_id = s:read_uvarint()
+				if go_id then self.objs[go_id] = nil end
+				s:seek(payload_end)
+			elseif rtype == REC.RPC then
+				local _dir = s:read_u8()
+				local _tmode = s:read_u8()
+				local _sender = s:read_str_id(dict)
+				local rname = s:read_str_id(dict)
+				if fire_rpcs[rname] then
+					local bin = self:_ensure_bin(self.cur_t_ms)
+					bin.fires = bin.fires + 1
+				elseif watch_rpcs[rname] then
+					local tp_cnt = s:read_uvarint() or 0
+					for _ = 1, tp_cnt do s:read_uvarint() end
+					local arg_cnt = s:read_uvarint() or 0
+					local a1, a2
+					if arg_cnt >= 1 then a1 = s:read_value(dict) end
+					if arg_cnt >= 2 then a2 = s:read_value(dict) end
+					if rname == "rpc_activate_stratagem" then
+						local bin = self:_ensure_bin(self.cur_t_ms)
+						bin.stratagems = bin.stratagems + 1
+						-- 【源码】lua__settings__loadout_settings.lua:1371 stratagems[1].name == "stratagem_reinforce"
+						if a2 == 1 then
+							self:_push_marker("reinforce", self.cur_t_ms, nil, nil, nil)
+						end
+					elseif rname == "rpc_on_mission_state_changed" and raw_type(a1) == "number" and raw_type(a2) == "number" then
+						local o = self.objs[a1]
+						if a2 ~= 0 and o and o.kind == 2 then
+							self:_note_level_change(o.identifier, self.cur_t_ms)
+						end
+						if a2 == 1 and not self.obj_complete_seen[a1] then
+							self.obj_complete_seen[a1] = true
+							self:_push_marker("objective", self.cur_t_ms, a1, nil, {
+								level_id = o and o.identifier or nil,
+								go_type = o and o.go_type or nil,
+							})
+						end
+					elseif rname == "rpc_animation_event" and raw_type(a1) == "number" and a2 == "ragdoll_die" then
+						local o = self.objs[a1]
+						if o and o.is_char and not o.dead_counted then
+							o.dead_counted = true
+							local pname = self.avatar_to_name[o.go_id] or self.peer_to_name[o.owner_peer]
+							self:_push_marker("death", self.cur_t_ms, o.go_id, pname, { go_type = o.go_type })
+						end
+					end
+				end
+				s:seek(payload_end)
+			else
+				-- KEYFRAME / GO_MIGRATE / PLAYER_META 等直接跳过
+				s:seek(payload_end)
+			end
+
+			batch = batch + 1
+			if has_budget and batch >= 256 then
+				batch = 0
+				if (os.clock() - t0) >= budget_sec then
+					self.elapsed_ms = self.elapsed_ms + (os.clock() - t0) * 1000
+					local span = mmax(1, self.body_end - self.body_start)
+					local prog = mmin(0.99, mmax(0, (s:tell() - self.body_start) / span))
+					return false, prog
+				end
+			end
+		end
+	end
+
+	function IntensityScanner:run_all()
+		self:step(0)
+		return self
+	end
+
+	-- -------------------------------------------------------------------------
 	-- 时间轴播放器与 Seek 引擎（ReplayPlayer）
 	-- -------------------------------------------------------------------------
 	local ReplayPlayer = {}
@@ -1637,6 +2221,7 @@ do
 			mission_outcome = nil, -- nil / "COMPLETED" / "FAILED"
 			last_camera_pos = nil,
 			live_destroyed_levels = {}, -- [level_id] = true
+			level_first_change_ms = {}, -- [level_id] = 首次单向变化时刻（ms）
 			stats = {
 				records_consumed = 0,
 				go_created = 0,
@@ -1648,6 +2233,30 @@ do
 				seeks = 0,
 			},
 		}, ReplayPlayer)
+	end
+
+	function ReplayPlayer:set_level_first_changes(tbl)
+		if raw_type(tbl) ~= "table" then return end
+		for lid, t_ms in pairs(tbl) do
+			if raw_type(lid) == "number" and raw_type(t_ms) == "number" then
+				local prev = self.level_first_change_ms[lid]
+				if prev == nil or t_ms < prev then
+					self.level_first_change_ms[lid] = t_ms
+				end
+			end
+		end
+	end
+
+	function ReplayPlayer:note_level_change(lid, t_ms)
+		if raw_type(lid) ~= "number" then return end
+		local tm = raw_type(t_ms) == "number" and t_ms or self.stream_t_ms
+		local prev = self.level_first_change_ms[lid]
+		if prev == nil or tm < prev then
+			self.level_first_change_ms[lid] = tm
+		end
+		if self.adapter and self.adapter.on_level_dirty then
+			self.adapter.on_level_dirty(lid, tm)
+		end
 	end
 
 	function ReplayPlayer:close()
@@ -1711,8 +2320,24 @@ do
 				ad.on_go_created(rec.go_id, owner, rec.kind, rec.go_type)
 			end
 		elseif rtype == REC.GO_UPDATE then
+			local prev_obj = vs.objects[rec.go_id]
+			local check_lvl = prev_obj and prev_obj.kind == 2 and prev_obj.fields and prev_obj.fields.identifier
 			vs:replay_update(rec.go_id, rec.updates)
 			st.go_updated = st.go_updated + 1
+			if check_lvl then
+				for i = 1, #rec.updates do
+					local pair = rec.updates[i]
+					local fn, fv = pair[1], pair[2]
+					if (fn == "mission_state" and raw_type(fv) == "number" and fv ~= 0)
+						or (fn == "current_stage_index" and raw_type(fv) == "number" and fv > 1)
+						or (fn == "activated" and fv == true)
+						or (fn == "shuttle_state" and raw_type(fv) == "number" and fv > 0)
+						or (fn == "hitpoints" and raw_type(fv) == "number" and fv <= CoreUtil.shadow_constitution(prev_obj)) then
+						self:note_level_change(check_lvl, self.stream_t_ms)
+						break
+					end
+				end
+			end
 			if ad.on_go_updated then
 				ad.on_go_updated(rec.go_id, rec.updates)
 			end
@@ -1748,6 +2373,14 @@ do
 				local lid = rec.args[1]
 				if raw_type(lid) == "number" then
 					self.live_destroyed_levels[lid] = true
+				end
+			elseif rname == "rpc_on_mission_state_changed" then
+				local gid, ms = rec.args[1], rec.args[2]
+				if raw_type(gid) == "number" and raw_type(ms) == "number" and ms ~= 0 then
+					local obj = vs.objects[gid]
+					if obj and obj.kind == 2 and obj.fields and raw_type(obj.fields.identifier) == "number" then
+						self:note_level_change(obj.fields.identifier, self.stream_t_ms)
+					end
 				end
 			end
 			st.rpc_dispatched = st.rpc_dispatched + 1
@@ -1816,16 +2449,9 @@ do
 		return consumed
 	end
 
-	-- 辅助：判断影值中目标角色/实体是否存活（health 组件 hitpoints > constitution）
+	-- 辅助：判断影值中目标角色/实体是否存活（统一走 CoreUtil.is_target_alive_in_shadow）
 	local function is_target_alive_in_shadow(obj)
-		local f = obj and obj.fields
-		if not f then return true end
-		local hp = f.hitpoints
-		if raw_type(hp) ~= "number" then
-			return true
-		end
-		local con = raw_type(f.constitution) == "number" and f.constitution or 0
-		return hp > con
+		return CoreUtil.is_target_alive_in_shadow(obj)
 	end
 
 	-- 统一前/后 Seek：二分关键帧 → 纯内存快进到 target_ms → 一次性 3D 差量同步 → 补发 Section 2 + 状态 RPC
@@ -2066,6 +2692,20 @@ do
 		-- 3a) 先决定哪些旧对象需要销毁/重建（先销毁 parented 再销毁其他，降低父子引用警告）
 		local to_destroy = {}
 		local reused = {}
+		local level_to_recover = {} -- [lid] = true（仅收集确实需往回恢复的脏关卡实体，避免白换）
+		local function level_needs_recovery(new_obj)
+			local lid = new_obj and new_obj.fields and new_obj.fields.identifier
+			if raw_type(lid) ~= "number" then return false, nil end
+			local dirty = (ad.is_level_dirty and ad.is_level_dirty(lid))
+				or (ad.is_level_wrecked and ad.is_level_wrecked(lid))
+			if not dirty then return false, lid end
+			local first_ms = self.level_first_change_ms[lid]
+			if first_ms ~= nil then
+				return target_ms < first_ms, lid
+			end
+			return CoreUtil.is_target_level_intact(new_obj), lid
+		end
+
 		for gid, old_obj in pairs(vs.objects) do
 			local new_obj = target_objs[gid]
 			local need_recreate = false
@@ -2083,15 +2723,29 @@ do
 			elseif old_obj.kind == 2 then
 				if old_obj.fields.identifier ~= new_obj.fields.identifier then
 					need_recreate = true
-				elseif is_target_alive_in_shadow(new_obj) and ad.is_level_wrecked and ad.is_level_wrecked(new_obj.fields.identifier) then
-					-- 关卡实体之前变残骸，往回拖到完好时销毁挂接组件并交由 5.3 克隆替身重建
-					need_recreate = true
+				else
+					local do_rec, lid = level_needs_recovery(new_obj)
+					if do_rec and lid then
+						-- 关卡实体此前已发生单向变化/变残骸，往回拖到首次变化之前时销毁挂接组件并原地换新
+						need_recreate = true
+						level_to_recover[lid] = true
+					end
 				end
 			end
 			if need_recreate then
 				to_destroy[#to_destroy + 1] = { gid = gid, kind = old_obj.kind }
 			else
 				reused[gid] = true
+			end
+		end
+
+		-- 也检查目标态中将要新建的关卡实体：若其当前底层 unit 已脏且目标时刻在首次变化前，一并换新
+		for _, new_obj in pairs(target_objs) do
+			if new_obj.kind == 2 then
+				local do_rec, lid = level_needs_recovery(new_obj)
+				if do_rec and lid then
+					level_to_recover[lid] = true
+				end
 			end
 		end
 
@@ -2118,14 +2772,11 @@ do
 				end
 			end
 		end
-		-- 对在目标时刻应完好但之前变残骸的关卡实体执行恢复
-		if ad.on_recover_wrecked_level then
-			for _, new_obj in pairs(target_objs) do
-				if new_obj.kind == 2 and new_obj.fields.identifier and is_target_alive_in_shadow(new_obj) then
-					if ad.is_level_wrecked and ad.is_level_wrecked(new_obj.fields.identifier) then
-						ad.on_recover_wrecked_level(new_obj.fields.identifier)
-					end
-				end
+		-- 对在目标时刻早于首次单向变化且已脏的关卡实体按需原地换新（不白换）
+		local recover_fn = ad.on_recover_level_unit or ad.on_recover_wrecked_level
+		if recover_fn then
+			for lid in pairs(level_to_recover) do
+				recover_fn(lid)
 			end
 		end
 
@@ -2218,7 +2869,8 @@ do
 				end
 			end
 			for gid, astate in pairs(anim_map) do
-				if target_objs[gid] and astate then
+				-- 目标态已死亡的单位绝不补发死前关键帧的站立/移动动画，避免把尸体拉回站立
+				if target_objs[gid] and astate and not CoreUtil.is_target_dead_in_shadow(target_objs[gid]) then
 					ad.on_rpc("rpc_animation_state", vh, { gid, astate }, 2)
 				end
 			end
@@ -2267,6 +2919,29 @@ do
 			end
 		end
 
+		-- 4b) 同步目标时刻已死亡实体的静默尸体状态（不播惨叫与血花）+ 同步任务物件/右上角任务列表回退
+		if ad.on_sync_dead_units then
+			local dead_targets = {}
+			for gid, obj in pairs(target_objs) do
+				if CoreUtil.is_target_dead_in_shadow(obj) then
+					dead_targets[#dead_targets + 1] = {
+						go_id = gid,
+						go_type = obj.go_type,
+						kind = obj.kind,
+						hp = obj.fields and obj.fields.hitpoints,
+						reused = reused[gid] == true,
+					}
+				end
+			end
+			if #dead_targets > 0 then
+				ad.on_sync_dead_units(dead_targets)
+			end
+		end
+
+		if ad.on_sync_objectives_after_seek then
+			ad.on_sync_objectives_after_seek(target_objs, mstate_map)
+		end
+
 		-- 5) 更新时钟与状态标志，通知镜头瞬移对齐
 		self.time_ms = target_ms
 		self.stream_t_ms = cur_t_ms
@@ -2294,8 +2969,10 @@ do
 		shadow_equal = shadow_equal,
 		decode_f32le = decode_f32le,
 		decode_f64le = decode_f64le,
+		CoreUtil = CoreUtil,
 		NrecStream = NrecStream,
 		NrecFile = NrecFile,
+		IntensityScanner = IntensityScanner,
 		VirtualGameSession = VirtualGameSession,
 		ReplayPlayer = ReplayPlayer,
 	}
@@ -2327,15 +3004,39 @@ do
 		fade_in_timer = 0,
 		real_dt = 0,
 		post_seek_nudge_frames = 0,
+		post_seek_dead_nudge = 0, -- 暂停态 Seek 同步已死实体后的短步进帧数
+		suppress_death_fx = false, -- Seek 及后置步进期间屏蔽 on_dead/on_bleed_dead 惨叫与血花
 		initial_pump_done = false,
 		cam_mode = 0, -- 0 = ALL，1..4 = 指定玩家槽位
 		cam_label = "ALL",
-		-- 关卡实体"藏不删"与残骸恢复表
-		level_orig_info = {}, -- [identifier] = { unit, pos={x,y,z}, rot={x,y,z,w}, level, unit_path }
+		scanner = nil, -- IntensityScanner 实例（分帧扫描波形与关键时刻）
+		scanner_applied = false,
+		-- 关卡实体"藏不删"与单向变化/残骸恢复表
+		level_orig_info = {}, -- [identifier] = { unit, pos={x,y,z}, rot={x,y,z,w}, level, unit_path, obj_name_key }
 		level_unit_to_id = {}, -- [unit] = identifier（包含原单位与克隆替身）
 		hidden_level_ids = {}, -- [identifier] = true
-		wrecked_level_ids = {}, -- [identifier] = true
+		wrecked_level_ids = {}, -- [identifier] = true（受 on_dead/set_dead 破坏）
+		dirty_level_ids = {}, -- [identifier] = true（任意单向变化：升级/发射/激活/残骸等）
 		unit_level_override = {}, -- [cloned_unit] = orig_level
+		objective_names = {}, -- [identifier] = display_name_single 键
+		-- 进度条 UI 与鼠标状态
+		ui = {
+			mx = -1,
+			my = -1,
+			has_mouse = false,
+			prev_left_down = false,
+			last_mouse_move = 0,
+			esc_pinned = false,
+			esc_hidden_paused = false,
+			bar_visible = false,
+			cursor_shown = false,
+			dragging = false,
+			drag_ms = 0,
+			last_live_scrub = 0,
+			locale_checked = false,
+			is_chinese = false,
+			mul_glyph = "x",
+		},
 		-- 按键缓存
 		keys = nil,
 		-- Schema 缓存
@@ -2395,6 +3096,26 @@ do
 			end
 		end
 		return nil
+	end
+
+	-- 需求 4：确认启动回放时立即删除 netplay.txt，删不掉则改名为 netplay-done.txt
+	local function consume_trigger_file()
+		local dir = hellbox_dir()
+		if not dir then return end
+		local src = dir .. "netplay.txt"
+		local ok_rm, r1, r2 = pcall(os.remove, src)
+		if ok_rm and r1 then
+			log_msg("已删除用完的触发文件: netplay.txt", "INFO")
+			return
+		end
+		local dst = dir .. "netplay-done.txt"
+		pcall(os.remove, dst)
+		local ok_rn, n1, n2 = pcall(os.rename, src, dst)
+		if ok_rn and n1 then
+			log_msg("删除 netplay.txt 失败(" .. tostring(r2 or r1) .. ")，已改名为 netplay-done.txt", "WARN")
+		else
+			log_msg("清理触发文件 netplay.txt 失败: rm=" .. tostring(r2 or r1) .. " rn=" .. tostring(n2 or n1), "WARN")
+		end
 	end
 
 	-- 影值实例化为 Bitsquid 引擎新鲜 userdata（绝不缓存跨帧）
@@ -2489,17 +3210,24 @@ do
 	end
 
 	-- -------------------------------------------------------------------------
-	-- 关卡实体"藏不删"与残骸克隆恢复工具
+	-- 关卡实体"藏不删"、单向变化原地换新（LevelRec）与静默尸体同步（DeadSync）
+	-- 收敛至表内，减少外层 local 数量
 	-- -------------------------------------------------------------------------
+	local LevelRec = {}
+	local DeadSync = {}
+
 	local function capture_level_units(spawner)
 		R.level_orig_info = {}
 		R.level_unit_to_id = {}
 		R.hidden_level_ids = {}
 		R.wrecked_level_ids = {}
+		R.dirty_level_ids = {}
 		R.unit_level_override = {}
+		R.objective_names = {}
 		if not spawner or raw_type(spawner.level_id_to_unit) ~= "table" then
 			return
 		end
+		local lsm = rawget(_G, "LuaSettingsManager")
 		local cnt = 0
 		for lid, unit in pairs(spawner.level_id_to_unit) do
 			if unit and Unit.alive(unit) then
@@ -2516,18 +3244,29 @@ do
 					end
 					return nil
 				end)
+				local obj_name_key = nil
+				if lsm and lsm.get_settings_by_unit then
+					local ok_s, stg = pcall(lsm.get_settings_by_unit, lsm, unit)
+					if ok_s and raw_type(stg) == "table" and raw_type(stg.objective_info) == "table" then
+						obj_name_key = stg.objective_info.display_name_single or stg.objective_info.display_name_plural
+					end
+				end
 				R.level_orig_info[lid] = {
 					unit = unit,
 					pos = ok_p and { px, py, pz } or nil,
 					rot = ok_r and { rx, ry, rz, rw } or nil,
 					level = ok_l and lvl or nil,
 					unit_path = ok_u and upath or nil,
+					obj_name_key = obj_name_key,
 				}
+				if obj_name_key then
+					R.objective_names[lid] = obj_name_key
+				end
 				R.level_unit_to_id[unit] = lid
 				cnt = cnt + 1
 			end
 		end
-		log_msg("已登记关卡实体用于藏不删保护: " .. tostring(cnt), "INFO")
+		log_msg("已登记关卡实体用于藏不删与单向恢复保护: " .. tostring(cnt), "INFO")
 	end
 
 	local function hide_level_unit_by_id(lid)
@@ -2568,34 +3307,76 @@ do
 		pcall(Unit.set_unit_visibility, unit, true)
 	end
 
-	-- 尝试克隆恢复已变残骸的关卡实体（仅用引擎原单位自带的 unit_path，绝不编造路径）
-	local function recover_wrecked_level_unit(lid)
-		if not R.wrecked_level_ids[lid] then
+	-- 清理各任务组件 objective_data[lvl].position 里即将被换新旧 unit 的位置槽位，防反复回拖叠加重复图标
+	-- 【源码】lua__components__objective_interact_object_component.lua:235-240, 279-285
+	LevelRec.OBJ_COMP_NAMES = {
+		"objective_interact_object",
+		"objective_destroy_object",
+		"objective_defend_object",
+		"objective_hold_object",
+		"objective_carry_object",
+	}
+
+	function LevelRec.rebuild_objective_positions_for_level(comp, lvl)
+		if not comp or not lvl or raw_type(comp.objective_data) ~= "table" then return end
+		local od = comp.objective_data[lvl]
+		if raw_type(od) ~= "table" then return end
+		local em = comp.entity_manager
+		if not em or not em.get_slave_entities then return end
+		local ok, slaves = pcall(em.get_slave_entities, em, comp.name)
+		if not ok or raw_type(slaves) ~= "table" then return end
+		local new_pos = {}
+		local idx = 0
+		for u, ext in pairs(slaves) do
+			if u and Unit.alive(u) and Unit.level(u) == lvl and raw_type(ext) == "table" and raw_type(ext.state) == "table" then
+				idx = idx + 1
+				ext.state.position_index = idx
+				local ok_p, px, py, pz = pcall(function()
+					return Vector3.to_elements(Unit.world_position(u, 0))
+				end)
+				local box = { x = ok_p and px or 0, y = ok_p and py or 0, z = ok_p and pz or 0 }
+				if ext.state.mission_state then
+					box.state = ext.state.mission_state
+				end
+				new_pos[idx] = box
+			end
+		end
+		od.position = new_pos
+	end
+
+	-- 原地克隆恢复发生单向变化/变残骸的关卡实体（仅使用原单位自带的 unit_path，绝不编造路径）
+	function LevelRec.recover_level_unit(lid)
+		if not R.dirty_level_ids[lid] and not R.wrecked_level_ids[lid] then
 			return
 		end
 		local info = R.level_orig_info[lid]
 		local spawner = R.spawner
 		if not info or not spawner then
+			R.dirty_level_ids[lid] = nil
 			R.wrecked_level_ids[lid] = nil
 			return
 		end
 		if CFG.WRECK_RECOVERY_MODE ~= "clone" then
+			R.dirty_level_ids[lid] = nil
 			R.wrecked_level_ids[lid] = nil
 			return
 		end
-		-- 确认该 unit_path 确实在原版单位路径表或资源中有效，且原位置完整
 		local upath = info.unit_path
 		if raw_type(upath) ~= "string" or upath == "" or not info.pos or not info.rot then
-			log_msg("关卡残骸无法克隆恢复（无有效 unit_path），降级保留 HUD 状态: id=" .. tostring(lid), "WARN")
+			log_msg("关卡物件无法原地换新（无有效 unit_path），降级保留 HUD 状态: id=" .. tostring(lid), "WARN")
+			R.dirty_level_ids[lid] = nil
 			R.wrecked_level_ids[lid] = nil
 			return
 		end
 		local world = spawner.world_proxy and spawner.world_proxy:get_world()
 		if not world then return end
 
-		-- 检查该 unit_path 是否确实在 spawner.unit_paths 或已加载资源表中，避免触发 C++ assert
+		-- 安全核验：允许关卡原单位路径位于 network_object_lookup 或 unit_paths 中（【源码】entity_spawner.lua:31, 495-541）
 		local known_valid = false
-		if raw_type(spawner.unit_paths) == "table" then
+		if raw_type(spawner.network_object_lookup) == "table" and spawner.network_object_lookup[upath] ~= nil then
+			known_valid = true
+		end
+		if not known_valid and raw_type(spawner.unit_paths) == "table" then
 			for _, p in pairs(spawner.unit_paths) do
 				if p == upath then
 					known_valid = true
@@ -2604,7 +3385,8 @@ do
 			end
 		end
 		if not known_valid then
-			log_msg("关卡残骸 unit_path 不在可安全 spawn 列表中，降级保留 HUD 状态: id=" .. tostring(lid) .. " path=" .. tostring(upath), "WARN")
+			log_msg("关卡物件 unit_path 不在已注册网络对象表中，降级保留 HUD 状态: id=" .. tostring(lid) .. " path=" .. tostring(upath), "WARN")
+			R.dirty_level_ids[lid] = nil
 			R.wrecked_level_ids[lid] = nil
 			return
 		end
@@ -2626,6 +3408,9 @@ do
 				pcall(Unit.set_local_position, old_unit, 0, Vector3(info.pos[1], info.pos[2], CFG.HIDE_Z))
 			end
 			spawner.level_id_to_unit[lid] = clone
+			if raw_type(spawner.level_unit_to_id) == "table" then
+				spawner.level_unit_to_id[clone] = lid
+			end
 			if raw_type(spawner.unit_to_level_id) == "table" then
 				spawner.unit_to_level_id[clone] = lid
 			end
@@ -2633,19 +3418,252 @@ do
 			if info.level then
 				R.unit_level_override[clone] = info.level
 			end
+			R.dirty_level_ids[lid] = nil
 			R.wrecked_level_ids[lid] = nil
 			R.hidden_level_ids[lid] = nil
-			log_msg("关卡残骸克隆恢复成功: id=" .. tostring(lid) .. " path=" .. tostring(upath), "INFO")
+			log_msg("关卡物件原地换新成功: id=" .. tostring(lid) .. " path=" .. tostring(upath), "INFO")
 		else
-			log_msg("关卡残骸克隆失败，降级保留 HUD 状态: id=" .. tostring(lid) .. " err=" .. tostring(clone), "WARN")
+			log_msg("关卡物件原地换新失败，降级保留 HUD 状态: id=" .. tostring(lid) .. " err=" .. tostring(clone), "WARN")
+			R.dirty_level_ids[lid] = nil
 			R.wrecked_level_ids[lid] = nil
 		end
+	end
+
+	-- Seek 后同步所有任务物件组件状态、清理残留撤离穿梭机，并回退右上角任务列表（MissionManager.objectives）
+	-- 【源码】lua__components__objective_interact_object_component.lua:287-340 / lua__managers__mission_manager.lua:304-325
+	function LevelRec.sync_objectives_after_seek(target_objs, mstate_map)
+		local sg = R.state_game
+		if not sg or not sg.entity_manager then return end
+		local em = sg.entity_manager
+		local es = sg.entity_storage
+		local world = R.spawner and R.spawner.world_proxy and R.spawner.world_proxy:get_world()
+
+		-- 1) 清理撤离点（objective_extract_lz）残留穿梭机
+		-- 【源码】lua__components__objective_extract_lz_component.lua:359-406
+		if em.get_slave_entities then
+			local ok_lz, lz_slaves = pcall(em.get_slave_entities, em, "objective_extract_lz")
+			if ok_lz and raw_type(lz_slaves) == "table" then
+				for unit, ext in pairs(lz_slaves) do
+					local st = raw_type(ext) == "table" and ext.state
+					if st and Unit.alive(unit) then
+						local gid = es and es.go_id and es:go_id(unit)
+						local tobj = gid and target_objs[gid]
+						local target_ss = tobj and tobj.fields and tobj.fields.shuttle_state or 0
+						if target_ss < 4 and st.shuttle and Unit.alive(st.shuttle) and world then
+							pcall(World.destroy_unit, world, st.shuttle)
+							st.shuttle = nil
+							st.shuttle_state_old = target_ss
+							log_msg("Seek 回退清理残留撤离穿梭机 go_id=" .. tostring(gid), "INFO")
+						end
+					end
+				end
+			end
+		end
+
+		-- 2) 对复用任务物件复位过期的 forced_mission_state，并紧凑重建位置与重算 objective_data
+		local comps = em.components
+		if raw_type(comps) == "table" then
+			for i = 1, #LevelRec.OBJ_COMP_NAMES do
+				local cname = LevelRec.OBJ_COMP_NAMES[i]
+				local comp = comps[cname]
+				if raw_type(comp) == "table" then
+					local ok_sl, slaves = pcall(em.get_slave_entities, em, cname)
+					if ok_sl and raw_type(slaves) == "table" then
+						local touched_levels = {}
+						for unit, ext in pairs(slaves) do
+							if unit and Unit.alive(unit) and raw_type(ext) == "table" and raw_type(ext.state) == "table" then
+								local st = ext.state
+								local gid = es and es.go_id and es:go_id(unit)
+								local tobj = gid and target_objs[gid]
+								local target_ms = tobj and tobj.fields and tobj.fields.mission_state
+								local forced_ms = gid and mstate_map and mstate_map[gid]
+								if (target_ms == nil or target_ms == 0) and (forced_ms == nil or forced_ms == 0) then
+									st.forced_mission_state = nil
+									if st.mission_state ~= nil then
+										st.mission_state = "pending"
+									end
+								elseif forced_ms == 1 or target_ms == 1 then
+									st.mission_state = "complete"
+								elseif forced_ms == 2 or target_ms == 2 then
+									st.mission_state = "failed"
+								end
+								if cname == "objective_defend_object" and tobj and tobj.fields and tobj.fields.activated == false then
+									st.previous_activated = false
+								end
+								local ok_lv, lvl = pcall(Unit.level, unit)
+								if ok_lv and lvl then
+									touched_levels[lvl] = true
+								end
+							end
+						end
+						for lvl in pairs(touched_levels) do
+							pcall(LevelRec.rebuild_objective_positions_for_level, comp, lvl)
+						end
+						if raw_type(comp.pre_update) == "function" then
+							pcall(comp.pre_update, comp, 0)
+						end
+					end
+				end
+			end
+		end
+
+		-- 3) 同步右上角任务列表（MissionManager.objectives）：重置 last_state 防回拖弹横幅并亮出列表
+		local mm = sg.mission_manager
+		if mm and raw_type(mm.objectives) == "table" then
+			for _, obj in ipairs(mm.objectives) do
+				if raw_type(obj) == "table" then
+					obj.last_state = obj.state
+				end
+			end
+			if raw_type(mm.show_objectives_list) == "function" then
+				pcall(mm.show_objectives_list, mm)
+			end
+		end
+	end
+
+	-- 需求 1：Seek 后对目标态已死的敌怪与潜兵静默切换为倒地尸体（无死亡惨叫与血花）
+	-- 【源码】health_component.lua:313-351 / enemy_component.lua:1102-1116 / character_component.lua:698-730 / character_state_dead.lua:7
+	function DeadSync.hide_unit_fallback(unit)
+		pcall(Unit.set_unit_visibility, unit, false)
+		if Unit.disable_physics then
+			pcall(Unit.disable_physics, unit)
+		end
+	end
+
+	function DeadSync.sync_dead_units(dead_list)
+		local sg = R.state_game
+		local es = sg and sg.entity_storage
+		if not es or raw_type(dead_list) ~= "table" or #dead_list == 0 then
+			return
+		end
+		local world = R.spawner and R.spawner.world_proxy and R.spawner.world_proxy:get_world()
+		local dm = sg.decay_manager
+		local corpse_cnt = 0
+		local hide_cnt = 0
+
+		for i = 1, #dead_list do
+			local item = dead_list[i]
+			local unit = es:unit(item.go_id)
+			if unit and Unit.alive(unit) then
+				if CFG.DEAD_SEEK_MODE == "hide" then
+					DeadSync.hide_unit_fallback(unit)
+					hide_cnt = hide_cnt + 1
+				else
+					local ok_sync, did_corpse = pcall(function()
+						-- 1) 用真实 health_state.constitution 复核是否已死（覆盖载具等特殊 constitution）
+						local is_really_dead = true
+						if EntityAux and EntityAux.has_component and EntityAux.has_component(unit, "health") then
+							local hst = EntityAux.state(unit, "health")
+							if raw_type(hst) == "table" then
+								local con = raw_type(hst.constitution) == "number" and hst.constitution or 0
+								local hp = raw_type(item.hp) == "number" and item.hp or hst.hitpoints
+								if raw_type(hp) == "number" and hp > con then
+									is_really_dead = false
+								else
+									hst.hitpoints = hp or con
+									hst.predicted_hitpoints = hst.hitpoints
+									-- 置 old_hitpoints = constitution 确保原版 HealthComponent.update_slaves 不触发 on_dead 惨叫/血花
+									hst.old_hitpoints = con
+									hst.is_dead = true
+								end
+							end
+						end
+						if not is_really_dead then
+							return false
+						end
+
+						-- 2) 静默切换热加入死态 flow（set_dead 不放惨叫与血花）
+						pcall(Unit.flow_event, unit, "set_dead")
+						if Unit.set_flow_variable then
+							pcall(Unit.set_flow_variable, unit, "is_dead", true)
+						end
+
+						-- 3) 敌怪：清非物理碰撞体 + 触发 death 动画 + 登记腐烂；不支持 death 动画则退回隐藏
+						if EntityAux and EntityAux.has_component and EntityAux.has_component(unit, "enemy") then
+							local est = EntityAux.state(unit, "enemy")
+							if raw_type(est) == "table" then
+								est.was_dead = true
+							end
+							if Unit.num_actors and Unit.actor and Actor and Actor.is_physical then
+								local n_act = Unit.num_actors(unit) or 0
+								for a_i = 0, n_act - 1 do
+									local act = Unit.actor(unit, a_i)
+									if act and not Actor.is_physical(act) then
+										pcall(Unit.destroy_actor, unit, a_i)
+									end
+								end
+							end
+							local has_asm = Unit.has_animation_state_machine and Unit.has_animation_state_machine(unit)
+							local has_ev = has_asm and Unit.has_animation_event and Unit.has_animation_event(unit, "death")
+							if has_ev then
+								pcall(Unit.animation_event, unit, "death")
+								if dm and dm.predict_decay then
+									pcall(dm.predict_decay, dm, unit)
+								end
+								return true
+							else
+								DeadSync.hide_unit_fallback(unit)
+								return false
+							end
+						end
+
+						-- 4) 潜兵：解除载具链接 + 关手电 + 手动补发 ragdoll_die 布娃娃倒地
+						if EntityAux and EntityAux.has_component and EntityAux.has_component(unit, "character") then
+							local cst = EntityAux.state(unit, "character")
+							if raw_type(cst) == "table" then
+								cst.was_dead = true
+								if cst.flashlight_unit and Unit.alive(cst.flashlight_unit) then
+									pcall(Unit.flow_event, cst.flashlight_unit, "turn_off")
+								end
+							end
+							if world and World.unlink_unit then
+								pcall(World.unlink_unit, world, unit)
+							end
+							local has_asm = Unit.has_animation_state_machine and Unit.has_animation_state_machine(unit)
+							local has_ev = has_asm and Unit.has_animation_event and Unit.has_animation_event(unit, "ragdoll_die")
+							if has_ev then
+								pcall(Unit.animation_event, unit, "ragdoll_die")
+								return true
+							else
+								DeadSync.hide_unit_fallback(unit)
+								return false
+							end
+						end
+
+						-- 5) 其他带血量动态实体（炮塔/建筑等）：set_dead 已生效，若有 death 动画则同步触发
+						if Unit.has_animation_state_machine and Unit.has_animation_state_machine(unit)
+							and Unit.has_animation_event and Unit.has_animation_event(unit, "death") then
+							pcall(Unit.animation_event, unit, "death")
+						end
+						return true
+					end)
+					if ok_sync and did_corpse then
+						corpse_cnt = corpse_cnt + 1
+					elseif not ok_sync then
+						DeadSync.hide_unit_fallback(unit)
+						hide_cnt = hide_cnt + 1
+					else
+						hide_cnt = hide_cnt + 1
+					end
+				end
+			end
+		end
+
+		if corpse_cnt > 0 then
+			R.post_seek_dead_nudge = CFG.DEAD_SEEK_NUDGE_FRAMES
+		end
+		log_msg(sformat("Seek 已死单位同步: 尸体=%d 隐藏退路=%d 总计=%d", corpse_cnt, hide_cnt, #dead_list), "INFO")
 	end
 
 	-- -------------------------------------------------------------------------
 	-- 清理回放状态与异常安全退回飞船
 	-- -------------------------------------------------------------------------
 	local function cleanup_replay_state(keep_fake_lobby_until_menu)
+		if R.scanner then
+			pcall(R.scanner.close, R.scanner)
+			R.scanner = nil
+		end
+		R.scanner_applied = false
 		if R.player then
 			pcall(R.player.close, R.player)
 			R.player = nil
@@ -2654,6 +3672,19 @@ do
 			pcall(R.nrec.close, R.nrec)
 			R.nrec = nil
 		end
+		-- 恢复原版光标状态，防止回飞船后指针残留或锁死
+		local cm = rawget(_G, "CursorManager")
+		if raw_type(cm) == "table" then
+			if cm.set_show_cursor then pcall(cm.set_show_cursor, cm, false) end
+			if cm.set_clip_cursor then pcall(cm.set_clip_cursor, cm, false) end
+		end
+		R.ui.bar_visible = false
+		R.ui.cursor_shown = false
+		R.ui.dragging = false
+		R.ui.esc_pinned = false
+		R.ui.esc_hidden_paused = false
+		R.ui.prev_left_down = false
+		R.ui.has_mouse = false
 		R.vsession = nil
 		R.state_game = nil
 		R.router = nil
@@ -2661,11 +3692,16 @@ do
 		R.in_game = false
 		R.has_faded_in = false
 		R.fade_in_timer = 0
+		R.post_seek_nudge_frames = 0
+		R.post_seek_dead_nudge = 0
+		R.suppress_death_fx = false
 		R.level_orig_info = {}
 		R.level_unit_to_id = {}
 		R.hidden_level_ids = {}
 		R.wrecked_level_ids = {}
+		R.dirty_level_ids = {}
 		R.unit_level_override = {}
+		R.objective_names = {}
 		R.active = false
 		if not keep_fake_lobby_until_menu then
 			R.lobby_fake = false
@@ -2869,8 +3905,16 @@ do
 			on_restore_level = function(lid)
 				restore_level_unit_by_id(lid)
 			end,
+			on_recover_level_unit = function(lid)
+				LevelRec.recover_level_unit(lid)
+			end,
 			on_recover_wrecked_level = function(lid)
-				recover_wrecked_level_unit(lid)
+				LevelRec.recover_level_unit(lid)
+			end,
+			on_level_dirty = function(lid, _t_ms)
+				if raw_type(lid) == "number" then
+					R.dirty_level_ids[lid] = true
+				end
 			end,
 			is_unit_dead_for_revive = function(gid)
 				local sg = R.state_game
@@ -2889,6 +3933,15 @@ do
 			is_level_wrecked = function(lid)
 				return R.wrecked_level_ids[lid] == true
 			end,
+			is_level_dirty = function(lid)
+				return R.dirty_level_ids[lid] == true or R.wrecked_level_ids[lid] == true
+			end,
+			on_sync_dead_units = function(dead_list)
+				DeadSync.sync_dead_units(dead_list)
+			end,
+			on_sync_objectives_after_seek = function(target_objs, mstate_map)
+				LevelRec.sync_objectives_after_seek(target_objs, mstate_map)
+			end,
 			on_unit_pose_snap = function(gid, pos_shadow, rot_shadow)
 				local sg = R.state_game
 				local es = sg and sg.entity_storage
@@ -2903,12 +3956,17 @@ do
 				end
 			end,
 			on_prepare_seek = function(_target_ms, _kf_ms)
+				R.suppress_death_fx = true
 				local sg = R.state_game
 				if not sg then return end
-				-- 清理腐烂尸体定时器，避免旧实体残留回调
-				if sg.decay_manager and raw_type(sg.decay_manager.units) == "table" then
-					for u in pairs(sg.decay_manager.units) do
-						sg.decay_manager.units[u] = nil
+				-- 修正：清理 DecayManager 真实字段 decays / predicted_decays（【源码】lua__managers__decay_manager.lua:6-7）
+				local dm = sg.decay_manager
+				if dm then
+					if raw_type(dm.decays) == "table" then
+						for k in pairs(dm.decays) do dm.decays[k] = nil end
+					end
+					if raw_type(dm.predicted_decays) == "table" then
+						for k in pairs(dm.predicted_decays) do dm.predicted_decays[k] = nil end
 					end
 				end
 				-- 重置任务管理器横幅和完成态（随后由目标时刻对象与 Section 2 重新同步）
@@ -2933,6 +3991,8 @@ do
 			end,
 			on_finish_seek = function(target_ms, camera_pos, _outcome)
 				R.post_seek_nudge_frames = 2 -- 【暂定】暂停态拖进度条后给 2 帧微步进让新单位完成组件注册与位姿渲染
+				-- 立即放行新创建的任务交互物件，避免卡在 waiting_for_sync
+				pcall(replay_release_waiting_objectives)
 				snap_camera_now(camera_pos)
 				log_msg(sformat("Seek 完成 -> %.2fs (objs=%d)", target_ms / 1000, R.vsession and (function()
 					local c = 0
@@ -3047,6 +4107,8 @@ do
 		R.cam_mode = 0
 		update_cam_label()
 		R.consumed_trigger_path = nrec_path
+		-- 需求 4：确认打开录像即将进入回放，立即删除 netplay.txt（失败则改名为 netplay-done.txt）
+		consume_trigger_file()
 
 		log_msg(sformat(
 			"启动回放: %s | seed=%d pg=%s dur=%.1fs kfs=%d roster=%d footer=%s",
@@ -3082,7 +4144,7 @@ do
 	end
 
 	-- -------------------------------------------------------------------------
-	-- 快捷键输入与命令文件轮询（netplay-cmd.txt）
+	-- 快捷键输入、命令文件轮询（netplay-cmd.txt）与游戏内可交互进度条（BarUI）
 	-- -------------------------------------------------------------------------
 	local function resolve_key_idx(candidates)
 		local kb = rawget(_G, "Keyboard")
@@ -3098,11 +4160,17 @@ do
 
 	local function ensure_keys_resolved()
 		if R.keys then return R.keys end
-		-- 兼容 Bitsquid 小键盘键名格式（lua__utility__input_utility.lua:420）
+		-- 【源码】lua__utility__input_utility.lua:110-140, 420
 		local function np(d)
 			return resolve_key_idx({ "numpad " .. d, "num " .. d, "numpad_" .. d, "kp_" .. d })
 		end
 		R.keys = {
+			space = resolve_key_idx({ "space" }),
+			left = resolve_key_idx({ "left" }),
+			right = resolve_key_idx({ "right" }),
+			up = resolve_key_idx({ "up" }),
+			down = resolve_key_idx({ "down" }),
+			esc = resolve_key_idx({ "esc", "escape" }),
 			pause = np("5"),
 			back_10 = np("4"),
 			fwd_10 = np("6"),
@@ -3112,14 +4180,15 @@ do
 			faster = np("9"),
 			cam_next = np("0"),
 			cam_alt = np("8"),
-			esc = resolve_key_idx({ "esc", "escape" }),
 		}
 		log_msg(sformat(
-			"快捷键索引解析完成: pause=%s -10s=%s +10s=%s -60s=%s +60s=%s slow=%s fast=%s cam=%s esc=%s",
+			"快捷键索引解析完成: space=%s left=%s right=%s up=%s down=%s esc=%s | num5=%s num4=%s num6=%s num1=%s num3=%s num7=%s num9=%s num0=%s num8=%s",
+			tostring(R.keys.space), tostring(R.keys.left), tostring(R.keys.right),
+			tostring(R.keys.up), tostring(R.keys.down), tostring(R.keys.esc),
 			tostring(R.keys.pause), tostring(R.keys.back_10), tostring(R.keys.fwd_10),
 			tostring(R.keys.back_60), tostring(R.keys.fwd_60),
 			tostring(R.keys.slower), tostring(R.keys.faster),
-			tostring(R.keys.cam_next), tostring(R.keys.esc)
+			tostring(R.keys.cam_next), tostring(R.keys.cam_alt)
 		), "INFO")
 		return R.keys
 	end
@@ -3132,31 +4201,765 @@ do
 		return ok and (v == true or (raw_type(v) == "number" and v > 0))
 	end
 
+	local BarUI = {}
+
+	local function format_mmss(ms)
+		local total_s = floor(mmax(0, ms or 0) / 1000)
+		local m = floor(total_s / 60)
+		local s = total_s % 60
+		return sformat("%02d:%02d", m, s)
+	end
+
+	local function make_color(rgba, alpha_override)
+		return Color(alpha_override or rgba[1], rgba[2], rgba[3], rgba[4])
+	end
+
+	function BarUI.toggle_esc()
+		local ui = R.ui
+		local p = R.player
+		local now = os.clock()
+		if ui.bar_visible then
+			ui.esc_pinned = false
+			ui.dragging = false
+			if p and p.paused then
+				ui.esc_hidden_paused = true
+			else
+				ui.last_mouse_move = now - CFG.BAR_HIDE_DELAY - 1
+			end
+			log_msg("ESC 收起进度条", "INFO")
+		else
+			ui.esc_hidden_paused = false
+			ui.esc_pinned = true
+			ui.last_mouse_move = now
+			log_msg("ESC 展开进度条", "INFO")
+		end
+	end
+
+	function BarUI.on_enter_game()
+		local ui = R.ui
+		ui.has_mouse = false
+		ui.prev_left_down = false
+		ui.last_mouse_move = os.clock()
+		ui.esc_pinned = false
+		ui.esc_hidden_paused = false
+		ui.dragging = false
+		ui.bar_visible = true
+		ui.cursor_shown = false
+	end
+
+	-- 同步原版 CursorManager（【源码】lua__managers__cursor_manager.lua / lua__states__state_game.lua:186-188, 1787-1789）
+	function BarUI.sync_cursor(want_show)
+		local ui = R.ui
+		local cm = rawget(_G, "CursorManager")
+		if raw_type(cm) ~= "table" then
+			ui.cursor_shown = want_show
+			return false
+		end
+		if want_show then
+			if cm.set_cursor then pcall(cm.set_cursor, cm, "hud/cursors/menu") end
+			if cm.set_show_cursor then pcall(cm.set_show_cursor, cm, true) end
+			if cm.set_clip_cursor then pcall(cm.set_clip_cursor, cm, false) end
+			ui.cursor_shown = true
+		elseif ui.cursor_shown then
+			if cm.set_show_cursor then pcall(cm.set_show_cursor, cm, false) end
+			if cm.set_clip_cursor then pcall(cm.set_clip_cursor, cm, false) end
+			ui.cursor_shown = false
+		end
+		return true
+	end
+
+	function BarUI.detect_locale_and_glyphs(gui)
+		local ui = R.ui
+		if ui.locale_checked then return end
+		ui.locale_checked = true
+		-- 复用 hellbox_room_filter.lua:44-56 方案：按当前游戏语言决定中文/英文，防英文字库缺汉字变方块
+		local lm = rawget(_G, "LocalizationManager")
+		if raw_type(lm) == "table" and raw_type(lm.string) == "function" then
+			local ok, sample = pcall(lm.string, lm, "filter_hide_full_games")
+			if ok and raw_type(sample) == "string" and sfind(sample, "[\228-\233]") then
+				ui.is_chinese = true
+			end
+		end
+		-- 检测字体是否支持全角乘号 "×"，不支持自动回退 "x"
+		if gui and gui.get_text_extents then
+			local ok_e, w = pcall(function()
+				gui:set_current_font("body")
+				gui:set_ignore_size_scale(false)
+				local rw = gui:get_text_extents("\195\151")
+				return rw
+			end)
+			if ok_e and raw_type(w) == "number" and w > 0.5 then
+				ui.mul_glyph = "\195\151"
+			else
+				ui.mul_glyph = "x"
+			end
+		end
+	end
+
+	function BarUI.measure_text(gui, str)
+		if not gui or not gui.get_text_extents or not str then
+			return (#tostring(str or "")) * 8, 16
+		end
+		local ok, w, h = pcall(function()
+			gui:set_ignore_size_scale(false)
+			gui:set_current_font("body")
+			local rw, rh = gui:get_text_extents(str)
+			local sc = (raw_type(gui.ui_scale) == "number" and gui.ui_scale > 0) and gui.ui_scale or 1
+			return (rw or 0) * sc, (rh or 16) * sc
+		end)
+		if ok and raw_type(w) == "number" and w > 0 then
+			return w, (raw_type(h) == "number" and h > 0) and h or 18
+		end
+		return (#str) * 9, 18
+	end
+
+	function BarUI.draw_text_px(gui, str, x, y, z, color, shadow_alpha)
+		gui:set_ignore_position_scale(true)
+		gui:set_ignore_size_scale(false)
+		gui:set_current_font("body")
+		if shadow_alpha and shadow_alpha > 0 then
+			gui:text(str, Vector3(x + 1, y - 1, z - 0.1), Color(shadow_alpha, 0, 0, 0))
+		end
+		gui:text(str, Vector3(x, y, z), color)
+	end
+
+	function BarUI.draw_rect_px(gui, x, y, w, h, z, color)
+		if w <= 0 or h <= 0 then return end
+		gui:set_ignore_position_scale(true)
+		gui:set_ignore_size_scale(true)
+		gui:rect(Vector3(x, y, z), Vector2(w, h), color)
+	end
+
+	function BarUI.draw_box_bordered(gui, x, y, w, h, z, bg_col, border_col, top_accent_col)
+		BarUI.draw_rect_px(gui, x, y, w, h, z, bg_col)
+		if border_col then
+			BarUI.draw_rect_px(gui, x, y, w, 1, z + 0.2, border_col)
+			BarUI.draw_rect_px(gui, x, y + h - 1, w, 1, z + 0.2, top_accent_col or border_col)
+			BarUI.draw_rect_px(gui, x, y, 1, h, z + 0.2, border_col)
+			BarUI.draw_rect_px(gui, x + w - 1, y, 1, h, z + 0.2, border_col)
+		elseif top_accent_col then
+			BarUI.draw_rect_px(gui, x, y + h - 1, w, 1, z + 0.2, top_accent_col)
+		end
+	end
+
+	-- 纯 rect 绘播放三角形（不依赖字体图标）
+	function BarUI.draw_play_icon(gui, cx, cy, size, z, col)
+		local half = floor(size * 0.5)
+		local cols = mmax(5, floor(size * 0.85))
+		local x0 = floor(cx - cols * 0.42)
+		for i = 0, cols - 1 do
+			local frac = 1.0 - (i / mmax(1, cols - 1))
+			local ch = mmax(2, floor(half * 2 * frac))
+			BarUI.draw_rect_px(gui, x0 + i, floor(cy - ch * 0.5), 1, ch, z, col)
+		end
+	end
+
+	-- 纯 rect 绘暂停双竖杠
+	function BarUI.draw_pause_icon(gui, cx, cy, size, z, col)
+		local bw = mmax(3, floor(size * 0.26))
+		local gap = mmax(3, floor(size * 0.24))
+		local bh = mmax(8, floor(size * 0.92))
+		local y0 = floor(cy - bh * 0.5)
+		BarUI.draw_rect_px(gui, floor(cx - gap * 0.5 - bw), y0, bw, bh, z, col)
+		BarUI.draw_rect_px(gui, floor(cx + gap * 0.5), y0, bw, bh, z, col)
+	end
+
+	-- 纯 rect 绘关键时刻小倒三角（尖朝下指向波形）
+	function BarUI.draw_marker_triangle(gui, cx, tip_y, height, z, col, highlight)
+		local h = mmax(4, floor(height))
+		if highlight then
+			for r = 0, h do
+				local w = r * 2 + 3
+				BarUI.draw_rect_px(gui, floor(cx - w * 0.5), tip_y + r - 1, w, 1, z - 0.1, Color(230, 255, 255, 255))
+			end
+		end
+		for r = 0, h - 1 do
+			local w = r * 2 + 1
+			BarUI.draw_rect_px(gui, floor(cx - w * 0.5), tip_y + r, w, 1, z, col)
+		end
+	end
+
+	function BarUI.resolve_objective_name(marker)
+		if not marker then return nil end
+		local key = marker.level_id and R.objective_names[marker.level_id]
+		if not key and marker.go_id and R.state_game and R.state_game.entity_storage then
+			local u = R.state_game.entity_storage:unit(marker.go_id)
+			local lsm = rawget(_G, "LuaSettingsManager")
+			if u and Unit.alive(u) and lsm and lsm.get_settings_by_unit then
+				local ok, stg = pcall(lsm.get_settings_by_unit, lsm, u)
+				if ok and raw_type(stg) == "table" and raw_type(stg.objective_info) == "table" then
+					key = stg.objective_info.display_name_single or stg.objective_info.display_name_plural
+					if key and marker.level_id then
+						R.objective_names[marker.level_id] = key
+					end
+				end
+			end
+		end
+		if raw_type(key) == "string" and key ~= "" then
+			local lm = rawget(_G, "LocalizationManager")
+			if raw_type(lm) == "table" and raw_type(lm.string) == "function" then
+				local ok_t, txt = pcall(lm.string, lm, key)
+				if ok_t and raw_type(txt) == "string" and txt ~= "" and ssub(txt, 1, 4) ~= "LOC:" then
+					return txt
+				end
+			end
+		end
+		return nil
+	end
+
+	function BarUI.format_marker_tooltip(marker)
+		local cn = R.ui.is_chinese
+		local ts = format_mmss(marker.t_ms)
+		local k = marker.kind
+		if k == "death" then
+			local base = cn and "潜兵阵亡" or "Helldiver KIA"
+			if raw_type(marker.detail) == "string" and marker.detail ~= "" then
+				return ts .. " " .. base .. (cn and "：" or ": ") .. marker.detail
+			end
+			return ts .. " " .. base
+		elseif k == "objective" then
+			local base = cn and "任务完成" or "Objective Complete"
+			local name = BarUI.resolve_objective_name(marker)
+			if name then
+				return ts .. " " .. base .. (cn and "：" or ": ") .. name
+			end
+			return ts .. " " .. base
+		elseif k == "reinforce" then
+			return ts .. " " .. (cn and "呼叫增援" or "Reinforce Called")
+		elseif k == "extract" then
+			return ts .. " " .. (cn and "开始撤离" or "Extraction Started")
+		end
+		return ts .. " " .. tostring(k)
+	end
+
+	function BarUI.marker_color(kind)
+		if kind == "death" then return CFG.COLOR_MARK_DEATH end
+		if kind == "objective" then return CFG.COLOR_MARK_OBJECTIVE end
+		if kind == "reinforce" then return CFG.COLOR_MARK_REINFORCE end
+		return CFG.COLOR_MARK_EXTRACT
+	end
+
+	function BarUI.read_mouse()
+		local m = rawget(_G, "Mouse")
+		if not m or not m.axis or not m.axis_index then
+			return nil, nil, false
+		end
+		local ok_p, mx, my = pcall(function()
+			local idx = m.axis_index("cursor")
+			if not idx then return nil, nil end
+			local v = m.axis(idx)
+			if not v then return nil, nil end
+			local x, y = Vector3.to_elements(v)
+			return x, y
+		end)
+		local left_down = false
+		if m.button_index and m.button then
+			local ok_b, bval = pcall(function()
+				local bi = m.button_index("left")
+				if not bi then return 0 end
+				return m.button(bi)
+			end)
+			if ok_b and raw_type(bval) == "number" and bval > 0.5 then
+				left_down = true
+			end
+		end
+		if ok_p and raw_type(mx) == "number" and raw_type(my) == "number" then
+			return mx, my, left_down
+		end
+		return nil, nil, left_down
+	end
+
+	function BarUI.point_in_rect(px, py, x, y, w, h)
+		return px >= x and px <= (x + w) and py >= y and py <= (y + h)
+	end
+
+	function BarUI.format_speed_label(speed, mul_glyph)
+		local sp = speed or 1
+		local s
+		if abs(sp - floor(sp + 0.5)) < 0.01 then
+			s = tostring(floor(sp + 0.5))
+		elseif abs(sp * 2 - floor(sp * 2 + 0.5)) < 0.01 then
+			s = sformat("%.1f", sp)
+		else
+			s = sformat("%.2f", sp)
+		end
+		return s .. (mul_glyph or "x")
+	end
+
+	function BarUI.cycle_speed(p)
+		local steps = CFG.SPEED_STEPS
+		local next_idx = (p.speed_idx % #steps) + 1
+		p.speed_idx = next_idx
+		p.speed = steps[next_idx]
+		log_msg(sformat("进度条切换倍速 -> %.2fx", p.speed), "INFO")
+	end
+
+	function BarUI.toggle_pause(p)
+		if p.ended then
+			p:seek(0)
+			p.paused = false
+		else
+			p.paused = not p.paused
+		end
+		if p.paused then
+			R.ui.esc_hidden_paused = false
+		end
+		log_msg(p.paused and "回放已暂停" or "回放继续播放", "INFO")
+	end
+
+	-- 推进分帧强度扫描并同步关卡首次变化时间表到 ReplayPlayer
+	function BarUI.tick_scanner(budget_sec)
+		local sc = R.scanner
+		if not sc then return end
+		if not sc.done then
+			local ok, done = pcall(sc.step, sc, budget_sec)
+			if not ok then
+				log_msg("强度扫描异常，关闭扫描器: " .. tostring(done), "WARN")
+				pcall(sc.close, sc)
+				R.scanner = nil
+				return
+			end
+		end
+		if sc.done and not R.scanner_applied then
+			R.scanner_applied = true
+			if R.player and R.player.set_level_first_changes then
+				R.player:set_level_first_changes(sc.level_first_change_ms)
+			end
+			local lvl_cnt = 0
+			for _ in pairs(sc.level_first_change_ms) do lvl_cnt = lvl_cnt + 1 end
+			log_msg(sformat(
+				"强度扫描完成: 用时=%.1fms 记录=%d 秒数=%d 杀怪=%d 战备=%d 开火=%d 峰值=%.1f@%ds 标记=%d 单向关卡物件=%d",
+				sc.elapsed_ms, sc.records_scanned, sc.num_secs,
+				sc.total_kills, sc.total_stratagems, sc.total_fires,
+				sc.max_intensity, sc.peak_sec, #sc.markers, lvl_cnt
+			), "INFO")
+		end
+	end
+
+	function BarUI.update_and_draw(hud_inst)
+		local p = R.player
+		if not p or not hud_inst then return end
+		local gui = hud_inst.hd_gui
+		if not gui or not gui.rect or not gui.text then return end
+
+		-- 每帧分帧推进扫描器（已扫完则 0 开销）
+		BarUI.tick_scanner(CFG.SCAN_FRAME_BUDGET_SEC)
+
+		BarUI.detect_locale_and_glyphs(gui)
+
+		local ui = R.ui
+		local now = os.clock()
+		local mx, my, left_down = BarUI.read_mouse()
+		local has_mouse = (mx ~= nil and my ~= nil)
+		if has_mouse then
+			if ui.has_mouse then
+				if abs(mx - ui.mx) > 1.5 or abs(my - ui.my) > 1.5 then
+					ui.last_mouse_move = now
+				end
+			else
+				ui.has_mouse = true
+			end
+			ui.mx = mx
+			ui.my = my
+		end
+		local just_pressed = left_down and not ui.prev_left_down
+		local just_released = (not left_down) and ui.prev_left_down
+		ui.prev_left_down = left_down
+
+		-- 判定展开 / 收起状态
+		local want_visible = ui.dragging
+			or ui.esc_pinned
+			or (p.paused and not ui.esc_hidden_paused)
+			or ((now - ui.last_mouse_move) < CFG.BAR_HIDE_DELAY)
+		ui.bar_visible = want_visible
+
+		local has_engine_cursor = BarUI.sync_cursor(want_visible)
+
+		local ok_draw, err_draw = pcall(function()
+			local sw = (gui.screen_resolution and gui.screen_resolution.width) or 1280
+			local sh = (gui.screen_resolution and gui.screen_resolution.height) or 720
+			local s = (raw_type(gui.ui_scale) == "number" and gui.ui_scale > 0) and gui.ui_scale or (sh / 720)
+			local dur = mmax(1, p.duration_ms or 0)
+			local cur_ms = mmin(dur, mmax(0, p.time_ms or 0))
+			local cur_frac = cur_ms / dur
+			local layer = CFG.HUD_LAYER
+
+			gui:move(Vector3.zero())
+
+			-- =================================================================
+			-- 状态 A：收起态（播放中 3 秒无鼠标移动 -> 4px 细进度线 + 右下角小时间）
+			-- 放在屏幕最底边留白区（y=12*s < 原版玩家面板 margin.y=54*s），绝不遮挡底部 HUD
+			-- =================================================================
+			if not want_visible then
+				local slim_w = floor(sw * 0.70)
+				local slim_x = floor((sw - slim_w) * 0.5)
+				local slim_y = floor(12 * s)
+				local slim_h = 4
+				BarUI.draw_rect_px(gui, slim_x, slim_y, slim_w, slim_h, layer, Color(130, 0, 0, 0))
+				local played_w = floor(slim_w * cur_frac + 0.5)
+				if played_w > 0 then
+					BarUI.draw_rect_px(gui, slim_x, slim_y, played_w, slim_h, layer + 0.5, make_color(CFG.COLOR_YELLOW))
+				end
+				if played_w < slim_w then
+					BarUI.draw_rect_px(gui, slim_x + played_w, slim_y, slim_w - played_w, slim_h, layer + 0.4, Color(95, 220, 220, 220))
+				end
+				local t_str = format_mmss(cur_ms) .. " / " .. format_mmss(dur)
+				local tw, th = BarUI.measure_text(gui, t_str)
+				local tx = mmin(sw - tw - floor(14 * s), slim_x + slim_w + floor(10 * s))
+				local ty = mmax(4, floor(slim_y + slim_h * 0.5 - th * 0.35))
+				BarUI.draw_text_px(gui, t_str, tx, ty, layer + 1, Color(210, 235, 235, 235), 180)
+				return
+			end
+
+			-- =================================================================
+			-- 状态 B：展开态（完整底部可交互进度条）
+			-- 动态计算底部原版玩家 HUD 最高点，将进度条置于其上方不遮挡
+			-- =================================================================
+			local max_hud_design_top = 152
+			if raw_type(hud_inst.hud_info) == "table" then
+				for i = 1, 4 do
+					local hi = hud_inst.hud_info[i]
+					if raw_type(hi) == "table" and hi.was_active then
+						local ch = raw_type(hi.current_height) == "number" and hi.current_height or 76
+						local top_d = 54 + mmax(76, ch) + 42
+						if top_d > max_hud_design_top then
+							max_hud_design_top = top_d
+						end
+					end
+				end
+			end
+
+			local bar_w = floor(sw * 0.70)
+			local bar_h = mmax(58, floor(56 * s))
+			local bar_x = floor((sw - bar_w) * 0.5)
+			local bar_y = floor(max_hud_design_top * s)
+			if bar_y + bar_h + floor(48 * s) > sh then
+				bar_y = mmax(floor(24 * s), sh - bar_h - floor(48 * s))
+			end
+
+			local pad_x = floor(12 * s)
+			local btn_h = mmax(26, floor(28 * s))
+			local btn_y = bar_y + floor((bar_h - btn_h) * 0.5)
+
+			-- 左侧：播放/暂停按钮 + 时间
+			local play_x = bar_x + pad_x
+			local play_w = btn_h
+			local time_str = format_mmss(cur_ms) .. " / " .. format_mmss(dur)
+			local time_sample_w, time_h = BarUI.measure_text(gui, "00:00 / 00:00")
+			local time_w = mmax(floor(98 * s), floor(time_sample_w + 6))
+			local time_x = play_x + play_w + floor(10 * s)
+
+			-- 右侧：退出按钮 + 倍速按钮
+			local exit_label = ui.is_chinese and "退出回放" or "EXIT"
+			local exit_tw, exit_th = BarUI.measure_text(gui, exit_label)
+			local exit_w = mmax(floor(70 * s), floor(exit_tw + 18 * s))
+			local exit_x = bar_x + bar_w - pad_x - exit_w
+
+			local spd_label = BarUI.format_speed_label(p.speed, ui.mul_glyph)
+			local spd_tw, spd_th = BarUI.measure_text(gui, "0.25" .. ui.mul_glyph)
+			local spd_w = mmax(floor(46 * s), floor(spd_tw + 14 * s))
+			local spd_x = exit_x - floor(8 * s) - spd_w
+
+			-- 中间轨道区（波形 + 上方关键时刻标记带 + 播放头）
+			local track_x = time_x + time_w + floor(12 * s)
+			local track_w = mmax(100, spd_x - floor(12 * s) - track_x)
+			local wave_h = floor(bar_h * 0.56)
+			local half_wave = mmax(8, floor(wave_h * 0.5))
+			local mid_y = bar_y + floor(bar_h * 0.44)
+			local mark_tip_y = mid_y + half_wave + floor(2 * s)
+			local mark_h = mmax(5, floor(5.5 * s))
+			local hit_track_y = bar_y + floor(4 * s)
+			local hit_track_h = bar_h - floor(8 * s)
+
+			-- 悬停命中判定
+			local h_play = has_mouse and BarUI.point_in_rect(mx, my, play_x, btn_y, play_w, btn_h)
+			local h_spd = has_mouse and BarUI.point_in_rect(mx, my, spd_x, btn_y, spd_w, btn_h)
+			local h_exit = has_mouse and BarUI.point_in_rect(mx, my, exit_x, btn_y, exit_w, btn_h)
+			local h_track = has_mouse and BarUI.point_in_rect(mx, my, track_x - 4, hit_track_y, track_w + 8, hit_track_h)
+
+			-- 悬停关键时刻标记判定（优先取水平最近且 <= 9px 的标记）
+			local sc = R.scanner
+			local hovered_marker = nil
+			local hovered_marker_x = nil
+			if has_mouse and h_track and sc and sc.done and #sc.markers > 0 then
+				local best_dx = mmax(8, floor(8 * s))
+				for i = 1, #sc.markers do
+					local mk = sc.markers[i]
+					local mk_x = track_x + floor((mmin(dur, mmax(0, mk.t_ms)) / dur) * track_w + 0.5)
+					local dx = abs(mx - mk_x)
+					if dx <= best_dx then
+						best_dx = dx
+						hovered_marker = mk
+						hovered_marker_x = mk_x
+					end
+				end
+			end
+
+			-- 处理鼠标点击与拖动（松手才 seek；LIVE_SCRUB=true 时每 0.25s seek）
+			local function x_to_ms(px)
+				local f = (px - track_x) / mmax(1, track_w)
+				if f < 0 then f = 0 elseif f > 1 then f = 1 end
+				return floor(f * dur + 0.5)
+			end
+
+			if just_pressed and has_mouse then
+				if h_play then
+					BarUI.toggle_pause(p)
+				elseif h_spd then
+					BarUI.cycle_speed(p)
+				elseif h_exit then
+					exit_replay_to_ship("BAR_EXIT")
+					return
+				elseif hovered_marker and my >= (mark_tip_y - 3) then
+					p:seek(hovered_marker.t_ms)
+					return
+				elseif h_track then
+					ui.dragging = true
+					ui.drag_ms = x_to_ms(mx)
+					ui.last_live_scrub = now
+					if CFG.LIVE_SCRUB then
+						p:seek(ui.drag_ms)
+					end
+				end
+			elseif ui.dragging then
+				if has_mouse then
+					ui.drag_ms = x_to_ms(mx)
+				end
+				if left_down then
+					if CFG.LIVE_SCRUB and (now - ui.last_live_scrub) >= CFG.LIVE_SCRUB_INTERVAL then
+						ui.last_live_scrub = now
+						p:seek(ui.drag_ms)
+					end
+				elseif just_released or not left_down then
+					ui.dragging = false
+					p:seek(ui.drag_ms)
+					cur_ms = mmin(dur, mmax(0, p.time_ms or ui.drag_ms))
+					cur_frac = cur_ms / dur
+				end
+			end
+
+			-- 1) 主底板（半透明深黑 65%，直角原版 HUD 风格 + 原版金黄顶细线）
+			local y_col = make_color(CFG.COLOR_YELLOW)
+			BarUI.draw_box_bordered(
+				gui, bar_x, bar_y, bar_w, bar_h, layer,
+				make_color(CFG.COLOR_BG),
+				Color(145, 70, 70, 75),
+				Color(185, CFG.COLOR_YELLOW[2], CFG.COLOR_YELLOW[3], CFG.COLOR_YELLOW[4])
+			)
+
+			-- 2) 顶边外侧精简状态栏（镜头、任务结果、快捷键提示）
+			local meta_str = "CAM: " .. tostring(R.cam_label)
+			if p.mission_outcome == "COMPLETED" then
+				meta_str = meta_str .. (ui.is_chinese and "  |  任务完成" or "  |  MISSION COMPLETE")
+			elseif p.mission_outcome == "FAILED" then
+				meta_str = meta_str .. (ui.is_chinese and "  |  任务失败" or "  |  MISSION FAILED")
+			end
+			if sc and not sc.done then
+				meta_str = meta_str .. (ui.is_chinese and "  |  波形扫描中..." or "  |  Scanning...")
+			end
+			BarUI.draw_text_px(gui, meta_str, bar_x + 4, bar_y + bar_h + floor(4 * s), layer + 1, Color(210, 230, 230, 235), 180)
+
+			-- 3) 左侧播放/暂停图形按钮 + 时间文字
+			BarUI.draw_box_bordered(
+				gui, play_x, btn_y, play_w, btn_h, layer + 1,
+				h_play and Color(160, 55, 50, 25) or Color(120, 28, 30, 34),
+				h_play and y_col or Color(140, 120, 125, 130)
+			)
+			local icon_col = h_play and y_col or Color(245, 245, 245, 245)
+			local icon_sz = floor(btn_h * 0.54)
+			if p.paused or p.ended then
+				BarUI.draw_play_icon(gui, play_x + play_w * 0.5, btn_y + btn_h * 0.5, icon_sz, layer + 2, icon_col)
+			else
+				BarUI.draw_pause_icon(gui, play_x + play_w * 0.5, btn_y + btn_h * 0.5, icon_sz, layer + 2, icon_col)
+			end
+			BarUI.draw_text_px(
+				gui, time_str, time_x, floor(bar_y + bar_h * 0.5 - time_h * 0.34),
+				layer + 2, Color(245, 245, 245, 248), 180
+			)
+
+			-- 4) 右侧倍速按钮 + 退出回放按钮
+			BarUI.draw_box_bordered(
+				gui, spd_x, btn_y, spd_w, btn_h, layer + 1,
+				h_spd and Color(160, 55, 50, 25) or Color(120, 28, 30, 34),
+				h_spd and y_col or Color(140, 120, 125, 130)
+			)
+			local act_spd_w = BarUI.measure_text(gui, spd_label)
+			BarUI.draw_text_px(
+				gui, spd_label,
+				floor(spd_x + (spd_w - act_spd_w) * 0.5),
+				floor(btn_y + btn_h * 0.5 - spd_th * 0.34),
+				layer + 2, h_spd and y_col or Color(245, 245, 245, 245), 160
+			)
+
+			BarUI.draw_box_bordered(
+				gui, exit_x, btn_y, exit_w, btn_h, layer + 1,
+				h_exit and Color(185, 110, 28, 32) or Color(120, 42, 26, 28),
+				h_exit and Color(255, 235, 95, 95) or Color(150, 150, 85, 85)
+			)
+			BarUI.draw_text_px(
+				gui, exit_label,
+				floor(exit_x + (exit_w - exit_tw) * 0.5),
+				floor(btn_y + btn_h * 0.5 - exit_th * 0.34),
+				layer + 2, h_exit and Color(255, 255, 235, 235) or Color(235, 230, 225, 225), 160
+			)
+
+			-- 5) 中间战斗强度波形（上下对称声调条；扫描未完前画平线）
+			local head_x = track_x + floor(cur_frac * track_w + 0.5)
+			if sc and sc.done and sc.num_secs > 0 then
+				local max_v = sc.max_intensity or 0
+				local cols = sc.num_secs
+				local step_sec = 1
+				if track_w / cols < 2 then
+					cols = mmax(1, floor(track_w / 2))
+					step_sec = sc.num_secs / cols
+				end
+				local col_unplayed = make_color(CFG.COLOR_UNPLAYED)
+				local has_gap = (track_w / cols) >= 3.0
+				for i = 1, cols do
+					local val = 0
+					if step_sec == 1 then
+						local b = sc.bins[i]
+						val = b and b.intensity or 0
+					else
+						local s1 = floor((i - 1) * step_sec) + 1
+						local s2 = mmin(sc.num_secs, floor(i * step_sec) + 1)
+						for k = s1, s2 do
+							local b = sc.bins[k]
+							if b and b.intensity > val then val = b.intensity end
+						end
+					end
+					local cx1 = track_x + floor((i - 1) * track_w / cols)
+					local cx2 = track_x + floor(i * track_w / cols)
+					local cw = mmax(1, (cx2 - cx1) - (has_gap and 1 or 0))
+					local bar_half
+					if max_v > 0 and val > 0 then
+						local lin = mmin(1.0, val / max_v)
+						local shaped = 0.30 * lin + 0.70 * math.sqrt(lin)
+						bar_half = mmax(2, floor(shaped * (half_wave - 1) + 0.5))
+					else
+						bar_half = 1
+					end
+					local is_played = (cx1 + cw * 0.5) <= head_x
+					BarUI.draw_rect_px(
+						gui, cx1, mid_y - bar_half, cw, bar_half * 2,
+						layer + 1.5, is_played and y_col or col_unplayed
+					)
+				end
+			else
+				-- 扫描未完成时画平线
+				local pw = head_x - track_x
+				if pw > 0 then
+					BarUI.draw_rect_px(gui, track_x, mid_y - 1, pw, 2, layer + 1.5, y_col)
+				end
+				if pw < track_w then
+					BarUI.draw_rect_px(gui, head_x, mid_y - 1, track_w - pw, 2, layer + 1.5, make_color(CFG.COLOR_UNPLAYED))
+				end
+			end
+
+			-- 6) 波形上方关键时刻标记（4 色小倒三角）
+			if sc and sc.done and #sc.markers > 0 then
+				for i = 1, #sc.markers do
+					local mk = sc.markers[i]
+					local mk_x = track_x + floor((mmin(dur, mmax(0, mk.t_ms)) / dur) * track_w + 0.5)
+					local is_hov = (hovered_marker == mk)
+					BarUI.draw_marker_triangle(
+						gui, mk_x, mark_tip_y,
+						is_hov and (mark_h + 1) or mark_h,
+						layer + 2.5,
+						make_color(BarUI.marker_color(mk.kind)),
+						is_hov
+					)
+				end
+			end
+
+			-- 7) 播放头（亮白竖线 + 顶部小把手）
+			local head_col = Color(255, 255, 255, 255)
+			BarUI.draw_rect_px(gui, head_x - 1, mid_y - half_wave - 2, 2, half_wave * 2 + 6, layer + 3, head_col)
+			local knob_w = mmax(8, floor(8 * s))
+			local knob_h = mmax(4, floor(4 * s))
+			BarUI.draw_rect_px(gui, floor(head_x - knob_w * 0.5), mid_y + half_wave + 2, knob_w, knob_h, layer + 3.2, head_col)
+
+			-- 8) 拖动虚影播放头与时间 / 鼠标悬停标记或时间气泡
+			local tip_text = nil
+			local tip_anchor_x = nil
+			local tip_border = Color(180, 180, 185, 190)
+
+			if ui.dragging then
+				local gx = track_x + floor((mmin(dur, mmax(0, ui.drag_ms)) / dur) * track_w + 0.5)
+				BarUI.draw_rect_px(gui, gx - 1, mid_y - half_wave - 2, 2, half_wave * 2 + 6, layer + 3.5, Color(200, 255, 255, 255))
+				BarUI.draw_rect_px(gui, floor(gx - knob_w * 0.5), mid_y + half_wave + 2, knob_w, knob_h, layer + 3.6, y_col)
+				tip_text = format_mmss(ui.drag_ms)
+				tip_anchor_x = gx
+				tip_border = y_col
+			elseif hovered_marker then
+				tip_text = BarUI.format_marker_tooltip(hovered_marker)
+				tip_anchor_x = hovered_marker_x
+				tip_border = make_color(BarUI.marker_color(hovered_marker.kind))
+			elseif h_track and has_mouse then
+				local hover_ms = x_to_ms(mx)
+				local hx = mmin(track_x + track_w, mmax(track_x, floor(mx + 0.5)))
+				BarUI.draw_rect_px(gui, hx, mid_y - half_wave, 1, half_wave * 2, layer + 2.8, Color(115, 255, 255, 255))
+				tip_text = format_mmss(hover_ms)
+				tip_anchor_x = hx
+			end
+
+			if tip_text and tip_anchor_x then
+				local ttw, tth = BarUI.measure_text(gui, tip_text)
+				local box_w = floor(ttw + 14 * s)
+				local box_h = floor(tth + 8 * s)
+				local box_x = floor(tip_anchor_x - box_w * 0.5)
+				if box_x < bar_x then box_x = bar_x end
+				if box_x + box_w > bar_x + bar_w then box_x = bar_x + bar_w - box_w end
+				local box_y = bar_y + bar_h + floor(6 * s)
+				BarUI.draw_box_bordered(gui, box_x, box_y, box_w, box_h, layer + 4, Color(220, 12, 14, 18), tip_border)
+				BarUI.draw_text_px(
+					gui, tip_text,
+					floor(box_x + 7 * s), floor(box_y + box_h * 0.5 - tth * 0.34),
+					layer + 4.5, Color(255, 248, 248, 248), 160
+				)
+			end
+
+			-- 9) 无原版 CursorManager 时的软光标兜底
+			if not has_engine_cursor and has_mouse then
+				BarUI.draw_rect_px(gui, floor(mx) - 1, floor(my) - 7, 2, 14, layer + 6, y_col)
+				BarUI.draw_rect_px(gui, floor(mx) - 7, floor(my) - 1, 14, 2, layer + 6, y_col)
+			end
+		end)
+
+		-- 无论绘制是否出错，强制恢复 HdGui 缩放与位移状态，避免污染原版 HUD
+		pcall(function()
+			gui:set_ignore_position_scale(false)
+			gui:set_ignore_size_scale(false)
+			gui:move(Vector3.zero())
+		end)
+		if not ok_draw and not R.logged_bar_draw_err then
+			R.logged_bar_draw_err = true
+			log_msg("进度条绘制异常: " .. tostring(err_draw), "WARN")
+		end
+	end
+
 	local function handle_replay_keyboard()
 		local p = R.player
 		if not p then return end
 		local k = ensure_keys_resolved()
 
+		-- 需求 3：ESC 改为展开/收起进度条与指针（不再直接退出回放）
 		if key_pressed(k.esc) then
-			exit_replay_to_ship("ESC")
+			BarUI.toggle_esc()
 			return
 		end
-		if key_pressed(k.pause) then
-			if p.ended then
-				p:seek(0)
-				p.paused = false
-			else
-				p.paused = not p.paused
-			end
-			log_msg(p.paused and "回放已暂停" or "回放继续播放", "INFO")
+		-- 空格与小键盘 5：暂停 / 继续
+		if key_pressed(k.space) or key_pressed(k.pause) then
+			BarUI.toggle_pause(p)
 		end
-		if key_pressed(k.back_10) then
+		-- 左右方向键与小键盘 4/6：-10s / +10s；上下方向键（上=往后时间）与小键盘 3/1：+60s / -60s
+		if key_pressed(k.left) or key_pressed(k.back_10) then
 			p:seek(p.time_ms - CFG.SEEK_STEP_SMALL_MS)
-		elseif key_pressed(k.fwd_10) then
+		elseif key_pressed(k.right) or key_pressed(k.fwd_10) then
 			p:seek(p.time_ms + CFG.SEEK_STEP_SMALL_MS)
-		elseif key_pressed(k.back_60) then
+		elseif key_pressed(k.down) or key_pressed(k.back_60) then
 			p:seek(p.time_ms - CFG.SEEK_STEP_LARGE_MS)
-		elseif key_pressed(k.fwd_60) then
+		elseif key_pressed(k.up) or key_pressed(k.fwd_60) then
 			p:seek(p.time_ms + CFG.SEEK_STEP_LARGE_MS)
 		end
 		if key_pressed(k.slower) then
@@ -3239,54 +5042,7 @@ do
 		end
 	end
 
-	-- -------------------------------------------------------------------------
-	-- 屏幕角落 HUD 显示（复用 hellbox_dh.lua 已验证的 hd_gui 文本绘制模式）
-	-- -------------------------------------------------------------------------
-	local function format_mmss(ms)
-		local total_s = floor(mmax(0, ms or 0) / 1000)
-		local m = floor(total_s / 60)
-		local s = total_s % 60
-		return sformat("%02d:%02d", m, s)
-	end
-
-	local function draw_replay_hud(hud_inst)
-		local p = R.player
-		if not p or not hud_inst then return end
-		local gui = hud_inst.hd_gui
-		if not gui or not gui.text then return end
-
-		local status_tag = p.ended and "END" or (p.paused and "PAUSED" or "PLAY")
-		local line1 = sformat(
-			"REPLAY  %s / %s  |  %.2fx [%s]  |  CAM: %s",
-			format_mmss(p.time_ms),
-			format_mmss(p.duration_ms),
-			p.speed,
-			status_tag,
-			R.cam_label
-		)
-		if p.mission_outcome == "COMPLETED" then
-			line1 = line1 .. "  |  MISSION COMPLETE"
-		elseif p.mission_outcome == "FAILED" then
-			line1 = line1 .. "  |  MISSION FAILED"
-		end
-		local line2 = "Num5:Pause  Num4/6:+-10s  Num1/3:+-60s  Num7/9:Speed  Num0:Cam  ESC:Exit"
-
-		pcall(function()
-			gui:set_ignore_position_scale(true)
-			gui:move(Vector3.zero())
-			gui:set_current_font("body")
-			local h = (gui.screen_resolution and gui.screen_resolution.height) or 1080
-			local x = 24
-			local y1 = h - 36
-			local y2 = h - 58
-			-- 半透明阴影底字 + 亮色前景（清晰易读，不依赖自定义贴图）
-			gui:text(line1, Vector3(x + 1, y1 - 1, CFG.HUD_LAYER), Color(200, 0, 0, 0))
-			gui:text(line1, Vector3(x, y1, CFG.HUD_LAYER + 1), Color(255, 255, 225, 95))
-			gui:text(line2, Vector3(x + 1, y2 - 1, CFG.HUD_LAYER), Color(160, 0, 0, 0))
-			gui:text(line2, Vector3(x, y2, CFG.HUD_LAYER + 1), Color(210, 210, 220, 230))
-			gui:set_ignore_position_scale(false)
-		end)
-	end
+	-- 旧版角落文字栏已由 BarUI.update_and_draw 替代（挂载在 Hud.update 每帧一次）
 
 	-- -------------------------------------------------------------------------
 	-- 基础层挂钩（Foundation 类 + _G.GameSession + Unit.level）
@@ -3678,15 +5434,39 @@ do
 
 			local orig_flow = u_tbl.flow_event
 			if raw_type(orig_flow) == "function" then
+				local oneway_level_flows = {
+					on_dead = true,
+					set_dead = true,
+					on_upgrade = true,
+					on_activate = true,
+					on_complete = true,
+					do_animation = true,
+				}
 				u_tbl.flow_event = function(unit, event_name)
-					if R.active and unit and (event_name == "on_dead" or event_name == "set_dead") then
+					if R.active and unit then
+						-- 需求 1：Seek 及后置步进期间屏蔽死亡惨叫与血花 flow，放行静默 set_dead
+						-- 【源码】lua__components__health_component.lua:329-341
+						if R.suppress_death_fx and (event_name == "on_dead" or event_name == "on_bleed_dead") then
+							return
+						end
+						-- 需求 2：侦测关卡实体单向 flow 变化（残骸/升级/激活/发射等），登记供往回拖原地换新
 						local lid = R.level_unit_to_id[unit]
 						if lid then
-							if CFG.WRECK_RECOVERY_MODE == "keep_intact" then
-								-- 退路模式：不触发单向残骸流事件，保持模型完好但任务 HUD 照常成功/失败
-								return
+							if event_name == "on_dead" or event_name == "set_dead" then
+								if CFG.WRECK_RECOVERY_MODE == "keep_intact" then
+									return
+								end
+								R.wrecked_level_ids[lid] = true
+								R.dirty_level_ids[lid] = true
+								if R.player then
+									R.player:note_level_change(lid, R.player.time_ms)
+								end
+							elseif oneway_level_flows[event_name] then
+								R.dirty_level_ids[lid] = true
+								if R.player then
+									R.player:note_level_change(lid, R.player.time_ms)
+								end
 							end
-							R.wrecked_level_ids[lid] = true
 						end
 					end
 					return orig_flow(unit, event_name)
@@ -3819,8 +5599,27 @@ do
 							R.fade_in_timer = 0
 							R.real_dt = 0
 							R.post_seek_nudge_frames = 0
+							R.post_seek_dead_nudge = 0
+							R.suppress_death_fx = false
 							R.initial_pump_done = false
 							capture_level_units(self.entity_spawner)
+							-- 启动战斗强度与单向关卡物件分帧扫描器（先给首帧预算，未完则每帧继续）
+							if R.scanner then
+								pcall(R.scanner.close, R.scanner)
+								R.scanner = nil
+							end
+							R.scanner_applied = false
+							if R.nrec then
+								local sc, serr = IntensityScanner.from_nrec(R.nrec)
+								if sc then
+									R.scanner = sc
+									BarUI.tick_scanner(CFG.SCAN_INIT_BUDGET_SEC)
+								else
+									log_msg("创建强度扫描器失败: " .. tostring(serr), "WARN")
+								end
+							end
+							BarUI.on_enter_game()
+							ensure_keys_resolved()
 							log_msg("已进入回放 StateGame，等待首帧同步并开始喂数据", "INFO")
 						end)
 						if not ok then abort_replay(err) end
@@ -3868,12 +5667,13 @@ do
 						end)
 						if not ok_i then abort_replay(err_i) end
 
-						-- 暂停时组件模拟 dt=0 定格画面（Seek 后保留 2 帧微步进刷新新实体），倍速时同步缩放组件模拟 dt
+						-- 暂停时组件模拟 dt=0 定格画面（Seek 后保留短步进刷新新实体与尸体倒地姿势），倍速时同步缩放模拟 dt
 						local sim_dt = dt
 						if R.player then
 							if R.player.paused then
-								if R.post_seek_nudge_frames > 0 then
-									R.post_seek_nudge_frames = R.post_seek_nudge_frames - 1
+								if R.post_seek_dead_nudge > 0 then
+									sim_dt = CFG.DEAD_SEEK_NUDGE_DT
+								elseif R.post_seek_nudge_frames > 0 then
 									sim_dt = 0.001 -- 【暂定】暂停态 Seek 后的微步进 dt
 								else
 									sim_dt = 0
@@ -3916,12 +5716,27 @@ do
 						local sim_dt = dt
 						if R.player then
 							if R.player.paused then
-								sim_dt = 0
+								if R.post_seek_dead_nudge > 0 then
+									sim_dt = CFG.DEAD_SEEK_NUDGE_DT
+								else
+									sim_dt = 0
+								end
 							else
 								sim_dt = dt * R.player.speed
 							end
 						end
-						return orig_upd(self, sim_dt, ...)
+						local r1, r2 = orig_upd(self, sim_dt, ...)
+						-- 帧末递减 Seek 后置微步进并在结束后关闭死亡音效/血花静音保护
+						if R.post_seek_dead_nudge > 0 then
+							R.post_seek_dead_nudge = R.post_seek_dead_nudge - 1
+						end
+						if R.post_seek_nudge_frames > 0 then
+							R.post_seek_nudge_frames = R.post_seek_nudge_frames - 1
+						end
+						if R.suppress_death_fx and R.post_seek_dead_nudge <= 0 and R.post_seek_nudge_frames <= 0 then
+							R.suppress_death_fx = false
+						end
+						return r1, r2
 					end
 					return orig_upd(self, dt, ...)
 				end
@@ -4023,16 +5838,17 @@ do
 			end
 		end
 
-		-- Hud：绘制屏幕角落回放状态栏
+		-- Hud：挂载 Hud.update（每帧仅执行一次，修正任务 D 挂 pre_update_and_draw_hud 每帧绘制 4 次的问题）
+		-- 【源码】lua__hud__hud.lua:925, 1050-1054
 		local hud = rawget(_G, "Hud")
 		if raw_type(hud) == "table" and not R.hooked.Hud then
 			R.hooked.Hud = true
-			local orig_hud = hud.pre_update_and_draw_hud
-			if raw_type(orig_hud) == "function" then
-				hud.pre_update_and_draw_hud = function(self, ...)
-					local r1, r2 = orig_hud(self, ...)
+			local orig_hud_upd = hud.update
+			if raw_type(orig_hud_upd) == "function" then
+				hud.update = function(self, ...)
+					local r1, r2 = orig_hud_upd(self, ...)
 					if R.active and R.in_game then
-						draw_replay_hud(self)
+						BarUI.update_and_draw(self)
 					end
 					return r1, r2
 				end
