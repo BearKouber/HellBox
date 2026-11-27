@@ -158,6 +158,26 @@ do
 		return appdata and (appdata .. "/Arrowhead/Helldivers/hellbox/")
 	end
 
+	-- 2026-11-28 录像文件夹可选：HellBox「录制」页把用户选的文件夹写进 hellbox/netrec-dir.txt
+	-- （系统 ANSI 编码，和这里 io.open 用的一致）；没有这个文件或是空的就用默认 hellbox/netrec/
+	local function custom_netrec_dir(root)
+		local f = io.open(root .. "netrec-dir.txt", "rb")
+		if not f then
+			return nil
+		end
+		local s = f:read("*a")
+		f:close()
+		s = s and string.match(s, "^%s*(.-)%s*$")
+		if not s or s == "" then
+			return nil
+		end
+		s = string.gsub(s, "\\", "/")
+		if string.sub(s, -1) ~= "/" then
+			s = s .. "/"
+		end
+		return s
+	end
+
 	local function is_netrec_enabled()
 		local d = hellbox_dir()
 		if not d then
@@ -1798,11 +1818,22 @@ do
 		end
 		local out_dir = root .. "netrec/"
 		ensure_dir(root .. "netrec")
+		local custom_dir = custom_netrec_dir(root)
+		if custom_dir then
+			ensure_dir(string.sub(custom_dir, 1, -2))
+		end
 
 		local seed = floor((params and params.mission_seed) or 0)
 		local stamp = os.date("%Y%m%d_%H%M%S")
-		local path = out_dir .. stamp .. "_" .. tostring(seed) .. ".nrec"
+		local fname = stamp .. "_" .. tostring(seed) .. ".nrec"
+		local path = (custom_dir or out_dir) .. fname
 		local f, ferr = io.open(path, "wb")
+		if not f and custom_dir then
+			-- 用户选的文件夹写不进去（盘拔了、没权限）：这局先录到默认文件夹，不丢
+			log_msg("录像文件夹写不进去，这局改录到默认文件夹：" .. path .. "：" .. tostring(ferr), "WARN")
+			path = out_dir .. fname
+			f, ferr = io.open(path, "wb")
+		end
 		if not f then
 			log_msg("无法创建录像文件 " .. path .. "：" .. tostring(ferr) .. "（请确认目录 hellbox/netrec 存在）", "ERROR")
 			return

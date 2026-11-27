@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import struct
 import threading
 import time
@@ -42,9 +43,94 @@ def default_hellbox_dir() -> Path:
     return Path(os.getenv("APPDATA") or Path.home()) / "Arrowhead" / "Helldivers" / "hellbox"
 
 
-def default_netrec_dir(hellbox_dir: Path | str | None = None) -> Path:
+NETREC_DIR_FILE = "netrec-dir.txt"   # 2026-11-28 用户选的录像文件夹（系统 ANSI 编码，游戏里 Lua 的 io.open 用的就是它）
+
+
+def builtin_netrec_dir(hellbox_dir: Path | str | None = None) -> Path:
+    """原来的默认位置：%APPDATA%\\Arrowhead\\Helldivers\\hellbox\\netrec。"""
     base = Path(hellbox_dir) if hellbox_dir is not None else default_hellbox_dir()
     return base / "netrec"
+
+
+def custom_netrec_dir(hellbox_dir: Path | str | None = None) -> Path | None:
+    """用户在「录制」页选的文件夹；没选（或文件是空的）返回 None。"""
+    base = Path(hellbox_dir) if hellbox_dir is not None else default_hellbox_dir()
+    try:
+        data = (base / NETREC_DIR_FILE).read_bytes()
+    except OSError:
+        return None
+    try:
+        text = data.decode("mbcs")
+    except (UnicodeDecodeError, LookupError):
+        text = data.decode("utf-8", errors="replace")
+    text = text.strip()
+    return Path(text) if text else None
+
+
+def default_netrec_dir(hellbox_dir: Path | str | None = None) -> Path:
+    """现在用的录像文件夹：用户选过就用选的，没选就是原来的默认位置。录制、战绩、清理都走这里。"""
+    return custom_netrec_dir(hellbox_dir) or builtin_netrec_dir(hellbox_dir)
+
+
+def check_netrec_dir(folder: Path | str) -> str:
+    """能不能当录像文件夹：返回空字符串 = 可以，否则是给用户看的原因。"""
+    path = os.path.abspath(str(folder))
+    try:
+        path.encode("mbcs", errors="strict")
+    except (UnicodeEncodeError, LookupError):
+        return "路径里有游戏读不了的字符（比如生僻字或表情），换一个只有中文、英文和数字的文件夹"
+    try:
+        os.makedirs(path, exist_ok=True)
+        probe = os.path.join(path, ".hellbox-write-test")
+        with open(probe, "wb") as f:
+            f.write(b"ok")
+        os.remove(probe)
+    except OSError as e:
+        return f"这个文件夹写不进去：{e}"
+    return ""
+
+
+def set_netrec_dir(folder: Path | str | None, hellbox_dir: Path | str | None = None) -> Path:
+    """换录像文件夹；folder 为 None 或等于原来的默认位置 = 恢复默认。返回之后用的文件夹。"""
+    base = Path(hellbox_dir) if hellbox_dir is not None else default_hellbox_dir()
+    base.mkdir(parents=True, exist_ok=True)
+    target = base / NETREC_DIR_FILE
+    builtin = builtin_netrec_dir(base)
+    if folder is None or os.path.normcase(os.path.abspath(str(folder))) == os.path.normcase(os.path.abspath(str(builtin))):
+        try:
+            os.remove(target)
+        except FileNotFoundError:
+            pass
+        builtin.mkdir(parents=True, exist_ok=True)
+        return builtin
+    why = check_netrec_dir(folder)
+    if why:
+        raise OSError(why)
+    path = os.path.abspath(str(folder))
+    tmp = target.with_name(target.name + ".tmp")
+    tmp.write_bytes(path.encode("mbcs") + b"\r\n")
+    os.replace(tmp, target)
+    return Path(path)
+
+
+def move_recordings(src: Path | str, dst: Path | str, protect_recent_sec: float = PROTECT_RECENT_SEC) -> tuple[int, int]:
+    """把 src 里的 .nrec 搬到 dst；正在写的（1 分钟内改过的）不搬。返回（搬了几个，没搬几个）。"""
+    src, dst = Path(src), Path(dst)
+    if not src.is_dir() or os.path.normcase(os.path.abspath(src)) == os.path.normcase(os.path.abspath(dst)):
+        return 0, 0
+    dst.mkdir(parents=True, exist_ok=True)
+    moved = skipped = 0
+    now = time.time()
+    for p in sorted(src.glob("*.nrec")):
+        try:
+            if now - p.stat().st_mtime < protect_recent_sec or (dst / p.name).exists():
+                skipped += 1
+                continue
+            shutil.move(str(p), str(dst / p.name))
+            moved += 1
+        except OSError:
+            skipped += 1
+    return moved, skipped
 
 
 def _atomic_write_text(path: Path, text: str, encoding: str = "utf-8") -> None:
@@ -323,7 +409,8 @@ class NetrecIndex:
     """按文件名 + 修改时间缓存的录像目录索引。"""
 
     def __init__(self, netrec_dir: Path | str | None = None):
-        self.netrec_dir = Path(netrec_dir) if netrec_dir is not None else default_netrec_dir()
+        # 没指定就每次扫描时现查（用户在「录制」页换了文件夹，战绩马上跟着走）
+        self._fixed_dir = Path(netrec_dir) if netrec_dir is not None else None
         self._lock = threading.Lock()
         self._cache: dict[str, tuple[int, int, NrecMeta | None]] = {}
         self.parse_count = 0
@@ -331,6 +418,10 @@ class NetrecIndex:
     def clear_cache(self) -> None:
         with self._lock:
             self._cache.clear()
+
+    @property
+    def netrec_dir(self) -> Path:
+        return self._fixed_dir if self._fixed_dir is not None else default_netrec_dir()
 
     def scan(self) -> list[NrecMeta]:
         with self._lock:
@@ -443,7 +534,13 @@ def write_netplay_trigger(nrec_path: Path | str, hellbox_dir: Path | str | None 
     base = Path(hellbox_dir) if hellbox_dir is not None else default_hellbox_dir()
     target = base / "netplay.txt"
     full_path = os.path.abspath(str(nrec_path))
-    _atomic_write_text(target, full_path + "\n", encoding="utf-8")
+    # 游戏里 Lua 的 io.open 按系统 ANSI 编码认路径（中文用户名 / 中文文件夹用 UTF-8 会打不开）
+    try:
+        full_path.encode("mbcs", errors="strict")
+        enc = "mbcs"
+    except (UnicodeEncodeError, LookupError):
+        enc = "utf-8"
+    _atomic_write_text(target, full_path + "\n", encoding=enc)
     return target
 
 

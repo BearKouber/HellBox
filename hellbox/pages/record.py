@@ -4,6 +4,8 @@
 - 开关就是 netrec 的每局录像：%APPDATA%\\Arrowhead\\Helldivers\\hellbox\\netrec-on.txt / netrec-off.txt（netrec_index.py），
   游戏里 mod/src/netrec.lua 看到开着就录，录像放 hellbox\\netrec\\*.nrec。
 - 开着时可以在「战绩」里点开一局按「回放」重看；这些录像也是训练 AI 队友的数据（用户要求说明里写上，请玩家留着）。
+- 2026-11-28 用户要求录像文件夹可选：默认还是原来的位置（更新后也找得到旧录像、可以自己删），可以换到别的盘；
+  选的文件夹写进 hellbox\\netrec-dir.txt（netrec_index.set_netrec_dir），游戏录制和战绩回放都跟着走。
 - find_pid 留在这里：netrec_index.is_game_running 用它判断游戏有没有开（发布版不带 pymem，用 ctypes）。
 """
 import ctypes
@@ -63,8 +65,8 @@ def find_pid(name):
     return None
 
 
-def _recordings():
-    folder = netrec_index.default_netrec_dir()
+def _recordings(folder=None):
+    folder = folder or netrec_index.default_netrec_dir()
     try:
         files = [p for p in folder.glob("*.nrec") if p.is_file()]
     except OSError:
@@ -107,12 +109,21 @@ class RecordPage(Page):
             main.add(ui.text(main.body, "· " + text, size=9), top=14 if n == 0 else 6)
 
         files = ui.Card(self.view, "FILES", "录像", fill=ui.SKY)
+        files.add(ui.text(files.body, "录像存在：", bold=True, size=9))
+        self.folder = files.add(ui.text(files.body, "", size=9), top=2)
+        self.folder.setFont(ui.f_mono(9))
+        self.count = files.add(ui.text(files.body, "", muted=True, size=9), top=6)
         w, lay = ui.hbox()
-        self.count = ui.text(None, "", muted=True, size=9)
-        lay.addWidget(self.count, 1, ui.Qt.AlignmentFlag.AlignVCenter)
         lay.addWidget(ui.Button(None, "打开文件夹", self.open_folder, padx=10, pady=3))
-        files.add(w)
-        files.add(ui.text(files.body, "想看哪一局，去「战绩」页点开那局，按「回放」。", muted=True, size=9), top=8)
+        lay.addSpacing(8)
+        lay.addWidget(ui.Button(None, "换位置…", self.pick_folder, padx=10, pady=3))
+        lay.addSpacing(8)
+        self.btn_default = ui.Button(None, "恢复默认位置", self.reset_folder, padx=10, pady=3)
+        lay.addWidget(self.btn_default)
+        lay.addStretch(1)
+        files.add(w, top=10)
+        files.add(ui.text(files.body, "换位置可以把录像放到别的盘（不占 C 盘）；换了之后录制和「战绩」里的回放都跟着用新位置。"
+                                      "想看哪一局，去「战绩」页点开那局，按「回放」。", muted=True, size=9), top=8)
         self.view.row(main, files)
         self._render()
         self.app.after(POLL_MS, self._tick)
@@ -135,7 +146,11 @@ class RecordPage(Page):
             self.on.set(on)
         self.state.config(text=tr("开着：进任务自动录") if on else tr("关着：不会录，战绩里也就没有回放"),
                           fg=ui.INK if on else ui.MUTED)
-        n, size = _recordings()
+        folder = netrec_index.default_netrec_dir()
+        custom = netrec_index.custom_netrec_dir() is not None
+        self.folder.config(text=str(folder) + ("" if custom else "  " + tr("（默认位置）")))
+        self.btn_default.set_enabled(custom)
+        n, size = _recordings(folder)
         self.count.config(text=T("现在有 {0} 个录像，共 {1}", n, _size_text(size)) if n else tr("还没有录像"))
 
     def _tick(self):
@@ -145,6 +160,58 @@ class RecordPage(Page):
 
     def on_show(self):
         self._render()
+
+    def pick_folder(self):
+        from PySide6.QtWidgets import QFileDialog
+        old = netrec_index.default_netrec_dir()
+        start = str(old if old.is_dir() else old.parent)
+        chosen = QFileDialog.getExistingDirectory(self.view, tr("选一个文件夹放录像"), start)
+        if chosen:
+            self._switch_to(chosen)
+
+    def reset_folder(self):
+        self._switch_to(None)
+
+    def _switch_to(self, chosen):
+        old = netrec_index.default_netrec_dir()
+        new = netrec_index.builtin_netrec_dir() if chosen is None else os.path.abspath(chosen)
+        if os.path.normcase(os.path.abspath(str(old))) == os.path.normcase(os.path.abspath(str(new))):
+            return
+        if chosen is not None:
+            why = netrec_index.check_netrec_dir(new)
+            if why:
+                self.app.say(tr(why), "err")
+                self.app.warn(tr(why))
+                return
+        n_old, _size = _recordings(old)
+        move = False
+        if n_old:
+            move = self.app.ask(T("原来的文件夹里有 {0} 个录像，要一起搬到新位置吗？\n\n"
+                                  "选「否」：它们留在原来的文件夹（{1}），战绩里就看不到了；不想要的话可以自己打开那个文件夹删掉。",
+                                  n_old, old))
+        try:
+            now = netrec_index.set_netrec_dir(chosen)
+        except OSError as e:
+            self.app.say(T("没有完成：{0}", e), "err")
+            return
+        msg = T("录像以后存到：{0}", now)
+        if netrec_index.is_game_running():
+            msg += tr("（游戏开着：正在录的这一局还存在原来的地方，下一局起用新位置）")
+        self.app.say(msg, "ok")
+        self._render()
+        if move:
+            def done(ok, res):
+                if ok:
+                    moved, skipped = res
+                    if skipped:
+                        self.app.say(T("搬过去 {0} 个录像，{1} 个没搬（正在写或新位置已有同名文件）", moved, skipped), "warn")
+                    else:
+                        self.app.say(T("搬过去 {0} 个录像", moved), "ok")
+                else:
+                    self.app.say(T("搬录像没有完成：{0}", res), "err")
+                self._render()
+            self.app.say(tr("正在搬录像…"), "info")
+            self.app.bg(lambda: netrec_index.move_recordings(old, now), done)
 
     def open_folder(self):
         folder = netrec_index.default_netrec_dir()
