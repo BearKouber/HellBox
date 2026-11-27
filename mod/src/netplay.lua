@@ -2450,6 +2450,8 @@ do
 	local function ensure_schema_loaded()
 		if R.schema_loaded then return end
 		R.schema_loaded = true
+		-- 2026-11-27：这两个资源游戏里不存在，结果也没人用；require 不存在的资源可能触发引擎断言，直接不加载。
+		do return end
 		local ok1, lookup = pcall(require, "lua/generated/game_object_fields_lookup")
 		if ok1 and raw_type(lookup) == "table" then
 			for go_type, fmap in pairs(lookup) do
@@ -3331,12 +3333,40 @@ do
 					if not R.active or self.network_session ~= R.vsession then
 						return orig_get_type(self, go_id)
 					end
+					-- 2026-11-27 实测修：EntitySpawner 没有 game_object_types 字段（原版查
+					-- network_object_info_lookup[数字索引]）；录像里 go_type 是名字，
+					-- 按 network_object_types（实体类别 -> 名字列表）反查。
 					local go_type = R.vsession:game_object_type(go_id)
-					local etype = go_type and self.game_object_types[go_type]
-					if etype then
-						return true, etype
+					if go_type == nil then
+						return nil
 					end
-					return false
+					local rev = rawget(self, "_hb_netplay_type_rev")
+					if not rev then
+						rev = {}
+						local nots = self.network_object_types
+						if raw_type(nots) == "table" then
+							for et, names in pairs(nots) do
+								if raw_type(names) == "table" then
+									for _, nm in ipairs(names) do
+										rev[nm] = et
+									end
+								end
+							end
+						end
+						rawset(self, "_hb_netplay_type_rev", rev)
+					end
+					local etype = rev[go_type]
+					if etype == nil and raw_type(go_type) == "number" then
+						local lk = self.network_object_info_lookup
+						local info = lk and lk[go_type]
+						if info then
+							return info.object_type, info.entity_type
+						end
+					end
+					if etype then
+						return go_type, etype
+					end
+					return nil
 				end
 			end
 
