@@ -3830,6 +3830,17 @@ do
 	-- 【源码】health_component.lua:313-351 / enemy_component.lua:1102-1116 / character_component.lua:698-730 / character_state_dead.lua:7
 	function DeadSync.hide_unit_fallback(unit)
 		pcall(Unit.set_unit_visibility, unit, false)
+		-- 关物理前先告诉原版"碰撞体已拆过"：否则 EnemyComponent.update_slaves 之后会在关了物理的单位上
+		-- 再 Unit.destroy_actor（2026-11-28 客机录像快进后物理引擎读空指针闪退，怀疑与此有关）
+		if EntityAux and EntityAux.has_component then
+			local ok_e, has_e = pcall(EntityAux.has_component, unit, "enemy")
+			if ok_e and has_e then
+				local est = EntityAux.state(unit, "enemy")
+				if raw_type(est) == "table" then
+					est.actors_destroyed = true
+				end
+			end
+		end
 		if Unit.disable_physics then
 			pcall(Unit.disable_physics, unit)
 		end
@@ -3920,15 +3931,9 @@ do
 							if raw_type(est) == "table" then
 								est.was_dead = true
 							end
-							if Unit.num_actors and Unit.actor and Actor and Actor.is_physical then
-								local n_act = Unit.num_actors(unit) or 0
-								for a_i = 0, n_act - 1 do
-									local act = Unit.actor(unit, a_i)
-									if act and not Actor.is_physical(act) then
-										pcall(Unit.destroy_actor, unit, a_i)
-									end
-								end
-							end
+							-- 不再自己 Unit.destroy_actor 拆碰撞体：原版 EnemyComponent.update_slaves 看到已死会按
+							-- collision_removal_delay 自己拆（enemy_component.lua:1086-1097）。2026-11-28 客机录像快进后
+							-- 物理引擎每帧更新碰撞体时读到空指针闪退，这条路径只在那次触发过，最可疑。
 							local has_asm = Unit.has_animation_state_machine and Unit.has_animation_state_machine(unit)
 							local has_ev = has_asm and Unit.has_animation_event and Unit.has_animation_event(unit, "death")
 							if has_ev then
