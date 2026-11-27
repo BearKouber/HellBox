@@ -29,8 +29,30 @@ FIELDS = ("epoch", "seed", "race", "difficulty", "mode", "won", "extracted", "st
 PFIELDS = ("kills", "deaths", "teamkills", "shots", "hits", "samples", "extracted", "me")
 RACES = ("虫族", "生化人", "光能者")
 MODES = ("普通任务", "原版选图", "自定义选图", "自定义任务")
-FILTERS = [(-1, "全部")] + list(enumerate(MODES))
-COLS = [("日期", 3), ("阵营", 2), ("难度", 1), ("结果", 3), ("星级", 2), ("用时", 2)]
+# 2026-11-28 用户定：分类改成 报复 / 大图 / Boss（按地图编号里的任务类型分，老战绩也能分），
+# 改过数据（mode 2、3，不管有没有增强）的局另外在「自定义任务」里也放一份。
+KIND_NAMES = {0: "大图", 1: "Boss", 2: "报复", 3: "训练场", 4: "训练场"}
+CUSTOM = 9
+FILTERS = [(-1, "全部"), (2, "报复"), (0, "大图"), (1, "Boss"), (CUSTOM, "自定义任务")]
+COLS = [("日期", 3), ("类型", 2), ("阵营", 2), ("难度", 1), ("结果", 3), ("星级", 2), ("用时", 2)]
+
+
+def mission_kind(row):
+    """地图编号后两位 // 20 = 任务类型（lua__settings__difficulty_settings.lua get_mission_params：
+    0 mission 大图、1 boss、2 genocide 报复、3/4 训练场）。"""
+    return (int(row.get("seed") or 0) % 100) // 20 % 5
+
+
+def is_custom(row):
+    return row.get("mode") in (2, 3)
+
+
+def in_filter(row, f):
+    if f < 0:
+        return True
+    if f == CUSTOM:
+        return is_custom(row)
+    return mission_kind(row) == f
 SHOW_MAX = 60
 
 
@@ -206,8 +228,8 @@ def cells(row):
     race = RACES[row["race"]] if 0 <= row["race"] < len(RACES) else "其他"
     word, color = outcome(row)
     stars = "★" * row["stars"] + "☆" * (3 - row["stars"]) if row["stars"] else "—"
-    return [(stamp, ui.INK), (race, ui.INK), (str(row["difficulty"]), ui.INK), (word, color), (stars, ui.INK),
-            (time_text(row["seconds"]), ui.INK)]
+    return [(stamp, ui.INK), (KIND_NAMES.get(mission_kind(row), "其他"), ui.INK), (race, ui.INK),
+            (str(row["difficulty"]), ui.INK), (word, color), (stars, ui.INK), (time_text(row["seconds"]), ui.INK)]
 
 
 def _paint_cols(p, rect, texts, font, weights):
@@ -300,12 +322,6 @@ class ResultsPage(Page):
 
         # ---- 列表
         self.list_card = ui.Card(self.view, "RESULTS", "最近的战斗", fill=ui.MINT)
-        self.rec_on = ui.Var(netrec_index.is_recording_enabled())
-        self.rec_toggle = ui.Toggle(None, self.rec_on, command=self._flip_rec)
-        rec_bar = ui.line(ui.Label(tr("录下每局（可回放）"), font=ui.f_zh(9, True)), 8, self.rec_toggle, stretch=False)
-        ui.hover_help(rec_bar, tr("录下每局（可回放）"),
-                      tr("开着时进任务会自动录下这局，之后可以在战绩里点「回放」。最多保留最近 100 个录像。"))
-        self.list_card.head_lay.addWidget(rec_bar, 0, Qt.AlignmentFlag.AlignVCenter)
         self.filter = ui.Var(-1)
         self.seg = ui.Segmented(None, FILTERS, self.filter, command=lambda _v: self.refresh(), padx=9, pady=4, shadow=3)
         self.list_card.add(self.seg, align=ui.LEFT)
@@ -351,24 +367,8 @@ class ResultsPage(Page):
 
     PCOLS = [("玩家", 4), ("杀敌", 1), ("死亡", 1), ("误杀", 1), ("命中率", 2), ("样本", 1), ("撤离", 1)]
 
-    # ------------------------------------------------------------ 录制开关
-    def _flip_rec(self):
-        want = bool(self.rec_on.get())
-        try:
-            actual = netrec_index.set_recording_enabled(want)
-        except OSError as e:
-            self.rec_on.set(netrec_index.is_recording_enabled())
-            self.app.say(T("没有完成：{0}", e), "err")
-            return
-        self.rec_on.set(actual)
-        self.app.say(tr("已开启每局录制：下次进任务自动录。") if actual else tr("已关闭每局录制。"), "ok")
-        if self.opened is not None:
-            self._update_replay_bar()
-
+    # 2026-11-28 录制开关挪到「录制」页（pages/record.py）
     def on_show(self):
-        cur = netrec_index.is_recording_enabled()
-        if bool(self.rec_on.get()) != cur:
-            self.rec_on.set(cur)
         if self.opened is not None:
             self._update_replay_bar(keep_feedback=True)
 
@@ -397,8 +397,8 @@ class ResultsPage(Page):
 
     # ------------------------------------------------------------ 列表
     def refresh(self):
-        mode = self.filter.get()
-        shown = sorted((r for r in self.rows.values() if mode < 0 or r["mode"] == mode),
+        f = self.filter.get()
+        shown = sorted((r for r in self.rows.values() if in_filter(r, f)),
                        key=lambda r: r["epoch"], reverse=True)
         ui.clear_layout(self.list_lay)
         for i, row in enumerate(shown[:SHOW_MAX]):
@@ -415,13 +415,12 @@ class ResultsPage(Page):
         self.opened_rec = rec
         if rec is None:
             self.btn_replay.set_enabled(False)
-            note = tr("这局没有录像") if netrec_index.is_recording_enabled() else tr("这局没有录像（录制没开）")
+            note = tr("这局没有录像") if netrec_index.is_recording_enabled() else tr("这局没有录像（录制没开，在「录制」页打开）")
             self.replay_note.config(text=note, fg=ui.MUTED)
         else:
             self.btn_replay.set_enabled(True)
             if not (keep_feedback and self.replay_triggered):
-                note = "" if rec.is_server else tr("客机录")
-                self.replay_note.config(text=note, fg=ui.MUTED)
+                self.replay_note.config(text="", fg=ui.MUTED)
 
     def _start_replay(self):
         rec = self.opened_rec
@@ -459,15 +458,15 @@ class ResultsPage(Page):
     def open_detail(self, row):
         self.opened = row
         self.replay_triggered = False
-        cur = netrec_index.is_recording_enabled()
-        if bool(self.rec_on.get()) != cur:
-            self.rec_on.set(cur)
         self._update_replay_bar(keep_feedback=False)
         race = RACES[row["race"]] if 0 <= row["race"] < len(RACES) else "其他"
         word, color = outcome(row)
         self.head.config(text=T('{0} · 难度 {1} · {2}', race, row['difficulty'], word), fg=color)
         when = datetime.fromtimestamp(row["epoch"]).strftime("%Y-%m-%d %H:%M")
-        self.sub.config(text=T('{0}  ·  {1}  ·  地图 {2}  ·  {3} 人', when, MODES[row['mode']], row['seed'], row['players']))
+        kind = tr(KIND_NAMES.get(mission_kind(row), "其他"))
+        if is_custom(row):
+            kind = T("{0}（自定义）", kind)
+        self.sub.config(text=T('{0}  ·  {1}  ·  地图 {2}  ·  {3} 人', when, kind, row['seed'], row['players']))
         mods = mods_text(row.get("mods"))
         mods_line = (tr("这局改了：") + tr("、").join(mods) if mods else
                      (tr("这局是旧版 MOD 记的，没记下改了什么。") if row["mode"] in (2, 3) else ""))

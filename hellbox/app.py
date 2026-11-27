@@ -667,11 +667,6 @@ def main():
     try:
         code = qapp.exec()
     finally:
-        try:
-            from pages import record  # 录着的先收好再走
-            record.shutdown()
-        except Exception as e:
-            logbook.exception("HellBox", e)
         alive.stop()
     sys.exit(code)
 

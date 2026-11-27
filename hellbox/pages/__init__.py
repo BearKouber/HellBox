@@ -23,7 +23,7 @@ NAV_BOTTOM = ["about"]
 DEV_ONLY = {"logs", "character"}
 DEV_ONLY.add("quick")
 DEV_ONLY.add("multi")  # 2026-11-26 HD1-039 用户定：8 人房间先只在开发者模式显示
-DEV_ONLY.add("record")  # 2026-11-26 用户定：帮作者录对局（训练潜兵 AI）只在开发者模式显示
+# 2026-11-28 用户定：旧的「帮作者录对局」去掉，「录制」页换成每局录像开关（能回放、也当 AI 训练数据），所有人都看得到
 KON_PAGES = {"mod", "play", "data", "cursor", "about"}
 
 if build.camera_enabled():
