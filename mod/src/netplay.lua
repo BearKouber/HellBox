@@ -2806,6 +2806,37 @@ do
 		end
 	end
 
+	-- 2026-11-27 实测修：任务交互物件（发射平台、终端等）的 slave 建好后卡在 waiting_for_sync，
+	-- 要等房主发 rpc_on_game_object_sync_received（原版 StateGame 在队友同步完成后发）。
+	-- 单人录像里房主没有队友，录不到这句，所以回放里补发：发现有物件在等，就以它的主人名义发一次。
+	local function replay_release_waiting_objectives()
+		local sg = R.state_game
+		local em = sg and sg.entity_manager
+		if not em or not em.get_slave_entities then return end
+		local ok, slaves = pcall(em.get_slave_entities, em, "objective_interact_object")
+		if not ok or raw_type(slaves) ~= "table" then return end
+		local senders
+		for unit, ext in pairs(slaves) do
+			local st = raw_type(ext) == "table" and ext.state
+			if st and st.waiting_for_sync and Unit.alive(unit) then
+				local ok_o, owner = pcall(EntityAux.owner, unit)
+				if ok_o and owner ~= nil then
+					senders = senders or {}
+					senders[owner] = true
+				end
+			end
+		end
+		if senders then
+			for owner in pairs(senders) do
+				dispatch_rpc_to_receiver("rpc_on_game_object_sync_received", owner, {}, 0)
+			end
+			if not R.logged_objective_release then
+				R.logged_objective_release = true
+				log_msg("补发任务物件同步完成信号（单人录像里没有）", "INFO")
+			end
+		end
+	end
+
 	local function build_runtime_adapter()
 		return {
 			on_go_created = function(go_id, owner_peer, _kind, _go_type)
@@ -3877,6 +3908,11 @@ do
 						end
 						-- 防止任何原版逻辑把 wants_exit 置真踢去结算页
 						self.wants_exit = false
+						local ok_rel, err_rel = pcall(replay_release_waiting_objectives)
+						if not ok_rel and not R.logged_objective_release_err then
+							R.logged_objective_release_err = true
+							log_msg("补发任务物件同步信号出错: " .. tostring(err_rel), "WARN")
+						end
 						local sim_dt = dt
 						if R.player then
 							if R.player.paused then
@@ -3967,11 +4003,16 @@ do
 			local orig_cam_upd = cm.update
 			if raw_type(orig_cam_upd) == "function" then
 				cm.update = function(self, dt, ...)
+					-- 2026-11-27 用户要：暂停时只停时间，镜头照常跟随（拖进度条后镜头跟过去）
+					if R.active and R.in_game and R.player and R.player.paused and raw_type(R.real_dt) == "number" and R.real_dt > 0 then
+						dt = R.real_dt
+					end
 					if R.active and R.in_game and R.cam_mode >= 1 and R.cam_mode <= 4 and raw_type(self.targets) == "table" then
 						local av = find_player_avatar_by_slot(R.cam_mode)
 						if av and Unit.alive(av) then
 							local saved = self.targets
-							self.targets = { [av] = true }
+							-- 原版 targets 的值是 {look_ahead, bias} 表，不能填 true
+							self.targets = { [av] = saved[av] or { look_ahead = 0, bias = 1 } }
 							local ok, r1, r2 = pcall(orig_cam_upd, self, dt, ...)
 							self.targets = saved
 							if ok then return r1, r2 end
