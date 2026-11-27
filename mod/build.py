@@ -71,6 +71,7 @@ PATCHES = {
         "src/ai_mech.lua",  # HD1-012（2026-10-13）：机制表（输入、状态计时、发射器连发、出膛 / 爆炸 / 近战 / 挨打事件），录实机操作用
         "src/hb_log.lua",  # 2026-11-14：HellBox 日志本（HellBoxLog 写 hellbox/logs/game.log），要在用它的脚本前面
         "src/netrec.lua",  # 2026-11-27 HD1-042：联机数据录制器（原版回放第 1 步，自用，需 hellbox/netrec-on.txt 触发），要在 hb_log 后面
+        "src/netplay.lua",  # 2026-11-27 HD1-042：原版回放端（假装房主游戏当队友，需 hellbox/netplay.txt 触发），要在 netrec 后面
         "src/hb_probe.lua",  # 2026-11-19：闪退探针（一直写 hellbox/logs/game-probe.txt 现在在干什么；没正常退出 = 可能闪退），要在 hb_log 后面
         "src/hellbox_alive.lua",  # 2026-11-25：HellBox 开没开着（心跳 hellbox-alive.txt）；关了数据 / 玩法 / 配装 / 变强按原版，要在用它的脚本前面
         "src/hellbox_8p.lua",  # 2026-11-26 HD1-039：8 人房间的规则（「多人」页开关；关着时什么都不做），要在 hb_log 后面
