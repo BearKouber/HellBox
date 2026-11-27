@@ -6,9 +6,10 @@ import os
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QRect, Qt
-from PySide6.QtGui import QPainter
+from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QTimer
+from PySide6.QtGui import QCursor, QGuiApplication, QPainter
 
+import loadout_data
 import netrec_index
 import ui
 from pages.base import Page
@@ -68,9 +69,15 @@ def parse_line(line):
         return None, None
     row = dict(zip(FIELDS, values))
     players = []
+    loadouts = {}
     for cell in parts[1 + len(FIELDS):]:
         if cell.startswith("#M"):
             row["mods"] = [m for m in cell[2:].split(";") if m]
+            continue
+        if cell.startswith("#L"):
+            parsed = loadout_data.parse_loadout_cell(cell)
+            if parsed is not None:
+                loadouts[parsed[0]] = parsed[1]
             continue
         bits = cell.split("\t")
         if len(bits) != 1 + len(PFIELDS):
@@ -80,6 +87,9 @@ def parse_line(line):
         except ValueError:
             continue
         players.append({"name": bits[0].strip() or "?", **dict(zip(PFIELDS, nums))})
+    for idx, pl in enumerate(players):
+        if idx in loadouts:
+            pl["loadout"] = loadouts[idx]
     row["list"] = players
     return parts[0], row
 
@@ -232,28 +242,430 @@ def cells(row):
             (str(row["difficulty"]), ui.INK), (word, color), (stars, ui.INK), (time_text(row["seconds"]), ui.INK)]
 
 
-def _paint_cols(p, rect, texts, font, weights):
+STRAT_CAT_COLOR = {
+    "blue": ui.SKY,
+    "red": ui.SALMON,
+    "green": ui.MINT,
+    "vehicle": ui.TAN,
+    "yellow": ui.YELLOW,
+}
+
+
+def _paint_cols(p, rect, texts, font, weights, right_pad=12, translate=True):
     total = sum(weights)
     x = rect.left() + 12
-    width = rect.width() - 24
+    width = rect.width() - 12 - right_pad
     p.setFont(font)
+    fm = ui._fm(font)
     for (text, color), wt in zip(texts, weights):
         w = int(width * wt / total)
         p.setPen(ui.qc(color))
-        p.drawText(QRect(x, rect.top(), w, rect.height()), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, tr(text))
+        shown = tr(text) if translate else text
+        shown = fm.elidedText(shown, Qt.TextElideMode.ElideRight, max(8, w - 6))
+        p.drawText(QRect(x, rect.top(), max(8, w - 4), rect.height()),
+                   Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, shown)
         x += w
 
 
+class _HideFilter(ui.QObject):
+    """在卡片隐藏或窗口失活时立刻收起悬停小窗。"""
+
+    def __init__(self, parent, callback):
+        super().__init__(parent)
+        self._cb = callback
+
+    def eventFilter(self, _obj, ev):
+        if ev.type() in (QEvent.Type.Hide, QEvent.Type.WindowDeactivate):
+            self._cb()
+        return False
+
+
+class _MiniTag(ui.QWidget):
+    """玩家名旁的小标签牌（「我」/「房主」），沿用 ui.Tag 的黑边方块风格。"""
+
+    def __init__(self, text, fill=ui.YELLOW, parent=None):
+        super().__init__(parent)
+        self._text = tr(text)
+        self.fill = fill
+        self.setFont(ui.f_zh(8, True))
+        f = self.font()
+        self.setFixedSize(ui._tw(f, self._text) + 12, ui._lh(f) + 4)
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        r = ui.paint_box(p, self.width(), self.height(), self.fill, 1, 0)
+        p.setFont(self.font())
+        p.setPen(ui.qc(ui.INK))
+        p.drawText(r, Qt.AlignmentFlag.AlignCenter, self._text)
+
+
+class _CatDot(ui.QWidget):
+    """战备分类小色块（蓝/红/绿/车/黄），全部使用 ui.py 现有色板。"""
+
+    def __init__(self, color, parent=None):
+        super().__init__(parent)
+        self.color = color
+        self.setFixedSize(10, 12)
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        ui.paint_box(p, self.width(), self.height(), self.color, 1, 0)
+
+
+def _add_section_title(lay, title, top=8):
+    if top:
+        lay.addSpacing(top)
+    lab = ui.Label(title, font=ui.f_zh(8, True), fg=ui.MUTED)
+    lab.setContentsMargins(0, 0, 0, 2)
+    lay.addWidget(lab)
+
+
+def _make_kv_line(label_text, value_text, label_w=52, font_size=9):
+    w, hl = ui.hbox(spacing=8)
+    vc = Qt.AlignmentFlag.AlignVCenter
+    kl = ui.Label(label_text, font=ui.f_zh(font_size), fg=ui.MUTED)
+    need_w = ui._tw(kl.font(), kl.text()) + 6
+    kl.setFixedWidth(max(label_w, need_w))
+    kl.setContentsMargins(0, 1, 0, 1)
+    vl = ui.Label("", font=ui.f_zh(font_size, True), fg=ui.INK, wrap=True)
+    vl.setText(value_text)
+    vl.setContentsMargins(0, 1, 0, 1)
+    hl.addWidget(kl, 0, Qt.AlignmentFlag.AlignTop)
+    hl.addWidget(vl, 1, vc)
+    return w
+
+
+def _make_strat_row(slot_num, strat_id, font_size=9):
+    w, hl = ui.hbox(spacing=6)
+    vc = Qt.AlignmentFlag.AlignVCenter
+    cat = loadout_data.strat_cat(strat_id)
+    dot = _CatDot(STRAT_CAT_COLOR.get(cat, ui.SKY))
+    num_lab = ui.Label("", font=ui.f_mono(font_size, True), fg=ui.MUTED)
+    num_lab.setText(f"{slot_num}.")
+    num_lab.setContentsMargins(0, 1, 0, 1)
+    name_lab = ui.Label("", font=ui.f_zh(font_size, True), fg=ui.INK)
+    name_lab.setText(loadout_data.strat_name(strat_id))
+    name_lab.setContentsMargins(0, 1, 0, 1)
+    hl.addWidget(dot, 0, vc)
+    hl.addWidget(num_lab, 0, vc)
+    hl.addWidget(name_lab, 1, vc)
+    return w
+
+
+def _build_title_row(name, is_me, is_host, font_size=10, right_note=""):
+    w, hl = ui.hbox(spacing=6)
+    vc = Qt.AlignmentFlag.AlignVCenter
+    nm = ui.Label("", font=ui.f_zh(font_size, True), fg=ui.INK)
+    nm.setText(name)
+    nm.setContentsMargins(0, 0, 0, 0)
+    hl.addWidget(nm, 0, vc)
+    if is_me:
+        hl.addWidget(_MiniTag("我", fill=ui.YELLOW), 0, vc)
+    if is_host:
+        hl.addWidget(_MiniTag("房主", fill=ui.SKY), 0, vc)
+    hl.addStretch(1)
+    if right_note:
+        nl = ui.Label(right_note, font=ui.f_zh(8), fg=ui.MUTED)
+        nl.setContentsMargins(0, 0, 0, 0)
+        hl.addWidget(nl, 0, vc)
+    return w
+
+
+def _empty_loadout_reason(has_rec):
+    if has_rec:
+        return tr("录像里没抓到这名玩家的装备")
+    return tr("这局没记装备（装了新版之后打的局才有）")
+
+
+class LoadoutPopup(ui.QWidget):
+    """玩家行悬停 1 秒后弹出的装备小窗：不抢焦点、鼠标穿透不闪烁、边缘自动避让。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowFlags(
+            Qt.WindowType.ToolTip
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+        outer = ui.QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        self.box = ui.Box(self, fill=ui.CARD, border=2, shadow=5, pad=(12, 10, 12, 10))
+        self.box.setMinimumWidth(270)
+        self.box.setMaximumWidth(400)
+        outer.addWidget(self.box)
+        self._body, self._lay = ui.vbox(spacing=2)
+        self.box.lay.addWidget(self._body)
+
+    def set_content(self, player, loadout, *, loading=False, has_rec=False):
+        ui.clear_layout(self._lay)
+        is_me = bool(player.get("me"))
+        is_host = bool(loadout and loadout.get("is_host"))
+        self._lay.addWidget(_build_title_row(player.get("name") or "?", is_me, is_host, font_size=10))
+        self._lay.addSpacing(5)
+        self._lay.addWidget(ui.ink_line(1))
+
+        if loading:
+            self._lay.addSpacing(6)
+            lab = ui.Label("正在读取录像中的装备…", font=ui.f_zh(9), fg=ui.MUTED, wrap=True)
+            lab.setContentsMargins(0, 2, 0, 2)
+            self._lay.addWidget(lab)
+        elif not loadout_data.has_loadout_content(loadout):
+            self._lay.addSpacing(6)
+            lab = ui.Label("", font=ui.f_zh(9), fg=ui.MUTED, wrap=True)
+            lab.setText(_empty_loadout_reason(has_rec))
+            lab.setContentsMargins(0, 2, 0, 2)
+            self._lay.addWidget(lab)
+        else:
+            # 1. 武器：主武器、副武器、手雷
+            weap_items = []
+            if loadout.get("primary"):
+                weap_items.append(("主武器", loadout_data.weapon_name(loadout["primary"])))
+            if loadout.get("sidearm"):
+                weap_items.append(("副武器", loadout_data.weapon_name(loadout["sidearm"])))
+            if loadout.get("grenade"):
+                weap_items.append(("手雷", loadout_data.grenade_name(loadout["grenade"])))
+            if weap_items:
+                _add_section_title(self._lay, "武器", top=6)
+                for k_lbl, val in weap_items:
+                    self._lay.addWidget(_make_kv_line(k_lbl, val, label_w=46, font_size=9))
+
+            # 2. 天赋
+            if loadout.get("perk"):
+                _add_section_title(self._lay, "天赋", top=7)
+                plab = ui.Label("", font=ui.f_zh(9, True), fg=ui.INK)
+                plab.setText(loadout_data.perk_name(loadout["perk"]))
+                plab.setContentsMargins(0, 1, 0, 1)
+                self._lay.addWidget(plab)
+
+            # 3. 战备（按当局槽位顺序排）
+            strats = loadout.get("strats") or []
+            if strats:
+                _add_section_title(self._lay, "战备", top=7)
+                for idx, sid in enumerate(strats, 1):
+                    self._lay.addWidget(_make_strat_row(idx, sid, font_size=9))
+
+            # 4. 护甲（只显示重甲 / 全地形靴等影响玩法的）
+            armors = [a for a in loadout_data.armor_names(loadout.get("armor"))
+                      if not loadout.get("perk") or a != loadout_data.perk_name(loadout["perk"])]  # 重甲 / 全地形靴本身就是天赋，和天赋一样就不重复写
+            if armors:
+                _add_section_title(self._lay, "护甲", top=7)
+                alab = ui.Label("", font=ui.f_zh(9, True), fg=ui.INK)
+                alab.setText(" / ".join(armors))
+                alab.setContentsMargins(0, 1, 0, 1)
+                self._lay.addWidget(alab)
+
+        self._lay.activate()
+        self.box.adjustSize()
+        self.adjustSize()
+
+    def show_near(self, global_pos, bounds=None):
+        self.adjustSize()
+        w, h = max(self.width(), self.sizeHint().width()), max(self.height(), self.sizeHint().height())
+        if bounds is None:
+            scr = QGuiApplication.screenAt(global_pos) or QGuiApplication.primaryScreen()
+            bounds = scr.availableGeometry() if scr is not None else QRect(0, 0, 1920, 1080)
+        x = global_pos.x() + 14
+        y = global_pos.y() + 16
+        if x + w > bounds.right() - 4:
+            x = global_pos.x() - w - 14
+        if y + h > bounds.bottom() - 4:
+            y = global_pos.y() - h - 14
+        x = max(bounds.left() + 4, min(x, bounds.right() - w - 4))
+        y = max(bounds.top() + 4, min(y, bounds.bottom() - h - 4))
+        self.move(x, y)
+        self.show()
+
+
+class _MiniStat(ui.QWidget):
+    """展开详情里的紧凑单项数据格，沿用 Stat 风格。"""
+
+    def __init__(self, title, value, fg=ui.INK, parent=None):
+        super().__init__(parent)
+        self.title = tr(title)
+        self.value = value
+        self.fg = fg
+        self.setFixedHeight(44)
+        self.setMinimumWidth(72)
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        r = ui.paint_box(p, self.width(), self.height(), ui.CARD, 1, 0)
+        p.setPen(ui.qc(ui.MUTED))
+        p.setFont(ui.f_zh(8, True))
+        p.drawText(r.adjusted(7, 3, -5, 0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop, self.title)
+        p.setPen(ui.qc(self.fg))
+        p.setFont(ui.f_mono(10, True))
+        p.drawText(r.adjusted(7, 0, -5, -3), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignBottom, self.value)
+
+
+class PlayerDetailPanel(ui.QWidget):
+    """点击玩家行后在下方就地展开的装备与详细数据块。"""
+
+    def __init__(self, player, loadout, *, loading=False, has_rec=False, parent=None):
+        super().__init__(parent)
+        self.me = bool(player.get("me"))
+        self._lay = ui.QVBoxLayout(self)
+        self._lay.setContentsMargins(16, 12, 14, 12)
+        self._lay.setSpacing(8)
+        self.update_content(player, loadout, loading=loading, has_rec=has_rec)
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        p.fillRect(self.rect(), ui.qc(ui.WHITE))
+        p.fillRect(0, 0, 4, self.height(), ui.qc(ui.YELLOW if self.me else ui.MINT))
+        p.fillRect(0, self.height() - 1, self.width(), 1, ui.qc(ui.DOT))
+
+    def update_content(self, player, loadout, *, loading=False, has_rec=False):
+        ui.clear_layout(self._lay)
+        is_me = bool(player.get("me"))
+        is_host = bool(loadout and loadout.get("is_host"))
+        src = loadout.get("source") if loadout else None
+        src_note = ""
+        if loadout_data.has_loadout_content(loadout):
+            if src in ("nrec", "feed+nrec"):
+                src_note = "装备来自本局录像"
+            elif src == "feed":
+                src_note = "装备来自战绩记录"
+        self._lay.addWidget(_build_title_row(player.get("name") or "?", is_me, is_host, font_size=11, right_note=src_note))
+
+        # 1. 详细数据（击杀、死亡、误杀、开枪、命中和命中率、样本、是否撤离）
+        shots = int(player.get("shots") or 0)
+        hits = int(player.get("hits") or 0)
+        acc = f"{hits / shots:.0%}" if shots else "—"
+        hits_val = f"{hits} ({acc})" if shots else "0 (—)"
+        deaths = int(player.get("deaths") or 0)
+        tks = int(player.get("teamkills") or 0)
+        extracted = bool(player.get("extracted"))
+        stats_row, sl = ui.hbox(spacing=6)
+        stat_specs = [
+            ("杀敌", str(int(player.get("kills") or 0)), ui.INK, 1),
+            ("死亡", str(deaths), ui.BAD if deaths else ui.INK, 1),
+            ("误杀", str(tks), ui.BAD if tks else ui.INK, 1),
+            ("开枪", str(shots), ui.INK, 1),
+            ("命中", hits_val, ui.INK, 2),
+            ("样本", str(int(player.get("samples") or 0)), ui.INK, 1),
+            ("撤离", tr("已撤离") if extracted else tr("未撤离"), ui.GOOD if extracted else ui.MUTED, 1),
+        ]
+        for st_title, st_val, st_fg, wt in stat_specs:
+            sl.addWidget(_MiniStat(st_title, st_val, fg=st_fg), wt)
+        self._lay.addWidget(stats_row)
+
+        # 2. 装备区（宽松两栏：左 武器+天赋+护甲，右 4 个战备）
+        sep = ui.QWidget()
+        sep.setFixedHeight(1)
+        ui.filled(sep, ui.DOT)
+        self._lay.addWidget(sep)
+
+        if loading:
+            lab = ui.Label("正在读取录像中的装备…", font=ui.f_zh(9), fg=ui.MUTED, wrap=True)
+            self._lay.addWidget(lab)
+        elif not loadout_data.has_loadout_content(loadout):
+            lab = ui.Label("", font=ui.f_zh(9), fg=ui.MUTED, wrap=True)
+            lab.setText(_empty_loadout_reason(has_rec))
+            self._lay.addWidget(lab)
+        else:
+            left_w, ll = ui.vbox(spacing=2)
+            right_w, rl = ui.vbox(spacing=3)
+            has_left = False
+            has_right = False
+
+            weap_items = []
+            if loadout.get("primary"):
+                weap_items.append(("主武器", loadout_data.weapon_name(loadout["primary"])))
+            if loadout.get("sidearm"):
+                weap_items.append(("副武器", loadout_data.weapon_name(loadout["sidearm"])))
+            if loadout.get("grenade"):
+                weap_items.append(("手雷", loadout_data.grenade_name(loadout["grenade"])))
+            if weap_items:
+                has_left = True
+                _add_section_title(ll, "武器", top=0)
+                for k_lbl, val in weap_items:
+                    ll.addWidget(_make_kv_line(k_lbl, val, label_w=54, font_size=10))
+
+            if loadout.get("perk"):
+                has_left = True
+                _add_section_title(ll, "天赋", top=8 if weap_items else 0)
+                plab = ui.Label("", font=ui.f_zh(10, True), fg=ui.INK)
+                plab.setText(loadout_data.perk_name(loadout["perk"]))
+                plab.setContentsMargins(0, 1, 0, 1)
+                ll.addWidget(plab)
+
+            armors = [a for a in loadout_data.armor_names(loadout.get("armor"))
+                      if not loadout.get("perk") or a != loadout_data.perk_name(loadout["perk"])]  # 重甲 / 全地形靴本身就是天赋，和天赋一样就不重复写
+            if armors:
+                has_left = True
+                _add_section_title(ll, "护甲", top=8 if (weap_items or loadout.get("perk")) else 0)
+                alab = ui.Label("", font=ui.f_zh(10, True), fg=ui.INK)
+                alab.setText(" / ".join(armors))
+                alab.setContentsMargins(0, 1, 0, 1)
+                ll.addWidget(alab)
+            ll.addStretch(1)
+
+            strats = loadout.get("strats") or []
+            if strats:
+                has_right = True
+                _add_section_title(rl, "战备", top=0)
+                for idx, sid in enumerate(strats, 1):
+                    rl.addWidget(_make_strat_row(idx, sid, font_size=10))
+            rl.addStretch(1)
+
+            if has_left or has_right:
+                cols_w, cl = ui.hbox(spacing=20)
+                if has_left:
+                    cl.addWidget(left_w, 1)
+                if has_right:
+                    cl.addWidget(right_w, 1)
+                self._lay.addWidget(cols_w)
+
+            # 3. 局内动态（呼叫战备次数、中途换武器/战备、拿过的支援武器与背包）
+            activity_rows = []
+            calls = loadout.get("calls") or []
+            if calls:
+                call_parts = [f"{loadout_data.strat_name(sid)} ×{cnt}" for sid, cnt in calls]
+                activity_rows.append(("呼叫战备", "  ·  ".join(call_parts)))
+            p_hist = loadout.get("primary_history") or []
+            if len(p_hist) > 1:
+                activity_rows.append(("主武器更换", " → ".join(loadout_data.weapon_name(w) for w in p_hist)))
+            s_hist = loadout.get("sidearm_history") or []
+            if len(s_hist) > 1:
+                activity_rows.append(("副武器更换", " → ".join(loadout_data.weapon_name(w) for w in s_hist)))
+            init_strats = loadout.get("init_strats") or []
+            if init_strats and strats and list(init_strats) != list(strats):
+                activity_rows.append(("开局战备", tr("、").join(loadout_data.strat_name(s) for s in init_strats)))
+            sup_weaps = loadout.get("support_weapons") or []
+            if sup_weaps:
+                activity_rows.append(("使用过的支援武器", tr("、").join(loadout_data.weapon_name(w) for w in sup_weaps)))
+            bps = loadout.get("backpacks") or []
+            if bps:
+                activity_rows.append(("使用过的背包", tr("、").join(loadout_data.backpack_name(b) for b in bps)))
+
+            if activity_rows:
+                sep2 = ui.QWidget()
+                sep2.setFixedHeight(1)
+                ui.filled(sep2, ui.DOT)
+                self._lay.addWidget(sep2)
+                _add_section_title(self._lay, "局内动态", top=0)
+                for k_lbl, val in activity_rows:
+                    self._lay.addWidget(_make_kv_line(k_lbl, val, label_w=112, font_size=9))
+
+
 class HeaderRow(ui.QWidget):
-    def __init__(self, cols):
+    def __init__(self, cols, right_pad=12):
         super().__init__()
         self.cols = cols
+        self.right_pad = right_pad
         self.setFixedHeight(30)
 
     def paintEvent(self, _e):
         p = QPainter(self)
         p.fillRect(self.rect(), ui.qc(ui.INK))
-        _paint_cols(p, self.rect(), [(c, ui.CARD) for c, _w in self.cols], ui.f_zh(9, True), [w for _c, w in self.cols])
+        _paint_cols(p, self.rect(), [(c, ui.CARD) for c, _w in self.cols], ui.f_zh(9, True),
+                    [w for _c, w in self.cols], right_pad=self.right_pad)
 
 
 class ResultRow(ui.Clickable):
@@ -319,6 +731,16 @@ class ResultsPage(Page):
         self.opened = None
         self.opened_rec = None
         self.replay_triggered = False
+        self._opened_players = []
+        self._resolved_loadouts = []
+        self._rec_loadout = None
+        self._rec_loading = False
+        self._rec_load_token = 0
+        self._expanded_idx = None
+        self._detail_panel = None
+        self._player_rows = []
+        self._hover_idx = None
+        self._hover_pos = None
 
         # ---- 列表
         self.list_card = ui.Card(self.view, "RESULTS", "最近的战斗", fill=ui.MINT)
@@ -356,13 +778,21 @@ class ResultsPage(Page):
         self.card.add(self.stats_w, top=12)
         self.players_title = self.card.add(ui.Label("玩家", font=ui.f_zh(11, True)), top=16)
         self.players_frame = ui.Box(fill=ui.CARD, border=2, shadow=4)
-        self.players_frame.lay.addWidget(HeaderRow(self.PCOLS))
+        self.players_frame.lay.addWidget(HeaderRow(self.PCOLS, right_pad=26))
         self.players_box, self.players_lay = ui.vbox()
         self.players_frame.lay.addWidget(self.players_box)
         self.card.add(self.players_frame, top=6)
         self.players_note = self.card.add(ui.text(self.card.body, "", muted=True, size=9), top=8)
         self.card_row = self.view.row(self.card)
         self.card_row.hide()
+        self._popup = LoadoutPopup(self.card)
+        self._hover_timer = QTimer(self.card)
+        self._hover_timer.setSingleShot(True)
+        self._hover_timer.setInterval(1000)
+        self._hover_timer.timeout.connect(self._show_hover_popup)
+        self.view.verticalScrollBar().valueChanged.connect(lambda _v: self._cancel_hover())
+        self._hide_filter = _HideFilter(self.card, self._cancel_hover)
+        self.card.installEventFilter(self._hide_filter)
         self.app.after(400, self._tick)
 
     PCOLS = [("玩家", 4), ("杀敌", 1), ("死亡", 1), ("误杀", 1), ("命中率", 2), ("样本", 1), ("撤离", 1)]
@@ -411,6 +841,7 @@ class ResultsPage(Page):
 
     # ------------------------------------------------------------ 回放
     def _update_replay_bar(self, keep_feedback=False):
+        prev_rec = self.opened_rec
         rec = netrec_index.match_recording(self.opened, self.recs) if self.opened else None
         self.opened_rec = rec
         if rec is None:
@@ -421,6 +852,9 @@ class ResultsPage(Page):
             self.btn_replay.set_enabled(True)
             if not (keep_feedback and self.replay_triggered):
                 self.replay_note.config(text="", fg=ui.MUTED)
+        if keep_feedback and rec != prev_rec and self._opened_players:
+            self._start_rec_loadout_load(rec)
+            self._refresh_player_loadout_views()
 
     def _start_replay(self):
         rec = self.opened_rec
@@ -454,8 +888,121 @@ class ResultsPage(Page):
             self.replay_note.config(text=msg, fg=ui.GOOD)
             self.app.say(msg, "ok")
 
+    # ------------------------------------------------------------ 悬停小窗与就地展开
+    def _cancel_hover(self):
+        self._hover_idx = None
+        self._hover_pos = None
+        if getattr(self, "_hover_timer", None) is not None:
+            self._hover_timer.stop()
+        if getattr(self, "_popup", None) is not None:
+            self._popup.hide()
+
+    def _on_player_enter(self, idx, global_pos):
+        self._cancel_hover()
+        if idx == self._expanded_idx:
+            return
+        self._hover_idx = idx
+        self._hover_pos = global_pos
+        self._hover_timer.start(1000)
+
+    def _on_player_move(self, idx, global_pos):
+        if idx == self._hover_idx:
+            self._hover_pos = global_pos
+
+    def _on_player_leave(self, idx):
+        if idx == self._hover_idx:
+            self._cancel_hover()
+
+    def _show_hover_popup(self):
+        idx = self._hover_idx
+        if idx is None or idx == self._expanded_idx or not (0 <= idx < len(self._opened_players)):
+            return
+        if not self.card_row.isVisible():
+            return
+        pl = self._opened_players[idx]
+        lo = self._resolved_loadouts[idx] if idx < len(self._resolved_loadouts) else None
+        loading = self._rec_loading and not loadout_data.has_loadout_content(lo)
+        self._popup.set_content(pl, lo, loading=loading, has_rec=self.opened_rec is not None)
+        pos = self._hover_pos if self._hover_pos is not None else QCursor.pos()
+        self._popup.show_near(pos)
+
+    def _on_player_click(self, idx):
+        self._cancel_hover()
+        if not (0 <= idx < len(self._opened_players)):
+            return
+        if self._expanded_idx == idx:
+            self._collapse_detail_panel()
+            return
+        self._collapse_detail_panel()
+        self._expanded_idx = idx
+        pl = self._opened_players[idx]
+        lo = self._resolved_loadouts[idx] if idx < len(self._resolved_loadouts) else None
+        loading = self._rec_loading and not loadout_data.has_loadout_content(lo)
+        panel = PlayerDetailPanel(pl, lo, loading=loading, has_rec=self.opened_rec is not None)
+        self._detail_panel = panel
+        row_widget = self._player_rows[idx]
+        layout_pos = self.players_lay.indexOf(row_widget)
+        self.players_lay.insertWidget(layout_pos + 1 if layout_pos >= 0 else self.players_lay.count(), panel)
+        self._sync_player_rows_state()
+
+    def _collapse_detail_panel(self):
+        if self._detail_panel is not None:
+            self.players_lay.removeWidget(self._detail_panel)
+            self._detail_panel.hide()
+            self._detail_panel.setParent(None)
+            self._detail_panel.deleteLater()
+            self._detail_panel = None
+        self._expanded_idx = None
+        self._sync_player_rows_state()
+
+    def _sync_player_rows_state(self):
+        for i, prow in enumerate(self._player_rows):
+            prow.set_expanded(i == self._expanded_idx)
+
+    def _refresh_player_loadout_views(self):
+        self._resolved_loadouts = loadout_data.match_players_to_rec(self._opened_players, self._rec_loadout)
+        if self._detail_panel is not None and self._expanded_idx is not None and self._expanded_idx < len(self._opened_players):
+            idx = self._expanded_idx
+            pl = self._opened_players[idx]
+            lo = self._resolved_loadouts[idx]
+            loading = self._rec_loading and not loadout_data.has_loadout_content(lo)
+            self._detail_panel.update_content(pl, lo, loading=loading, has_rec=self.opened_rec is not None)
+        if self._popup.isVisible() and self._hover_idx is not None and self._hover_idx < len(self._opened_players):
+            self._show_hover_popup()
+
+    def _start_rec_loadout_load(self, rec):
+        self._rec_load_token += 1
+        token = self._rec_load_token
+        self._rec_loadout = None
+        self._rec_loading = False
+        if rec is None or not rec.path.is_file():
+            self._resolved_loadouts = [pl.get("loadout") for pl in self._opened_players]
+            return
+        cached = loadout_data.get_cached_nrec_loadout(rec.path)
+        if cached is not None:
+            self._rec_loadout = cached
+            self._resolved_loadouts = loadout_data.match_players_to_rec(self._opened_players, cached)
+            return
+        self._resolved_loadouts = [pl.get("loadout") for pl in self._opened_players]
+        self._rec_loading = True
+        rec_path = rec.path
+        self.app.bg(
+            lambda: loadout_data.extract_nrec_loadout(rec_path),
+            lambda ok, data, tk=token: self._got_rec_loadout(tk, ok, data),
+        )
+
+    def _got_rec_loadout(self, token, ok, data):
+        if token != self._rec_load_token or self.opened is None:
+            return
+        self._rec_loading = False
+        self._rec_loadout = data if ok and isinstance(data, dict) else None
+        self._refresh_player_loadout_views()
+
     # ------------------------------------------------------------ 战绩卡片
     def open_detail(self, row):
+        self._cancel_hover()
+        self._detail_panel = None
+        self._expanded_idx = None
         self.opened = row
         self.replay_triggered = False
         self._update_replay_bar(keep_feedback=False)
@@ -480,38 +1027,107 @@ class ResultsPage(Page):
                                 ("全队杀敌", str(sum(p["kills"] for p in row["list"]) or row["kills"]), ui.WHITE)):
             self.stats_lay.addWidget(Stat(title, value, f, ui.f_zh(13, True) if title == "结果" else None), 1)
         ui.clear_layout(self.players_lay)
-        players = row["list"] or [{"name": "我", "kills": row["kills"], "deaths": row["deaths"],
+        players = row["list"] or [{"name": tr("我"), "kills": row["kills"], "deaths": row["deaths"],
                                    "teamkills": row["teamkills"], "shots": 0, "hits": 0,
                                    "samples": row["samples"], "extracted": row["extracted"], "me": 1}]
+        self._opened_players = list(players)
+        self._start_rec_loadout_load(self.opened_rec)
+        self._player_rows = []
         for i, pl in enumerate(players):
             acc = f"{pl['hits'] / pl['shots']:.0%}" if pl["shots"] else "—"
-            texts = [(pl["name"] + ("（我）" if pl["me"] else ""), ui.INK), (str(pl["kills"]), ui.INK),
+            disp_name = pl["name"] + (tr("（我）") if pl["me"] else "")
+            texts = [(disp_name, ui.INK), (str(pl["kills"]), ui.INK),
                      (str(pl["deaths"]), ui.BAD if pl["deaths"] else ui.INK),
                      (str(pl["teamkills"]), ui.BAD if pl["teamkills"] else ui.INK), (acc, ui.INK),
-                     (str(pl["samples"]), ui.INK), ("是" if pl["extracted"] else "否", ui.GOOD if pl["extracted"] else ui.MUTED)]
-            self.players_lay.addWidget(PlayerRow(texts, i % 2, bool(pl["me"]), self.PCOLS))
-        self.players_note.config(text="" if row["list"] else
-                                 "这局是旧版 MOD 记的，只有你自己的数据（新版 MOD 会记下所有玩家）。")
+                     (str(pl["samples"]), ui.INK), (tr("是" if pl["extracted"] else "否"), ui.GOOD if pl["extracted"] else ui.MUTED)]
+            prow = PlayerRow(
+                texts, i % 2, bool(pl["me"]), self.PCOLS,
+                on_click=lambda idx=i: self._on_player_click(idx),
+                on_enter=lambda pos, idx=i: self._on_player_enter(idx, pos),
+                on_move=lambda pos, idx=i: self._on_player_move(idx, pos),
+                on_leave=lambda idx=i: self._on_player_leave(idx),
+            )
+            self._player_rows.append(prow)
+            self.players_lay.addWidget(prow)
+        self.players_note.config(text=tr("点击玩家行展开详情，悬停 1 秒查看装备。") if row["list"] else
+                                 tr("这局是旧版 MOD 记的，只有你自己的数据（新版 MOD 会记下所有玩家）。"))
         self.list_row.hide()
         self.card_row.show()
         self.view.yview_moveto(0)
 
     def close_detail(self):
+        self._cancel_hover()
+        self._rec_load_token += 1
+        self._collapse_detail_panel()
         self.opened = None
         self.opened_rec = None
         self.replay_triggered = False
+        self._opened_players = []
+        self._resolved_loadouts = []
+        self._rec_loadout = None
+        self._rec_loading = False
+        self._player_rows = []
         self.card_row.hide()
         self.list_row.show()
 
 
-class PlayerRow(ui.QWidget):
-    def __init__(self, texts, stripe, me, cols):
+class PlayerRow(ui.Clickable):
+    def __init__(self, texts, stripe, me, cols, on_click=None, on_enter=None, on_move=None, on_leave=None):
         super().__init__()
         self.texts, self.stripe, self.me, self.cols = texts, stripe, me, cols
+        self._on_click = on_click
+        self._on_enter = on_enter
+        self._on_move = on_move
+        self._on_leave = on_leave
+        self.expanded = False
+        self.setMouseTracking(True)
         self.setFixedHeight(32)
+
+    def set_expanded(self, on):
+        on = bool(on)
+        if on != self.expanded:
+            self.expanded = on
+            self.update()
+
+    def enterEvent(self, e):
+        super().enterEvent(e)
+        if self._on_enter:
+            self._on_enter(e.globalPosition().toPoint())
+
+    def mouseMoveEvent(self, e):
+        super().mouseMoveEvent(e)
+        if self._on_move:
+            self._on_move(e.globalPosition().toPoint())
+
+    def leaveEvent(self, e):
+        super().leaveEvent(e)
+        if self._on_leave:
+            self._on_leave()
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton and self.rect().contains(e.position().toPoint()):
+            if self._on_click:
+                self._on_click()
 
     def paintEvent(self, _e):
         p = QPainter(self)
-        p.fillRect(self.rect(), ui.qc(ui.YELLOW_HOVER if self.me else (ui.INSET if self.stripe else ui.CARD)))
+        if self.expanded:
+            bg = ui.YELLOW if self.me else ui.MINT_HOVER
+        elif self.hovered:
+            bg = ui.YELLOW if self.me else ui.PLAIN_HOVER
+        else:
+            bg = ui.YELLOW_HOVER if self.me else (ui.INSET if self.stripe else ui.CARD)
+        p.fillRect(self.rect(), ui.qc(bg))
         p.fillRect(0, self.height() - 1, self.width(), 1, ui.qc(ui.DOT))
-        _paint_cols(p, self.rect(), self.texts, ui.f_zh(10, True), [w for _c, w in self.cols])
+        _paint_cols(p, self.rect(), self.texts, ui.f_zh(10, True), [w for _c, w in self.cols], right_pad=26, translate=False)
+        tri = ui.qc(ui.INK if self.expanded else ui.MUTED)
+        cx = self.width() - 15
+        cy = self.height() // 2
+        if self.expanded:
+            for i in range(4):
+                w = 7 - 2 * i
+                p.fillRect(cx - w // 2, cy - 2 + i, w, 1, tri)
+        else:
+            for i in range(4):
+                h = 7 - 2 * i
+                p.fillRect(cx - 2 + i, cy - h // 2, 1, h, tri)
