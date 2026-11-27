@@ -63,6 +63,9 @@ do
 		DEAD_SEEK_NUDGE_FRAMES = 4, -- 【暂定】暂停态 Seek 同步已死实体后给 4 帧短步进推进倒地/布娃娃动画
 		DEAD_SEEK_NUDGE_DT = 0.033, -- 【暂定】尸体微步进单帧 dt（秒）
 		SEEK_ALIVE_HP_SENTINEL = 0.0625, -- 拖进度新建的已死敌人先用这个血量按活的建（二进制精确值，便于识别）
+		-- 拖进度时新建的、已经死了的敌人怎么处理："hide" 直接藏起来（默认，用户 2026-11-28 同意）；
+		-- "replay_kill" 先按活的建、过几帧推真实血量让原版重演一次死亡（07cdaeb，未实测）
+		SEEK_NEW_DEAD_MODE = "hide",
 		DEFERRED_KILL_FRAMES = 3, -- 【暂定】按活的建好后过几帧再推真实血量
 		DEFERRED_KILL_NUDGE_FRAMES = 24, -- 【暂定】推真实血量后静音 + 暂停时微步进的帧数（让倒地动作播完）
 		LIVE_SCRUB = false, -- 【暂定】拖动进度条时是否实时 Seek（默认 false：仅画虚影松手才 Seek）
@@ -3593,6 +3596,26 @@ do
 							return false
 						end
 
+						-- 1b) 这次拖进度新建的、已经死了的敌人：直接藏起来，不播任何 flow（不冒烟、不倒地）。
+						-- 录像里敌人死后数据只多留约 4 秒就删（2026-11-27 那局 21 秒死、25 秒删），而且常是被炸碎的（原局根本没尸体），
+						-- 新建单位上原版倒地动作又不生效（站着不动）。藏起来最接近"那一刻的真实样子"，用户 2026-11-28 同意。
+						if not item.reused and CFG.SEEK_NEW_DEAD_MODE == "hide"
+							and EntityAux and EntityAux.has_component and EntityAux.has_component(unit, "enemy") then
+							local hst2 = EntityAux.has_component(unit, "health") and EntityAux.state(unit, "health")
+							if raw_type(hst2) == "table" then
+								-- old_hitpoints = 当前血量：原版 update_slaves 不再进血量变化分支（不发 on_hitpoints_changed / set_dead）
+								hst2.old_hitpoints = hst2.hitpoints
+							end
+							local est2 = EntityAux.state(unit, "enemy")
+							if raw_type(est2) == "table" then
+								-- was_dead 与 is_dead 一致：EnemyComponent.update_slaves 不再播 death
+								est2.was_dead = true
+								est2.actors_destroyed = true
+							end
+							DeadSync.hide_unit_fallback(unit)
+							return "hidden"
+						end
+
 						-- 2) 静默切换热加入死态 flow（set_dead 不放惨叫与血花）
 						pcall(Unit.flow_event, unit, "set_dead")
 						if Unit.set_flow_variable then
@@ -3669,7 +3692,9 @@ do
 						end
 						return true
 					end)
-					if ok_sync and did_corpse then
+					if ok_sync and did_corpse == "hidden" then
+						hide_cnt = hide_cnt + 1
+					elseif ok_sync and did_corpse then
 						corpse_cnt = corpse_cnt + 1
 					elseif not ok_sync then
 						DeadSync.hide_unit_fallback(unit)
@@ -3976,6 +4001,7 @@ do
 				DeadSync.sync_dead_units(dead_list)
 			end,
 			defer_dead_kill = function(obj)
+				if CFG.SEEK_NEW_DEAD_MODE ~= "replay_kill" then return false end
 				-- 只管敌人（类型名以 entity_enemy_ 开头；潜兵、载具名里的 enemy_target 不算）
 				return obj.kind == 1 and raw_type(obj.go_type) == "string" and sfind(obj.go_type, "^entity_enemy_") ~= nil
 			end,
@@ -4282,11 +4308,7 @@ do
 		if ui.bar_visible then
 			ui.esc_pinned = false
 			ui.dragging = false
-			if p and p.paused then
-				ui.esc_hidden_paused = true
-			else
-				ui.last_mouse_move = now - CFG.BAR_HIDE_DELAY - 1
-			end
+			ui.last_mouse_move = now - CFG.BAR_HIDE_DELAY - 1
 			log_msg("ESC 收起进度条", "INFO")
 		else
 			ui.esc_hidden_paused = false
@@ -4589,9 +4611,8 @@ do
 		else
 			p.paused = not p.paused
 		end
-		if p.paused then
-			R.ui.esc_hidden_paused = false
-		end
+		-- 按暂停 / 继续时展开一下进度条，3 秒后照常收起
+		R.ui.last_mouse_move = os.clock()
 		log_msg(p.paused and "回放已暂停" or "回放继续播放", "INFO")
 	end
 
@@ -4669,7 +4690,7 @@ do
 		-- 判定展开 / 收起状态
 		local want_visible = ui.dragging
 			or ui.esc_pinned
-			or (p.paused and not ui.esc_hidden_paused)
+			-- 暂停不再常驻：和播放时一样，鼠标 3 秒不动就收起（用户 2026-11-28 要求）
 			or ((now - ui.last_mouse_move) < CFG.BAR_HIDE_DELAY)
 		ui.bar_visible = want_visible
 
@@ -6039,11 +6060,24 @@ do
 						local ok_h, h = pcall(EntityAux.state, unit, "health")
 						local st = ext.state
 						local evs = ext.settings and ext.settings.enemy_info and ext.settings.enemy_info.spawn_events
+						local fake_dead = nil
 						if ok_h and raw_type(h) == "table" and raw_type(h.hitpoints) == "number"
 							and raw_type(h.constitution) == "number" and (h.hitpoints <= h.constitution or h.hitpoints == CFG.SEEK_ALIVE_HP_SENTINEL)
-							and raw_type(st) == "table" and raw_type(evs) == "table" and evs.patrol then
-							st.spawn_event = "patrol"
+							and raw_type(st) == "table" then
 							R.dead_spawn_skips = (R.dead_spawn_skips or 0) + 1
+							if raw_type(evs) == "table" and evs.patrol then
+								st.spawn_event = "patrol"
+							elseif h.hitpoints <= h.constitution and not h.is_dead then
+								-- 没有站立出场的敌人：已死的直接跳过出场（反正会被藏起来），免得冒钻地特效
+								h.is_dead = true
+								fake_dead = h
+							end
+						end
+						if fake_dead then
+							local ok_s, r1, r2 = pcall(orig_setup, self, unit, ext, ...)
+							fake_dead.is_dead = false
+							if not ok_s then error(r1, 0) end
+							return r1, r2
 						end
 					end
 					return orig_setup(self, unit, ext, ...)
