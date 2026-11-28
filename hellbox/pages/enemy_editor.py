@@ -279,7 +279,7 @@ class EnemyEditor:
                 if kind == "unit" and row.get("key") not in zh.SUMMON_FIELDS:
                     tip += tr("只列这个种族的（一张图只装一个种族，选别的种族会闪退）。")
                 if name == "cyborg_ifv" and row.get("key") in ("spawn_unit_path", "spawn_amount"):
-                    tip += tr("「出怪逻辑」的「载具 / 首领放兵」（普通模式叫「坦克屁股出兵」）选了「只出选中」或「不出」、或设了每次放几只时，以那边为准。")
+                    tip += tr("普通模式数据页的「坦克屁股出兵」选了「只出选中」或「不出」、或设了每次放几只时，以那边为准。")
                 self.plist.row(row["label"], w, T("原版 {0}", self._show(row, base)), help=tip)
         self._build_immune(name, settings)
 

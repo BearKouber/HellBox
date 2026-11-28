@@ -380,6 +380,7 @@ def _with_spawn(rd, data, race=None):
     count, spread = int(simple.get("spawn.count") or 1), int(simple.get("spawn.spread") or 0)
     limit = int(simple.get("spawn.limit") or 16)
     rd = copy.deepcopy(rd or {})
+    rd.pop("veh", None)  # 2026-11-28 用户：出怪块里的载具放兵删了，以前存的不再生效；只认普通模式卡片
     if limit != 16 and not rd.get("cap"):
         rd["cap"] = limit
     sv = simple_veh(data)
@@ -387,9 +388,7 @@ def _with_spawn(rd, data, race=None):
     if race == VEH_RACE and kon["tank_base"]:
         rd["ifv_base"] = 1
     if race == VEH_RACE and sv and not kon["tank"]:
-        veh = rd.get("veh") or {}
-        if (veh.get("mode") or "vanilla") == "vanilla" and not int(veh.get("count") or 0):
-            rd["veh"] = copy.deepcopy(sv)
+        rd["veh"] = copy.deepcopy(sv)
     if count <= 1 and not spread:
         return rd
     src = rd.setdefault("src", {})

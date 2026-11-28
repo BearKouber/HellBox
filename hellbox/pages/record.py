@@ -25,7 +25,7 @@ except ImportError:
         return template.format(*args, **kw)
 
 POLL_MS = 3000
-# 2026-11-28 用户：「录下每局」里的解释文字都删掉（打开开关时弹的提示保留）
+# 2026-11-28 用户：「录下每局」里的解释文字都删掉（打开开关时弹的提示保留）；说明改放悬停底栏
 
 
 # ---------------------------------------------------------------- 找游戏进程（netrec_index.is_game_running 用）
@@ -66,13 +66,15 @@ def _recordings(folder=None):
         files = [p for p in folder.glob("*.nrec") if p.is_file()]
     except OSError:
         files = []
-    total = 0
+    total, newest = 0, 0.0
     for p in files:
         try:
-            total += p.stat().st_size
+            st = p.stat()
         except OSError:
-            pass
-    return len(files), total
+            continue
+        total += st.st_size
+        newest = max(newest, st.st_mtime)
+    return len(files), total, newest
 
 
 def _size_text(n):
@@ -83,40 +85,70 @@ def _size_text(n):
     return f"{n / 1024:.0f} KB"
 
 
+class PathLabel(ui.ElideLabel):
+    """文件夹路径：太长时省略中间（盘符和最后一层都看得到），悬停看全路径。"""
+
+    def _shown_full(self):
+        w = self.rect().adjusted(3, 0, -3, 0).width()
+        return ui._fm(self.font()).horizontalAdvance(self._text) <= w
+
+    def paintEvent(self, _e):
+        p = ui.QPainter(self)
+        p.setFont(self.font())
+        p.setPen(ui.qc(self._fg))
+        r = self.rect().adjusted(3, 0, -3, 0)
+        s = ui._fm(self.font()).elidedText(self._text, ui.Qt.TextElideMode.ElideMiddle, r.width())
+        self._update_tip(s == self._text)
+        p.drawText(r, ui.Qt.AlignmentFlag.AlignLeft | ui.Qt.AlignmentFlag.AlignVCenter, s)
+
+
+def _when_text(ts):
+    import time
+    lt, now = time.localtime(ts), time.localtime()
+    hm = time.strftime("%H:%M", lt)
+    if lt[:3] == now[:3]:
+        return T("今天 {0}", hm)
+    if time.localtime(time.time() - 86400)[:3] == lt[:3]:
+        return T("昨天 {0}", hm)
+    return time.strftime("%m-%d ", lt) + hm
+
+
 class RecordPage(Page):
     key = "record"
     tab = "录制"
     when = "开着时每局自动录，可在战绩里回放"
 
     def build(self):
+        # 2026-11-28 用户：说明文字删了以后开关那块太空 → Claude 重排：两张通栏卡片，统一用「名字 + 右边控件」的行，
+        # 说明都放进悬停底栏（和其它页一样）；录了多少、最近一局放到开关下面，顺手给一个去「战绩」的按钮。
         self.on = ui.Var(netrec_index.is_recording_enabled())
 
         main = ui.Card(self.view, "REC", "录下每局", fill=ui.SALMON)
         self.toggle = ui.Toggle(None, self.on, command=self.flip)
-        w, lay = ui.hbox()
-        lay.addWidget(self.toggle, 0, ui.Qt.AlignmentFlag.AlignVCenter)
-        lay.addSpacing(14)
-        self.state = ui.text(None, "", bold=True)
-        lay.addWidget(self.state, 1)
-        main.add(w)
+        self.state = ui.Label("", font=ui.f_zh(9), fg=ui.MUTED)
+        main.row("每局自动录", self.state, 12, self.toggle, name_w=120,
+                 help="开着时每进一局任务就自动录下来，不用按键，不影响游戏。录好的局在「战绩」里点开，按「回放」重看。")
+        self.count = ui.Label("", font=ui.f_zh(10, True))
+        self.btn_results = ui.Button(None, "去战绩看回放", lambda: self.app.show_page("results"),
+                                     font=ui.f_zh(9, True), padx=10, pady=2, shadow=2)
+        main.row("已经录了", self.count, 12, self.btn_results, name_w=120,
+                 help="录像文件夹里现在有几局、一共多大、最近一局是什么时候录的。")
+        self.view.row(main)
 
-        files = ui.Card(self.view, "FILES", "录像", fill=ui.SKY)
-        files.add(ui.text(files.body, "录像存在：", bold=True, size=9))
-        self.folder = files.add(ui.text(files.body, "", size=9), top=2)
-        self.folder.setFont(ui.f_mono(9))
-        self.count = files.add(ui.text(files.body, "", muted=True, size=9), top=6)
-        w, lay = ui.hbox()
-        lay.addWidget(ui.Button(None, "打开文件夹", self.open_folder, padx=10, pady=3))
-        lay.addSpacing(8)
-        lay.addWidget(ui.Button(None, "换位置…", self.pick_folder, padx=10, pady=3))
-        lay.addSpacing(8)
-        self.btn_default = ui.Button(None, "恢复默认位置", self.reset_folder, padx=10, pady=3)
-        lay.addWidget(self.btn_default)
-        lay.addStretch(1)
-        files.add(w, top=10)
-        files.add(ui.text(files.body, "换位置可以把录像放到别的盘（不占 C 盘）；换了之后录制和「战绩」里的回放都跟着用新位置。"
-                                      "想看哪一局，去「战绩」页点开那局，按「回放」。", muted=True, size=9), top=8)
-        self.view.row(main, files)
+        files = ui.Card(self.view, "FILES", "录像文件夹", fill=ui.SKY)
+        self.where = ui.Label("", font=ui.f_zh(9), fg=ui.MUTED)
+        self.btn_default = ui.Button(None, "恢复默认", self.reset_folder, font=ui.f_zh(9, True), padx=10, pady=2, shadow=2)
+        files.row("存放位置", self.where, 12,
+                  ui.Button(None, "打开文件夹", self.open_folder, font=ui.f_zh(9, True), padx=10, pady=2, shadow=2), 8,
+                  ui.Button(None, "换位置…", self.pick_folder, font=ui.f_zh(9, True), padx=10, pady=2, shadow=2), 8,
+                  self.btn_default, name_w=120,
+                  help="换位置可以把录像放到别的盘（不占 C 盘）；换了之后录制和「战绩」里的回放都用新位置，"
+                       "原来的录像可以一起搬过去。")
+        self.folder = PathLabel("", font=ui.f_mono(9), fg=ui.INK)
+        box = ui.Box(None, fill=ui.INSET, border=2, shadow=0, pad=(8, 4, 8, 4), vertical=False)
+        box.lay.addWidget(self.folder, 1)
+        files.add(box, top=2)
+        self.view.row(files)
         self._render()
         self.app.after(POLL_MS, self._tick)
 
@@ -136,14 +168,17 @@ class RecordPage(Page):
         on = netrec_index.is_recording_enabled()
         if bool(self.on.get()) != on:
             self.on.set(on)
-        self.state.config(text=tr("开着：进任务自动录") if on else tr("关着：不会录，战绩里也就没有回放"),
-                          fg=ui.INK if on else ui.MUTED)
+        self.state.config(text=tr("进任务自动开始") if on else tr("关着：不录，战绩里没有回放"),
+                          fg=ui.MUTED if on else ui.BAD)
         folder = netrec_index.default_netrec_dir()
         custom = netrec_index.custom_netrec_dir() is not None
-        self.folder.config(text=str(folder) + ("" if custom else "  " + tr("（默认位置）")))
+        self.folder.config(text=str(folder))
+        self.where.config(text=tr("你选的文件夹") if custom else tr("默认位置"))
         self.btn_default.set_enabled(custom)
-        n, size = _recordings(folder)
-        self.count.config(text=T("现在有 {0} 个录像，共 {1}", n, _size_text(size)) if n else tr("还没有录像"))
+        n, size, newest = _recordings(folder)
+        self.count.config(text=T("{0} 局 · {1} · 最近 {2}", n, _size_text(size), _when_text(newest)) if n
+                          else tr("还没有录像"), fg=ui.INK if n else ui.MUTED)
+        self.btn_results.set_enabled(bool(n))
 
     def _tick(self):
         if self.app.current is self:
@@ -175,7 +210,7 @@ class RecordPage(Page):
                 self.app.say(tr(why), "err")
                 self.app.warn(tr(why))
                 return
-        n_old, _size = _recordings(old)
+        n_old, _size, _newest = _recordings(old)
         move = False
         if n_old:
             move = self.app.ask(T("原来的文件夹里有 {0} 个录像，要一起搬到新位置吗？\n\n"

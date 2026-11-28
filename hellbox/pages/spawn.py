@@ -31,11 +31,12 @@ CAP_MAX = 64
 SRCS = [("g", "报复关"), ("a", "警报"), ("p", "巡逻")]
 SRC_ZH = dict(SRCS)
 RACE_ZH = {"bugs": "虫族", "cyborgs": "生化人", "illuminates": "光能者"}
-VEH_RACE = "cyborgs"  # 2026-11-27 用户：「载具 / 首领放兵」只在生化人显示、生效（别的族没这个需求）
+VEH_RACE = "cyborgs"  # 2026-11-27 用户：载具放兵只对生化人生效（别的族没这个需求）
+# 2026-11-28 用户：开发者模式「出怪逻辑」里的「载具 / 首领放兵」删掉（怪物属性里步兵战车自己就有放什么兵、放几只）；
+# 普通模式数据页的「坦克屁股出兵」卡片保留，它的设置由 data_blocks._with_spawn 填进 rd["veh"]，这里照样导出。
 MISSION_ZH = {"genocide": "报复关", "mission": "普通任务", "provinggrounds": "试炼场",
               "provinggrounds_genocide_map": "试炼场·报复图"}
 MODES = [("vanilla", "原版"), ("custom", "自己改"), ("mult", "倍数"), ("none", "不出")]
-VEH_MODES = [("vanilla", "原版"), ("only", "只出选中"), ("none", "不出")]
 GLOBAL_CAP = 16
 ALARM_CAP = {"default": 12, "per_difficulty": [6, 8, 10, 12]}
 SPREADS = [(0, "原版"), (1, "小"), (2, "中"), (3, "大")]
@@ -259,22 +260,6 @@ class SpawnEditor:
             return [], 0
         return [("characters/" + m["path"], ds.label(m), m) for m in ok], removed
 
-    def _vehicle_units(self):
-        data = (self.enemy_settings.get("races") or {}).get(self.race) or {}
-        out = []
-        for u in data.get("units") or []:
-            info = (u.get("settings") or {}).get("enemy_info") or {}
-            path = info.get("spawn_unit_path")
-            if not isinstance(path, str) or not path:
-                continue
-            veh = self.names.get("characters/" + str(u.get("path", "")), u.get("name", "载具"))
-            out.append({"vehicle": veh, "path": path, "amount": int(info.get("spawn_amount") or 1),
-                        "unit": self.names.get(path, path.rsplit("/", 1)[-1])})
-        return out
-
-    def _vehicle_defaults(self):
-        return {v["path"]: max(1, v["amount"]) for v in self._vehicle_units()}
-
     def __init__(self, app, view):
         self.app, self.view = app, view
         self.build()
@@ -292,7 +277,6 @@ class SpawnEditor:
         self.spread = 0
         self.limit = 16
         self._blank_race()
-        self.veh_controls = []
         self.controls = []
         self.dirty = False
 
@@ -339,42 +323,18 @@ class SpawnEditor:
         self.menu_box, self.menu_lay = ui.vbox(spacing=0)
         main.add(self.menu_box, top=4)
 
-        # ---- 载具 / 首领放兵
-        veh = ui.Card(self.view, "VEH", "载具 / 首领放兵", fill=ui.SKY)
-        self.v_veh = ui.Var(self.veh_mode)
-        self.seg_veh = ui.Segmented(None, VEH_MODES, self.v_veh, command=self._veh_changed, **seg)
-        self.row_veh = veh.row("方式", self.seg_veh, name_w=90, help="步兵战车放的兵、首领召唤的兵单独算：原版固定放某种怪，这里可以换成你勾选的。")
-        self.v_veh_count = ui.Var("3")
-        self.veh_orig = 3
-        self.veh_step = ui.Stepper(None, self.v_veh_count, 1, 50, width=3, command=self._set_veh_count)
-        self.veh_count_note = ui.Label("", font=ui.f_zh(9), fg=ui.MUTED)
-        self.btn_veh_count = small_button("原版", self._reset_veh_count)
-        self.row_veh_count = veh.row("每次放几只", self.veh_count_note, 10, self.btn_veh_count, 8, self.veh_step, name_w=90,
-                                     help="步兵战车开门一次放几只兵（原版 3 只）。场上上限满了还是放不出来。")
-        self.veh_box, self.veh_lay = ui.vbox(spacing=6)
-        veh.add(self.veh_box, top=6)
-        self.veh_hint = veh.add(ui.text(veh.body, "", muted=True, size=9), top=8)
-
-        self.veh_row = self.view.row(veh)
-        self.rows = [self.view.row(src), self.view.row(main), self.veh_row]
+        self.rows = [self.view.row(src), self.view.row(main)]
         self.shown = True
 
         self._refresh_src()
-        self._rebuild_veh()
 
     def _blank_race(self):
         self.state = {s: {"diff": 12 if s == "g" else 5, "mode": "vanilla", "map": {}, "group": None,
                           "mult": 2, "cap": 0} for s, _ in SRCS}
-        self.veh_mode = "vanilla"
-        self.veh_sel = {}
-        self.veh_qty = {}
-        self.veh_count = 0
 
     def _stash(self):
         self.per_race[self.race] = {
             "src": {k: {kk: copy.deepcopy(vv) for kk, vv in v.items() if kk != "group"} for k, v in self.state.items()},
-            "veh": {"mode": self.veh_mode, "sel": dict(self.veh_sel), "qty": dict(self.veh_qty),
-                    "count": self.veh_count},
             "spread": self.spread}
 
     def _unstash(self, race):
@@ -384,12 +344,6 @@ class SpawnEditor:
             if k in self.state and isinstance(v, dict):
                 self.state[k].update({kk: copy.deepcopy(vv) for kk, vv in v.items()
                                       if kk in ("diff", "mode", "map", "mult", "cap")})
-        veh = d.get("veh") or {}
-        if veh.get("mode") in ("vanilla", "only", "none"):
-            self.veh_mode = veh["mode"]
-        self.veh_sel = dict(veh.get("sel") or {})
-        self.veh_qty = dict(veh.get("qty") or self.veh_sel)
-        self.veh_count = max(0, min(50, int(veh.get("count") or 0)))
 
     def load(self, data, race=None):
         self.per_race = copy.deepcopy(data or {})
@@ -405,16 +359,14 @@ class SpawnEditor:
             self.race = race
         self.v_race.set(self.race)
         self._unstash(self.race)
-        self.v_veh.set(self.veh_mode)
         self.dirty = False
         self._refresh_src()
-        self._rebuild_veh()
 
     def dump(self):
         self._stash()
-        for r, d in self.per_race.items():
-            if r != VEH_RACE and isinstance(d, dict):
-                d.pop("veh", None)
+        for d in self.per_race.values():
+            if isinstance(d, dict):
+                d.pop("veh", None)  # 2026-11-28 出怪块不再存载具放兵
         cap = 0 if self.limit == 16 else self.limit
         for r in RACE_ZH:
             if self.spread or cap or r in self.per_race:
@@ -437,7 +389,6 @@ class SpawnEditor:
         self.shown = on
         for r in self.rows:
             r.setVisible(on)
-        self.veh_row.setVisible(on and self.race == VEH_RACE)
 
 
     def _refresh_src(self):
@@ -472,9 +423,7 @@ class SpawnEditor:
         self._stash()
         self.race = race
         self._unstash(race)
-        self.v_veh.set(self.veh_mode)
         self._refresh_src()
-        self._rebuild_veh()
 
     def _diff_changed(self, diff):
         if not isinstance(diff, int):
@@ -704,105 +653,6 @@ class SpawnEditor:
         self._apply_live()
         self._mark_pending()
 
-    def _veh_changed(self, mode):
-        self.veh_mode = mode
-        self._rebuild_veh()
-        self._mark_pending()
-
-    def _rebuild_veh(self):
-        self.veh_row.setVisible(self.shown and self.race == VEH_RACE)  # 2026-11-27 用户：载具放兵只在生化人出现
-        ui.clear_layout(self.veh_lay)
-        self.veh_controls = []
-        info = self._vehicle_units()
-        if info:
-            parts = [T('{0}放「{1}」×{2}', tr(v['vehicle']), tr(v['unit']), v['amount']) for v in info]
-            self.veh_hint.config(text=tr("这一族原版：") + "；".join(parts) + "。")
-        else:
-            self.veh_hint.config(text="这一族没有写在设置里的载具放兵；首领召唤 / 其它单独刷出来的兵也归这一块管"
-                                      "（原版按它们自己的召唤表）。")
-        self.veh_orig = max(1, int(info[0]["amount"])) if info else 3
-        self.row_veh_count.setVisible(bool(info) and self.veh_mode != "none")
-        self.v_veh_count.set(str(self.veh_count or self.veh_orig))
-        self._veh_count_note()
-        if self.veh_mode == "vanilla":
-            self.veh_lay.addWidget(ui.text(None, "按游戏原版：放哪种兵不动。", muted=True, size=9))
-        elif self.veh_mode == "none":
-            self.veh_lay.addWidget(ui.text(None, "载具 / 首领一只兵都不放。", muted=True, size=9))
-        else:
-            if not self.veh_sel:
-                self.veh_sel = self._vehicle_defaults()
-                self.veh_qty = dict(self.veh_sel)
-            choices, _removed = self._unit_choices()
-            if not choices:
-                self.veh_lay.addWidget(ui.text(None, "没读到怪物清单（ai\\drill_monsters.json）。", muted=True))
-            else:
-                grid_w = ui.QWidget(None)
-                grid = QGridLayout(grid_w)
-                grid.setContentsMargins(8, 2, 8, 0)
-                grid.setHorizontalSpacing(16)
-                grid.setVerticalSpacing(4)
-                grid.setColumnMinimumWidth(2, 24)
-                grid.setColumnStretch(5, 1)
-                for i, (path, label, m) in enumerate(choices):
-                    var = ui.Var(path in self.veh_sel)
-                    cb = ui.CheckBox(None, label, var, command=lambda v=var, p=path: self._set_veh_unit(p, v),
-                                     note="未实测" if m.get("test") == "untested" else None)
-                    grid.addWidget(cb, i // 2, (i % 2) * 3, Qt.AlignmentFlag.AlignLeft | VC)
-                    self.veh_controls += [cb]
-                self.veh_lay.addWidget(grid_w)
-                self.veh_lay.addWidget(ui.text(None, "勾了谁，放出来的兵就换成谁（勾多个就轮着放）。"
-                                                     "一次放几只看上面「每次放几只」。",
-                                               muted=True, size=9))
-                btn = small_button("按原版重选", self._veh_map_sel)
-                self.veh_lay.addWidget(ui.line(btn, "<>"))
-                self.veh_controls.append(btn)
-        self._apply_live()
-
-    def _veh_count_note(self):
-        orig = self.veh_orig
-        self.veh_count_note.config(text=T("原版 {0} 只", orig) if not self.veh_count else T("改过（原版 {0}）", orig))
-        self.btn_veh_count.set_enabled(bool(self.veh_count))
-
-    def _set_veh_count(self, *_a):
-        n = int(self.veh_step.value())
-        self.veh_count = 0 if n == self.veh_orig else n
-        self._veh_count_note()
-        self._mark_pending()
-
-    def _reset_veh_count(self):
-        self.v_veh_count.set(str(self.veh_orig))
-        self._set_veh_count()
-
-    def _set_veh_unit(self, path, var):
-        if not self.live:
-            self.app.say("游戏未运行，无法修改出怪设置。", "warn")
-            return
-        if var.get():
-            self.veh_sel[path] = max(1, int(self.veh_qty.get(path, 1)))
-            self.veh_qty[path] = self.veh_sel[path]
-        else:
-            self.veh_sel.pop(path, None)
-        self._mark_pending()
-
-    def _set_veh_qty(self, path, weight):
-        if not self.live:
-            return
-        n = _num(weight.get(), 0)
-        if n < 1:
-            return
-        self.veh_qty[path] = n
-        if path in self.veh_sel:
-            self.veh_sel[path] = n
-        self._mark_pending()
-
-    def _veh_map_sel(self):
-        self.veh_sel = self._vehicle_defaults()
-        self.veh_qty = dict(self.veh_sel)
-        self._rebuild_veh()
-        self._mark_pending()
-
-        pass
-
     def _mark_pending(self, *_a):
         self.dirty = True
         s = self.state[self.src]
@@ -832,7 +682,7 @@ def race_command(rd, race):
         else:
             cmd = f"{k_mode}=vanilla;{k_logic}=off;{k_map}="
         parts.append(cmd + f";{k_cap}=0")
-    veh = (rd.get("veh") or {}) if race == VEH_RACE else {}  # 2026-11-27 载具放兵只给生化人
+    veh = (rd.get("veh") or {}) if race == VEH_RACE else {}  # 只来自普通模式「坦克屁股出兵」；载具放兵只给生化人
     mode = veh.get("mode") if veh.get("mode") in ("vanilla", "only", "none") else "vanilla"
     units = ",".join(f"{p}*1" for p, n in (veh.get("sel") or {}).items() if int(n) >= 1)
     count = int(veh.get("count") or 0)
@@ -854,9 +704,6 @@ def summary(rd):
         mode = s.get("mode") or "vanilla"
         if mode != "vanilla":
             out.append(z)
-    veh = rd.get("veh") or {}
-    if (veh.get("mode") or "vanilla") != "vanilla" or int(veh.get("count") or 0):
-        out.append("载具")
     if int(rd.get("spread") or 0):
         out.append("散开")
     cap = int(rd.get("cap") or 0)

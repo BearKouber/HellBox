@@ -3957,5 +3957,21 @@
 "搬录像没有完成：{0}": "Moving recordings failed: {0}",
 "正在搬录像…": "Moving recordings…",
 "建构自动装填": "Constitution auto reload",
-"M2016 “建构” 不用按 R：打一发、松开开火就自动补一发，弹仓总是满的或只少一发。按着开火时不装；正在装的这一发开枪打断不了（翻滚、冲刺、切枪可以）。不改装填速度和弹药。": "M2016 Constitution without pressing R: after a shot, once you let go of fire it loads one round, so the magazine is always full or one short. It doesn't load while you hold fire; a round already being loaded can't be cancelled by firing (dodge, sprint or switching weapons can). Reload speed and ammo unchanged."
+"M2016 “建构” 不用按 R：打一发、松开开火就自动补一发，弹仓总是满的或只少一发。按着开火时不装；正在装的这一发开枪打断不了（翻滚、冲刺、切枪可以）。不改装填速度和弹药。": "M2016 Constitution without pressing R: after a shot, once you let go of fire it loads one round, so the magazine is always full or one short. It doesn't load while you hold fire; a round already being loaded can't be cancelled by firing (dodge, sprint or switching weapons can). Reload speed and ammo unchanged.",
+"普通模式数据页的「坦克屁股出兵」选了「只出选中」或「不出」、或设了每次放几只时，以那边为准。": "If \"Troops from Tanks\" on the normal-mode Data page is set to \"Selected only\" or \"None\", or sets how many per drop, that setting wins.",
+"每局自动录": "Record every mission",
+"进任务自动开始": "Starts by itself in each mission",
+"关着：不录，战绩里没有回放": "Off: nothing is recorded, no replays in Results",
+"已经录了": "Recorded",
+"去战绩看回放": "Watch in Results",
+"录像文件夹": "Recording folder",
+"存放位置": "Location",
+"你选的文件夹": "Your folder",
+"默认位置": "Default location",
+"{0} 局 · {1} · 最近 {2}": "{0} missions · {1} · latest {2}",
+"今天 {0}": "today {0}",
+"昨天 {0}": "yesterday {0}",
+"开着时每进一局任务就自动录下来，不用按键，不影响游戏。录好的局在「战绩」里点开，按「回放」重看。": "While on, every mission is recorded automatically: no keys to press, no effect on the game. Open the mission in Results and press Replay to watch it again.",
+"录像文件夹里现在有几局、一共多大、最近一局是什么时候录的。": "How many missions are in the recording folder, how much space they take, and when the latest was recorded.",
+"换位置可以把录像放到别的盘（不占 C 盘）；换了之后录制和「战绩」里的回放都用新位置，原来的录像可以一起搬过去。": "Change the location to keep recordings on another drive (saves space on C:). Recording and replays in Results both follow the new location, and existing recordings can be moved along."
 }
