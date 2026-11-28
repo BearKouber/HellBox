@@ -153,12 +153,13 @@ CARRY_RES = "lua/character_states/character_state_carry"
 # 8 人房间（2026-11-26 HD1-039，「多人」页）："1" = 开，空 / 没有文件 = 关（原版 4 人）。
 #   开着时编译填 src/hellbox_8p.lua 的 "@HELLBOX_8P@"，并把原版几个脚本里玩家数的 4 改成 8（eight_players.py）。改了要在游戏关着时重装
 EIGHT_PLAYERS_FILE = os.path.join(HERE, "eight_players.txt")
-# 8 人房间的状态栏（用户 2026-11-26 / 2026-11-28，「多人」页选）：摆法 rows 两排（默认）/ small 小一号排一排 / sides 左右两列，三选一；
-# 另有开关 solo 只看自己（开地图才看别人），三种摆法都能配。文件里一行，如 "small+nosolo" / "sides+nosolo"；空 = 两排、只看自己开着。
-# 2026-11-26 用户：只看自己默认开。所以文件只记「关了」（nosolo）；以前写的 "solo" 照样认成开。
+# 8 人房间的状态栏（2026-11-29 用户定：删掉「只看自己」和「左右两列」，新增「省略显示」，「多人」页选）：
+# 摆法 rows 两排（默认）/ small 小一号一排，二选一；另有开关 compact 省略显示（只留名字那一排，按住呼叫支援/打开地图照常展开）。
+# 文件里一行，新格式：""（空 = 两排 + 完整显示）/ "small" / "compact" / "small+compact"。
+# 兼容老文件（不自动改写）："sides" 按 "rows" 读，"solo" / "nosolo" 直接忽略，老文件没有 "compact" → 关；下次改设置按新格式写。
 # 编译时填 src/hellbox_8p.lua 的 "@HELLBOX_8P_HUD@"
 EIGHT_HUD_FILE = os.path.join(HERE, "eight_players_hud.txt")
-EIGHT_HUD_LAYOUTS = ("rows", "small", "sides")
+EIGHT_HUD_LAYOUTS = ("rows", "small")
 
 # 瞄准指针 mod 的设置（cursor_mod.py 读写），变了要重编 src/cursor_color.lua
 CURSOR_SETTINGS_FILE = os.path.join(HERE, "cursor_settings.json")
@@ -190,22 +191,22 @@ def set_eight_players(on):
 
 
 def get_eight_hud():
-    """(摆法 rows / small / sides, 只看自己 True / False)"""
+    """(摆法 rows / small, 省略显示 True / False)；宽容读老文件（sides→rows，solo/nosolo 忽略）。"""
     parts = _get_line(EIGHT_HUD_FILE).split("+")
-    layout = "small" if "small" in parts else ("sides" if "sides" in parts else "rows")
-    return layout, "nosolo" not in parts
+    layout = "small" if "small" in parts else "rows"
+    return layout, "compact" in parts
 
 
-def set_eight_hud(layout, solo):
+def set_eight_hud(layout, compact):
     if layout not in EIGHT_HUD_LAYOUTS:
         raise ValueError(T("状态栏摆法只能是 {0}。", " / ".join(EIGHT_HUD_LAYOUTS)))
-    parts = ([] if layout == "rows" else [layout]) + ([] if solo else ["nosolo"])
+    parts = ([] if layout == "rows" else [layout]) + (["compact"] if compact else [])
     _set_line(EIGHT_HUD_FILE, "+".join(parts), "状态栏设置", 16)
 
 
 def eight_hud_text():
-    layout, solo = get_eight_hud()
-    return layout + ("+solo" if solo else "")
+    layout, compact = get_eight_hud()
+    return layout + ("+compact" if compact else "")
 
 
 def get_carry_vehicle():

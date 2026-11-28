@@ -1,8 +1,12 @@
 -- =============================================================================
--- 任务 J-2 & J-3 离线校验：
---   1) 进度条纯屏幕几何定位 + 自动展开/收起状态机 + 悬停/拖动/ESC 钉住 + 去除 CAM: 文字
---   2) 8 人 HUD 第三种摆法 sides（左右两列）完整仿真（含 1~4/5~8 位置、solo、空位加入字、
---      KIA 动画目标点、NPC 对话框回退）+ 三种摆法下与进度条零重叠 2D 碰撞校验
+-- 任务 J-2 & 2026-11-29 多人 HUD 离线校验：
+--   1) 进度条纯屏幕几何定位 + 自动展开/收起状态机 + 悬停/拖动
+--   2) 8 人 HUD 两种摆法（rows / small）× 省略显示（compact）完整仿真：
+--      - rows 完整显示 / 省略显示 / 飞船 menu 坐标与 always_minimized
+--      - rows 1～4 号开地图时 5～8 号让位（一步到位、收起未完成保持、收完落回、不在场不让位、清缓存+重建且不动 last_state）
+--      - small 按在场人数居中（8 人 / 5 人稀疏 / 名单变化清缓存重排 / 空位加入字 / KIA 目标）
+--      - 本机玩家名字栏高亮（亮色底+白字、倒地闪红原样、调用后及抛错后还原、非本机不动）
+--   3) 进度条 & 8 人 Toast vs 4 种模式（rows / rows+compact / small / small+compact）多分辨率零重叠校验
 -- 用法：luajit.exe tools/bar_hud_layout_check.lua mod/src/netplay.lua mod/src/hellbox_8p.lua
 -- =============================================================================
 
@@ -118,27 +122,33 @@ check(v == false, "ESC 不再钉住，超过 BAR_HIDE_DELAY(2.0s) 后应自动�
 print("  状态机全部转移通过！")
 
 -- -----------------------------------------------------------------------------
--- 3. 加载并仿真 hellbox_8p.lua 三种 HUD 摆法（rows / small / sides）+ solo
+-- 3. 加载并仿真 hellbox_8p.lua 新 HUD（rows / rows+compact / small / small+compact）
 -- -----------------------------------------------------------------------------
-print("\n[2] 8 人 HUD 三种摆法仿真（hellbox_8p.lua）")
+print("\n[2] 8 人 HUD 新摆法与交互仿真（hellbox_8p.lua）")
 local f_8p = assert(io.open(HB8P_PATH, "rb"))
 local hb8_src_raw = f_8p:read("*a")
 f_8p:close()
 
-local function run_8p_mode(hud_cfg)
-	-- 构造最小 Bitsquid/HD1 模拟环境
+local function setup_8p_env(hud_cfg)
 	local vec3_mt = {}
 	local function mk_vec3(x, y, z)
 		return setmetatable({ x = x or 0, y = y or 0, z = z or 0 }, vec3_mt)
 	end
+	local function mk_color(a, r, g, b)
+		return { a = a, r = r, g = g, b = b }
+	end
+	local orig_color_ref = mk_color
+	_G.Color = orig_color_ref
 	_G.Vector3 = function(x, y, z) return mk_vec3(x, y, z) end
 	_G.Vector3Aux = {
 		unbox = function(t) return mk_vec3(t.x, t.y, t.z) end,
 		box = function(t, v) t.x, t.y, t.z = v.x, v.y, v.z; return t end,
 	}
-	_G.QuaternionAux = { box_elements = function(t, a, b, c, d) return { a, b, c, d } end }
+	_G.QuaternionAux = { box_elements = function(t, a, b, c, d) return { x = a, y = b, z = c, w = d } end }
 	_G.Application = { time_since_launch = function() return 0 end }
 	_G.GameSettings = { player_colors = {}, player_names = {}, room_data_values = {}, friends_data_values = {}, multiplayer_filters = {} }
+
+	local vanilla_bar_color = _G.QuaternionAux.box_elements({}, 180, 35, 35, 35)
 	_G.HudSettings = {
 		settings = {
 			player_hud = {
@@ -146,13 +156,29 @@ local function run_8p_mode(hud_cfg)
 				margin = { x = 96, y = 54, z = 0 },
 				margin_menu = { x = 96, y = 90, z = 0 },
 				hud_heights = { map = 230, color_bar = 6, name_bar = 29, minimized = 35, normal = 76 },
+				title_info = {
+					name_bar = { color = vanilla_bar_color },
+				},
 			}
 		}
 	}
 
-	local destroyed_calls = {}
+	local unit_hud_state = {}
+	local err_unit_armed = true
+	_G.CharacterComponent = {
+		get_hud_state = function(unit)
+			if unit == "ERR_UNIT" and err_unit_armed then
+				err_unit_armed = false
+				error("simulated get_hud_state error")
+			end
+			return unit_hud_state[unit] or "normal"
+		end,
+	}
+
+	local destroyed_by_slot = {}
 	local join_text_positions = {}
-	local dialogue_pos_seen = nil
+	local rank_seen = {}
+	local rank_should_error = false
 
 	local Hud = {}
 	function Hud:get_player_hud_pos(i)
@@ -164,19 +190,60 @@ local function run_8p_mode(hud_cfg)
 		end
 		return Vector3(m.x + x, m.y, 0)
 	end
+	function Hud:update(dt, players)
+		self.players = players
+	end
 	function Hud:draw_hud(dt, unit, vp, i, pos, health, inv, char, p)
-		local ppos = self:get_player_hud_pos(i)
-		self.hud_info[i]._drawn_pos = { x = ppos.x, y = ppos.y, scale = self.hd_gui.ui_scale }
+		local info = self.hud_info[i]
+		-- 模拟原版 state / target_height 判定（lua__hud__hud.lua:1301-1376）
+		if info.respawn_countdown then
+			info.state = "countdown"
+		elseif self.state_name == "menu" or self.minimize_huds then
+			info.state = "dead"
+		else
+			info.state = CharacterComponent.get_hud_state(unit)
+		end
+		local hh = HudSettings.settings.player_hud.hud_heights
+		if info.always_minimized then
+			info.target_height = hh.minimized
+		elseif info.state == "map" then
+			info.target_height = hh.map
+		elseif info.state == "stratagems" then
+			info.target_height = 180
+		elseif info.state == "dead" then
+			info.target_height = hh.minimized
+		else
+			info.target_height = hh.normal
+		end
+		-- 模拟原版 player_hud_pos 缓存（lua__hud__hud.lua:1407-1416）
+		local ppos
+		if info.player_hud_pos then
+			ppos = Vector3Aux.unbox(info.player_hud_pos)
+		else
+			ppos = self:get_player_hud_pos(i)
+			info.player_hud_pos = Vector3Aux.box({ x = 0, y = 0, z = 0 }, ppos)
+		end
+		info._drawn_pos = { x = ppos.x, y = ppos.y, scale = self.hd_gui.ui_scale }
+	end
+	function Hud:draw_rank_and_title(info, width, height, player, name, unit, health, force, color_slot)
+		local nb = HudSettings.settings.player_hud.title_info.name_bar.color
+		rank_seen[#rank_seen + 1] = {
+			bar_color = { nb.x, nb.y, nb.z, nb.w },
+			name_color = Color(255, 178, 178, 178),
+			downed_color = Color(255, 178, 100, 100),
+			rank_color = Color(255, 240, 175, 80),
+		}
+		if rank_should_error then
+			error("simulated draw_rank_and_title error")
+		end
+		return "rank_ok"
 	end
 	function Hud:draw_kia_transition(dt, info, i, at)
 		return self:get_player_hud_pos(i)
 	end
-	function Hud:draw_dialogue()
-		dialogue_pos_seen = self:get_player_hud_pos(1)
-		return dialogue_pos_seen
-	end
 	function Hud:destroy_gui_objects(info)
-		destroyed_calls[#destroyed_calls + 1] = info
+		local slot = info._slot or 0
+		destroyed_by_slot[slot] = (destroyed_by_slot[slot] or 0) + 1
 	end
 	function Hud:pre_update_and_draw_hud(dt, pads, vp, i, p)
 		local s = HudSettings.settings.player_hud
@@ -197,117 +264,295 @@ local function run_8p_mode(hud_cfg)
 
 	local inst = setmetatable({
 		state_name = "game",
+		minimize_huds = false,
 		hd_gui = { ui_scale = 1.0 },
 		map_hd_gui = {},
 		hud_info = {},
 	}, { __index = Hud })
 	for i = 1, 8 do
-		inst.hud_info[i] = { width = 248, state = "normal" }
+		inst.hud_info[i] = {
+			_slot = i,
+			width = 248,
+			state = "normal",
+			last_state = "normal",
+			always_minimized = false,
+			was_active = true,
+			current_height = 76,
+			target_height = 76,
+		}
 		inst.map_hd_gui[i] = { ui_scale = 1.0 }
 	end
 
-	local panels = {}
-	for i = 1, 8 do
-		local p = { player_go = { exists = function() return true end, owned = function() return i == 1 end } }
-		inst:draw_hud(0.016, nil, nil, i, nil, nil, nil, nil, p)
-		local dp = inst.hud_info[i]._drawn_pos
-		if dp then
-			-- 还原为设计分辨率 1280x720 坐标与尺寸（考虑 small 模式的 ui_scale）
-			local k = dp.scale
-			panels[i] = {
-				x = dp.x * k,
-				y = dp.y * k,
-				w = 248 * k,
-				h = 76 * k,
-				k = k,
+	local function make_players(active_set)
+		local pls = {}
+		for i = 1, 8 do
+			local on = active_set == nil or active_set[i] == true
+			pls[i] = {
+				player_go = {
+					exists = function() return on end,
+					owned = function() return i == 1 end,
+				},
 			}
+			inst.hud_info[i].was_active = on
 		end
+		return pls
 	end
 
-	-- 测空位「按 A 加入」位置
-	for i = 1, 8 do
-		local empty_p = { player_go = { exists = function() return false end, owned = function() return false end } }
-		inst:pre_update_and_draw_hud(0.016, {}, nil, i, empty_p)
+	local function draw_frame(pls, units)
+		inst:update(0.016, pls)
+		local panels = {}
+		for i = 1, 8 do
+			if pls[i].player_go:exists() then
+				local u = units and units[i] or ("U" .. i)
+				inst:draw_hud(0.016, u, nil, i, nil, nil, nil, nil, pls[i])
+				local dp = inst.hud_info[i]._drawn_pos
+				if dp then
+					local k = dp.scale
+					local h = inst.hud_info[i].always_minimized and 35 or 76
+					panels[i] = { x = dp.x * k, y = dp.y * k, w = 248 * k, h = h * k, k = k }
+				end
+			end
+		end
+		return panels
 	end
-
-	-- 测对话弹窗位置
-	inst:draw_dialogue()
 
 	return {
 		inst = inst,
-		panels = panels,
+		unit_hud_state = unit_hud_state,
+		destroyed_by_slot = destroyed_by_slot,
 		join_pos = join_text_positions,
-		dialogue_pos = dialogue_pos_seen,
-		destroyed = destroyed_calls,
+		rank_seen = rank_seen,
+		set_rank_error = function(v) rank_should_error = v end,
+		vanilla_bar_color = vanilla_bar_color,
+		orig_color_ref = orig_color_ref,
+		make_players = make_players,
+		draw_frame = draw_frame,
 	}
 end
 
-local res_rows = run_8p_mode("rows")
-local res_small = run_8p_mode("small")
-local res_sides = run_8p_mode("sides")
-local res_sides_solo = run_8p_mode("sides+solo")
-
--- 验证 sides 左右两列精确坐标（设计分辨率 1280x720）
-print("  sides 8 块面板设计坐标（1280x720）:")
-for i = 1, 8 do
-	local p = res_sides.panels[i]
-	print(sformat("    P%d: x=%.1f..%.1f y=%.1f..%.1f (%.0fx%.0f, k=%.2f)",
-		i, p.x, p.x + p.w, p.y, p.y + p.h, p.w, p.h, p.k))
-end
-
--- 1~4 左列贴左，5~8 右列贴右，大小 248x76，上下居中且等距
+-- (2a) rows 完整显示
+local env_rows = setup_8p_env("rows")
+local pls8_r = env_rows.make_players(nil)
+local panels_rows = env_rows.draw_frame(pls8_r)
 for i = 1, 4 do
-	check(res_sides.panels[i].x == 16, "sides 左列 P" .. i .. " x 应为 16")
-	check(res_sides.panels[i].w == 248 and res_sides.panels[i].h == 76, "sides 面板大小应与原版一致 248x76")
+	local p = panels_rows[i]
+	check(p and p.x == 96 + 280 * (i - 1) and p.y == 54,
+		sformat("rows 完整 P%d 应照原版 (%d,54)，实际=(%s,%s)", i, 96 + 280 * (i - 1), tostring(p and p.x), tostring(p and p.y)))
+	check(env_rows.inst.hud_info[i].always_minimized == false, "rows 完整 P" .. i .. " 不应修改 always_minimized")
 end
 for i = 5, 8 do
-	check(res_sides.panels[i].x == 1012, "sides 右列 P" .. i .. " x 应为 1012 (1280-20-248)")
-	check(res_sides.panels[i].w == 248 and res_sides.panels[i].h == 76, "sides 面板大小应与原版一致 248x76")
+	local p = panels_rows[i]
+	check(p and p.x == 96 + 280 * (i - 5) and p.y == 181,
+		sformat("rows 完整 P%d 应在 (%d,181)，实际=(%s,%s)", i, 96 + 280 * (i - 5), tostring(p and p.x), tostring(p and p.y)))
+	check(env_rows.inst.hud_info[i].always_minimized == false, "rows 完整 P" .. i .. " 不应修改 always_minimized")
 end
--- 上下居中：P4 底边 == 720 - P1 顶边
-local bot_margin = res_sides.panels[4].y
-local top_margin = 720 - (res_sides.panels[1].y + res_sides.panels[1].h)
-check(bot_margin == top_margin and bot_margin == 160,
-	sformat("sides 应上下严格居中 (bot=%.1f top=%.1f 预期=160)", bot_margin, top_margin))
--- 等距：相邻两块净间距全为 32（容得下头顶 30 高冷却战备图标）
-for i = 1, 3 do
-	local g_l = res_sides.panels[i].y - (res_sides.panels[i + 1].y + res_sides.panels[i + 1].h)
-	local g_r = res_sides.panels[i + 4].y - (res_sides.panels[i + 5].y + res_sides.panels[i + 5].h)
-	check(g_l == 32 and g_r == 32, sformat("sides 第%d/%d间距应等距=32，实际左=%s 右=%s", i, i + 1, tostring(g_l), tostring(g_r)))
+-- 验证老设置 "sides" 宽容落回 rows
+local env_legacy = setup_8p_env("sides+solo")
+local panels_legacy = env_legacy.draw_frame(env_legacy.make_players(nil))
+check(panels_legacy[5] and panels_legacy[5].y == 181 and panels_legacy[5].x == 96,
+	"旧配置 sides+solo 应宽容落回 rows 且不藏面板 (P5=(96,181))")
+
+-- (2b) rows + compact 省略显示
+local env_rc = setup_8p_env("rows+compact")
+local pls8_rc = env_rc.make_players(nil)
+local panels_rc = env_rc.draw_frame(pls8_rc)
+for i = 1, 4 do
+	check(panels_rc[i].y == 54 and env_rc.inst.hud_info[i].always_minimized == true,
+		sformat("rows+compact normal P%d 应在 y=54 且 always_minimized=true", i))
 end
--- 1 号 / 5 号打开 230 高小地图不出屏顶（484 + 230 = 714 <= 720）
-check(res_sides.panels[1].y + 230 <= 720, "sides 1 号打开小地图不应顶出屏外")
--- NPC/教程对话框应退回原版 1 号底排基准（y=54），不顶出屏外
-check(res_sides.dialogue_pos and res_sides.dialogue_pos.x == 96 and res_sides.dialogue_pos.y == 54,
-	sformat("sides 对话框基准应回退原版 (96,54)，实际=(%s,%s)",
-		tostring(res_sides.dialogue_pos and res_sides.dialogue_pos.x),
-		tostring(res_sides.dialogue_pos and res_sides.dialogue_pos.y)))
--- 空位「按 A 加入」应落到对应面板位置 (x, y+6)
-for i = 1, 8 do
-	local jp = res_sides.join_pos[i]
-	local p = res_sides.panels[i]
-	check(jp and math.abs(jp.x - p.x) < 0.01 and math.abs(jp.y - (p.y + 6)) < 0.01,
-		sformat("sides 空位 P%d 加入文字位置应匹配面板 (%.1f,%.1f)，实际=(%s,%s)",
-			i, p.x, p.y + 6, tostring(jp and jp.x), tostring(jp and jp.y)))
+for i = 5, 8 do
+	check(panels_rc[i].y == 140 and env_rc.inst.hud_info[i].always_minimized == true,
+		sformat("rows+compact normal P%d 应在 y=140 且 always_minimized=true，实际 y=%s", i, tostring(panels_rc[i].y)))
+end
+-- compact 下预判 stratagems / map -> always_minimized = false；respawn_countdown / menu / 报错兜底 -> true
+env_rc.unit_hud_state["U2"] = "stratagems"
+env_rc.unit_hud_state["U3"] = "map"
+env_rc.unit_hud_state["U4"] = "map"
+env_rc.inst.hud_info[4].respawn_countdown = 3.0
+env_rc.draw_frame(pls8_rc, { "ERR_UNIT", "U2", "U3", "U4", "U5", "U6", "U7", "U8" })
+check(env_rc.inst.hud_info[1].always_minimized == true, "compact get_hud_state 抛错应安全兜底为 normal -> always_minimized=true")
+check(env_rc.inst.hud_info[2].always_minimized == false, "compact 预判 stratagems 时 always_minimized 应为 false")
+check(env_rc.inst.hud_info[3].always_minimized == false, "compact 预判 map 时 always_minimized 应为 false")
+check(env_rc.inst.hud_info[4].always_minimized == true, "compact respawn_countdown 优先级应高于 map -> always_minimized=true")
+-- 还原 P2/P3/P4
+env_rc.unit_hud_state["U2"] = "normal"
+env_rc.unit_hud_state["U3"] = "normal"
+env_rc.unit_hud_state["U4"] = "normal"
+env_rc.inst.hud_info[4].respawn_countdown = nil
+env_rc.inst.hud_info[3].current_height = 35
+env_rc.draw_frame(pls8_rc)
+
+-- (2c) 飞船（state_name = "menu"）rows：5～8 号 y = 90 + 35 + 35 + 16 = 176
+local env_menu = setup_8p_env("rows")
+env_menu.inst.state_name = "menu"
+local panels_menu = env_menu.draw_frame(env_menu.make_players(nil))
+for i = 1, 4 do
+	check(panels_menu[i].y == 90, sformat("飞船 menu rows P%d 应在 y=90，实际=%s", i, tostring(panels_menu[i].y)))
+end
+for i = 5, 8 do
+	check(panels_menu[i].y == 176, sformat("飞船 menu rows P%d 应在 y=176，实际=%s", i, tostring(panels_menu[i].y)))
 end
 
--- 验证 sides + solo：任务中仅画本机（1 号），2~8 号隐藏；1 号开地图后 2~8 号恢复显示
-check(res_sides_solo.panels[1] ~= nil, "sides+solo 本机 P1 应显示在左列")
-for i = 2, 8 do
-	check(res_sides_solo.panels[i] == nil, "sides+solo 未开地图时队友 P" .. i .. " 应隐藏")
+-- (2d) 地图让位（完整显示 rows 与省略显示 rows+compact 均测试）
+local function test_map_lift(cfg_name, rest_y, rest_h)
+	local env = setup_8p_env(cfg_name)
+	local pls = env.make_players(nil)
+	-- 第 1 帧：建立缓存
+	local p0 = env.draw_frame(pls)
+	for i = 5, 8 do
+		check(p0[i].y == rest_y and env.inst.hud_info[i].player_hud_pos.y == rest_y,
+			sformat("%s 初始 P%d 应缓存 y=%d", cfg_name, i, rest_y))
+		env.inst.hud_info[i].last_state = "normal"
+	end
+	local d_before = {}
+	for i = 5, 8 do d_before[i] = env.destroyed_by_slot[i] or 0 end
+
+	-- 1 号打开地图（target_height = 230）-> 同一帧 5～8 号跳到 335，且清缓存+调 destroy_gui_objects，不动 last_state
+	env.unit_hud_state["U1"] = "map"
+	local p1 = env.draw_frame(pls)
+	check(env.inst.hud_info[1].state == "map" and env.inst.hud_info[1].target_height == 230,
+		cfg_name .. " 1 号开地图后 state=map target_height=230")
+	for i = 5, 8 do
+		check(p1[i].y == 335, sformat("%s 1 号开地图同帧 P%d 应让位到 y=335，实际=%s", cfg_name, i, tostring(p1[i].y)))
+		check((env.destroyed_by_slot[i] or 0) == d_before[i] + 1,
+			sformat("%s 1 号开地图时 P%d 应清缓存并调 destroy_gui_objects", cfg_name, i))
+		check(env.inst.hud_info[i].last_state == "normal", cfg_name .. " 换位不得修改 last_state")
+	end
+
+	-- 地图持续打开的下一帧：不得重复重建
+	env.draw_frame(pls)
+	for i = 5, 8 do
+		check((env.destroyed_by_slot[i] or 0) == d_before[i] + 1,
+			sformat("%s 地图保持打开期间 P%d 不应每帧重建", cfg_name, i))
+	end
+
+	-- 1 号关地图回到 normal，但 current_height 还在 150（未缩完）-> 5～8 号仍在 335，不重建
+	env.unit_hud_state["U1"] = "normal"
+	env.inst.hud_info[1].current_height = 150
+	local p2 = env.draw_frame(pls)
+	for i = 5, 8 do
+		check(p2[i].y == 335, sformat("%s 地图收起中(h=150) P%d 应保持 y=335，实际=%s", cfg_name, i, tostring(p2[i].y)))
+		check((env.destroyed_by_slot[i] or 0) == d_before[i] + 1,
+			sformat("%s 地图收起中 P%d 不应触发重建", cfg_name, i))
+	end
+
+	-- 1 号 current_height 回到 target（差 < 1）-> 同帧落回 rest_y，清缓存+重建
+	env.inst.hud_info[1].current_height = rest_h + 0.5
+	local p3 = env.draw_frame(pls)
+	for i = 5, 8 do
+		check(p3[i].y == rest_y, sformat("%s 地图缩完后 P%d 应落回 y=%d，实际=%s", cfg_name, i, rest_y, tostring(p3[i].y)))
+		check((env.destroyed_by_slot[i] or 0) == d_before[i] + 2,
+			sformat("%s 地图缩完后 P%d 应清缓存并重建", cfg_name, i))
+	end
+
+	-- 1 号不在场（was_active=false）即使 state 残留 map 且 _hb8_map_h 残留 230，也不让位
+	env.inst.hud_info[1].state = "map"
+	env.inst.hud_info[1]._hb8_map_h = 230
+	local pls_no1 = env.make_players({ [2]=true, [3]=true, [4]=true, [5]=true, [6]=true, [7]=true, [8]=true })
+	local p4 = env.draw_frame(pls_no1)
+	for i = 5, 8 do
+		check(p4[i].y == rest_y, sformat("%s 1 号不在场(was_active=false)残留 map 时 P%d 不应让位，实际=%s", cfg_name, i, tostring(p4[i].y)))
+	end
 end
-res_sides_solo.inst.hud_info[1].state = "map"
-local p1_owned = { player_go = { exists = function() return true end, owned = function() return true end } }
-res_sides_solo.inst:draw_hud(0.016, nil, nil, 1, nil, nil, nil, nil, p1_owned)
-local p6_remote = { player_go = { exists = function() return true end, owned = function() return false end } }
-res_sides_solo.inst:draw_hud(0.016, nil, nil, 6, nil, nil, nil, nil, p6_remote)
-check(res_sides_solo.inst.hud_info[6]._drawn_pos ~= nil and res_sides_solo.inst.hud_info[6]._drawn_pos.x == 1012,
-	"sides+solo 本机按 Tab 开地图后队友 P6 应在右列显示")
+test_map_lift("rows", 181, 76)
+test_map_lift("rows+compact", 140, 35)
+
+-- (2e) small 小一号一排按在场人数居中 + 名单变动清缓存重排
+local env_small = setup_8p_env("small")
+local pls8_s = env_small.make_players(nil)
+local panels_small = env_small.draw_frame(pls8_s)
+local s8_left = panels_small[1].x
+local s8_right = 1280 - (panels_small[8].x + panels_small[8].w)
+check(math.abs(s8_left - s8_right) < 0.01,
+	sformat("small 8 人在场应严格居中 (left=%.4f right=%.4f)", s8_left, s8_right))
+for i = 1, 7 do
+	local gap = panels_small[i + 1].x - (panels_small[i].x + panels_small[i].w)
+	check(math.abs(gap - 10) < 0.01, sformat("small 8 人相邻间距应为 10，实际=%.4f", gap))
+end
+-- 5 人在场（1、2、4、6、7 号）：连续排、居中、顺序按号、缓存被清、last_state 不变
+local d_small_before = {}
+for _, slot in ipairs({ 1, 2, 4, 6, 7 }) do
+	d_small_before[slot] = env_small.destroyed_by_slot[slot] or 0
+	env_small.inst.hud_info[slot].last_state = "normal"
+end
+local pls5 = env_small.make_players({ [1]=true, [2]=true, [4]=true, [6]=true, [7]=true })
+local panels_s5 = env_small.draw_frame(pls5)
+local active5 = { 1, 2, 4, 6, 7 }
+local s5_left = panels_s5[1].x
+local s5_right = 1280 - (panels_s5[7].x + panels_s5[7].w)
+check(math.abs(s5_left - s5_right) < 0.01,
+	sformat("small 5 人在场(1,2,4,6,7)应严格居中 (left=%.4f right=%.4f)", s5_left, s5_right))
+for idx = 1, #active5 - 1 do
+	local a, b = active5[idx], active5[idx + 1]
+	local gap = panels_s5[b].x - (panels_s5[a].x + panels_s5[a].w)
+	check(panels_s5[a].x < panels_s5[b].x and math.abs(gap - 10) < 0.01,
+		sformat("small 5 人 P%d->P%d 应顺序连续间距=10，实际=%.4f", a, b, gap))
+end
+for _, slot in ipairs(active5) do
+	check((env_small.destroyed_by_slot[slot] or 0) == d_small_before[slot] + 1,
+		sformat("small 8->5 人变位后 P%d 应清缓存并调 destroy_gui_objects", slot))
+	check(env_small.inst.hud_info[slot].last_state == "normal", "small 换位不得修改 last_state")
+end
+-- 名单再变（2 号离开 -> 1、4、6、7 四人）：再重排居中
+local pls4 = env_small.make_players({ [1]=true, [4]=true, [6]=true, [7]=true })
+local panels_s4 = env_small.draw_frame(pls4)
+local s4_left = panels_s4[1].x
+local s4_right = 1280 - (panels_s4[7].x + panels_s4[7].w)
+check(math.abs(s4_left - s4_right) < 0.01,
+	sformat("small 4 人在场(1,4,6,7)应重新居中 (left=%.4f right=%.4f)", s4_left, s4_right))
+check((env_small.destroyed_by_slot[1] or 0) == d_small_before[1] + 2,
+	"small 5->4 人变位后 P1 应再次清缓存并重建")
+-- small 空位「按 A 加入」位置应落在 order 右侧对应位置
+local empty_p3 = { player_go = { exists = function() return false end, owned = function() return false end } }
+env_small.inst:pre_update_and_draw_hud(0.016, {}, nil, 3, empty_p3)
+check(env_small.join_pos[3] and env_small.join_pos[3].x > panels_s4[7].x + panels_s4[7].w,
+	"small 空位加入文字应排在在场玩家右侧")
+-- small+compact
+local env_sc = setup_8p_env("small+compact")
+local panels_sc = env_sc.draw_frame(env_sc.make_players(nil))
+check(panels_sc[1].h == 35 * 0.58 and env_sc.inst.hud_info[1].always_minimized == true,
+	"small+compact 普通状态 always_minimized=true 且面板高度为 35*0.58")
+
+-- (2f) 本机玩家名字栏更亮（正常调用、抛错还原、非本机原样）
+local env_hl = setup_8p_env("rows")
+local p_local = { player_go = { exists = function() return true end, owned = function() return true end } }
+local p_remote = { player_go = { exists = function() return true end, owned = function() return false end } }
+local ret_loc = env_hl.inst:draw_rank_and_title(env_hl.inst.hud_info[1], 248, 76, p_local, "Me", "U1", nil, true, 1)
+check(ret_loc == "rank_ok", "本机玩家 draw_rank_and_title 返回值应透传")
+local s_loc = env_hl.rank_seen[1]
+check(s_loc.bar_color[1] == 200 and s_loc.bar_color[2] == 80 and s_loc.bar_color[3] == 80 and s_loc.bar_color[4] == 80,
+	"本机玩家名字条底色应为 (200,80,80,80)")
+check(s_loc.name_color.a == 255 and s_loc.name_color.r == 255 and s_loc.name_color.g == 255 and s_loc.name_color.b == 255,
+	"本机玩家 Color(255,178,178,178) 应返回纯白 (255,255,255,255)")
+check(s_loc.downed_color.a == 255 and s_loc.downed_color.r == 178 and s_loc.downed_color.g == 100 and s_loc.downed_color.b == 100,
+	"本机玩家倒地闪红 Color(255,178,100,100) 应原样返回")
+check(s_loc.rank_color.a == 255 and s_loc.rank_color.r == 240 and s_loc.rank_color.g == 175 and s_loc.rank_color.b == 80,
+	"本机玩家军衔金字 Color(255,240,175,80) 应原样返回")
+check(HudSettings.settings.player_hud.title_info.name_bar.color == env_hl.vanilla_bar_color and _G.Color == env_hl.orig_color_ref,
+	"本机玩家 draw_rank_and_title 结束后 name_bar.color 和全局 Color 必须还原")
+
+-- 原版抛错时也必须还原
+env_hl.set_rank_error(true)
+local ok_err, err_msg = pcall(env_hl.inst.draw_rank_and_title, env_hl.inst, env_hl.inst.hud_info[1], 248, 76, p_local, "Me", "U1", nil, true, 1)
+check(not ok_err and tostring(err_msg):find("simulated draw_rank_and_title error", 1, true) ~= nil,
+	"draw_rank_and_title 原版抛错应继续抛出")
+check(HudSettings.settings.player_hud.title_info.name_bar.color == env_hl.vanilla_bar_color and _G.Color == env_hl.orig_color_ref,
+	"draw_rank_and_title 抛错后 name_bar.color 和全局 Color 也必须还原")
+env_hl.set_rank_error(false)
+
+-- 非本机玩家看到的是原版值
+env_hl.inst:draw_rank_and_title(env_hl.inst.hud_info[2], 248, 76, p_remote, "Ally", "U2", nil, true, 2)
+local s_rem = env_hl.rank_seen[#env_hl.rank_seen]
+check(s_rem.bar_color[1] == 180 and s_rem.bar_color[2] == 35 and s_rem.bar_color[3] == 35 and s_rem.bar_color[4] == 35,
+	"非本机玩家名字条底色应保持原版 (180,35,35,35)")
+check(s_rem.name_color.a == 255 and s_rem.name_color.r == 178 and s_rem.name_color.g == 178 and s_rem.name_color.b == 178,
+	"非本机玩家名字字色应保持原版 (255,178,178,178)")
+print("  rows / rows+compact / menu / map 让位 / small 居中 / 本机高亮 全部通过！")
 
 -- -----------------------------------------------------------------------------
--- 4. 全分辨率 × 3 种 8 人摆法：进度条外框 vs 全部 8 块 HUD 面板外框 2D 零重叠校验
+-- 4. 全分辨率 × 4 种 8 人摆法：进度条外框 & Toast vs 全部 8 块 HUD 面板外框 2D 零重叠校验
 -- -----------------------------------------------------------------------------
-print("\n[3] 进度条 vs 3 种 8 人 HUD 摆法零重叠校验（多分辨率）")
+print("\n[3] 进度条 vs 4 种 8 人 HUD 模式零重叠校验（多分辨率）")
 local resolutions = {
 	{ 1920, 1080, "1080p 16:9" },
 	{ 1280, 720,  "720p 16:9" },
@@ -316,9 +561,10 @@ local resolutions = {
 	{ 1920, 1200, "1200p 16:10" },
 }
 local modes = {
-	{ "rows",  res_rows.panels },
-	{ "small", res_small.panels },
-	{ "sides", res_sides.panels },
+	{ "rows",          panels_rows },
+	{ "rows+compact",  panels_rc },
+	{ "small",         panels_small },
+	{ "small+compact", panels_sc },
 }
 
 local function rects_overlap(ax1, ay1, ax2, ay2, bx1, by1, bx2, by2)

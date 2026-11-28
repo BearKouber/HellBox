@@ -10,8 +10,8 @@
 --   4. 开播前槽位容量检查：6 人录像在 4 人模式被拦、8 人模式放行；
 --      4 人换槽局（5 条花名册但最大槽位 4）在 4 人模式放行；稀疏槽位（1,3,5）在 4 人模式被拦
 --   5. 清理死代码核验 + 加载界面名牌去重与第 5～8 号第二排坐标
---   6. hellbox_8p.lua 在 SOLO=true 时覆盖全部三种摆法（rows / small / sides）：
---      回放态不隐藏面板（含 sides 右列坐标与 5~8 号颜色/默认名补齐）、真联机态照常隐藏远端面板
+--   6. hellbox_8p.lua 在 4 种新模式（rows / small / rows+compact / small+compact）下：
+--      回放态与真联机态都不隐藏面板、5~8 号颜色/默认名照常补齐、compact 正确设 always_minimized、回放态不触发本机高亮
 -- =============================================================================
 
 local netplay_path = arg[1] or "mod/src/netplay.lua"
@@ -310,9 +310,10 @@ check(x8 == 296 and y8 == 101, string.format("加载卡 P8 坐标不符 (%s,%s)"
 print(string.format("[OK] 死代码清理与加载界面坐标验证通过: P1=(%d,%d) P5=(%d,%d) P8=(%d,%d)", x1, y1, x5, y5, x8, y8))
 
 -- =============================================================================
--- 校验 6：hellbox_8p.lua SOLO 行为覆盖全部三种摆法（rows / small / sides）
+-- 校验 6：hellbox_8p.lua 四种 HUD 模式（rows / small / rows+compact / small+compact）
+--        回放态与真联机态均不隐藏任何面板、5～8 号颜色/默认名补齐、回放态无本机高亮
 -- =============================================================================
-section("校验 6：hellbox_8p.lua 三种摆法 SOLO 隔离验证（回放 vs 真联机）")
+section("校验 6：hellbox_8p.lua 四种模式回放与真联机面板校验")
 
 local fh8 = assert(io.open(hb8_path, "rb"))
 local hb8_src_raw = fh8:read("*a")
@@ -323,24 +324,29 @@ local function mk_vec3(x, y, z)
 	return setmetatable({ x = x or 0, y = y or 0, z = z or 0 }, vec3_mt)
 end
 
-for _, mode in ipairs({ "rows", "small", "sides" }) do
-	local hud_cfg = mode .. "+solo"
-	local hb8_src = hb8_src_raw:gsub('"@HELLBOX_8P@"', '"1"'):gsub('"@HELLBOX_8P_HUD@"', '"' .. hud_cfg .. '"')
+for _, cfg in ipairs({ "rows", "small", "rows+compact", "small+compact" }) do
+	local is_compact = cfg:find("compact", 1, true) ~= nil
+	local is_small = cfg:find("small", 1, true) ~= nil
+	local hb8_src = hb8_src_raw:gsub('"@HELLBOX_8P@"', '"1"'):gsub('"@HELLBOX_8P_HUD@"', '"' .. cfg .. '"')
 	local orig_draws = 0
 	local destroyed_cnt = 0
 	local last_pos_p5 = nil
+	local rank_bar_seen = nil
+	local vanilla_bar = { x = 180, y = 35, z = 35, w = 35 }
 	local env = setmetatable({
 		HellBox8P = nil,
 		HellBoxNetPlayState = { active = false },
 		HellBoxLog = function() end,
 		BUILD_ENGINE_HASH = "test_hash",
 		Application = { time_since_launch = function() return 0 end },
+		Color = function(a, r, g, b) return { a, r, g, b } end,
 		Vector3 = mk_vec3,
 		Vector3Aux = {
 			unbox = function(t) return mk_vec3(t.x, t.y, t.z) end,
 			box = function(t, v) t.x, t.y, t.z = v.x, v.y, v.z; return t end,
 		},
-		QuaternionAux = { box_elements = function(t, a, b, c, d) return { a, b, c, d } end },
+		QuaternionAux = { box_elements = function(t, a, b, c, d) return { x = a, y = b, z = c, w = d } end },
+		CharacterComponent = { get_hud_state = function() return "normal" end },
 		GameSettings = {
 			player_colors = { 1, 2, 3, 4 },
 			player_names = { "A", "B", "C", "D" },
@@ -355,6 +361,7 @@ for _, mode in ipairs({ "rows", "small", "sides" }) do
 					margin = { x = 96, y = 54, z = 0 },
 					margin_menu = { x = 96, y = 90, z = 0 },
 					hud_heights = { map = 230, color_bar = 6, name_bar = 29, minimized = 35, normal = 76 },
+					title_info = { name_bar = { color = vanilla_bar } },
 				},
 			},
 		},
@@ -369,25 +376,31 @@ for _, mode in ipairs({ "rows", "small", "sides" }) do
 					last_pos_p5 = { x = ppos.x * self.hd_gui.ui_scale, y = ppos.y * self.hd_gui.ui_scale }
 				end
 			end,
+			draw_rank_and_title = function(self)
+				rank_bar_seen = self and HudSettings and HudSettings.settings.player_hud.title_info.name_bar.color
+			end,
 		},
 		WorldManager = nil,
 	}, { __index = _G })
 	env._G = env
+	env.Hud.draw_rank_and_title = function()
+		rank_bar_seen = env.HudSettings.settings.player_hud.title_info.name_bar.color
+	end
 
-	local chunk, lerr = loadstring(hb8_src, "hellbox_8p_" .. mode)
-	check(chunk ~= nil, "编译 hellbox_8p.lua (" .. mode .. ") 失败: " .. tostring(lerr))
+	local chunk, lerr = loadstring(hb8_src, "hellbox_8p_" .. cfg)
+	check(chunk ~= nil, "编译 hellbox_8p.lua (" .. cfg .. ") 失败: " .. tostring(lerr))
 	if chunk then
 		setfenv(chunk, env)
 		local ok_run, rerr = pcall(chunk)
-		check(ok_run, "运行 hellbox_8p.lua (" .. mode .. ") 失败: " .. tostring(rerr))
-		check(type(env.HellBox8P) == "table" and env.HellBox8P.on == true, mode .. " HellBox8P.on 应为 true")
+		check(ok_run, "运行 hellbox_8p.lua (" .. cfg .. ") 失败: " .. tostring(rerr))
+		check(type(env.HellBox8P) == "table" and env.HellBox8P.on == true, cfg .. " HellBox8P.on 应为 true")
 		check(#env.GameSettings.player_colors == 8 and #env.GameSettings.player_names == 8,
-			mode .. " 应补齐 5～8 号玩家颜色与默认名")
+			cfg .. " 应补齐 5～8 号玩家颜色与默认名")
 
 		local hud_info = {}
 		local map_hd_gui = {}
 		for i = 1, 8 do
-			hud_info[i] = { width = 248, was_active = true, state = "normal" }
+			hud_info[i] = { width = 248, was_active = true, state = "normal", always_minimized = false }
 			map_hd_gui[i] = { ui_scale = 1.0 }
 		end
 		local fake_hud = setmetatable({
@@ -399,25 +412,28 @@ for _, mode in ipairs({ "rows", "small", "sides" }) do
 		}, { __index = env.Hud })
 		local remote_p = { player_go = { exists = function() return true end, owned = function() return false end } }
 
-		-- 情况 A：真联机（HellBoxNetPlayState.active == false）-> SOLO 必须隐藏远端 5 号面板
+		-- 情况 A：真联机（HellBoxNetPlayState.active == false）-> SOLO 已删，远端面板照常绘制不隐藏
 		env.HellBoxNetPlayState.active = false
 		fake_hud:draw_hud(0.016, nil, nil, 5, nil, nil, nil, nil, remote_p)
-		check(orig_draws == 0 and destroyed_cnt == 1 and fake_hud.hud_info[5]._hb8_hidden == true,
-			mode .. " 真联机 SOLO 模式下远端面板必须被隐藏（保持真联机行为不变）")
+		check(orig_draws == 1 and destroyed_cnt == 0 and fake_hud.hud_info[5]._hb8_hidden == nil,
+			cfg .. " 真联机态不应隐藏远端面板")
+		check(fake_hud.hud_info[5].always_minimized == is_compact,
+			cfg .. " 真联机态 always_minimized 应匹配 compact=" .. tostring(is_compact))
 
-		-- 情况 B：回放中（HellBoxNetPlayState.active == true）-> 不得隐藏，必须调用原版 draw_hud
+		-- 情况 B：回放中（HellBoxNetPlayState.active == true）-> 同样照常绘制不隐藏，且不触发本机高亮
 		env.HellBoxNetPlayState.active = true
 		fake_hud:draw_hud(0.016, nil, nil, 5, nil, nil, nil, nil, remote_p)
-		check(orig_draws == 1 and fake_hud.hud_info[5]._hb8_hidden == nil,
-			mode .. " 回放态 SOLO 不得隐藏面板，必须正常绘制")
-		if mode == "sides" then
-			check(last_pos_p5 and last_pos_p5.x == 1012 and last_pos_p5.y == 484,
-				string.format("sides 回放态 P5 应位于右列顶部 (1012,484)，实际 (%s,%s)",
-					tostring(last_pos_p5 and last_pos_p5.x), tostring(last_pos_p5 and last_pos_p5.y)))
-		end
+		check(orig_draws == 2 and destroyed_cnt == 0 and fake_hud.hud_info[5]._hb8_hidden == nil,
+			cfg .. " 回放态不应隐藏面板，必须正常绘制")
+		fake_hud:draw_rank_and_title(fake_hud.hud_info[5], 248, 76, remote_p, "P5", nil, nil, true, 5)
+		check(rank_bar_seen == vanilla_bar, cfg .. " 回放态(owned=false)不应触发本机高亮")
+
+		local exp_y = is_small and 54 or (is_compact and 140 or 181)
+		check(last_pos_p5 and math.abs(last_pos_p5.y - exp_y) < 0.01,
+			string.format("%s 回放态 P5 y 应为 %d，实际 %s", cfg, exp_y, tostring(last_pos_p5 and last_pos_p5.y)))
 	end
 end
-print("[OK] hellbox_8p.lua 三种摆法（rows / small / sides）SOLO 隔离验证全部通过！")
+print("[OK] hellbox_8p.lua 四种模式（rows / small / rows+compact / small+compact）验证全部通过！")
 
 nf6:close()
 

@@ -1,6 +1,8 @@
 """
-多人页（HD1-039，2026-11-26 用户定：单独一页、只在开发者模式显示）：8 人房间开关 + 状态栏摆法。
-开关存在 mod/eight_players.txt，状态栏存在 mod/eight_players_hud.txt（摆法 rows / small / sides 三选一 + 只看自己开关，如 small+solo / sides+solo），装核心时一起装（mod/eight_players.py 改原版脚本 + mod/src/hellbox_8p.lua 管规则），所以要在游戏关着时切换。
+多人页（HD1-039，2026-11-26 用户定：单独一页、只在开发者模式显示；2026-11-29 删掉「只看自己」和「左右两列」、新增「省略显示」）：
+8 人房间开关 + 状态栏摆法。开关存在 mod/eight_players.txt，状态栏存在 mod/eight_players_hud.txt
+（摆法 rows / small 二选一 + 省略显示 compact 开关，如 small / compact / small+compact，空 = 两排 + 完整显示），
+装核心时一起装（mod/eight_players.py 改原版脚本 + mod/src/hellbox_8p.lua 管规则），所以要在游戏关着时切换。
 """
 import build
 import ui
@@ -14,14 +16,14 @@ except ImportError:
     def T(template, *args, **kw):
         return template.format(*args, **kw)
 
-# 状态栏（用户 2026-11-26 / 2026-11-28）：摆法三选一（两排 / 小一号一排 / 左右两列），「只看自己」单独开关，三种摆法都能配
-HUD_OPTIONS = [("rows", "两排"), ("small", "小一号一排"), ("sides", "左右两列")]
+# 状态栏（用户 2026-11-29）：摆法二选一（两排 / 小一号一排），「省略显示」单独开关，两种摆法都能配
+HUD_OPTIONS = [("rows", "两排"), ("small", "小一号一排")]
 HUD_HINTS = {
-    "rows": "1～4 号照原版，第 5～8 人在原来那排的正上方。",
-    "small": "8 个人的状态栏都缩小，在屏幕下方排成一排（地图、呼叫支援也跟着变小）。",
-    "sides": "1～4 号在屏幕左边竖排一列，5～8 号在右边竖排一列，上下居中、等距、大小不变。",
+    "rows": "1～4 号照原版，第 5～8 人在原来那排的正上方；打开地图时上面那排会让到地图上方。",
+    "small": "所有人的状态栏都缩小，按在场人数在屏幕下方居中排成一排（地图、呼叫支援也跟着变小）。",
 }
-SOLO_HINT = "任务里只显示本机玩家的状态栏，按 Tab 打开地图时才显示其他人；飞船里都显示。"
+COMPACT_HINT = "按住呼叫支援、打开地图（Tab）时照常展开；两排时上面那排跟着往下靠。"
+SELF_BRIGHT_HINT = "你自己（本机玩家）那一栏的名字是白字、底色更亮，一眼就能找到自己。"
 
 RULES = [
     "房间里有没开 8 人房间的玩家时，最多 4 人（他们的游戏只有 4 个位置）；他们走了，再放开到 8 人。",
@@ -49,21 +51,22 @@ class MultiPage(Page):
         room.add(w)
         self.hint = room.add(ui.text(room.body, "", muted=True, size=9), top=12)
 
-        layout, solo = build.get_eight_hud()
+        layout, compact = build.get_eight_hud()
         room.add(ui.text(room.body, "状态栏", bold=True), top=16)
         self.hud = ui.Var(layout)
         self.seg = ui.Segmented(None, HUD_OPTIONS, self.hud, command=lambda _v: self.apply_hud(), padx=10)
         room.add(self.seg, align=ui.LEFT, top=6)
         self.hud_hint = room.add(ui.text(room.body, "", muted=True, size=9), top=6)
-        self.solo = ui.Var(solo)
-        self.solo_toggle = ui.Toggle(None, self.solo, command=self.apply_hud)
-        self.solo_toggle.blocked = self._blocked
+        self.compact = ui.Var(compact)
+        self.compact_toggle = ui.Toggle(None, self.compact, command=self.apply_hud)
+        self.compact_toggle.blocked = self._blocked
         w2, lay2 = ui.hbox()
-        lay2.addWidget(self.solo_toggle, 0, ui.Qt.AlignmentFlag.AlignVCenter)
+        lay2.addWidget(self.compact_toggle, 0, ui.Qt.AlignmentFlag.AlignVCenter)
         lay2.addSpacing(14)
-        lay2.addWidget(ui.text(None, "只看自己\n开地图（Tab）时才显示其他人", bold=True), 1)
+        lay2.addWidget(ui.text(None, "省略显示\n只留名字那一排，不显示武器和弹药", bold=True), 1)
         room.add(w2, top=12)
-        self.solo_hint = room.add(ui.text(room.body, tr(SOLO_HINT), muted=True, size=9), top=6)
+        self.compact_hint = room.add(ui.text(room.body, tr(COMPACT_HINT), muted=True, size=9), top=6)
+        self.self_bright_hint = room.add(ui.text(room.body, tr(SELF_BRIGHT_HINT), muted=True, size=9), top=6)
 
         rules = ui.Card(self.view, "RULES", "怎么算", fill=ui.YELLOW)
         for i, line in enumerate(RULES):
@@ -108,14 +111,14 @@ class MultiPage(Page):
         if self._reason():
             self._blocked()
             self.hud.set(old[0])
-            self.solo.set(old[1])
+            self.compact.set(old[1])
             return
-        layout, solo = self.hud.get(), bool(self.solo.get())
+        layout, compact = self.hud.get(), bool(self.compact.get())
         core = self.app.mod_on() and build.get_eight_players()
 
         def action():
-            build.set_eight_hud(layout, solo)
-            name = tr(dict(HUD_OPTIONS)[layout]) + (tr(" + 只看自己") if solo else "")
+            build.set_eight_hud(layout, compact)
+            name = tr(dict(HUD_OPTIONS)[layout]) + (tr(" + 省略显示") if compact else "")
             if not core:
                 return T("状态栏改成「{0}」，开 8 人房间、打开核心时一起装。", name)
             try:
@@ -131,16 +134,16 @@ class MultiPage(Page):
         reason = self._reason()
         self.toggle.set_enabled(not reason)
         self.seg.set_enabled(not reason)
-        self.solo_toggle.set_enabled(not reason)
+        self.compact_toggle.set_enabled(not reason)
         if not self.app.busy:
             on = build.get_eight_players()
             if self.eight.get() != on:
                 self.eight.set(on)
-            layout, solo = build.get_eight_hud()
+            layout, compact = build.get_eight_hud()
             if self.hud.get() != layout:
                 self.hud.set(layout)
-            if bool(self.solo.get()) != solo:
-                self.solo.set(solo)
+            if bool(self.compact.get()) != compact:
+                self.compact.set(compact)
         self.hud_hint.config(text=tr(HUD_HINTS.get(self.hud.get(), "")))
         if self.app.state["running"] is None or self.app.state["script"] is None:
             text = "正在读取游戏状态…"

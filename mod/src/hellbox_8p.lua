@@ -9,7 +9,7 @@
 --    拦下的照原版回「房间已满」。认不出的玩家一律当原版。
 -- ② 救援一次最多复活 4 个人（用户：人多了相当于加一点难度）：救援消息 rpc_on_respawn 的名单只有 4 格，
 --    先救死得早的，多出来的人等下一次救援（下一次会重新收集死人）。
--- ③ 第 5～8 人：补 4 种颜色和 4 个默认名字；面板三种摆法（「多人」页选）：原来那排正上方第二排 / 8 栏缩小排一排 / 左右两列（1～4 左、5～8 右）；另有「只看自己」开关（开地图才看别人）。
+-- ③ 第 5～8 人：补 4 种颜色和 4 个默认名字；面板两种摆法（「多人」页选）：两排（5～8 号在 1～4 号正上方，1～4 号开地图时上面那排让到地图上方）/ 小一号一排（按在场人数居中）；另有「省略显示」开关（平时只留名字条，按呼叫支援/开地图照常展开）；本机玩家那一栏名字更亮。
 -- ④ 装备界面只有 4 栏：有人在 5～8 号时，每台电脑先画自己的栏（本机 2P 也算），再按顺序补满 4 栏。
 --    原版装备界面只给画出来的栏同步选择，不这么排的话第 5～8 号玩家选的装备发不出去。
 -- 这些规则和 HellBox 开没开着无关（不看 hellbox_alive）：原版脚本已经改成 8 人，规则不在就会闪退。
@@ -312,32 +312,43 @@ do
 			sg._hb8_respawn = true
 		end
 
-		-- 状态栏（面板）：HellBox「多人」页选（用户 2026-11-26 / 2026-11-28 要的），编译时填 "@HELLBOX_8P_HUD@"，如 "small+solo" / "sides+solo"
-		--   摆法三选一：
-		--     rows  = 两排（默认）：1～4 号照原版，5～8 号在原来那排正上方第二排
-		--     small = 小一号一排：8 栏都缩小，在屏幕下方排成一排（居中）
-		--     sides = 左右两列：1～4 号在屏幕左边竖排一列，5～8 号在右边竖排一列，上下居中、等距、大小不变
-		--   solo  = 只看自己（开关，三种摆法都能配）：任务里只画本机玩家的栏，本机有人打开地图（Tab）时才画其他人的；飞船里都画
+		-- 状态栏（面板）：HellBox「多人」页选（用户 2026-11-26 / 2026-11-29 要的），编译时填 "@HELLBOX_8P_HUD@"，如 "small" / "rows+compact" / "small+compact"
+		--   摆法二选一（老设置里的 "sides" 自然落回 "rows"）：
+		--     rows  = 两排（默认）：1～4 号照原版，5～8 号在原来那排正上方第二排；1～4 号开地图时第二排一步让到地图上方
+		--     small = 小一号一排：按在场人数缩小排成一排并在屏幕下方居中，不留空位
+		--   compact = 省略显示（开关，两种摆法都能配）：借原版 always_minimized，平时只留 35 高的名字条，按呼叫支援/开地图照常展开
+		--   本机玩家高亮（常开）：本机玩家（player_go:owned()）的名字字改成纯白、名字条底色调亮，一眼认出自己
 		-- 缩小是借原版的界面缩放：HdGui 画东西时位置、大小、字号都乘 ui_scale，画某一栏时临时把它乘上 SMALL。
 		local HUD_CFG = "@HELLBOX_8P_HUD@"
-		local HUD_MODE = HUD_CFG:find("small", 1, true) and "small" or (HUD_CFG:find("sides", 1, true) and "sides" or "rows")
-		local SOLO = HUD_CFG:find("solo", 1, true) ~= nil
+		local HUD_MODE = HUD_CFG:find("small", 1, true) and "small" or "rows"
+		local COMPACT = HUD_CFG:find("compact", 1, true) ~= nil -- 【用户 2026-11-29】省略显示开关
 		local MAX = 8
 		local SMALL = 0.58 -- 【暂定】8 × 248 × 0.58 + 7 × 10 ≈ 1221，正好放进 1280 宽，等实机截图再调
 		local SMALL_GAP = 10 -- 【暂定】小一号一排横向间距（设计像素）
 		local DESIGN_W = 1280 -- 【源码】lua__gui__hd_gui.lua:16-19（design_resolution.width）
-		local DESIGN_H = 720 -- 【源码】lua__gui__hd_gui.lua:16-19（design_resolution.height）
 		local PANEL_DEFAULT_W = 248 -- 【源码】lua__settings__hud_settings_default.lua:17（players.default.width）
-		local SIDE_PER_COL = 4 -- 【用户 2026-11-28】左右两列：左列 1～4 号、右列 5～8 号
-		-- 左右两列离屏幕左右边的距离（设计像素）。2026-11-28 用户：空隙太大，缩小一半（原来两边都是 32）。
-		-- 右列多留 4：原版随机配装徽章画在面板 x=234、宽 32，从面板右边伸出 18（lua__hud__hud.lua 1459），留 20 才不被屏幕边切掉；
-		-- 倒地抖动 ±6 两边都够。
-		local SIDE_MARGIN_LEFT = 16 -- 【用户 2026-11-28】
-		local SIDE_MARGIN_RIGHT = 20 -- 【用户 2026-11-28 + 源码】16 + 徽章多伸出的 2 + 留 2
-		local SIDE_GAP = 32 -- 【暂定】左右两列同列相邻面板之间的垂直净间距（同原版 spacing=32；容得下头顶 30 高冷却战备和 25 高背包框，且 1/5 号开 230 高小地图时顶边 714 <= 720）
+		local POS_EPS = 0.01 -- 【用户 2026-11-29】换位判定阈值（设计像素），差超过此值就清缓存并重建保留型对象
+		local MAP_SETTLE_EPS = 1 -- 【用户 2026-11-29】关闭地图后等面板缩到离目标高度 < 1 像素再让第二排落回
+		local VANILLA_NAME_A = 255 -- 【源码】lua__hud__hud.lua:2011（draw_rank_and_title 写死的浅灰名字色 alpha）
+		local VANILLA_NAME_RGB = 178 -- 【源码】lua__hud__hud.lua:2011（draw_rank_and_title 写死的浅灰名字色 R/G/B）
+		local SELF_NAME_COLOR = { 255, 255, 255, 255 } -- 【暂定】【用户 2026-11-29】本机玩家名字字色（纯白），等实机截图再调
+		local SELF_NAME_BAR_COLOR = { 200, 80, 80, 80 } -- 【暂定】【用户 2026-11-29】本机玩家名字条底色（原版 lua__settings__hud_settings_default.lua:158 为 180,35,35,35），等实机截图再调
 
 		local scaled = false -- 正在缩小画：这时 get_player_hud_pos 给缩放后的坐标（hd_gui:move 会再乘回去）
-		local in_dialogue = false -- 正在画 NPC / 教程对话框：sides 模式下临时退回原版 1 号底排基准，防止对话框顶出屏幕顶部
+		local self_bar_box -- 本机玩家名字条底色的 boxed Quaternion（按需构造一次）
+		local orig_color_fn -- 临时替换全局 Color 时保存真正的 Color，供代理表转发
+		local self_color_proxy = setmetatable({}, {
+			__call = function(_, a, r, g, b, ...)
+				if a == VANILLA_NAME_A and r == VANILLA_NAME_RGB and g == VANILLA_NAME_RGB and b == VANILLA_NAME_RGB then
+					return orig_color_fn(SELF_NAME_COLOR[1], SELF_NAME_COLOR[2], SELF_NAME_COLOR[3], SELF_NAME_COLOR[4])
+				end
+
+				return orig_color_fn(a, r, g, b, ...)
+			end,
+			__index = function(_, k)
+				return orig_color_fn[k]
+			end
+		})
 
 		local function hud_scale(i)
 			return HUD_MODE == "small" and SMALL or 1
@@ -349,38 +360,118 @@ do
 			return info and info.width or PANEL_DEFAULT_W
 		end
 
+		-- 同一帧预判本栏状态（优先级照原版 lua__hud__hud.lua:1301-1307），用于 compact 决定 always_minimized：
+		-- 必须在调原版 draw_hud 之前判断，否则进入 map 当帧会走 minimized 分支却把 last_state 记成 "map"（1378-1379 行），
+		-- 下一帧跳过 init_map（1361-1365 行）导致地图异常。
+		local function predict_hud_state(self, info, unit)
+			if info.respawn_countdown then
+				return "countdown"
+			end
+
+			if self.state_name == "menu" or self.minimize_huds then
+				return "dead"
+			end
+
+			local cc = rawget(_G, "CharacterComponent")
+
+			if type(cc) == "table" and type(cc.get_hud_state) == "function" then
+				local ok, st = pcall(cc.get_hud_state, unit)
+
+				if ok and st ~= nil then
+					return st
+				end
+			end
+
+			return "normal"
+		end
+
+		-- 小一号一排：按在场槽位（player_go:exists()）排前、空槽位排后，保证在场玩家连续且居中
+		local function update_small_order(self, players)
+			local order, empty, seen = {}, {}, {}
+
+			if type(players) == "table" then
+				for j, pl in ipairs(players) do
+					local go = type(pl) == "table" and pl.player_go
+
+					if go and go:exists() then
+						order[#order + 1] = j
+					else
+						empty[#empty + 1] = j
+					end
+
+					seen[j] = true
+				end
+			end
+
+			local active = #order
+
+			for _, j in ipairs(empty) do
+				order[#order + 1] = j
+			end
+
+			for j = 1, MAX do
+				if not seen[j] then
+					order[#order + 1] = j
+				end
+			end
+
+			local idx_of = {}
+
+			for k, slot in ipairs(order) do
+				idx_of[slot] = k
+			end
+
+			self._hb8_order = order
+			self._hb8_idx = idx_of
+			self._hb8_active_n = active
+		end
+
+		-- 两排模式：第一排（1～4 号）在场且展开地图（含正在收起）的栏里最大的目标高度；没有返回 0（同帧幂等）
+		local function row2_lift(self)
+			local h = 0
+			local infos = self.hud_info
+
+			if type(infos) ~= "table" then
+				return 0
+			end
+
+			for j = 1, OLD_MAX do
+				local info = infos[j]
+
+				if type(info) == "table" and info.was_active and type(info._hb8_map_h) == "number" and info._hb8_map_h > h then
+					h = info._hb8_map_h
+				end
+			end
+
+			return h
+		end
+
 		-- 第 i 栏左下角在设计尺寸（1280×720）里的位置
 		local function design_pos(self, orig, i)
 			local s = HudSettings.settings.player_hud
 			local m = Vector3Aux.unbox(self.state_name == "menu" and s.margin_menu or s.margin)
 
 			if HUD_MODE == "small" then
+				local order = self._hb8_order
+				local n = order and math.max(1, self._hb8_active_n or 0) or MAX
+				local pos_idx = self._hb8_idx and self._hb8_idx[i] or i
 				local total = -SMALL_GAP
 
-				for j = 1, MAX do
-					total = total + panel_width(self, j) * SMALL + SMALL_GAP
+				for k = 1, n do
+					local slot = order and order[k] or k
+
+					total = total + panel_width(self, slot) * SMALL + SMALL_GAP
 				end
 
 				local x = (DESIGN_W - total) / 2
 
-				for j = 1, i - 1 do
-					x = x + panel_width(self, j) * SMALL + SMALL_GAP
+				for k = 1, pos_idx - 1 do
+					local slot = order and order[k] or k
+
+					x = x + panel_width(self, slot) * SMALL + SMALL_GAP
 				end
 
 				return Vector3(x, m.y, 0)
-			end
-
-			if HUD_MODE == "sides" then
-				local hh = s.hud_heights
-				local col_h = SIDE_PER_COL * hh.normal + (SIDE_PER_COL - 1) * SIDE_GAP
-				local bottom_y = math.floor((DESIGN_H - col_h) / 2)
-				local right = i > SIDE_PER_COL
-				local slot = right and (i - SIDE_PER_COL) or i -- 1..4，从上往下排
-				local row_from_bottom = SIDE_PER_COL - slot -- 3, 2, 1, 0
-				local x = right and (DESIGN_W - SIDE_MARGIN_RIGHT - panel_width(self, i)) or SIDE_MARGIN_LEFT
-				local y = bottom_y + row_from_bottom * (hh.normal + SIDE_GAP)
-
-				return Vector3(x, y, 0)
 			end
 
 			if i <= OLD_MAX then
@@ -394,8 +485,11 @@ do
 			end
 
 			local hh = s.hud_heights
+			local rest_h = (COMPACT or self.state_name == "menu" or self.minimize_huds) and hh.minimized or hh.normal
+			local lift_h = row2_lift(self)
+			local base_h = lift_h > rest_h and lift_h or rest_h
 
-			return Vector3(m.x + x, m.y + hh.normal + hh.name_bar + hh.color_bar + ROW_GAP, 0)
+			return Vector3(m.x + x, m.y + base_h + hh.name_bar + hh.color_bar + ROW_GAP, 0)
 		end
 
 		-- 用缩小的比例跑 fn（k = 1 时直接跑）；hd_gui 和这一栏的地图 gui 一起缩，跑完（出错也）还原
@@ -429,31 +523,16 @@ do
 			return unpack(res, 2)
 		end
 
-		-- 只看自己：这一栏要不要藏
-		local function hide_panel(self, p)
-			if not SOLO or self.state_name == "menu" then
+		local function is_local_player(player)
+			local go = type(player) == "table" and player.player_go
+
+			if not go or type(go.owned) ~= "function" then
 				return false
 			end
 
-			local np = rawget(_G, "HellBoxNetPlayState")
+			local ok, own = pcall(go.owned, go)
 
-			if type(np) == "table" and np.active then
-				return false -- 回放时 0 本地玩家（全部 owned=false），不因「只看自己」隐藏全部面板；真联机行为不变
-			end
-
-			local go = type(p) == "table" and p.player_go
-
-			if not go or go:owned() then
-				return false
-			end
-
-			for _, open in pairs(self._hb8_map or {}) do
-				if open then
-					return false
-				end
-			end
-
-			return true
+			return ok and own == true
 		end
 
 		local function wrap_hud(h)
@@ -464,7 +543,7 @@ do
 			local orig = h.get_player_hud_pos
 
 			h.get_player_hud_pos = function(self, i, ...)
-				if type(i) ~= "number" or in_dialogue or (HUD_MODE == "rows" and i <= OLD_MAX) then
+				if type(i) ~= "number" or (HUD_MODE == "rows" and i <= OLD_MAX) then
 					return orig(self, i, ...)
 				end
 
@@ -480,7 +559,23 @@ do
 			end
 			h._hb8_pos = true
 
-			-- 面板本体：缩小画 / 只看自己时藏起来
+			-- 小一号一排：每帧画之前先按在场名单排好序号
+			if HUD_MODE == "small" and type(h.update) == "function" then
+				local orig_update = h.update
+
+				h.update = function(self, dt, players, ...)
+					local ok, err = pcall(update_small_order, self, players)
+
+					if not ok and not G.order_err then
+						G.order_err = true
+						log("small order error: " .. tostring(err))
+					end
+
+					return orig_update(self, dt, players, ...)
+				end
+			end
+
+			-- 面板本体：省略显示、位置变动清缓存重建、缩小画、记录第一排地图展开高度
 			if type(h.draw_hud) == "function" then
 				local orig_draw = h.draw_hud
 
@@ -491,27 +586,85 @@ do
 						return orig_draw(self, dt, unit, vp, i, pos, health, inv, char, p, ...)
 					end
 
-					if hide_panel(self, p) then
-						if not info._hb8_hidden then
-							info._hb8_hidden = true
-							self:destroy_gui_objects(info)
-							info.previous_state = nil -- 再出来时照原版「状态变了」重画
-							info.last_state = nil
-						end
+					if COMPACT then
+						local st = predict_hud_state(self, info, unit)
 
-						return
+						info.always_minimized = st ~= "map" and st ~= "stratagems"
 					end
 
-					info._hb8_hidden = nil
+					local k = hud_scale(i)
+
+					if (HUD_MODE == "small" or i > OLD_MAX) and info.player_hud_pos then
+						local want = design_pos(self, orig, i)
+						local wx, wy = want.x / k, want.y / k
+						local cur = info.player_hud_pos
+
+						if math.abs((cur.x or 0) - wx) > POS_EPS or math.abs((cur.y or 0) - wy) > POS_EPS then
+							info.player_hud_pos = nil
+							self:destroy_gui_objects(info)
+						end
+					end
 
 					local maps = self.map_hd_gui and self.map_hd_gui[i]
 
-					with_scale(self, hud_scale(i), maps, orig_draw, self, dt, unit, vp, i, pos, health, inv, char, p, ...)
+					with_scale(self, k, maps, orig_draw, self, dt, unit, vp, i, pos, health, inv, char, p, ...)
 
-					if SOLO then
-						self._hb8_map = self._hb8_map or {}
-						self._hb8_map[i] = (type(p) == "table" and p.player_go and p.player_go:owned() and info.state == "map") or nil
+					if HUD_MODE == "rows" and i <= OLD_MAX then
+						if info.state == "map" then
+							info._hb8_map_h = info.target_height
+						elseif info._hb8_map_h then
+							local ch, th = info.current_height, info.target_height
+
+							if type(ch) ~= "number" or type(th) ~= "number" or math.abs(ch - th) < MAP_SETTLE_EPS then
+								info._hb8_map_h = nil
+							end
+						end
 					end
+				end
+			end
+
+			-- 本机玩家（键盘 / 手柄都算）名字栏更亮：名字字改成纯白、名字条底色调亮；非本机零开销直接调原版
+			-- 参数照原版 lua__hud__hud.lua:1938（调用处 1465 行）：self, info, width, height, player, name, unit, health, force, color_slot
+			if type(h.draw_rank_and_title) == "function" then
+				local orig_rank = h.draw_rank_and_title
+
+				h.draw_rank_and_title = function(self, info, width, height, player, name, unit, health, force, color_slot, ...)
+					if not is_local_player(player) then
+						return orig_rank(self, info, width, height, player, name, unit, health, force, color_slot, ...)
+					end
+
+					local s = HudSettings and HudSettings.settings and HudSettings.settings.player_hud
+					local nb = s and s.title_info and s.title_info.name_bar
+					local old_bar_color
+
+					if type(nb) == "table" then
+						self_bar_box = self_bar_box or QuaternionAux.box_elements({}, SELF_NAME_BAR_COLOR[1], SELF_NAME_BAR_COLOR[2], SELF_NAME_BAR_COLOR[3], SELF_NAME_BAR_COLOR[4])
+						old_bar_color = nb.color
+						nb.color = self_bar_box
+					end
+
+					local old_color = Color
+					local prev_fn = orig_color_fn
+
+					if old_color ~= nil and old_color ~= self_color_proxy then
+						orig_color_fn = old_color
+						Color = self_color_proxy
+					end
+
+					local res = { pcall(orig_rank, self, info, width, height, player, name, unit, health, force, color_slot, ...) }
+
+					Color = old_color
+					orig_color_fn = prev_fn
+
+					if type(nb) == "table" then
+						nb.color = old_bar_color
+					end
+
+					if not res[1] then
+						error(res[2], 0)
+					end
+
+					return unpack(res, 2)
 				end
 			end
 
@@ -530,26 +683,6 @@ do
 				end
 			end
 
-			-- 对话框（NPC / 教程）按原版以 1 号面板上方为起点（【源码】lua__hud__hud.lua:4182-4193）；
-			-- 左右两列下 1 号面板在屏幕上方（y=484），直接沿用会把对话框顶出屏外，画对话框时临时用原版 1 号基准。
-			if HUD_MODE == "sides" and type(h.draw_dialogue) == "function" then
-				local orig_dlg = h.draw_dialogue
-
-				h.draw_dialogue = function(self, ...)
-					in_dialogue = true
-
-					local res = { pcall(orig_dlg, self, ...) }
-
-					in_dialogue = false
-
-					if not res[1] then
-						error(res[2], 0)
-					end
-
-					return unpack(res, 2)
-				end
-			end
-
 			-- 空位上的「按 A 加入」：原版不走 get_player_hud_pos，自己按 margin.x + (栏宽 + 间距) × (号 - 1) 算，
 			-- 第 5 号起画到屏幕外（用户 2026-11-26 实测）。画这些空位时临时换 margin（缩小时连字一起缩），让字落在这一栏的位置。
 			if type(h.pre_update_and_draw_hud) ~= "function" then
@@ -563,8 +696,10 @@ do
 					return orig_pre(self, dt, pads, vp, i, p, ...)
 				end
 
-				if self._hb8_map then
-					self._hb8_map[i] = nil -- 人走了，不再算他开着地图
+				local info = self.hud_info and self.hud_info[i]
+
+				if type(info) == "table" then
+					info._hb8_map_h = nil -- 人走了，不再算他开着地图
 				end
 
 				if HUD_MODE == "rows" and i <= OLD_MAX then
@@ -1435,6 +1570,6 @@ do
 			wm.update = G.tick
 		end
 
-		log("8 players on, hud " .. HUD_MODE .. (SOLO and " + solo" or ""))
+		log("8 players on, hud " .. HUD_MODE .. (COMPACT and " + compact" or ""))
 	end
 end
