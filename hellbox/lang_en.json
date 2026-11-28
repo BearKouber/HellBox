@@ -4011,5 +4011,18 @@
 "环境灯光": "environment lights",
 "普通模式下玩法按原版，已关掉：{0}。要用的话打开开发者模式重新设。": "In normal mode game modes are vanilla; turned off: {0}. Turn on Developer mode to set them again.",
 "这个模式看不到「昵称」页，名字已按原版：我的名字、房间名、2P～4P 名字已清空。要改的话打开开发者模式重新设。": "This mode doesn't show the Names page, so names are vanilla: your name, room name and 2P-4P names were cleared. Turn on Developer mode to set them again.",
-"作者正在做潜兵 AI（会自己打的队友），需要真人的对局录像来训练。\n\n打开「每局自动录」后，每局任务都会录下来；愿意帮忙的话，可以在「录制」页把录像上传到作者的 Google 云端硬盘。\n\n开启录制后，这个窗口不会再打开。": "The author is building a helldiver AI (a teammate that plays by itself) and needs real match recordings to train it.\n\nWith \"Record every mission\" on, each mission is recorded; if you'd like to help, you can upload recordings to the author's Google Drive from the Record page.\n\nOnce recording is on, this window won't open again."
+"作者正在做潜兵 AI（会自己打的队友），需要真人的对局录像来训练。\n\n打开「每局自动录」后，每局任务都会录下来；愿意帮忙的话，可以在「录制」页把录像上传到作者的 Google 云端硬盘。\n\n开启录制后，这个窗口不会再打开。": "The author is building a helldiver AI (a teammate that plays by itself) and needs real match recordings to train it.\n\nWith \"Record every mission\" on, each mission is recorded; if you'd like to help, you can upload recordings to the author's Google Drive from the Record page.\n\nOnce recording is on, this window won't open again.",
+"开启分屏": "Split screen",
+"镜头只跟着自己，能走出队伍画面": "Camera follows only you; you can leave the team view",
+"一次全开：镜头不再框住全队、只跟着你；能走出全队的画面范围；你当房主时，离开主屏幕的人周围单独刷一份怪，分开几个人就是几倍（测试中，太多可能卡）。\n队友也装了 HellBox 并开了分屏，才能各自走开。当客机时：房主也装了 HellBox（或开着分屏）才生效，进没装 MOD 的房间不生效。在远处关掉分屏，要先走回队伍画面里才会还原。": "Turns everything on at once: the camera stops framing the whole team and follows only you; you can leave the team's view; and when you host, enemies spawn separately around each player who leaves the main screen, so N players apart means N times the enemies (testing, too many may lag).\nTeammates need HellBox with split screen on to wander off on their own. As a guest it only works if the host also has HellBox (or split screen on); it does nothing in rooms without the mod. If you turn split screen off while far away, walk back into the team view to restore it.",
+"开了分屏才生效。把自己镜头的画面固定成选的比例，按屏幕大小居中，两边或上下留黑边。": "Only works with split screen on. Locks your own camera to the chosen aspect ratio, centered on the screen, with black bars on the sides or top and bottom.",
+"一个开关管全部：开启后，每一关都会包含修正参数、换弹惊喜、环境和武装配置，直到关掉；进别人房间时跟随房主的玩法（你这页的设置回自己房间才用）。关掉 = 全部照原版，在别人房间里也不跟房主。修正参数、武装配置需要你当房主；换弹惊喜、鬼城只对安装并运行 HellBox 的玩家有效。": "One switch for everything: when on, every mission includes your Modifiers, Reload Surprise, Environment and Loadout until you turn it off, and in someone else's room you follow the host's setup (your settings here apply again back in your own room). Off = everything vanilla, and you don't follow the host in other rooms either. Modifiers and Loadout need you to be the host; Reload Surprise and Ghost Town only work for players running HellBox.",
+"你关了 HellBox 版玩法：照原版，不跟房主。": "You turned HellBox modes off: playing vanilla, not following the host.",
+"跟着页面最上面 HellBox 版玩法的开关一起开关，不用单独开。": "Turns on and off with the HellBox modes switch at the top of the page; no separate switch.",
+"你在别人的房间：房主已确定武装配置，但你关了 HellBox 版玩法，照你自己的武装配置。": "You are in someone else's room: the host set a loadout, but you turned HellBox modes off, so your own loadout is used.",
+"HellBox 版玩法关着：照自己的武装配置。": "HellBox modes are off: using your own loadout.",
+"HellBox 版玩法已打开（含武装配置；进别人房间时跟随房主）。": "HellBox modes turned on (including Loadout; following the host in other rooms).",
+"HellBox 版玩法已关闭：全部照原版。": "HellBox modes turned off: everything vanilla.",
+"在别人房间里：跟随房主的玩法": "In someone else's room: following the host's setup",
+"已关闭：照原版，不跟房主": "Off: vanilla, not following the host"
 }

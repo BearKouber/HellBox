@@ -2,6 +2,7 @@
 「玩法」页：训练场的特殊玩法（HellBox 版与真训练场）；模式和规则在 pages/play_modes.py，游戏端是 mod/src/hellbox_play.lua。
 """
 import random
+import sys
 
 import build
 import ui
@@ -161,23 +162,42 @@ class PlayPage(Page):
         top.blay.addWidget(r1)
         top.blay.addWidget(self.custom_sub)
         self.custom_sub.setContentsMargins(10, 0, 10, 6)
-        self.follow_var = ui.Var("0" if self.cfg["follow"] == "0" else "1")
-        self.seg_follow = ui.Segmented(None, [("1", "跟随房主"), ("0", "照原版")], self.follow_var, command=self._follow_picked,
-                                       font=ui.f_zh(9, True), padx=9, pady=2, shadow=2)
-        self.follow_row = top.row("进别人房间时", self.seg_follow,
-                                  help="跟随房主 = 武装配置、换弹惊喜、修正参数、鬼城都照房主的（你这页的设置回自己房间才用）。"
-                                       "照原版 = 这些都不开，不用退房。出怪、怪物属性、随机掉落、电磁干扰由房主那边做，开不开都有。")
         self.view_note = top.add(ui.text(top.body, "", muted=True, size=9), top=8)
         self.view.row(top)
 
         self._build_custom()
+        self._unify_master()
         self._build_trial()
         self._switch(self.view_var.get())
         room_desc.refresh()
         self.app.after(500, self._tick)
 
     def _custom_help(self):
-        return ("开启后，每一关都会包含修正参数、换弹惊喜和环境，直到关掉。修正参数需要你当房主；换弹惊喜、鬼城只对安装并运行 HellBox 的玩家有效。")
+        return ("一个开关管全部：开启后，每一关都会包含修正参数、换弹惊喜、环境和武装配置，直到关掉；进别人房间时跟随房主的玩法"
+                "（你这页的设置回自己房间才用）。关掉 = 全部照原版，在别人房间里也不跟房主。"
+                "修正参数、武装配置需要你当房主；换弹惊喜、鬼城只对安装并运行 HellBox 的玩家有效。")
+
+    # 总开关（2026-11-28 用户定：「一个控件所有控制，想玩玩法必须跟房主一致」）：
+    # play.txt 的 custom、follow 和武装配置的 on 三个一起开关；文件格式不变，游戏里的脚本照旧读这三项。
+    def _set_master(self, on):
+        v = "1" if on else "0"
+        self.cfg["custom"] = v
+        self.cfg["follow"] = v
+        self.lo["on"] = v
+
+    def _unify_master(self):
+        """以前三个分开开关的，打开 HellBox 时按 HellBox 版玩法那一个统一。"""
+        if "--check-ui" in sys.argv:  # 自检时不碰真设置（游戏开着会马上读）
+            return
+        on = self.cfg.get("custom") == "1"
+        if self.cfg.get("follow", "1") == ("1" if on else "0") and self.lo.get("on") == ("1" if on else "0"):
+            return
+        self._set_master(on)
+        try:
+            pm.save(self.cfg)
+            hl.save(self.lo)
+        except OSError:
+            pass
 
     # ------------------------------------------------------------ HellBox 版
     def _build_custom(self):
@@ -254,13 +274,8 @@ class PlayPage(Page):
         if self._follow():
             second = tr("你这页 HellBox 版的设置现在不生效。")
         else:
-            second = tr("你选了「照原版」。")
+            second = tr("你关了 HellBox 版玩法：照原版，不跟房主。")
         return first, second
-
-    def _follow_picked(self, value):
-        self.cfg["follow"] = "0" if value == "0" else "1"
-        self._save(tr("进别人房间时：跟随房主。") if value != "0"
-                   else tr("进别人房间时：照原版。"))
 
     # ------------------------------------------------------------ 我的玩法
     def _build_myplays(self):
@@ -308,7 +323,7 @@ class PlayPage(Page):
             return
         p = self.mp_list[int(value)]
         c = self.cfg
-        c["custom"] = "1"
+        self._set_master(True)
         c["cond"] = "reload_surprise" if p["surprise"] else ""
         c["event"] = ",".join(p["events"])
         c["drop"] = ",".join(p["drop"])
@@ -319,8 +334,6 @@ class PlayPage(Page):
             self._lo_set(slot, p["slots"][slot])
             if not self.lo["name." + slot] and hl.mode_of(p["slots"][slot]) == "fixed":
                 self.lo["name." + slot] = p["names"].get(slot, "")
-        if hl.locked_count(self.lo):
-            self.lo["on"] = "1"
         self.mp_name_var.set(p["name"])
         self._lo_fill()
         try:
@@ -522,10 +535,8 @@ class PlayPage(Page):
         self.lo_feed_n = 0
         self.lo_reading = False
         card = ui.Card(self.view, "LOADOUT", "武装配置", fill=ui.TAN)
-        self.lo_on = ui.Var(self.lo["on"] == "1")
-        self.lo_toggle = ui.Toggle(None, self.lo_on, command=self._lo_toggled)
         self.lo_sub = ui.Label("", font=ui.f_zh(9), fg=ui.MUTED)
-        card.row("开启", self.lo_toggle, sub=self.lo_sub)
+        card.row("状态", sub=self.lo_sub, help="跟着页面最上面 HellBox 版玩法的开关一起开关，不用单独开。")
         seg = dict(font=ui.f_zh(9, True), padx=9, pady=2, shadow=2)
         self.lo_block_var = ui.Var("")
         self.lo_block_drop = ui.Dropdown(None, [("", "— 选一块 —")], self.lo_block_var, command=self._lo_use_block,
@@ -619,13 +630,6 @@ class PlayPage(Page):
         self._lo_blocks_fill()
         self._badge()
         self.sync()
-
-    def _lo_toggled(self):
-        self.lo["on"] = "1" if self.lo_on.get() else "0"
-        if self.lo_on.get() and not hl.locked_count(self.lo):
-            self._lo_save(tr("武装配置已打开，但六格都是「自由」。"))
-        else:
-            self._lo_save(tr("武装配置已打开。") if self.lo_on.get() else tr("武装配置已关闭。"))
 
     def _lo_current(self, slot):
         cur = self.lo_items.get("loadout")
@@ -790,7 +794,7 @@ class PlayPage(Page):
         role, rule = st.get("role"), (st.get("rule") or "").strip()
         if role == "guest" and not self._follow():
             if (st.get("host_rule") or "").strip().startswith("1|"):
-                return tr("你在别人的房间：房主已确定武装配置，但你关闭了「跟随房主的玩法」，将使用你自己的武装配置。"), ui.WARN
+                return tr("你在别人的房间：房主已确定武装配置，但你关了 HellBox 版玩法，照你自己的武装配置。"), ui.WARN
             return tr("你在别人的房间里：照你自己的武装配置。"), ui.MUTED
         if role == "guest":
             if st.get("api") not in (None, "", "ok"):
@@ -800,7 +804,7 @@ class PlayPage(Page):
                 return T("你在别人的房间里：房主定了固定 {0} 格、随机 {1} 格，按房主的来（你这里的设置这时不管用）。", fx, rd), ui.WARN
             return tr("你在别人的房间里：房主没定武装配置。"), ui.MUTED
         if self.lo["on"] != "1":
-            return tr("关着：照自己的武装配置。"), ui.MUTED
+            return tr("HellBox 版玩法关着：照自己的武装配置。"), ui.MUTED
         if not n:
             return tr("已开启，但六格都是「自由」。"), ui.MUTED
         locked = self._lo_locked()
@@ -873,8 +877,16 @@ class PlayPage(Page):
                 row.sep.setVisible(ghost)
 
     def _custom_toggled(self):
-        self.cfg["custom"] = "1" if self.custom_on.get() else "0"
-        self._save("HellBox 版玩法已" + ("打开" if self.custom_on.get() else "关闭") + "。")
+        on = bool(self.custom_on.get())
+        self._set_master(on)
+        try:
+            hl.save(self.lo)
+        except OSError as e:
+            self.app.say(T("保存失败：{0}", e), "err")
+            return
+        self._lo_blocks_fill()
+        self._save(tr("HellBox 版玩法已打开（含武装配置；进别人房间时跟随房主）。") if on
+                   else tr("HellBox 版玩法已关闭：全部照原版。"))
 
     def _pick_c_mod(self, key):
         evs = self._events()
@@ -1002,17 +1014,13 @@ class PlayPage(Page):
         if not hidden:
             return
         what = []
-        if self.cfg.get("custom") == "1" or self.cfg.get("trial"):
-            self.cfg["custom"] = "0"
+        if self.cfg.get("custom") == "1" or self.cfg.get("trial") or self.lo.get("on") == "1":
+            self._set_master(False)
             self.cfg["trial"] = ""
             self.custom_on.set(False)
             pm.save(self.cfg)
-            what.append(tr("HellBox 版玩法 / 训练场"))
-        if self.lo.get("on") == "1":
-            self.lo["on"] = "0"
-            self.lo_on.set(False)
             hl.save(self.lo)
-            what.append(tr("武装配置"))
+            what.append(tr("HellBox 版玩法 / 训练场"))
         import hellbox_hop as hop
         cur = hop.load()
         lights = {k: False for k in ("drone_light", "beacon_light") if cur.get(k)}
@@ -1035,7 +1043,7 @@ class PlayPage(Page):
             r.setVisible(value == "custom")
         for r in self.t_rows:
             r.setVisible(value == "trial")
-        for w in (self.custom_toggle, self.custom_sub, self.follow_row):
+        for w in (self.custom_toggle, self.custom_sub):
             w.setVisible(value == "custom")
         self.guest_row.setVisible(value == "custom" and self._is_guest())
         self.view_note.config(text=tr(
@@ -1097,8 +1105,6 @@ class PlayPage(Page):
         on = c["custom"] == "1"
         if self.custom_on.get() != on:
             self.custom_on.set(on)
-        if self.follow_var.get() != ("1" if self._follow() else "0"):
-            self.follow_var.set("1" if self._follow() else "0")
         guest = self._is_guest()
         self.guest_row.setVisible(guest and self.view_var.get() == "custom")
         if guest:
@@ -1108,7 +1114,7 @@ class PlayPage(Page):
         sub = ""
         evs = self._events()
         if guest:
-            sub = tr("在别人房间里，暂时不生效")
+            sub = tr("在别人房间里：跟随房主的玩法") if on else tr("已关闭：照原版，不跟房主")
         elif on:
             names = [pm.NAMES[k] for k in [c["cond"], *evs, self._env()] if k in pm.NAMES]
             sub = T("已开启：{0}", tr("、").join(tr(n) for n in names)) if names else tr("已开启，但尚未选择玩法")
@@ -1120,8 +1126,6 @@ class PlayPage(Page):
             if running:
                 sub += "  " + T("这一关正在跑：{0}", tr("、").join(tr(pm.NAMES[e]) for e in running))
         self.custom_sub.config(text=sub)
-        if self.lo_on.get() != (self.lo["on"] == "1"):
-            self.lo_on.set(self.lo["on"] == "1")
         self._lo_sync_vars()
         lo_text, lo_color = self._lo_text()
         self.lo_sub.config(text=lo_text, fg=lo_color)

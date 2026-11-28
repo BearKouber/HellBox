@@ -2,6 +2,7 @@
 分屏页：HalfSugar 的 CameraCTRL 分屏模块，安装与还原跟随核心开关；设置存在 hellbox-split.txt，游戏里由 mod/src/camera_link.lua 读取。
 """
 import os
+import sys
 
 import build
 import ui
@@ -122,23 +123,28 @@ class SplitPage(Page):
     when_color = ui.YELLOW
 
     def build(self):
+        # 一个开关管三样：解除视角限制 + 解除位置限制 + 房主刷怪区域扩展（2026-11-28 用户定：「分屏也不用开三个了，直接一个控件开开就行了」）。
+        # 设置文件格式不变（mask 1/2/4 三位），开 = 7、关 = 0；以前单独开过其中几样的，打开 HellBox 时按「视角」那一位统一成全开或全关。
         mask, _enc, _pat, ratio = load_settings()
-        self.v_view = ui.Var(mask & 1 == 1)
-        self.v_free = ui.Var(mask & 3 == 3)
-        self.v_spawn = ui.Var(mask & 4 == 4)
+        on = mask & 1 == 1
+        if mask != (7 if on else 0) and "--check-ui" not in sys.argv:  # 自检时不碰真设置（游戏开着会马上读）
+            try:
+                save_settings(7 if on else 0, SPAWN_MULT, SPAWN_MULT, ratio)
+            except OSError:
+                pass
+        self.v_on = ui.Var(on)
         self.v_ratio = ui.Var(str(ratio))
         self.controls = []
         card = ui.Card(self.view, "SPLIT", "分屏", fill=ui.MINT, note="来自 CameraCTRL")
-        self.t_view = self._toggle(card, self.v_view, "解除视角限制", None,
-                                   "镜头不再框住全队，只跟着你。队友也装了 HellBox 并开了分屏，才能各自走开。当客机时：房主也装了 HellBox（或开着分屏）才生效，进没装 MOD 的房间不生效。")
-        self.t_free = self._toggle(card, self.v_free, "解除位置限制", None,
-                                   "能走出全队的画面范围。要先开「解除视角限制」。在远处关掉分屏，要先走回队伍画面里才会还原。")
-        self.t_spawn = self._toggle(card, self.v_spawn, "房主刷怪区域扩展", None,
-                                    "离开主屏幕的人周围单独刷一份怪，分开几个人就是几倍（测试中，太多可能卡）。只在你当房主时生效。")
+        self.t_on = self._toggle(card, self.v_on, "开启分屏", "镜头只跟着自己，能走出队伍画面",
+                                 "一次全开：镜头不再框住全队、只跟着你；能走出全队的画面范围；你当房主时，"
+                                 "离开主屏幕的人周围单独刷一份怪，分开几个人就是几倍（测试中，太多可能卡）。\n"
+                                 "队友也装了 HellBox 并开了分屏，才能各自走开。当客机时：房主也装了 HellBox（或开着分屏）才生效，"
+                                 "进没装 MOD 的房间不生效。在远处关掉分屏，要先走回队伍画面里才会还原。")
         self.seg_ratio = ui.Segmented(None, RATIOS, self.v_ratio, command=lambda _v: self._changed(), padx=8, pady=3)
         self.controls.append(self.seg_ratio)
         card.row("画面比例", self.seg_ratio,
-                 help="开了「解除视角限制」才生效。把自己镜头的画面固定成选的比例，按屏幕大小居中，两边或上下留黑边。")
+                 help="开了分屏才生效。把自己镜头的画面固定成选的比例，按屏幕大小居中，两边或上下留黑边。")
         card.row("死后观战", ui.Label("W / A 上一位；S / D 下一位", font=ui.f_zh(9), fg=ui.MUTED),
                  help="阵亡后镜头停 2 秒，再自动看活着的队友；键盘 W / A 换上一位，S / D 换下一位。"
                       "被增援回来后回到自己。")
@@ -157,10 +163,7 @@ class SplitPage(Page):
         return t
 
     def _changed(self):
-        if not self.v_view.get() and self.v_free.get():
-            self.v_free.set(False)
-        mask = (1 if self.v_view.get() else 0) | (2 if self.v_view.get() and self.v_free.get() else 0) \
-            | (4 if self.v_spawn.get() else 0)
+        mask = 7 if self.v_on.get() else 0
         try:
             save_settings(mask, SPAWN_MULT, SPAWN_MULT, int(self.v_ratio.get()))
         except OSError as e:
@@ -196,6 +199,5 @@ class SplitPage(Page):
         live = self.app.mod_on() and not self.app.busy and build.camera_enabled()
         for w in self.controls:
             w.set_enabled(live)
-        self.t_free.set_enabled(live and bool(self.v_view.get()))
-        self.seg_ratio.set_enabled(live and bool(self.v_view.get()))
+        self.seg_ratio.set_enabled(live and bool(self.v_on.get()))
         self._show_status()
