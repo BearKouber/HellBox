@@ -1132,10 +1132,91 @@ do
 			cls._hb8_npc = true
 		end
 
+		-- 结算界面 5～8 人（2026-11-28 用户定：「五个人居中，如果多人就变窄挤一块，不多人就正常，跟普通没开 mod 的玩家也正常能玩」）。
+		-- 原版 StateMissionEnd.draw_player_stats（state_mission_end 1424 行）第 n 栏放在 x = 96 + 280×(n−1)、底边离下 92，栏宽 248；
+		-- 4 栏左右各留 96 正好居中，第 5 栏起跑到屏幕右边外面。
+		-- 4 人及以下一律不动（和原版一模一样）。5 人起：每栏按同一个比例缩小，缩到正好放进 RESULT_W 宽（放得下就不缩），整排居中，底边和原版对齐。
+		-- 缩放用原版 GuiManager 自带的 begin_scale（foundation/lua/gui/gui_manager：位置、大小、字号一起乘），
+		-- 挪位置用 begin_group（加在缩放前的坐标上）。推导：GuiManager.calculate_pos 里横向相对屏幕中心 = 缩放 ×（坐标 + 偏移），
+		-- 和 ui_scale_user 无关；纵向从下往上算，缩放以屏幕中心为准，要补回 dy 才能让底边不往上飘。
+		local RESULT_PITCH = 280 -- 原版每栏间距
+		local RESULT_PANEL = 248 -- 原版栏宽
+		local RESULT_BOTTOM = 92 -- 原版底边离下
+		local RESULT_W = 1200 -- 【暂定】5 人起整排最多占多宽（设计宽 1280，两边各留 40），等实机截图再调
+
+		local function results_slot(self, idx)
+			local n, slot = 0, nil
+
+			for i, p in ipairs(type(self.players) == "table" and self.players or {}) do
+				if type(p) == "table" and p.player_go and p.player_go:exists() then
+					n = n + 1
+
+					if i == idx then
+						slot = n
+					end
+				end
+			end
+
+			return n, slot
+		end
+
+		G.results_slot = results_slot
+
+		-- 第 slot 栏（共 n 栏）：返回 缩放、横向偏移、纵向偏移（都是缩放前的设计坐标）。col = 原版拿来算位置的栏号
+		local function results_place(n, slot, col, user)
+			local k = math.min(1, RESULT_W / ((n - 1) * RESULT_PITCH + RESULT_PANEL))
+			-- 原版这一栏左边（相对屏幕中心）= 280×(col−1) − 544；要的位置：第 slot 栏中心 = (slot − (n+1)/2) × 280 × k（缩放后），
+			-- 换回缩放前坐标再减去栏的半宽 124
+			local dx = RESULT_PITCH * (slot - col) + RESULT_PITCH / 2 * (OLD_MAX - n)
+			local u = (type(user) == "number" and user > 0) and user or 1
+			local dy = (RESULT_BOTTOM - 360 * (1 - k) / u) / k - RESULT_BOTTOM
+
+			return k, dx, dy
+		end
+
+		G.results_place = results_place
+
+		local function wrap_results(cls)
+			if type(cls) ~= "table" or rawget(cls, "_hb8_results") or type(cls.draw_player_stats) ~= "function" then
+				return
+			end
+
+			local orig = cls.draw_player_stats
+
+			cls.draw_player_stats = function(self, idx, player, a, b, c, col, ...)
+				local gm = type(self) == "table" and self.gui_manager
+				local ok, n, slot = pcall(results_slot, self, idx)
+
+				if not ok or n <= OLD_MAX or not slot or type(col) ~= "number" or type(gm) ~= "table" or gm.ignore_scale
+					or type(gm.begin_scale) ~= "function" or type(gm.begin_group) ~= "function" then
+					return orig(self, idx, player, a, b, c, col, ...)
+				end
+
+				local k, dx, dy = results_place(n, slot, col, gm.ui_scale_user)
+				local old_h, old_v = gm.scale_horizontal, gm.scale_vertical
+
+				gm:begin_scale(k, k)
+				gm:begin_group(dx, dy)
+
+				local res = { pcall(orig, self, idx, player, a, b, c, col, ...) }
+
+				gm:end_group()
+				gm.scale_horizontal, gm.scale_vertical = old_h, old_v
+
+				if not res[1] then
+					error(res[2], 0)
+				end
+
+				return unpack(res, 2)
+			end
+			cls._hb8_results = true
+		end
+
 		local function hook_all()
 			-- 这两个防闪退的放最前、各自 pcall：后面哪一步出错也不能让它们挂不上
 			pcall(wrap_trophy, rawget(_G, "TrophyManager"))
 			pcall(wrap_npc, rawget(_G, "InteractableNpcDialogueComponent"))
+			pcall(wrap_results, rawget(_G, "StateMissionEnd"))
 			mark_engine_hash()
 			extend_settings(rawget(_G, "GameSettings"))
 			extend_rooms(rawget(_G, "GameSettings"))
