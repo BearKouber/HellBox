@@ -473,9 +473,11 @@ do
     end
 
     local function record(state)
-        if state.hellbox_result_recorded then return end
+        -- 2026-11-28 修：StateMissionEnd 开机只建一个、每局都复用（game 启动脚本 mission_end = StateMissionEnd()），
+        -- 以前记过一局就标 true，同一次开游戏后面的局全被当成记过了。改成记下是哪一局的统计对象（每局结算新建一个）。
         local stats = state.mission_stats_go
-        if not stats or not stats:exists() then return end
+        if not stats or state.hellbox_result_recorded == stats then return end
+        if not stats:exists() then return end
         local seed = stats:get("mission_seed") or 0
         if seed <= 0 then return end
         local player
@@ -567,7 +569,7 @@ do
             fields[#fields + 1] = string.sub(cell, 1, 700)
         end
         local row = table.concat(fields, "|")
-        state.hellbox_result_recorded = true
+        state.hellbox_result_recorded = stats
         G.rows[#G.rows + 1] = row
         if #G.rows > 24 then table.remove(G.rows, 1) end
         local text = table.concat(G.rows, "\n")
@@ -604,7 +606,7 @@ do
             local original = cls.update
             G.update = function(self, ...)
                 local result = original(self, ...)
-                if not self.hellbox_result_recorded and self.current_state
+                if self.mission_stats_go and self.hellbox_result_recorded ~= self.mission_stats_go and self.current_state
                         and self.current_state ~= MissionEndStateWaitingForData then
                     local ok, err = pcall(record, self)
                     if not ok then log_err("record: " .. tostring(err)) end

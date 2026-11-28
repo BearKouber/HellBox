@@ -50,11 +50,21 @@ def load_old_parse_line():
     """从 git show HEAD:hellbox/pages/results.py（只读）用 AST 精确提取改动前的 parse_line 函数。"""
     import ast
 
-    src = subprocess.check_output(
-        ["git", "-C", str(ROOT), "show", "HEAD:hellbox/pages/results.py"],
-        text=True,
-        encoding="utf-8",
-    )
+    # 2026-11-28：装备功能提交以后 HEAD 就是新版了；改成往回找最近一个还没有装备格的版本（老 HellBox 读法）
+    revs = subprocess.check_output(
+        ["git", "-C", str(ROOT), "log", "--format=%H", "--", "hellbox/pages/results.py"],
+        text=True, encoding="utf-8",
+    ).split()
+    src = None
+    for rev in revs:
+        cand = subprocess.check_output(
+            ["git", "-C", str(ROOT), "show", f"{rev}:hellbox/pages/results.py"],
+            text=True, encoding="utf-8",
+        )
+        if "loadout_data" not in cand:
+            src = cand
+            break
+    assert src, "git 历史里找不到装备功能之前的 results.py"
     tree = ast.parse(src, filename="HEAD:hellbox/pages/results.py")
     keep = []
     for node in tree.body:
@@ -115,6 +125,11 @@ def check_feed_compat() -> None:
         id_o, row_o = old_parse(ln)
         id_n, row_n = new_parse(ln)
         assert id_o == id_n and id_n is not None, f"老行 ident 不一致: {id_o} vs {id_n}"
+        if "|#L" in ln:  # 2026-11-28：真实战绩里已经有新版写的带装备格的行，老版读出来没有 loadout，去掉再比
+            import copy
+            row_n = copy.deepcopy(row_n)
+            for p_ in row_n.get("list", []):
+                p_.pop("loadout", None)
         assert row_o == row_n, f"老行解析不一致: {id_o}"
         ok_old += 1
     print(f"[PASS] 新版 parse_line 读真实老 feed {ok_old}/{len(real_lines)} 行，与老版逐字段完全一致")
@@ -282,7 +297,7 @@ def check_i18n_and_ui_logic() -> None:
     page = new_results.ResultsPage(_DummyApp(), None)
     saved = json.loads(REAL_RESULTS.read_text(encoding="utf-8"))
     page.recs = netrec_index.NetrecIndex(REAL_NETREC_DIR).scan()
-    target_row = max(saved.values(), key=lambda r: r["epoch"])  # 3 人局且有录像
+    target_row = max((r for r in saved.values() if len(r.get("list") or []) == 3), key=lambda r: r["epoch"])  # 最近一局 3 人局（2026-11-28：最新一局不一定是 3 人）
     page.open_detail(target_row)
     assert len(page._player_rows) == 3
     # 点第 0 人展开
@@ -471,7 +486,20 @@ local chars = {}
 for i = 1, n do chars[i] = string.char(HellBoxResults.t[11 + i]) end
 local mbox = table.concat(chars)
 assert(mbox == HellBoxResults.rows[1], "信箱内容与 rows 不一致")
-print(HellBoxResults.rows[1])
+local row1 = HellBoxResults.rows[1]
+-- 2026-11-28：同一局结算多走几帧不重复记
+StateMissionEnd.update(sme, 0.016)
+assert(#HellBoxResults.rows == 1, "同一局记了两次")
+-- 2026-11-28：StateMissionEnd 开机只建一个、每局复用；同一次开游戏打第二局也要记（以前只记第一局）
+sme.current_state = {}
+sme.mission_stats_go = make_go({ mission_seed = 12102155, mission_time = 90, mission_completed = false, mission_stars = 0 }, "peer_host", false)
+StateMissionEnd.update(sme, 0.016)
+assert(#HellBoxResults.rows == 2, "同一次开游戏的第二局没记下来")
+assert(HellBoxResults.rows[2]:find("|12102155|", 1, true), "第二局的行不对")
+StateMissionEnd.update(sme, 0.016)
+assert(#HellBoxResults.rows == 2, "第二局记了两次")
+assert(#logged_errs == 0, "Lua 报错: " .. table.concat(logged_errs, "; "))
+print(row1)
 """
     proc = subprocess.run(
         [str(luajit), "-", str(ROOT / "mod" / "src" / "hellbox_results.lua")],
