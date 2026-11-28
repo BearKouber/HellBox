@@ -9,7 +9,7 @@
 --    拦下的照原版回「房间已满」。认不出的玩家一律当原版。
 -- ② 救援一次最多复活 4 个人（用户：人多了相当于加一点难度）：救援消息 rpc_on_respawn 的名单只有 4 格，
 --    先救死得早的，多出来的人等下一次救援（下一次会重新收集死人）。
--- ③ 第 5～8 人：补 4 种颜色和 4 个默认名字；面板三种摆法（「多人」页选）：原来那排正上方第二排 / 8 栏缩小排一排 / 只看自己（开地图才看别人）。
+-- ③ 第 5～8 人：补 4 种颜色和 4 个默认名字；面板三种摆法（「多人」页选）：原来那排正上方第二排 / 8 栏缩小排一排 / 左右两列（1～4 左、5～8 右）；另有「只看自己」开关（开地图才看别人）。
 -- ④ 装备界面只有 4 栏：有人在 5～8 号时，每台电脑先画自己的栏（本机 2P 也算），再按顺序补满 4 栏。
 --    原版装备界面只给画出来的栏同步选择，不这么排的话第 5～8 号玩家选的装备发不出去。
 -- 这些规则和 HellBox 开没开着无关（不看 hellbox_alive）：原版脚本已经改成 8 人，规则不在就会闪退。
@@ -290,22 +290,29 @@ do
 			sg._hb8_respawn = true
 		end
 
-		-- 状态栏（面板）：HellBox「多人」页选（用户 2026-11-26 要的），编译时填 "@HELLBOX_8P_HUD@"，如 "small+solo"
-		--   摆法二选一（用户：两排和小一号一排冲突）：
+		-- 状态栏（面板）：HellBox「多人」页选（用户 2026-11-26 / 2026-11-28 要的），编译时填 "@HELLBOX_8P_HUD@"，如 "small+solo" / "sides+solo"
+		--   摆法三选一：
 		--     rows  = 两排（默认）：1～4 号照原版，5～8 号在原来那排正上方第二排
 		--     small = 小一号一排：8 栏都缩小，在屏幕下方排成一排（居中）
-		--   solo  = 只看自己（开关，两种摆法都能配）：任务里只画本机玩家的栏，本机有人打开地图（Tab）时才画其他人的；飞船里都画
+		--     sides = 左右两列：1～4 号在屏幕左边竖排一列，5～8 号在右边竖排一列，上下居中、等距、大小不变
+		--   solo  = 只看自己（开关，三种摆法都能配）：任务里只画本机玩家的栏，本机有人打开地图（Tab）时才画其他人的；飞船里都画
 		-- 缩小是借原版的界面缩放：HdGui 画东西时位置、大小、字号都乘 ui_scale，画某一栏时临时把它乘上 SMALL。
 		local HUD_CFG = "@HELLBOX_8P_HUD@"
-		local HUD_MODE = HUD_CFG:find("small", 1, true) and "small" or "rows"
+		local HUD_MODE = HUD_CFG:find("small", 1, true) and "small" or (HUD_CFG:find("sides", 1, true) and "sides" or "rows")
 		local SOLO = HUD_CFG:find("solo", 1, true) ~= nil
 		local MAX = 8
 		local SMALL = 0.58 -- 【暂定】8 × 248 × 0.58 + 7 × 10 ≈ 1221，正好放进 1280 宽，等实机截图再调
-		local SMALL_GAP = 10
-		local DESIGN_W = 1280 -- 原版界面的设计宽度（hd_gui design_resolution）
+		local SMALL_GAP = 10 -- 【暂定】小一号一排横向间距（设计像素）
+		local DESIGN_W = 1280 -- 【源码】lua__gui__hd_gui.lua:16-19（design_resolution.width）
+		local DESIGN_H = 720 -- 【源码】lua__gui__hd_gui.lua:16-19（design_resolution.height）
+		local PANEL_DEFAULT_W = 248 -- 【源码】lua__settings__hud_settings_default.lua:17（players.default.width）
+		local SIDE_PER_COL = 4 -- 【用户 2026-11-28】左右两列：左列 1～4 号、右列 5～8 号
+		local SIDE_MARGIN_X = 32 -- 【暂定】左右两列离设计分辨率左右边的距离（同原版 spacing=32；留足随机配装徽章 +18 与倒地抖动 ±6）
+		local SIDE_GAP = 32 -- 【暂定】左右两列同列相邻面板之间的垂直净间距（同原版 spacing=32；容得下头顶 30 高冷却战备和 25 高背包框，且 1/5 号开 230 高小地图时顶边 714 <= 720）
 
 
 		local scaled = false -- 正在缩小画：这时 get_player_hud_pos 给缩放后的坐标（hd_gui:move 会再乘回去）
+		local in_dialogue = false -- 正在画 NPC / 教程对话框：sides 模式下临时退回原版 1 号底排基准，防止对话框顶出屏幕顶部
 
 		local function hud_scale(i)
 			return HUD_MODE == "small" and SMALL or 1
@@ -314,7 +321,7 @@ do
 		local function panel_width(self, j)
 			local info = self.hud_info and self.hud_info[j]
 
-			return info and info.width or 248
+			return info and info.width or PANEL_DEFAULT_W
 		end
 
 		-- 第 i 栏左下角在设计尺寸（1280×720）里的位置
@@ -336,6 +343,19 @@ do
 				end
 
 				return Vector3(x, m.y, 0)
+			end
+
+			if HUD_MODE == "sides" then
+				local hh = s.hud_heights
+				local col_h = SIDE_PER_COL * hh.normal + (SIDE_PER_COL - 1) * SIDE_GAP
+				local bottom_y = math.floor((DESIGN_H - col_h) / 2)
+				local right = i > SIDE_PER_COL
+				local slot = right and (i - SIDE_PER_COL) or i -- 1..4，从上往下排
+				local row_from_bottom = SIDE_PER_COL - slot -- 3, 2, 1, 0
+				local x = right and (DESIGN_W - SIDE_MARGIN_X - panel_width(self, i)) or SIDE_MARGIN_X
+				local y = bottom_y + row_from_bottom * (hh.normal + SIDE_GAP)
+
+				return Vector3(x, y, 0)
 			end
 
 			if i <= OLD_MAX then
@@ -413,7 +433,7 @@ do
 			local orig = h.get_player_hud_pos
 
 			h.get_player_hud_pos = function(self, i, ...)
-				if type(i) ~= "number" or HUD_MODE ~= "small" and i <= OLD_MAX then
+				if type(i) ~= "number" or in_dialogue or (HUD_MODE == "rows" and i <= OLD_MAX) then
 					return orig(self, i, ...)
 				end
 
@@ -479,6 +499,26 @@ do
 				end
 			end
 
+			-- 对话框（NPC / 教程）按原版以 1 号面板上方为起点（【源码】lua__hud__hud.lua:4182-4193）；
+			-- 左右两列下 1 号面板在屏幕上方（y=484），直接沿用会把对话框顶出屏外，画对话框时临时用原版 1 号基准。
+			if HUD_MODE == "sides" and type(h.draw_dialogue) == "function" then
+				local orig_dlg = h.draw_dialogue
+
+				h.draw_dialogue = function(self, ...)
+					in_dialogue = true
+
+					local res = { pcall(orig_dlg, self, ...) }
+
+					in_dialogue = false
+
+					if not res[1] then
+						error(res[2], 0)
+					end
+
+					return unpack(res, 2)
+				end
+			end
+
 			-- 空位上的「按 A 加入」：原版不走 get_player_hud_pos，自己按 margin.x + (栏宽 + 间距) × (号 - 1) 算，
 			-- 第 5 号起画到屏幕外（用户 2026-11-26 实测）。画这些空位时临时换 margin（缩小时连字一起缩），让字落在这一栏的位置。
 			if type(h.pre_update_and_draw_hud) ~= "function" then
@@ -496,7 +536,7 @@ do
 					self._hb8_map[i] = nil -- 人走了，不再算他开着地图
 				end
 
-				if HUD_MODE ~= "small" and i <= OLD_MAX then
+				if HUD_MODE == "rows" and i <= OLD_MAX then
 					return orig_pre(self, dt, pads, vp, i, p, ...)
 				end
 

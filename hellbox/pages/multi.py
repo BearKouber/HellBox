@@ -1,6 +1,6 @@
 """
 多人页（HD1-039，2026-11-26 用户定：单独一页、只在开发者模式显示）：8 人房间开关 + 状态栏摆法。
-开关存在 mod/eight_players.txt，状态栏存在 mod/eight_players_hud.txt（摆法 rows / small 二选一 + 只看自己开关，如 small+solo），装核心时一起装（mod/eight_players.py 改原版脚本 + mod/src/hellbox_8p.lua 管规则），所以要在游戏关着时切换。
+开关存在 mod/eight_players.txt，状态栏存在 mod/eight_players_hud.txt（摆法 rows / small / sides 三选一 + 只看自己开关，如 small+solo / sides+solo），装核心时一起装（mod/eight_players.py 改原版脚本 + mod/src/hellbox_8p.lua 管规则），所以要在游戏关着时切换。
 """
 import build
 import ui
@@ -14,11 +14,12 @@ except ImportError:
     def T(template, *args, **kw):
         return template.format(*args, **kw)
 
-# 状态栏（用户 2026-11-26）：摆法二选一（两排 / 小一号一排），「只看自己」单独开关，两种摆法都能配
-HUD_OPTIONS = [("rows", "两排"), ("small", "小一号一排")]
+# 状态栏（用户 2026-11-26 / 2026-11-28）：摆法三选一（两排 / 小一号一排 / 左右两列），「只看自己」单独开关，三种摆法都能配
+HUD_OPTIONS = [("rows", "两排"), ("small", "小一号一排"), ("sides", "左右两列")]
 HUD_HINTS = {
     "rows": "1～4 号照原版，第 5～8 人在原来那排的正上方。",
     "small": "8 个人的状态栏都缩小，在屏幕下方排成一排（地图、呼叫支援也跟着变小）。",
+    "sides": "1～4 号在屏幕左边竖排一列，5～8 号在右边竖排一列，上下居中、等距、大小不变。",
 }
 SOLO_HINT = "任务里只显示本机玩家的状态栏，按 Tab 打开地图时才显示其他人；飞船里都显示。"
 

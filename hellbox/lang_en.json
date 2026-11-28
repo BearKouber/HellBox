@@ -3973,5 +3973,7 @@
 "昨天 {0}": "yesterday {0}",
 "开着时每进一局任务就自动录下来，不用按键，不影响游戏。录好的局在「战绩」里点开，按「回放」重看。": "While on, every mission is recorded automatically: no keys to press, no effect on the game. Open the mission in Results and press Replay to watch it again.",
 "录像文件夹里现在有几局、一共多大、最近一局是什么时候录的。": "How many missions are in the recording folder, how much space they take, and when the latest was recorded.",
-"换位置可以把录像放到别的盘（不占 C 盘）；换了之后录制和「战绩」里的回放都用新位置，原来的录像可以一起搬过去。": "Change the location to keep recordings on another drive (saves space on C:). Recording and replays in Results both follow the new location, and existing recordings can be moved along."
+"换位置可以把录像放到别的盘（不占 C 盘）；换了之后录制和「战绩」里的回放都用新位置，原来的录像可以一起搬过去。": "Change the location to keep recordings on another drive (saves space on C:). Recording and replays in Results both follow the new location, and existing recordings can be moved along.",
+"左右两列": "Left & right columns",
+"1～4 号在屏幕左边竖排一列，5～8 号在右边竖排一列，上下居中、等距、大小不变。": "Players 1–4 stacked on the left, 5–8 on the right, vertically centered, evenly spaced, at normal size."
 }

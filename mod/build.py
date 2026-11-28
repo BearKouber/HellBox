@@ -153,12 +153,12 @@ CARRY_RES = "lua/character_states/character_state_carry"
 # 8 人房间（2026-11-26 HD1-039，「多人」页）："1" = 开，空 / 没有文件 = 关（原版 4 人）。
 #   开着时编译填 src/hellbox_8p.lua 的 "@HELLBOX_8P@"，并把原版几个脚本里玩家数的 4 改成 8（eight_players.py）。改了要在游戏关着时重装
 EIGHT_PLAYERS_FILE = os.path.join(HERE, "eight_players.txt")
-# 8 人房间的状态栏（用户 2026-11-26，「多人」页选）：摆法 rows 两排（默认）/ small 小一号排一排，二选一；
-# 另有开关 solo 只看自己（开地图才看别人），两种摆法都能配。文件里一行，如 "small+nosolo"；空 = 两排、只看自己开着。
+# 8 人房间的状态栏（用户 2026-11-26 / 2026-11-28，「多人」页选）：摆法 rows 两排（默认）/ small 小一号排一排 / sides 左右两列，三选一；
+# 另有开关 solo 只看自己（开地图才看别人），三种摆法都能配。文件里一行，如 "small+nosolo" / "sides+nosolo"；空 = 两排、只看自己开着。
 # 2026-11-26 用户：只看自己默认开。所以文件只记「关了」（nosolo）；以前写的 "solo" 照样认成开。
 # 编译时填 src/hellbox_8p.lua 的 "@HELLBOX_8P_HUD@"
 EIGHT_HUD_FILE = os.path.join(HERE, "eight_players_hud.txt")
-EIGHT_HUD_LAYOUTS = ("rows", "small")
+EIGHT_HUD_LAYOUTS = ("rows", "small", "sides")
 
 # 瞄准指针 mod 的设置（cursor_mod.py 读写），变了要重编 src/cursor_color.lua
 CURSOR_SETTINGS_FILE = os.path.join(HERE, "cursor_settings.json")
@@ -190,9 +190,10 @@ def set_eight_players(on):
 
 
 def get_eight_hud():
-    """(摆法 rows / small, 只看自己 True / False)"""
+    """(摆法 rows / small / sides, 只看自己 True / False)"""
     parts = _get_line(EIGHT_HUD_FILE).split("+")
-    return ("small" if "small" in parts else "rows"), "nosolo" not in parts
+    layout = "small" if "small" in parts else ("sides" if "sides" in parts else "rows")
+    return layout, "nosolo" not in parts
 
 
 def set_eight_hud(layout, solo):
