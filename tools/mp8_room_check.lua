@@ -261,6 +261,41 @@ do
 	local p2 = data_string_to_table(cl:get_room_data_string(), cenv.GameSettings.room_data_values)
 
 	check(type(p2.hb8p) == "string" and p2.hb8p:find(P[2]:sub(-6), 1, true) and p2.hb8p:find(P[6]:sub(-6), 1, true), "新房主接着写名单 " .. tostring(p2.hb8p))
+
+	-- 2026-11-28 实机（用户：房主掉了以后房间显示 8 人，房里剩 4 个人时就进不去）：刚进房时 Steam 房间成员表还没同步全，
+	-- 收到名单那一刻只看得到房主和自己（日志 20:49:22「learned 1」，开局才「learned 7」）；名单要等下次有变化才再发。
+	-- 这时房主掉线、他接手，房里的人他一个都不认得 → 按 4 人挡。名单里的人要先记下来，等成员表同步了也认得。
+	local ll = new_lobby({ P[1], P[2] }, P[1], P[2])
+	local lenv, _, ldenied, laccepted = make_env(P[2], ll)
+
+	lenv.StateMenu.rpc_on_lobby_data_changed(setmetatable({}, { __index = lenv.StateMenu }), P[1], str)
+	ll.members_list = { P[1], P[2], P[3], P[4], P[5], P[6] } -- 成员表随后同步全
+	ll.host_peer = P[2]
+	ll.members_list = { P[2], P[3], P[4], P[5], P[6] }
+
+	local lmenu = setmetatable({ players = players_of({ P[2], P[3], P[4], P[5] }), network_router = router(ldenied) }, { __index = lenv.StateMenu })
+
+	lenv.StateMenu.rpc_on_join_request(lmenu, P[6], "hash", "eh|hb8", "np", 1)
+	check(#laccepted == 1 and #ldenied == 0, "收名单时成员表没同步全，接手当房主后第 5 个人照样能进")
+
+	-- 原版玩家（名单里没有）还是挡；有人这次申请时说自己是原版，以申请时说的为准
+	local nl = new_lobby({ P[1], P[2] }, P[1], P[2])
+	local nenv, _, ndenied, naccepted = make_env(P[2], nl)
+
+	nenv.StateMenu.rpc_on_lobby_data_changed(setmetatable({}, { __index = nenv.StateMenu }), P[1], str)
+	nl.host_peer = P[2]
+	nl.members_list = { P[2], P[3], P[4], VANILLA, P[6] }
+
+	local nmenu = setmetatable({ players = players_of({ P[2], P[3], P[4], VANILLA }), network_router = router(ndenied) }, { __index = nenv.StateMenu })
+
+	nenv.StateMenu.rpc_on_join_request(nmenu, P[6], "hash", "eh|hb8", "np", 1)
+	check(#naccepted == 0 and #ndenied == 1, "名单里没有的原版玩家在房里时照样按 4 人挡")
+
+	nenv.HellBox8P.peers[P[3]] = false -- P[3] 后来关了 8 人模式重新申请过
+	nl.members_list = { P[2], P[3], P[4], P[5], P[6] }
+	nmenu.players = players_of({ P[2], P[3], P[4], P[5] })
+	nenv.StateMenu.rpc_on_join_request(nmenu, P[6], "hash", "eh|hb8", "np", 1)
+	check(#naccepted == 0 and #ndenied == 2, "申请时说自己是原版的，名单里有也按原版算")
 end
 
 print(string.format("PASS=%d FAIL=%d", pass, fail))

@@ -34,6 +34,28 @@ do
 		local NAMES = { "E. Eriksson", "F. Moreau", "G. Tanaka", "H. Novak" }
 
 		G.peers = G.peers or {} -- 房主记：peer_id -> true（开了 8 人模式）/ false（原版）
+		-- 房间数据 hb8p 里出现过的 peer_id 末 6 位（2026-11-28：刚进房时 Steam 成员表没同步全，只按成员表记会漏人，
+		-- 房主一掉、接手的人不认得房里的人，房间又按 4 人挡）。先记末 6 位，用到时再对人。
+		G.tails = G.tails or {}
+
+		local PEER_TAIL = 6
+
+		local function peer_tail(p)
+			return type(p) == "string" and p:sub(-PEER_TAIL) or nil
+		end
+
+		-- 这个人开了 8 人模式吗：他自己申请加入时说的为准（true / false），没说过就看名单里有没有他
+		local function known_8p(p)
+			local v = G.peers[p]
+
+			if v ~= nil then
+				return v == true
+			end
+
+			local tl = peer_tail(p)
+
+			return tl ~= nil and G.tails[tl] == true
+		end
 
 		local function log(msg)
 			if rawget(_G, "HellBoxLog") then
@@ -99,7 +121,7 @@ do
 					end
 				end
 
-				if peer ~= nil and peer ~= me and G.peers[peer] ~= true then
+				if peer ~= nil and peer ~= me and not known_8p(peer) then
 					old = true
 				end
 			end
@@ -159,7 +181,7 @@ do
 					local ok, block = pcall(function()
 						local used, _high, old = scan(self, peer)
 
-						if peer ~= my_peer() and G.peers[peer] ~= true then
+						if peer ~= my_peer() and not known_8p(peer) then
 							old = true
 						end
 
@@ -665,12 +687,7 @@ do
 		-- 房里原来的人一个都不认得，一律当原版、按 4 人算，第 5 个人再也进不来，提示房间满了）。
 		-- 房主把认得的人写进房间数据 hb8p（peer_id 末 6 位，逗号隔开，8 个人约 56 个字，房间数据是走网络发的，越短越稳），
 		-- 房里每个人收到「房间数据变了」时记下来；以后谁接手当房主都认得。只记「开了」，不会把人记成原版。
-		local PEER_TAIL = 6
-
-		local function peer_tail(p)
-			return type(p) == "string" and p:sub(-PEER_TAIL) or nil
-		end
-
+		-- （PEER_TAIL / peer_tail / known_8p 在文件开头）
 		local function lobby_members(lobby)
 			local ok, members = pcall(lobby.members, lobby)
 
@@ -682,7 +699,7 @@ do
 			local list = {}
 
 			for _, p in ipairs(lobby_members(lobby)) do
-				if p == me or G.peers[p] == true then
+				if p == me or known_8p(p) then
 					list[#list + 1] = peer_tail(p)
 				end
 			end
@@ -701,12 +718,18 @@ do
 
 			for tl in str:gmatch("[^,%s]+") do
 				want[tl] = true
+
+				-- 2026-11-28：成员表里暂时还没有的人也先记下末 6 位（刚进房时成员表常常没同步全）
+				if #tl == PEER_TAIL and not G.tails[tl] then
+					G.tails[tl] = true
+					n = n + 1
+				end
 			end
 
 			for _, p in ipairs(lobby_members(lobby)) do
-				if want[peer_tail(p)] and G.peers[p] ~= true then
+				-- 他自己申请时说过是原版（false）就不改
+				if want[peer_tail(p)] and G.peers[p] == nil then
 					G.peers[p] = true
-					n = n + 1
 				end
 			end
 
