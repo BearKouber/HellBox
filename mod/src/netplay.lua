@@ -3574,6 +3574,57 @@ do
 		log_msg("已登记关卡实体用于藏不删与单向恢复保护: " .. tostring(cnt), "INFO")
 	end
 
+	-- 回放藏单位时关物理的统一入口（2026-11-28 查清的闪退原因，崩溃转储 helldivers.exe+0x2c9844）：
+	-- 引擎 Unit.disable_physics 拆掉全部碰撞体并把单位记的碰撞体数量清 0【反汇编 helldivers.exe 0x72e90】；
+	-- 之后若原版组件再 Unit.create_actor（钻地敌人 ActorSpawnerComponent.update_slaves、弹药 / 武器拾取、炮塔等十几个组件都会），
+	-- 新碰撞体写进槽位却不计数【反汇编 0x71560】，单位删掉时漏删，物理每帧按骨骼更新它时读到已释放的骨骼矩阵 → 闪退。
+	-- 所以：关物理时在单位上记标记，回放期间对带标记的单位跳过 create_actor；开回物理时清标记。回放结束换回原函数。
+	local PHYS_OFF_KEY = "hb_replay_phys_off"
+
+	local function guard_create_actor()
+		if R.orig_create_actor or raw_type(Unit) ~= "table" or raw_type(Unit.create_actor) ~= "function" then
+			return
+		end
+		local orig = Unit.create_actor
+		R.orig_create_actor = orig
+		Unit.create_actor = function(unit, ...)
+			if R.active then
+				local ok, off = pcall(Unit.get_data, unit, PHYS_OFF_KEY)
+				if ok and off then
+					R.create_actor_skips = (R.create_actor_skips or 0) + 1
+					return nil
+				end
+			end
+			return orig(unit, ...)
+		end
+	end
+
+	local function unguard_create_actor()
+		if R.orig_create_actor then
+			if R.create_actor_skips and R.create_actor_skips > 0 then
+				log_msg("回放期间挡下关了物理的单位上的 create_actor: " .. tostring(R.create_actor_skips) .. " 次", "INFO")
+			end
+			Unit.create_actor = R.orig_create_actor
+			R.orig_create_actor = nil
+			R.create_actor_skips = 0
+		end
+	end
+
+	local function replay_physics_off(unit)
+		guard_create_actor()
+		pcall(Unit.set_data, unit, PHYS_OFF_KEY, true)
+		if Unit.disable_physics then
+			pcall(Unit.disable_physics, unit)
+		end
+	end
+
+	local function replay_physics_on(unit)
+		pcall(Unit.set_data, unit, PHYS_OFF_KEY, false)
+		if Unit.enable_physics then
+			pcall(Unit.enable_physics, unit)
+		end
+	end
+
 	local function hide_level_unit_by_id(lid)
 		local info = R.level_orig_info[lid]
 		local unit = (R.spawner and R.spawner.level_id_to_unit and R.spawner.level_id_to_unit[lid]) or (info and info.unit)
@@ -3582,9 +3633,7 @@ do
 		end
 		R.hidden_level_ids[lid] = true
 		pcall(Unit.set_unit_visibility, unit, false)
-		if Unit.disable_physics then
-			pcall(Unit.disable_physics, unit)
-		end
+		replay_physics_off(unit)
 		if info and info.pos then
 			pcall(Unit.set_local_position, unit, 0, Vector3(info.pos[1], info.pos[2], CFG.HIDE_Z))
 		end
@@ -3606,9 +3655,7 @@ do
 		if info and info.rot then
 			pcall(Unit.set_local_rotation, unit, 0, Quaternion.from_elements(info.rot[1], info.rot[2], info.rot[3], info.rot[4]))
 		end
-		if Unit.enable_physics then
-			pcall(Unit.enable_physics, unit)
-		end
+		replay_physics_on(unit)
 		pcall(Unit.set_unit_visibility, unit, true)
 	end
 
@@ -3707,9 +3754,7 @@ do
 		if ok_sp and clone and Unit.alive(clone) then
 			if old_unit and Unit.alive(old_unit) then
 				pcall(Unit.set_unit_visibility, old_unit, false)
-				if Unit.disable_physics then
-					pcall(Unit.disable_physics, old_unit)
-				end
+				replay_physics_off(old_unit)
 				pcall(Unit.set_local_position, old_unit, 0, Vector3(info.pos[1], info.pos[2], CFG.HIDE_Z))
 			end
 			spawner.level_id_to_unit[lid] = clone
@@ -3841,9 +3886,7 @@ do
 				end
 			end
 		end
-		if Unit.disable_physics then
-			pcall(Unit.disable_physics, unit)
-		end
+		replay_physics_off(unit)
 	end
 
 	function DeadSync.sync_dead_units(dead_list)
@@ -4051,6 +4094,7 @@ do
 		R.unit_level_override = {}
 		R.objective_names = {}
 		R.active = false
+		unguard_create_actor()
 		if not keep_fake_lobby_until_menu then
 			R.lobby_fake = false
 			R.exiting = false
