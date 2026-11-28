@@ -50,9 +50,9 @@ check(not np_src:find('"CAM: "', 1, true), "netplay.lua 中不应再绘制左上
 check(not np_src:find("max_hud_design_top", 1, true), "netplay.lua 进度条不应再读取 HUD 面板位置来定位")
 
 -- -----------------------------------------------------------------------------
--- 2. 进度条状态机（自动展开/收起、悬停不收、拖动不收、ESC 钉住与取消钉住）
+-- 2. 进度条状态机（自动展开/收起、悬停不收、拖动不收；ESC 已改为两下退出不再钉住）
 -- -----------------------------------------------------------------------------
-print("\n[1] 进度条展开/收起与 ESC 钉住状态机校验")
+print("\n[1] 进度条展开/收起状态机校验")
 local lay1080 = Core.compute_bar_layout(1920, 1080)
 print(sformat("  1920x1080 进度条: bar=(%d,%d,%dx%d) outer=[%d..%d, %d..%d] slim=(%d,%d,%dx%d)",
 	lay1080.bar_x, lay1080.bar_y, lay1080.bar_w, lay1080.bar_h,
@@ -62,7 +62,7 @@ print(sformat("  1920x1080 进度条: bar=(%d,%d,%dx%d) outer=[%d..%d, %d..%d] s
 local ui = {
 	mx = -1, my = -1, has_mouse = false,
 	last_mouse_move = 100.0 - CFG.BAR_HIDE_DELAY - 1,
-	esc_pinned = false, dragging = false, bar_visible = false,
+	dragging = false, bar_visible = false,
 }
 
 -- t=100.0 进局首帧记录鼠标初始坐标，不动 -> 保持收起（细黄条）
@@ -107,20 +107,13 @@ v = Core.eval_bar_visibility(ui, 125.0, 500, 500, true, lay1080, false)
 check(v == true, "拖动进度条期间不应收起")
 ui.dragging = false
 
--- ESC 手动钉住 -> 停住 20 秒不收
-ui.esc_pinned = true
+-- 2026-11-29：ESC 已改为两下退出回放，不再钉住进度条；刷新 last_mouse_move 展开，超过 BAR_HIDE_DELAY 后自动收回
 ui.bar_visible = true
 ui.last_mouse_move = 130.0
-v = Core.eval_bar_visibility(ui, 150.0, 500, 500, true, lay1080, false)
-check(v == true, "ESC 钉住后 20s 不动也不应收起")
-
--- ESC 取消钉住（即使鼠标正停在进度条内）-> 立刻收起
-ui.mx, ui.my = in_x, in_y
-ui.esc_pinned = false
-ui.bar_visible = false
-ui.last_mouse_move = 151.0 - CFG.BAR_HIDE_DELAY - 1
-v = Core.eval_bar_visibility(ui, 151.0, in_x, in_y, true, lay1080, false)
-check(v == false, "ESC 取消钉住后即使光标停在进度条区域内也应立即收起")
+v = Core.eval_bar_visibility(ui, 131.5, 500, 500, true, lay1080, false)
+check(v == true, "第一下 ESC 刷新 last_mouse_move 后 1.5s 内应保持展开")
+v = Core.eval_bar_visibility(ui, 132.5, 500, 500, true, lay1080, false)
+check(v == false, "ESC 不再钉住，超过 BAR_HIDE_DELAY(2.0s) 后应自动收回")
 
 print("  状态机全部转移通过！")
 
@@ -359,6 +352,40 @@ for _, r in ipairs(resolutions) do
 		if sw == 1920 and sh == 1080 then
 			print(sformat("  %s | %-5s: 进度条外框 y=[%d..%d], 最低面板框底 y=%.1f, 垂直净空隙=%.1fpx (0重叠)",
 				label, mname, lay.outer_y1, lay.outer_y2, lay.outer_y2 + min_gap_y, min_gap_y))
+		end
+	end
+
+	-- 校验 8 人模式 Toast（典型宽 480*bs、高 30*bs，含外框 ±2/±1）与全部 8 块面板及中央大图标零重叠
+	if type(Core.compute_toast_y) == "function" then
+		local bs = lay.bs
+		local tw = floor(480 * bs + 0.5)
+		local th = floor((CFG.BAR_FONT_SIZE + CFG.TOAST_PAD_Y_DESIGN * 2) * bs + 0.5)
+		local ty_8p = Core.compute_toast_y(sw, sh, lay, false, true)
+		local tx1 = floor((sw - tw) * 0.5) - 2
+		local tx2 = floor((sw + tw) * 0.5) + 2
+		local ty1 = ty_8p - 1
+		local ty2 = ty_8p + th + 1
+		local icon_box = floor(CFG.PLAY_ICON_BOX_DESIGN * bs + 0.5)
+		local icon_bot = floor(sh * 0.5 - icon_box * 0.5) - 1
+		check(ty2 < icon_bot, sformat("%s Toast 顶边(%.1f) 应低于中央大图标外框底边(%.1f)", label, ty2, icon_bot))
+		for _, m in ipairs(modes) do
+			local mname, panels = m[1], m[2]
+			for i = 1, 8 do
+				local p = panels[i]
+				local px1 = off_x + (p.x - 2 * p.k) * ui_scale
+				local py1 = off_y + (p.y - 1 * p.k) * ui_scale
+				local px2 = off_x + (p.x + p.w + 2 * p.k) * ui_scale
+				local py2 = off_y + (p.y + p.h + 1 * p.k) * ui_scale
+				check(not rects_overlap(tx1, ty1, tx2, ty2, px1, py1, px2, py2),
+					sformat("%s %s P%d 与 8人 Toast 重叠！toast=[%.0f..%.0f, %.0f..%.0f] panel=[%.0f..%.0f, %.0f..%.0f]",
+						label, mname, i, tx1, tx2, ty1, ty2, px1, px2, py1, py2))
+			end
+		end
+		if sw == 1920 and sh == 1080 then
+			local ty_4p = Core.compute_toast_y(sw, sh, lay, false, false)
+			local ty_hid = Core.compute_toast_y(sw, sh, lay, true, true)
+			print(sformat("  1080p Toast 定位: HUD隐藏 y=%d, <=4人 y=%d, 5~8人 y=%d..%d (中央大图标外框底=%d, 净空=%dpx)",
+				ty_hid, ty_4p, ty1, ty2, icon_bot, icon_bot - ty2))
 		end
 	end
 end

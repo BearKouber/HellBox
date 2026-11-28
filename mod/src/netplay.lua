@@ -28,6 +28,7 @@ do
 	local tconcat = table.concat
 	local tsort = table.sort
 	local tinsert = table.insert
+	local tremove = table.remove
 	local pairs = pairs
 	local ipairs = ipairs
 	local next = next
@@ -105,6 +106,30 @@ do
 		HUD_MARGIN_Y = 54, -- 【源码】lua__settings__hud_settings_default.lua:8（加载界面名牌底边）
 		HUD_MINIMIZED_H = 35, -- 【源码】lua__settings__hud_settings_default.lua:146（加载界面名牌高度）
 		MP8_REPLAY_REV = 1, -- 【暂定】任务 I 5～8 人回放适配标记
+		CAM_SNAP_MIN_DT = 0.001, -- 【暂定】换人/首帧/拖进度后镜头一帧到位计算 1/dt 的 dt 下限（秒）
+		REPLAY_CAM_FOLLOW_MUL = 2, -- 【用户 2026-11-29】回放跟随镜头速度倍率（原版 follow_position_interp=0.6，【源码】lua__managers__camera_manager.lua:47）
+		PLAY_ICON_FADE_SEC = 0.25, -- 【暂定】中央播放/暂停大图标线性淡入淡出时长（秒）
+		PLAY_ICON_BOX_DESIGN = 76, -- 【暂定】中央播放/暂停大图标底板边长（1280×720 设计像素）
+		PLAY_ICON_SIZE_DESIGN = 40, -- 【暂定】中央播放/暂停大图标图形边长（1280×720 设计像素）
+		PLAY_ICON_PANEL_ALPHA = 110, -- 【暂定】中央播放/暂停大图标底板最大透明度
+		PLAY_ICON_ALPHA = 190, -- 【暂定】中央播放/暂停大图标图形最大透明度（半透明游戏黄）
+		PLAY_ICON_LAYER_OFFSET = 20, -- 【暂定】中央播放/暂停大图标相对 HUD_LAYER 的图层偏移
+		ESC_EXIT_CONFIRM_SEC = 3, -- 【暂定】第一下 ESC 后等待第二下确认退出的秒数
+		TOAST_GAP_DESIGN = 14, -- 【暂定】屏幕提示与下方基准顶边的间距（1280×720 设计像素）
+		TOAST_PANEL_ALPHA = 200, -- 【暂定】屏幕提示底板透明度
+		TOAST_PAD_X_DESIGN = 12, -- 【暂定】屏幕提示水平内边距（1280×720 设计像素）
+		TOAST_PAD_Y_DESIGN = 6, -- 【暂定】屏幕提示垂直内边距（1280×720 设计像素）
+		TOAST_LAYER_OFFSET = 30, -- 【暂定】屏幕提示相对 HUD_LAYER 的图层偏移
+		HUD_PANEL_NORMAL_H = 76, -- 【源码】lua__settings__hud_settings_default.lua:151（normal 玩家状态栏高度）
+		HUD_PANEL_ROW2_Y_DESIGN = 181, -- 【源码】mod/src/hellbox_8p.lua:25,398（8 人 rows 第二排底边：54+76+29+6+16）
+		HUD_PANEL_BORDER_Y = 1, -- 【源码】lua__hud__hud.lua:892,897（basicbox_01 上下外框各 1 像素）
+		TOAST_TOGGLE_SEC = 3, -- 【暂定】开灯与隐藏界面切换提示时长（秒）
+		LIGHT_ENV_NAME = "day", -- 【源码】lua__settings__difficulty_settings.lua:138（time_of_day_lookup 四时段之一）
+		LIGHT_BLEND_WEIGHT = 1, -- 【源码】lua__utility__generated_level.lua:2021 / lua__tutorial__tutorial_stage_state_machine.lua:228
+		CHAT_HISTORY_MAX = 100, -- 【源码】lua__widgets__text_chat.lua:20（var_0_19 = 100，原版聊天记录条数上限）
+		CHAT_COLOR_MUL = 1.4, -- 【源码】lua__widgets__text_chat.lua:16,581-585（var_0_15 = 1.4，原版玩家颜色提亮系数）
+		CHAT_EXPIRED_OFFSET_SEC = 10, -- 【暂定】Seek 重建历史消息时 time_stamp 相对 GAME_TIME 的回退秒数（大于原版 5s+0.25s 淡出期，【源码】lua__widgets__text_chat.lua:3-4）
+		START_HINT_SEC = 6, -- 【暂定】进回放淡入后按键说明提示时长（秒）
 	}
 
 	-- RPC 目标模式（与 netrec.lua / foundation__lua__network__network_router.lua 一致）
@@ -2046,6 +2071,44 @@ do
 		return label
 	end
 
+	-- 客机录像 RPC 静态过滤规则（ReplayPlayer 与 IntensityScanner 共用，保证收集与实际分发一致）
+	-- 返回: allow(bool), drop_reason(nil | "to_drop" | "master_only")
+	function CoreUtil.should_accept_client_rpc(rname, dir, tmode)
+		if dir == 0 and tmode == TMODE.TO then
+			if not CLIENT_DIR0_TO_ALLOW[rname] then
+				return false, "to_drop"
+			end
+			return true, nil
+		end
+		if CLIENT_MASTER_ONLY_RPCS[rname] then
+			return false, "master_only"
+		end
+		return true, nil
+	end
+
+	-- 按回放时间挑选 <= target_ms 的聊天记录，返回"新的在前"列表（最多 max_count 条，默认 100）
+	function CoreUtil.chat_upto(msgs, target_ms, max_count)
+		local out = {}
+		if raw_type(msgs) ~= "table" or #msgs == 0 then
+			return out
+		end
+		local limit = (raw_type(max_count) == "number" and max_count > 0) and floor(max_count) or CFG.CHAT_HISTORY_MAX
+		local t_lim = raw_type(target_ms) == "number" and target_ms or 0
+		local matched = {}
+		for i = 1, #msgs do
+			local m = msgs[i]
+			if raw_type(m) == "table" and raw_type(m.t_ms) == "number" and m.t_ms <= t_lim then
+				matched[#matched + 1] = m
+			end
+		end
+		local n = #matched
+		local start_i = mmax(1, n - limit + 1)
+		for i = n, start_i, -1 do
+			out[#out + 1] = matched[i]
+		end
+		return out
+	end
+
 	-- 强度扫描关注的开火/攻击 RPC 表（对照 lua__generated__network_messages.lua）
 	CoreUtil.FIRE_RPCS = {
 		rpc_firearm_fire_single = true,
@@ -2077,6 +2140,7 @@ do
 		identifier = true,
 		avatar_unit = true,
 		name = true,
+		index = true,
 	}
 
 	-- 强度扫描关注解析参数的 RPC 白名单（其余非 FIRE RPC 直接跳过 payload）
@@ -2084,12 +2148,13 @@ do
 		rpc_activate_stratagem = true,
 		rpc_on_mission_state_changed = true,
 		rpc_animation_event = true,
+		rpc_text_chat = true,
 	}
 
 	local IntensityScanner = {}
 	IntensityScanner.__index = IntensityScanner
 
-	local function create_scanner_from_parts(stream, body_start, body_end, dict_src, duration_ms, roster, level_obj_meta)
+	local function create_scanner_from_parts(stream, body_start, body_end, dict_src, duration_ms, roster, level_obj_meta, is_server_rec)
 		local dict = {}
 		if raw_type(dict_src) == "table" then
 			for k, v in pairs(dict_src) do
@@ -2097,6 +2162,7 @@ do
 			end
 		end
 		local peer_to_name = {}
+		local slot_to_name = {}
 		if raw_type(roster) == "table" then
 			for i = 1, #roster do
 				local rp = roster[i]
@@ -2104,6 +2170,9 @@ do
 				if raw_type(nm) == "string" and nm ~= "" then
 					if rp.peer_id and rp.peer_id ~= "" then peer_to_name[rp.peer_id] = nm end
 					if rp.owner_peer and rp.owner_peer ~= "" then peer_to_name[rp.owner_peer] = nm end
+					if raw_type(rp.slot_index) == "number" and rp.slot_index >= 1 and rp.slot_index <= CFG.MP8_MAX_PLAYERS then
+						slot_to_name[floor(rp.slot_index)] = nm
+					end
 				end
 			end
 		end
@@ -2118,10 +2187,12 @@ do
 			body_start = body_start,
 			body_end = body_end,
 			dict = dict,
+			is_server_rec = (is_server_rec ~= false),
 			duration_ms = duration_ms or 0,
 			num_secs = num_secs,
 			bins = bins,
 			markers = {},
+			chat_msgs = {}, -- 按时间顺序收集的聊天：{ t_ms, slot, text, sender, name }
 			level_first_change_ms = {}, -- [lid] = 首次单向变化时刻（ms）
 			level_meta = {}, -- [lid] = { go_id, go_type }
 			level_obj_meta = level_obj_meta, -- 可选：运行时从引擎 Unit.level + LuaSettingsManager 采集的 [lid] = { level_gid, ignore, name_single, name_plural }
@@ -2129,6 +2200,7 @@ do
 			objs = {}, -- [go_id] = 轻量状态表
 			avatar_to_name = {}, -- [avatar_go_id] = player_name
 			peer_to_name = peer_to_name,
+			slot_to_name = slot_to_name,
 			obj_complete_seen = {}, -- [go_id] = true（防同目标重复打标）
 			extract_seen_go = {}, -- [go_id] = true
 			cur_t_ms = 0,
@@ -2154,7 +2226,8 @@ do
 		else
 			return nil, "无法为强度扫描打开独立数据流"
 		end
-		return create_scanner_from_parts(stream, nrec.body_start, nrec.body_end, nrec.dict, nrec.duration_ms, nrec.roster, level_obj_meta)
+		local is_server_rec = not (nrec.header and nrec.header.is_server == false)
+		return create_scanner_from_parts(stream, nrec.body_start, nrec.body_end, nrec.dict, nrec.duration_ms, nrec.roster, level_obj_meta, is_server_rec)
 	end
 
 	function IntensityScanner.open_file(path, level_obj_meta)
@@ -2502,9 +2575,23 @@ do
 			end
 			if nm_str and nm_str ~= "" then
 				o.player_name = nm_str
+				if o.go_type == "player_mission" then
+					if raw_type(o.slot_index) == "number" and o.slot_index >= 1 and o.slot_index <= CFG.MP8_MAX_PLAYERS then
+						self.slot_to_name[floor(o.slot_index)] = nm_str
+					end
+					if raw_type(o.owner_peer) == "string" and o.owner_peer ~= "" then
+						self.peer_to_name[o.owner_peer] = nm_str
+					end
+				end
 				if o.avatar_gid and o.avatar_gid ~= CFG.INVALID_GO_ID then
 					self.avatar_to_name[o.avatar_gid] = nm_str
 				end
+			end
+		elseif fname == "index" and raw_type(fval) == "number" then
+			o.slot_index = fval
+			if o.go_type == "player_mission" and fval >= 1 and fval <= CFG.MP8_MAX_PLAYERS
+				and raw_type(o.player_name) == "string" and o.player_name ~= "" then
+				self.slot_to_name[floor(fval)] = o.player_name
 			end
 		elseif fname == "avatar_unit" and raw_type(fval) == "number" then
 			o.avatar_gid = fval
@@ -2631,9 +2718,9 @@ do
 				if go_id then self.objs[go_id] = nil end
 				s:seek(payload_end)
 			elseif rtype == REC.RPC then
-				local _dir = s:read_u8()
-				local _tmode = s:read_u8()
-				local _sender = s:read_str_id(dict)
+				local dir = s:read_u8()
+				local tmode = s:read_u8()
+				local sender = s:read_str_id(dict)
 				local rname = s:read_str_id(dict)
 				if fire_rpcs[rname] then
 					local bin = self:_ensure_bin(self.cur_t_ms)
@@ -2681,6 +2768,20 @@ do
 							o.dead_counted = true
 							local pname = self.avatar_to_name[o.go_id] or self.peer_to_name[o.owner_peer]
 							self:_push_marker("death", self.cur_t_ms, o.go_id, pname, { go_type = o.go_type })
+						end
+					elseif rname == "rpc_text_chat" and raw_type(a1) == "number" and raw_type(a2) == "string" then
+						if self.is_server_rec or CoreUtil.should_accept_client_rpc(rname, dir, tmode) then
+							local slot = floor(a1)
+							local pname = self.slot_to_name[slot]
+								or (raw_type(sender) == "string" and self.peer_to_name[sender])
+								or nil
+							self.chat_msgs[#self.chat_msgs + 1] = {
+								t_ms = self.cur_t_ms,
+								slot = slot,
+								text = a2,
+								sender = sender,
+								name = pname,
+							}
 						end
 					end
 				end
@@ -2856,35 +2957,18 @@ do
 		local rname = rec.rpc_name
 		local dir = rec.direction
 		local tmode = rec.target_mode
-		if dir == 0 then
-			if tmode == TMODE.TO then
-				if not CLIENT_DIR0_TO_ALLOW[rname] then
-					return false, "to_drop"
-				end
-				if not is_seek then
-					local skey, sig = sync_rpc_slot_and_sig(rname, rec.args, rec.arg_count)
-					if self._client_sync_cache[skey] == sig then
-						return false, "dedup"
-					end
-					self._client_sync_cache[skey] = sig
-				end
-				return true, nil
-			else
-				if CLIENT_MASTER_ONLY_RPCS[rname] then
-					return false, "master_only"
-				end
-				if not is_seek and CLIENT_DIR0_TO_ALLOW[rname] then
-					local skey, sig = sync_rpc_slot_and_sig(rname, rec.args, rec.arg_count)
-					self._client_sync_cache[skey] = sig
-				end
-				return true, nil
-			end
-		else
-			if CLIENT_MASTER_ONLY_RPCS[rname] then
-				return false, "master_only"
-			end
-			return true, nil
+		local allow, drop_reason = CoreUtil.should_accept_client_rpc(rname, dir, tmode)
+		if not allow then
+			return false, drop_reason
 		end
+		if dir == 0 and not is_seek and CLIENT_DIR0_TO_ALLOW[rname] then
+			local skey, sig = sync_rpc_slot_and_sig(rname, rec.args, rec.arg_count)
+			if tmode == TMODE.TO and self._client_sync_cache[skey] == sig then
+				return false, "dedup"
+			end
+			self._client_sync_cache[skey] = sig
+		end
+		return true, nil
 	end
 
 	function ReplayPlayer:set_level_first_changes(tbl)
@@ -3717,10 +3801,31 @@ do
 		}
 	end
 
+	-- 计算通用屏幕提示（Toast）底边像素坐标（水平居中，1080p 与多分辨率 × 3 种 8 人摆法零重叠）：
+	--   - HUD 隐藏时：画在展开态进度条外框顶边再往上 TOAST_GAP_DESIGN * bs
+	--   - HUD 显示且 <=4 人：放到 1~4 号底排面板外框顶边（54+76+1=131）再往上 TOAST_GAP_DESIGN * bs（设计 y=145）
+	--   - HUD 显示且 5~8 人：放到 8 人 rows 二排面板外框顶边（181+76+1=258）再往上 TOAST_GAP_DESIGN * bs（设计 y=272），
+	--     低于中央大图标外框底边（360-38-1=321），与 rows / small / sides 三种摆法均零重叠
+	local function compute_toast_y(sw, sh, lay, hud_hidden, has_8p_slots)
+		sw = (raw_type(sw) == "number" and sw > 0) and sw or CFG.BAR_DESIGN_W
+		sh = (raw_type(sh) == "number" and sh > 0) and sh or CFG.BAR_DESIGN_H
+		lay = lay or compute_bar_layout(sw, sh)
+		local bs = lay.bs
+		local base_y = lay.outer_y2 + floor(CFG.TOAST_GAP_DESIGN * bs + 0.5)
+		if hud_hidden then
+			return base_y
+		end
+		local off_y = (sh - CFG.BAR_DESIGN_H * bs) * 0.5
+		local panel_top_design = has_8p_slots
+			and (CFG.HUD_PANEL_ROW2_Y_DESIGN + CFG.HUD_PANEL_NORMAL_H + CFG.HUD_PANEL_BORDER_Y)
+			or (CFG.HUD_MARGIN_Y + CFG.HUD_PANEL_NORMAL_H + CFG.HUD_PANEL_BORDER_Y)
+		local safe_y = floor(off_y + (panel_top_design + CFG.TOAST_GAP_DESIGN) * bs + 0.5)
+		return mmax(base_y, safe_y)
+	end
+
 	-- 进度条展开 / 收起状态判定（纯逻辑，供运行期 BarUI 与离线校验共用）：
 	--   - 鼠标移动超过阈值 -> 立即展开并刷新计时；停住超过 BAR_HIDE_DELAY（2s）自动收回细黄条并隐藏光标
 	--   - 正在拖动或鼠标悬停在已展开的进度条上 -> 不自动收起
-	--   - ESC 手动钉住展开（esc_pinned=true）-> 不自动收起；再按 ESC 取消钉住并立即收起
 	local function eval_bar_visibility(ui, now, mx, my, has_mouse, lay, left_just_pressed)
 		local moved = false
 		if has_mouse then
@@ -3743,7 +3848,6 @@ do
 		end
 		local keep_hover = ui.bar_visible and hover_bar
 		local want_visible = ui.dragging
-			or ui.esc_pinned
 			or keep_hover
 			or ((now - ui.last_mouse_move) < CFG.BAR_HIDE_DELAY)
 		ui.bar_visible = want_visible
@@ -3767,8 +3871,11 @@ do
 		decode_f32le = decode_f32le,
 		decode_f64le = decode_f64le,
 		compute_bar_layout = compute_bar_layout,
+		compute_toast_y = compute_toast_y,
 		eval_bar_visibility = eval_bar_visibility,
 		CoreUtil = CoreUtil,
+		should_accept_client_rpc = CoreUtil.should_accept_client_rpc,
+		chat_upto = CoreUtil.chat_upto,
 		utf8_truncate = CoreUtil.utf8_truncate,
 		required_player_slots = CoreUtil.required_player_slots,
 		check_slot_capacity = CoreUtil.check_slot_capacity,
@@ -3820,6 +3927,8 @@ do
 		initial_pump_done = false,
 		cam_mode = 0, -- 0 = ALL，1..8 = 指定玩家槽位
 		cam_label = "ALL",
+		cam_follow_av = nil, -- 当前正在跟的 avatar_unit，用于检测首次出现/复活/换新身体
+		cam_snap_pending = false, -- 为真时下一帧通过 interp=1/dt 直接到位到原版跟随取景
 		scanner = nil, -- IntensityScanner 实例（分帧扫描波形与关键时刻）
 		scanner_applied = false,
 		-- 关卡实体"藏不删"与单向变化/残骸恢复表
@@ -3831,6 +3940,13 @@ do
 		unit_level_override = {}, -- [cloned_unit] = orig_level
 		level_obj_meta = {}, -- [identifier] = { level_gid, ignore, name_single, name_plural }（供 IntensityScanner 按原版 Unit.level 分组）
 		objective_names = {}, -- [identifier] = { single = key, plural = key }
+		has_8p_slots = false, -- 当前录像是否含 5~8 号槽位（供 Toast 避让 8 人两排面板）
+		light_on = false, -- 开灯状态（L 键 / 进度条按钮切换，仅改视口配色）
+		hud_hidden = false, -- Tab 隐藏/显示原版 HUD 与底部细黄条
+		hud_was_hidden_by_us = false, -- 标记上帧由回放隐藏了 HUD，切回时调一次 Hud:show()
+		logged_light_err = false, -- 开灯/恢复失败只记一次日志
+		chat_open = false, -- 回车/聊天键打开的消息记录框状态
+		logged_chat_seek_err = false, -- Seek 重建聊天记录失败只记一次日志
 		-- 进度条 UI 与鼠标状态
 		ui = {
 			mx = -1,
@@ -3838,14 +3954,20 @@ do
 			has_mouse = false,
 			prev_left_down = false,
 			last_mouse_move = 0,
-			esc_pinned = false,
-			esc_hidden_paused = false,
+			esc_confirm_until = 0,
+			toast_text = nil,
+			toast_until = 0,
+			play_icon_lit = false,
+			play_icon_alpha = 0,
+			play_icon_last_t = 0,
+			prev_ended = false,
 			bar_visible = false,
 			cursor_shown = false,
 			dragging = false,
 			drag_ms = 0,
 			last_live_scrub = 0,
-			locale_checked = false,
+			lang_checked = false,
+			glyph_checked = false,
 			is_chinese = false,
 			mul_glyph = "x",
 		},
@@ -4618,8 +4740,13 @@ do
 		R.ui.bar_visible = false
 		R.ui.cursor_shown = false
 		R.ui.dragging = false
-		R.ui.esc_pinned = false
-		R.ui.esc_hidden_paused = false
+		R.ui.esc_confirm_until = 0
+		R.ui.toast_text = nil
+		R.ui.toast_until = 0
+		R.ui.play_icon_lit = false
+		R.ui.play_icon_alpha = 0
+		R.ui.play_icon_last_t = 0
+		R.ui.prev_ended = false
 		R.ui.prev_left_down = false
 		R.ui.has_mouse = false
 		R.vsession = nil
@@ -4629,6 +4756,18 @@ do
 		R.in_game = false
 		R.has_faded_in = false
 		R.snapped_first_char = false
+		R.cam_follow_av = nil
+		R.cam_snap_pending = false
+		R.logged_cam_follow_fix = false
+		R.logged_cam_follow_mul = false
+		R.logged_cam_upd_err = false
+		R.has_8p_slots = false
+		R.light_on = false
+		R.hud_hidden = false
+		R.hud_was_hidden_by_us = false
+		R.logged_light_err = false
+		R.chat_open = false
+		R.logged_chat_seek_err = false
 		R.fade_in_timer = 0
 		R.post_seek_nudge_frames = 0
 		R.post_seek_dead_nudge = 0
@@ -4689,6 +4828,23 @@ do
 			end
 		end
 		return nil
+	end
+
+	-- 收集当前所有活着玩家的 avatar_unit（供 ALL 模式替代回放里原本为空的原版 CameraManager.targets）
+	local function collect_live_player_avatars(saved_targets)
+		local sg = R.state_game
+		local players = sg and sg.players
+		if raw_type(players) ~= "table" then return nil, 0 end
+		local out = {}
+		local cnt = 0
+		for i = 1, #players do
+			local av = find_player_avatar_by_slot(i)
+			if av then
+				out[av] = (raw_type(saved_targets) == "table" and saved_targets[av]) or { look_ahead = 0, bias = 1 }
+				cnt = cnt + 1
+			end
+		end
+		return out, cnt
 	end
 
 	local function get_preferred_camera_pos(fallback_kf_pos)
@@ -4768,6 +4924,128 @@ do
 		local ok, err = pcall(fn, router.receiver, sender, unpack_fn(margs, 1, n))
 		if not ok then
 			log_msg("RPC 执行异常(" .. tostring(rname) .. "): " .. tostring(err), "WARN")
+		elseif rname == "rpc_text_chat" then
+			-- 顺序播放给原版刚插进 TextChat.history[1] 的消息打上回放时间标记，供扫描器未扫完时回拖过滤
+			pcall(function()
+				local tc = R.state_game and R.state_game.text_chat
+				local hist = tc and tc.history
+				if raw_type(hist) == "table" and raw_type(hist[1]) == "table" and hist[1].hb_t_ms == nil then
+					hist[1].hb_t_ms = (R.player and R.player.stream_t_ms) or (R.player and R.player.time_ms) or 0
+				end
+			end)
+		end
+	end
+
+	-- 拖进度后按回放时间同步原版 TextChat.history（扫描器扫完则全量重建；未扫完则先删掉 hb_t_ms > target_ms）
+	-- 【源码】lua__widgets__text_chat.lua:551-594
+	local function sync_chat_history_after_seek(target_ms)
+		local ok, err = pcall(function()
+			local sg = R.state_game
+			local tc = sg and sg.text_chat
+			if not tc or raw_type(tc.history) ~= "table" then return end
+			local hist = tc.history
+			local sc = R.scanner
+			if sc and sc.done and raw_type(sc.chat_msgs) == "table" then
+				local picked = CoreUtil.chat_upto(sc.chat_msgs, target_ms, CFG.CHAT_HISTORY_MAX)
+				for i = #hist, 1, -1 do
+					hist[i] = nil
+				end
+				local game_time = rawget(_G, "GAME_TIME")
+				if raw_type(game_time) ~= "number" then game_time = 0 end
+				local ts_expired = game_time - CFG.CHAT_EXPIRED_OFFSET_SEC
+				local my_peer_id = "__local_spectator__"
+				local net = rawget(_G, "Network")
+				if raw_type(net) == "table" and raw_type(net.peer_id) == "function" then
+					local ok_p, pid = pcall(net.peer_id)
+					if ok_p and pid ~= nil then my_peer_id = pid end
+				end
+				local gs = rawget(_G, "GameSettings")
+				local pcolors = raw_type(gs) == "table" and gs.player_colors or nil
+				local live_players = sg.players
+				local roster = R.nrec and R.nrec.roster
+				local mul = CFG.CHAT_COLOR_MUL
+
+				for i = 1, #picked do
+					local m = picked[i]
+					local slot = m.slot
+					local pname = (raw_type(m.name) == "string" and m.name ~= "") and m.name or nil
+					if not pname and raw_type(live_players) == "table" and raw_type(slot) == "number" then
+						local pinfo = live_players[slot]
+						if raw_type(pinfo) == "table" and pinfo.player_go and pinfo.player_go.exists and pinfo.player_go.get then
+							local ok_e, ex = pcall(pinfo.player_go.exists, pinfo.player_go)
+							if ok_e and ex then
+								local ok_n, nm = pcall(pinfo.player_go.get, pinfo.player_go, "name")
+								if ok_n and raw_type(nm) == "string" and nm ~= "" then
+									pname = nm
+								end
+							end
+						end
+					end
+					if not pname and raw_type(roster) == "table" and raw_type(slot) == "number" then
+						for j = 1, #roster do
+							local rp = roster[j]
+							if raw_type(rp) == "table" and rp.slot_index == slot and raw_type(rp.name) == "string" and rp.name ~= "" then
+								pname = rp.name
+								break
+							end
+						end
+					end
+					if not pname then
+						pname = "P" .. tostring(slot or "?")
+					end
+
+					local pc = { 255, 255, 255 }
+					local col = (raw_type(pcolors) == "table" and raw_type(slot) == "number") and pcolors[slot] or nil
+					if raw_type(col) == "table" and raw_type(col.y) == "number" and raw_type(col.z) == "number" and raw_type(col.w) == "number" then
+						pc = {
+							mmin(255, mmax(0, col.y * mul)),
+							mmin(255, mmax(0, col.z * mul)),
+							mmin(255, mmax(0, col.w * mul)),
+						}
+					end
+
+					local stext = m.text
+					if raw_type(tc.short_text) == "function" then
+						local ok_s, res_s = pcall(tc.short_text, tc, m.text)
+						if ok_s and raw_type(res_s) == "string" then
+							stext = res_s
+						end
+					end
+
+					hist[i] = {
+						peer_id = my_peer_id,
+						always_show = false,
+						avatar_unit = nil,
+						player_name = pname,
+						text = pname .. ": " .. m.text,
+						short_text = stext,
+						time_stamp = ts_expired,
+						player_color = pc,
+						hb_t_ms = m.t_ms,
+					}
+				end
+				tc.scroll_y = 0
+				if #sc.chat_msgs > 0 then
+					log_msg(sformat("Seek 重建消息记录: target=%.2fs 显示 %d/%d 条", target_ms / 1000, #picked, #sc.chat_msgs), "INFO")
+				end
+			else
+				-- 扫描器尚未扫完：退而求其次，删除晚于 target_ms 的已有记录
+				local removed = 0
+				for i = #hist, 1, -1 do
+					local e = hist[i]
+					if raw_type(e) == "table" and raw_type(e.hb_t_ms) == "number" and e.hb_t_ms > target_ms then
+						tremove(hist, i)
+						removed = removed + 1
+					end
+				end
+				if removed > 0 then
+					log_msg(sformat("Seek 裁剪未扫完消息记录: target=%.2fs 删除 %d 条", target_ms / 1000, removed), "INFO")
+				end
+			end
+		end)
+		if not ok and not R.logged_chat_seek_err then
+			R.logged_chat_seek_err = true
+			log_msg("Seek 同步消息记录出错: " .. tostring(err), "WARN")
 		end
 	end
 
@@ -4943,7 +5221,21 @@ do
 				R.suppress_obj_banner_frames = CFG.SEEK_OBJ_BANNER_SUPPRESS_FRAMES
 				-- 立即放行新创建的任务交互物件，避免卡在 waiting_for_sync
 				pcall(replay_release_waiting_objectives)
-				snap_camera_now(camera_pos)
+				-- 按目标回放时间重建/裁剪聊天消息记录
+				sync_chat_history_after_seek(target_ms)
+				-- 拖进度完成：正在跟人时走下一帧原版跟随直接到位（interp=1/dt），仅找不到要跟的人时用 snap_camera_now 兜底
+				R.cam_follow_av = nil
+				R.cam_snap_pending = true
+				local has_cam_target = false
+				if R.cam_mode >= 1 and R.cam_mode <= CFG.MP8_MAX_PLAYERS then
+					has_cam_target = (find_player_avatar_by_slot(R.cam_mode) ~= nil)
+				else
+					local _t, cnt = collect_live_player_avatars(nil)
+					has_cam_target = (cnt > 0)
+				end
+				if not has_cam_target then
+					snap_camera_now(camera_pos)
+				end
 				log_msg(sformat("Seek 完成 -> %.2fs (objs=%d)", target_ms / 1000, R.vsession and (function()
 					local c = 0
 					for _ in pairs(R.vsession.objects) do c = c + 1 end
@@ -5075,9 +5367,11 @@ do
 		R.exiting = false
 		R.has_faded_in = false
 		R.fade_in_timer = 0
+		R.has_8p_slots = (need_slots > CFG.VANILLA_MAX_PLAYERS)
 		-- 2026-11-28 用户要：回放视角跟着某个人（分屏局全队散开，框全队看不清），开场跟录像的人自己
 		R.cam_mode = CoreUtil.default_cam_slot(nrec.roster)
 		R.cam_follow_av = nil
+		R.cam_snap_pending = true
 		update_cam_label()
 		R.consumed_trigger_path = nrec_path
 		-- 需求 4：确认打开录像即将进入回放，立即删除 netplay.txt（失败则改名为 netplay-done.txt）
@@ -5153,6 +5447,16 @@ do
 		local function np(d)
 			return resolve_key_idx({ "numpad " .. d, "num " .. d, "numpad_" .. d, "kp_" .. d })
 		end
+		local chat_cands = {}
+		local save_mgr = rawget(_G, "SaveManager")
+		if raw_type(save_mgr) == "table" and raw_type(save_mgr.get) == "function" then
+			local ok_ck, ck = pcall(save_mgr.get, save_mgr, "chat_key")
+			if ok_ck and raw_type(ck) == "string" and ck ~= "" then
+				chat_cands[#chat_cands + 1] = ck
+			end
+		end
+		chat_cands[#chat_cands + 1] = "enter"
+		chat_cands[#chat_cands + 1] = "return"
 		R.keys = {
 			space = resolve_key_idx({ "space" }),
 			left = resolve_key_idx({ "left" }),
@@ -5174,11 +5478,15 @@ do
 			cam_a = resolve_key_idx({ "a" }),
 			cam_s = resolve_key_idx({ "s" }),
 			cam_d = resolve_key_idx({ "d" }),
+			tab = resolve_key_idx({ "tab" }),
+			light = resolve_key_idx({ "l" }),
+			chat = resolve_key_idx(chat_cands),
 		}
 		log_msg(sformat(
-			"快捷键索引解析完成: space=%s left=%s right=%s up=%s down=%s esc=%s | num5=%s num4=%s num6=%s num1=%s num3=%s num7=%s num9=%s num0=%s num8=%s",
+			"快捷键索引解析完成: space=%s left=%s right=%s up=%s down=%s esc=%s tab=%s l=%s chat=%s | num5=%s num4=%s num6=%s num1=%s num3=%s num7=%s num9=%s num0=%s num8=%s",
 			tostring(R.keys.space), tostring(R.keys.left), tostring(R.keys.right),
 			tostring(R.keys.up), tostring(R.keys.down), tostring(R.keys.esc),
+			tostring(R.keys.tab), tostring(R.keys.light), tostring(R.keys.chat),
 			tostring(R.keys.pause), tostring(R.keys.back_10), tostring(R.keys.fwd_10),
 			tostring(R.keys.back_60), tostring(R.keys.fwd_60),
 			tostring(R.keys.slower), tostring(R.keys.faster),
@@ -5223,27 +5531,26 @@ do
 		return Color(alpha_override or rgba[1], rgba[2], rgba[3], rgba[4])
 	end
 
-	function BarUI.request_seek(ms)
-		R.ui.pending_seek_ms = ms
+	function BarUI.trigger_play_icon()
+		local ui = R.ui
+		ui.play_icon_lit = true
+		ui.last_mouse_move = os.clock()
 	end
 
-	-- ESC：手动钉住展开 / 取消钉住并立刻收起（钉住时不自动收起；【用户 2026-11-28】）
-	function BarUI.toggle_esc()
+	function BarUI.show_toast(text, seconds)
 		local ui = R.ui
-		local now = os.clock()
-		if ui.esc_pinned then
-			ui.esc_pinned = false
-			ui.dragging = false
-			ui.bar_visible = false
-			ui.last_mouse_move = now - CFG.BAR_HIDE_DELAY - 1
-			log_msg("ESC 取消钉住收起进度条", "INFO")
-		else
-			ui.esc_hidden_paused = false
-			ui.esc_pinned = true
-			ui.bar_visible = true
-			ui.last_mouse_move = now
-			log_msg("ESC 钉住展开进度条", "INFO")
+		if raw_type(text) ~= "string" or text == "" then
+			ui.toast_text = nil
+			ui.toast_until = 0
+			return
 		end
+		ui.toast_text = text
+		ui.toast_until = os.clock() + ((raw_type(seconds) == "number" and seconds > 0) and seconds or CFG.ESC_EXIT_CONFIRM_SEC)
+	end
+
+	function BarUI.request_seek(ms)
+		R.ui.pending_seek_ms = ms
+		BarUI.trigger_play_icon()
 	end
 
 	function BarUI.on_enter_game()
@@ -5251,9 +5558,15 @@ do
 		ui.has_mouse = false
 		ui.prev_left_down = false
 		-- 进局默认鼠标未动即收成细黄条，晃动鼠标立即展开（【用户 2026-11-28】）
-		ui.last_mouse_move = os.clock() - CFG.BAR_HIDE_DELAY - 1
-		ui.esc_pinned = false
-		ui.esc_hidden_paused = false
+		local now = os.clock()
+		ui.last_mouse_move = now - CFG.BAR_HIDE_DELAY - 1
+		ui.esc_confirm_until = 0
+		ui.toast_text = nil
+		ui.toast_until = 0
+		ui.play_icon_lit = false
+		ui.play_icon_alpha = 0
+		ui.play_icon_last_t = now
+		ui.prev_ended = false
 		ui.dragging = false
 		ui.bar_visible = false
 		ui.cursor_shown = false
@@ -5286,10 +5599,10 @@ do
 		return true
 	end
 
-	function BarUI.detect_locale_and_glyphs(gui)
+	function BarUI.detect_locale_only()
 		local ui = R.ui
-		if ui.locale_checked then return end
-		ui.locale_checked = true
+		if ui.lang_checked then return end
+		ui.lang_checked = true
 		-- 复用 hellbox_room_filter.lua:44-56 方案：按当前游戏语言决定中文/英文，防英文字库缺汉字变方块
 		local lm = rawget(_G, "LocalizationManager")
 		if raw_type(lm) == "table" and raw_type(lm.string) == "function" then
@@ -5298,8 +5611,15 @@ do
 				ui.is_chinese = true
 			end
 		end
+	end
+
+	function BarUI.detect_locale_and_glyphs(gui)
+		local ui = R.ui
+		BarUI.detect_locale_only()
+		if ui.glyph_checked then return end
 		-- 检测字体是否支持全角乘号 "×"，不支持自动回退 "x"
 		if gui and gui.get_text_extents then
+			ui.glyph_checked = true
 			local ok_e, w = pcall(function()
 				gui:set_current_font(BarUI.FONT)
 				gui:set_ignore_size_scale(false)
@@ -5550,9 +5870,107 @@ do
 		else
 			p.paused = not p.paused
 		end
-		-- 按暂停 / 继续时展开一下进度条，鼠标停住 BAR_HIDE_DELAY 秒后照常收起
-		R.ui.last_mouse_move = os.clock()
+		-- 按暂停 / 继续时点亮画面中间大图标并展开进度条，鼠标停住 BAR_HIDE_DELAY 秒后一起收起
+		BarUI.trigger_play_icon()
 		log_msg(p.paused and "回放已暂停" or "回放继续播放", "INFO")
+	end
+
+	-- 开灯切换（仅改主视口配色：day / 进关原配色，不动灯光单位与手电筒；全部 pcall 防闪退）
+	-- 【源码】lua__tutorial__tutorial_stage_state_machine.lua:228 / lua__utility__generated_level.lua:2021
+	function BarUI.toggle_light()
+		local sg = R.state_game
+		local vp = sg and sg.viewport
+		if not vp or raw_type(vp.set_shading_environment_settings) ~= "function" then
+			if not R.logged_light_err then
+				R.logged_light_err = true
+				log_msg("回放开灯切换跳过：缺少 viewport:set_shading_environment_settings", "WARN")
+			end
+			return
+		end
+		BarUI.detect_locale_only()
+		local cn = R.ui.is_chinese
+		if not R.light_on then
+			local ok, err = pcall(vp.set_shading_environment_settings, vp, CFG.LIGHT_ENV_NAME, CFG.LIGHT_BLEND_WEIGHT)
+			if ok then
+				R.light_on = true
+				BarUI.show_toast(cn and "已开灯（L 切换）" or "Lights ON (L to toggle)", CFG.TOAST_TOGGLE_SEC)
+				log_msg("回放开灯: shading_environment_setting -> " .. CFG.LIGHT_ENV_NAME, "INFO")
+			elseif not R.logged_light_err then
+				R.logged_light_err = true
+				log_msg("回放开灯失败: " .. tostring(err), "WARN")
+			end
+		else
+			local orig_env = sg.generated_level and sg.generated_level.shading_environment_setting
+			if raw_type(orig_env) ~= "string" or orig_env == "" then
+				if not R.logged_light_err then
+					R.logged_light_err = true
+					log_msg("回放恢复原画面跳过：取不到 generated_level.shading_environment_setting", "WARN")
+				end
+				return
+			end
+			local ok, err = pcall(vp.set_shading_environment_settings, vp, orig_env, CFG.LIGHT_BLEND_WEIGHT)
+			if ok then
+				R.light_on = false
+				BarUI.show_toast(cn and "已恢复原画面（L 切换）" or "Original lighting (L to toggle)", CFG.TOAST_TOGGLE_SEC)
+				log_msg("回放恢复原画面: shading_environment_setting -> " .. orig_env, "INFO")
+			elseif not R.logged_light_err then
+				R.logged_light_err = true
+				log_msg("回放恢复原画面失败(" .. tostring(orig_env) .. "): " .. tostring(err), "WARN")
+			end
+		end
+	end
+
+	-- 画面中央半透明播放/暂停大图标（表示当前状态：暂停中/播完停住画暂停双竖杠，播放中画播放三角）
+	function BarUI.draw_center_play_icon(gui, sw, sh, bs, layer, p, alpha)
+		if raw_type(alpha) ~= "number" or alpha <= 0 then return end
+		local panel_a = floor(CFG.PLAY_ICON_PANEL_ALPHA * alpha + 0.5)
+		local icon_a = floor(CFG.PLAY_ICON_ALPHA * alpha + 0.5)
+		if panel_a <= 0 and icon_a <= 0 then return end
+		local cx = floor(sw * 0.5)
+		local cy = floor(sh * 0.5)
+		local box_sz = floor(CFG.PLAY_ICON_BOX_DESIGN * bs + 0.5)
+		local bx = floor(cx - box_sz * 0.5)
+		local by = floor(cy - box_sz * 0.5)
+		local z_base = layer + CFG.PLAY_ICON_LAYER_OFFSET
+		if panel_a > 0 then
+			BarUI.draw_box_bordered(gui, bx, by, box_sz, box_sz, z_base, hud_panel_color(panel_a))
+		end
+		if icon_a > 0 then
+			local icon_sz = floor(CFG.PLAY_ICON_SIZE_DESIGN * bs + 0.5)
+			local col = make_color(CFG.COLOR_YELLOW, icon_a)
+			if p.paused or p.ended then
+				BarUI.draw_pause_icon(gui, cx, cy, icon_sz, z_base + 1, col)
+			else
+				BarUI.draw_play_icon(gui, cx, cy, icon_sz, z_base + 1, col)
+			end
+		end
+	end
+
+	-- 通用屏幕小提示（水平居中，展开与收起态均固定在同一安全高度）
+	function BarUI.draw_toast(gui, sw, sh, lay, layer, now)
+		local ui = R.ui
+		local txt = ui.toast_text
+		if not txt or txt == "" then return end
+		if now >= (ui.toast_until or 0) then
+			ui.toast_text = nil
+			ui.toast_until = 0
+			return
+		end
+		local bs = lay.bs
+		local tw, th = BarUI.measure_text(gui, txt)
+		local pad_x = floor(CFG.TOAST_PAD_X_DESIGN * bs + 0.5)
+		local pad_y = floor(CFG.TOAST_PAD_Y_DESIGN * bs + 0.5)
+		local box_w = floor(tw + pad_x * 2)
+		local box_h = floor(th + pad_y * 2)
+		local box_x = floor((sw - box_w) * 0.5)
+		local box_y = compute_toast_y(sw, sh, lay, R.hud_hidden == true, R.has_8p_slots == true)
+		local z_base = layer + CFG.TOAST_LAYER_OFFSET
+		BarUI.draw_box_bordered(gui, box_x, box_y, box_w, box_h, z_base, hud_panel_color(CFG.TOAST_PANEL_ALPHA))
+		BarUI.draw_text_px(
+			gui, txt,
+			floor(box_x + pad_x), floor(box_y + box_h * 0.5 - th * 0.34),
+			z_base + 0.5, hud_text_color(), nil
+		)
 	end
 
 	-- 推进分帧强度扫描并同步关卡首次变化时间表到 ReplayPlayer
@@ -5576,10 +5994,10 @@ do
 			local lvl_cnt = 0
 			for _ in pairs(sc.level_first_change_ms) do lvl_cnt = lvl_cnt + 1 end
 			log_msg(sformat(
-				"强度扫描完成: 用时=%.1fms 记录=%d 秒数=%d 杀怪=%d 战备=%d 开火=%d 峰值=%.1f@%ds 标记=%d 单向关卡物件=%d",
+				"强度扫描完成: 用时=%.1fms 记录=%d 秒数=%d 杀怪=%d 战备=%d 开火=%d 峰值=%.1f@%ds 标记=%d 聊天=%d 单向关卡物件=%d",
 				sc.elapsed_ms, sc.records_scanned, sc.num_secs,
 				sc.total_kills, sc.total_stratagems, sc.total_fires,
-				sc.max_intensity, sc.peak_sec, #sc.markers, lvl_cnt
+				sc.max_intensity, sc.peak_sec, #sc.markers, #(sc.chat_msgs or {}), lvl_cnt
 			), "INFO")
 		end
 	end
@@ -5620,8 +6038,34 @@ do
 		local just_released = (not left_down) and ui.prev_left_down
 		ui.prev_left_down = left_down
 
-		-- 判定展开 / 收起状态（不动鼠标 2s 收成细黄条；悬停在条上、拖动中、ESC 钉住时不收；暂停行为同播放）
+		-- 播到结尾自动停住的那一帧：点亮画面中央大图标并展开进度条
+		local is_ended = (p.ended == true)
+		if is_ended and not ui.prev_ended then
+			BarUI.trigger_play_icon()
+		end
+		ui.prev_ended = is_ended
+
+		-- 判定展开 / 收起状态（不动鼠标 2s 收成细黄条；悬停在条上、拖动中时不收；暂停行为同播放）
 		local want_visible = eval_bar_visibility(ui, now, mx, my, has_mouse, lay, just_pressed)
+
+		-- 中央播放/暂停大图标线性淡入淡出：
+		--   - 进度条收起时一起消失并清除点亮标记（下次单纯晃鼠标不亮）
+		--   - 进度条展开时，已点亮或处于暂停/播完停住态时显示
+		local want_icon = false
+		if not want_visible then
+			ui.play_icon_lit = false
+		elseif ui.play_icon_lit or p.paused or p.ended then
+			want_icon = true
+		end
+		local dt_icon = now - (ui.play_icon_last_t or now)
+		if dt_icon < 0 then dt_icon = 0 elseif dt_icon > 0.2 then dt_icon = 0.2 end
+		ui.play_icon_last_t = now
+		local fade_step = dt_icon / CFG.PLAY_ICON_FADE_SEC
+		if want_icon then
+			ui.play_icon_alpha = mmin(1, (ui.play_icon_alpha or 0) + fade_step)
+		else
+			ui.play_icon_alpha = mmax(0, (ui.play_icon_alpha or 0) - fade_step)
+		end
 
 		local has_engine_cursor = BarUI.sync_cursor(want_visible)
 
@@ -5637,29 +6081,29 @@ do
 			-- 状态 A：收起态（鼠标不动 -> 4px 细黄条 + 右侧紧凑时间，位于屏幕最下方空隙）
 			-- =================================================================
 			if not want_visible then
-				local slim_w = lay.slim_w
-				local slim_x = lay.slim_x
-				local slim_y = lay.slim_y
-				local slim_h = lay.slim_h
-				BarUI.draw_rect_px(gui, slim_x, slim_y, slim_w, slim_h, layer, Color(130, 0, 0, 0))
-				local played_w = floor(slim_w * cur_frac + 0.5)
-				if played_w > 0 then
-					BarUI.draw_rect_px(gui, slim_x, slim_y, played_w, slim_h, layer + 0.5, make_color(CFG.COLOR_YELLOW))
+				if not R.hud_hidden then
+					local slim_w = lay.slim_w
+					local slim_x = lay.slim_x
+					local slim_y = lay.slim_y
+					local slim_h = lay.slim_h
+					BarUI.draw_rect_px(gui, slim_x, slim_y, slim_w, slim_h, layer, Color(130, 0, 0, 0))
+					local played_w = floor(slim_w * cur_frac + 0.5)
+					if played_w > 0 then
+						BarUI.draw_rect_px(gui, slim_x, slim_y, played_w, slim_h, layer + 0.5, make_color(CFG.COLOR_YELLOW))
+					end
+					if played_w < slim_w then
+						BarUI.draw_rect_px(gui, slim_x + played_w, slim_y, slim_w - played_w, slim_h, layer + 0.4, Color(95, 220, 220, 220))
+					end
+					local t_str = format_mmss(cur_ms) .. " / " .. format_mmss(dur)
+					local tw, th = BarUI.measure_text(gui, t_str)
+					local tx = mmin(sw - tw - floor(12 * bs), slim_x + slim_w + floor(10 * bs))
+					local ty = mmax(4, floor(slim_y + slim_h * 0.5 - th * 0.35))
+					BarUI.draw_text_px(gui, t_str, tx, ty, layer + 1, hud_text_color(), 180)
 				end
-				if played_w < slim_w then
-					BarUI.draw_rect_px(gui, slim_x + played_w, slim_y, slim_w - played_w, slim_h, layer + 0.4, Color(95, 220, 220, 220))
-				end
-				local t_str = format_mmss(cur_ms) .. " / " .. format_mmss(dur)
-				local tw, th = BarUI.measure_text(gui, t_str)
-				local tx = mmin(sw - tw - floor(12 * bs), slim_x + slim_w + floor(10 * bs))
-				local ty = mmax(4, floor(slim_y + slim_h * 0.5 - th * 0.35))
-				BarUI.draw_text_px(gui, t_str, tx, ty, layer + 1, hud_text_color(), 180)
-				return
-			end
-
-			-- =================================================================
-			-- 状态 B：展开态（固定在屏幕最下方状态栏下面，按屏幕尺寸定位，不依赖 HUD 面板）
-			-- =================================================================
+			else
+				-- =================================================================
+				-- 状态 B：展开态（固定在屏幕最下方状态栏下面，按屏幕尺寸定位，不依赖 HUD 面板）
+				-- =================================================================
 			local bar_w = lay.bar_w
 			local bar_h = lay.bar_h
 			local bar_x = lay.bar_x
@@ -5677,7 +6121,7 @@ do
 			local time_w = mmax(floor(86 * bs), floor(time_sample_w + 6))
 			local time_x = play_x + play_w + floor(8 * bs)
 
-			-- 右侧：退出按钮 + 倍速按钮
+			-- 右侧：退出按钮 + 倍速按钮 + 开灯按钮
 			local exit_label = ui.is_chinese and "退出回放" or "EXIT"
 			local exit_tw, exit_th = BarUI.measure_text(gui, exit_label)
 			local exit_w = mmax(floor(62 * bs), floor(exit_tw + 14 * bs))
@@ -5688,9 +6132,19 @@ do
 			local spd_w = mmax(floor(40 * bs), floor(spd_tw + 12 * bs))
 			local spd_x = exit_x - floor(6 * bs) - spd_w
 
+			local light_label
+			if ui.is_chinese then
+				light_label = R.light_on and "关灯" or "开灯"
+			else
+				light_label = R.light_on and "Dark" or "Light"
+			end
+			local light_sample_w, light_th = BarUI.measure_text(gui, ui.is_chinese and "开灯" or "Light")
+			local light_w = mmax(floor(40 * bs), floor(light_sample_w + 12 * bs))
+			local light_x = spd_x - floor(6 * bs) - light_w
+
 			-- 中间轨道区（压低波形 + 关键时刻倒三角 + 播放头，全部容纳在 40 设计高内不越界）
 			local track_x = time_x + time_w + floor(10 * bs)
-			local track_w = mmax(100, spd_x - floor(10 * bs) - track_x)
+			local track_w = mmax(100, light_x - floor(10 * bs) - track_x)
 			local half_wave = mmax(6, floor(bar_h * 0.24))
 			local mid_y = bar_y + floor(bar_h * 0.42)
 			local mark_tip_y = mid_y + half_wave + mmax(2, floor(2 * bs))
@@ -5700,6 +6154,7 @@ do
 
 			-- 悬停命中判定
 			local h_play = has_mouse and BarUI.point_in_rect(mx, my, play_x, btn_y, play_w, btn_h)
+			local h_light = has_mouse and BarUI.point_in_rect(mx, my, light_x, btn_y, light_w, btn_h)
 			local h_spd = has_mouse and BarUI.point_in_rect(mx, my, spd_x, btn_y, spd_w, btn_h)
 			local h_exit = has_mouse and BarUI.point_in_rect(mx, my, exit_x, btn_y, exit_w, btn_h)
 			local h_track = has_mouse and BarUI.point_in_rect(mx, my, track_x - 4, hit_track_y, track_w + 8, hit_track_h)
@@ -5732,6 +6187,13 @@ do
 			if just_pressed and has_mouse then
 				if h_play then
 					BarUI.toggle_pause(p)
+				elseif h_light then
+					BarUI.toggle_light()
+					if ui.is_chinese then
+						light_label = R.light_on and "关灯" or "开灯"
+					else
+						light_label = R.light_on and "Dark" or "Light"
+					end
 				elseif h_spd then
 					BarUI.cycle_speed(p)
 				elseif h_exit then
@@ -5739,7 +6201,6 @@ do
 					return
 				elseif hovered_marker and my >= (mark_tip_y - 3) then
 					BarUI.request_seek(hovered_marker.t_ms)
-					return
 				elseif h_track then
 					ui.dragging = true
 					ui.drag_ms = x_to_ms(mx)
@@ -5789,7 +6250,19 @@ do
 				layer + 2, hud_text_color(), nil
 			)
 
-			-- 3) 右侧倍速按钮 + 退出回放按钮
+			-- 3) 右侧开灯按钮 + 倍速按钮 + 退出回放按钮
+			BarUI.draw_box_bordered(
+				gui, light_x, btn_y, light_w, btn_h, layer + 1,
+				h_light and hud_panel_color(230) or hud_panel_color(90)
+			)
+			local act_light_w = BarUI.measure_text(gui, light_label)
+			BarUI.draw_text_px(
+				gui, light_label,
+				floor(light_x + (light_w - act_light_w) * 0.5),
+				floor(btn_y + btn_h * 0.5 - light_th * 0.34),
+				layer + 2, h_light and y_col or hud_text_color(), nil
+			)
+
 			BarUI.draw_box_bordered(
 				gui, spd_x, btn_y, spd_w, btn_h, layer + 1,
 				h_spd and hud_panel_color(230) or hud_panel_color(90)
@@ -5931,11 +6404,20 @@ do
 				)
 			end
 
-			-- 8) 无原版 CursorManager 时的软光标兜底
-			if not has_engine_cursor and has_mouse then
-				BarUI.draw_rect_px(gui, floor(mx) - 1, floor(my) - 7, 2, 14, layer + 6, y_col)
-				BarUI.draw_rect_px(gui, floor(mx) - 7, floor(my) - 1, 14, 2, layer + 6, y_col)
+				-- 8) 无原版 CursorManager 时的软光标兜底
+				if not has_engine_cursor and has_mouse then
+					BarUI.draw_rect_px(gui, floor(mx) - 1, floor(my) - 7, 2, 14, layer + 6, y_col)
+					BarUI.draw_rect_px(gui, floor(mx) - 7, floor(my) - 1, 14, 2, layer + 6, y_col)
+				end
 			end
+
+			-- 中央播放/暂停大图标（进度条收起时平滑淡出，不与进度条重叠）
+			if ui.play_icon_alpha and ui.play_icon_alpha > 0 then
+				BarUI.draw_center_play_icon(gui, sw, sh, bs, layer, p, ui.play_icon_alpha)
+			end
+
+			-- 通用小提示（展开态与收起态均画在同一安全位置）
+			BarUI.draw_toast(gui, sw, sh, lay, layer, now)
 		end)
 
 		-- 无论绘制是否出错，强制恢复 HdGui 缩放与位移状态，避免污染原版 HUD
@@ -5967,9 +6449,28 @@ do
 		end
 		local k = ensure_keys_resolved()
 
-		-- 需求 3：ESC 改为展开/收起进度条与指针（不再直接退出回放）
+		-- ESC：消息记录框开着先关它（不算第一下）；否则 3 秒内按两下退出回放
 		if key_pressed(k.esc) then
-			BarUI.toggle_esc()
+			if R.chat_open then
+				R.chat_open = false
+				R.ui.esc_confirm_until = 0
+				log_msg("ESC 关闭消息记录框", "INFO")
+				return
+			end
+			local now = os.clock()
+			if R.ui.esc_confirm_until and now <= R.ui.esc_confirm_until then
+				R.ui.esc_confirm_until = 0
+				exit_replay_to_ship("ESC_TWICE")
+				return
+			end
+			BarUI.detect_locale_only()
+			R.ui.esc_confirm_until = now + CFG.ESC_EXIT_CONFIRM_SEC
+			R.ui.last_mouse_move = now
+			BarUI.show_toast(
+				R.ui.is_chinese and "再按一次 ESC 退出回放" or "Press ESC again to exit replay",
+				CFG.ESC_EXIT_CONFIRM_SEC
+			)
+			log_msg("ESC 第一次按下，等待再次确认退出", "INFO")
 			return
 		end
 		-- 空格与小键盘 5：暂停 / 继续
@@ -5979,12 +6480,34 @@ do
 		-- 左右方向键与小键盘 4/6：-10s / +10s；上下方向键（上=往后时间）与小键盘 3/1：+60s / -60s
 		if key_pressed(k.left) or key_pressed(k.back_10) then
 			p:seek(p.time_ms - CFG.SEEK_STEP_SMALL_MS)
+			BarUI.trigger_play_icon()
 		elseif key_pressed(k.right) or key_pressed(k.fwd_10) then
 			p:seek(p.time_ms + CFG.SEEK_STEP_SMALL_MS)
+			BarUI.trigger_play_icon()
 		elseif key_pressed(k.down) or key_pressed(k.back_60) then
 			p:seek(p.time_ms - CFG.SEEK_STEP_LARGE_MS)
+			BarUI.trigger_play_icon()
 		elseif key_pressed(k.up) or key_pressed(k.fwd_60) then
 			p:seek(p.time_ms + CFG.SEEK_STEP_LARGE_MS)
+			BarUI.trigger_play_icon()
+		end
+		if key_pressed(k.light) then
+			BarUI.toggle_light()
+		end
+		if key_pressed(k.tab) then
+			R.hud_hidden = not R.hud_hidden
+			BarUI.detect_locale_only()
+			BarUI.show_toast(
+				R.hud_hidden
+					and (R.ui.is_chinese and "已隐藏界面（Tab 显示）" or "HUD hidden (Tab to show)")
+					or (R.ui.is_chinese and "已显示界面" or "HUD shown"),
+				CFG.TOAST_TOGGLE_SEC
+			)
+			log_msg(R.hud_hidden and "回放隐藏 HUD (Tab)" or "回放显示 HUD (Tab)", "INFO")
+		end
+		if key_pressed(k.chat) then
+			R.chat_open = not R.chat_open
+			log_msg(R.chat_open and "回放打开消息记录框" or "回放关闭消息记录框", "INFO")
 		end
 		if key_pressed(k.slower) then
 			local sp = p:step_speed(-1)
@@ -5996,8 +6519,9 @@ do
 		if key_pressed(k.cam_next) or key_pressed(k.cam_alt) then
 			local slots = CoreUtil.collect_cam_slots(R.nrec and R.nrec.roster, R.state_game and R.state_game.players)
 			R.cam_mode = CoreUtil.next_cam_slot(R.cam_mode, slots)
+			R.cam_follow_av = nil
+			R.cam_snap_pending = true
 			update_cam_label()
-			snap_camera_now(p.last_camera_pos)
 			log_msg("回放镜头切换 -> " .. R.cam_label, "INFO")
 		else
 			local dir = 0
@@ -6007,8 +6531,8 @@ do
 				local slots = CoreUtil.collect_cam_slots(R.nrec and R.nrec.roster, R.state_game and R.state_game.players)
 				R.cam_mode = CoreUtil.step_cam_slot(R.cam_mode, slots, dir)
 				R.cam_follow_av = nil
+				R.cam_snap_pending = true
 				update_cam_label()
-				snap_camera_now(p.last_camera_pos)
 				log_msg("回放镜头切换(WASD) -> " .. R.cam_label, "INFO")
 			end
 		end
@@ -6068,8 +6592,9 @@ do
 							R.cam_mode = slot
 						end
 					end
+					R.cam_follow_av = nil
+					R.cam_snap_pending = true
 					update_cam_label()
-					snap_camera_now(p.last_camera_pos)
 					log_msg("命令切换镜头 -> " .. R.cam_label, "INFO")
 				elseif low == "stop" or low == "exit" then
 					exit_replay_to_ship("cmd:stop")
@@ -6662,6 +7187,16 @@ do
 							R.in_game = true
 							R.has_faded_in = false
 							R.snapped_first_char = false
+							R.cam_follow_av = nil
+							R.cam_snap_pending = true
+							R.logged_cam_follow_fix = false
+							R.logged_cam_follow_mul = false
+							R.light_on = false
+							R.hud_hidden = false
+							R.hud_was_hidden_by_us = false
+							R.logged_light_err = false
+							R.chat_open = false
+							R.logged_chat_seek_err = false
 							R.fade_in_timer = 0
 							R.real_dt = 0
 							R.post_seek_nudge_frames = 0
@@ -6772,6 +7307,13 @@ do
 								if self.fade_manager then
 									self.fade_manager:fade_in(CFG.FADE_IN_DURATION)
 								end
+								BarUI.detect_locale_only()
+								BarUI.show_toast(
+									R.ui.is_chinese
+										and "Tab 隐藏界面 · 回车 消息记录 · L 开灯 · 按两下 ESC 退出"
+										or "Tab: Hide HUD | Enter: Chat | L: Light | 2x ESC: Exit",
+									CFG.START_HINT_SEC
+								)
 								log_msg("观战首帧淡入已触发", "INFO")
 							end
 						elseif not R.snapped_first_char then
@@ -6949,67 +7491,163 @@ do
 			end
 		end
 
-		-- CameraManager：默认走原版跟随全部目标，切换为 P1..P8 时临时过滤 targets
+		-- CameraManager：回放中主动切 follow（绕开 StateGame.on_enter 置 static 且本地 0 玩家不触发 camera_target 激活）、
+		-- 单人/ALL 模式构造 targets、换人/首现/Seek 后用 interp=1/dt 一帧到位，常规跟随用 follow_position_interp * 2
 		local cm = rawget(_G, "CameraManager")
 		if raw_type(cm) == "table" and not R.hooked.CameraManager then
 			R.hooked.CameraManager = true
 			local orig_cam_upd = cm.update
 			if raw_type(orig_cam_upd) == "function" then
 				cm.update = function(self, dt, ...)
-					-- 2026-11-27 用户要：暂停时只停时间，镜头照常跟随（拖进度条后镜头跟过去）
-					if R.active and R.in_game and R.player and R.player.paused and raw_type(R.real_dt) == "number" and R.real_dt > 0 then
+					if not (R.active and R.in_game) then
+						return orig_cam_upd(self, dt, ...)
+					end
+					-- 2026-11-27 用户要：暂停时只停时间，镜头照常跟随（拖进度条/换人后镜头跟过去）
+					if R.player and R.player.paused and raw_type(R.real_dt) == "number" and R.real_dt > 0 then
 						dt = R.real_dt
 					end
-					if R.active and R.in_game and R.cam_mode >= 1 and R.cam_mode <= CFG.MP8_MAX_PLAYERS and raw_type(self.targets) == "table" then
+					if raw_type(self.targets) ~= "table" then
+						return orig_cam_upd(self, dt, ...)
+					end
+
+					local saved_targets = self.targets
+					local next_targets = {}
+					local has_target = false
+					local want_snap = false
+
+					if R.cam_mode >= 1 and R.cam_mode <= CFG.MP8_MAX_PLAYERS then
 						local av = find_player_avatar_by_slot(R.cam_mode)
 						if av and Unit.alive(av) then
-							-- 2026-11-28 跟着的人第一次出现 / 复活 / 拖进度后换了新身体：离镜头 40 米以上直接对准，不从远处慢慢横扫过来
-							if av ~= R.cam_follow_av then
+							-- 第一次找到要跟的人、或换了人、或复活/拖进度后换了新身体：这一帧直接到位到原版跟随取景
+							if av ~= R.cam_follow_av or R.cam_snap_pending then
 								R.cam_follow_av = av
-								local ok_c, cp = pcall(self.get_position, self)
-								local ok_a, ap = pcall(Unit.world_position, av, 0)
-								if ok_c and cp and ok_a and ap then
-									local cx, cy = Vector3.to_elements(cp)
-									local ax, ay = Vector3.to_elements(ap)
-									if (cx - ax) * (cx - ax) + (cy - ay) * (cy - ay) > 40 * 40 then
-										snap_camera_now(nil)
-									end
-								end
+								R.cam_snap_pending = true
+								want_snap = true
 							end
-							local saved = self.targets
 							-- 原版 targets 的值是 {look_ahead, bias} 表，不能填 true
-							self.targets = { [av] = saved[av] or { look_ahead = 0, bias = 1 } }
-							local ok, r1, r2 = pcall(orig_cam_upd, self, dt, ...)
-							self.targets = saved
-							if ok then return r1, r2 end
-						elseif R.cam_follow_av then
-							-- 跟着的人阵亡 / 暂时没有身体：镜头停在原地等他回来（和分屏阵亡一样不跳去全队），W/A/S/D 可换人
-							local saved = self.targets
-							self.targets = {}
-							local ok, r1, r2 = pcall(orig_cam_upd, self, dt, ...)
-							self.targets = saved
-							if ok then return r1, r2 end
+							next_targets = { [av] = saved_targets[av] or { look_ahead = 0, bias = 1 } }
+							has_target = true
+						else
+							-- 跟着的人阵亡或暂未出生：清空 targets 原地等待（不跳去全队），等他有身体时再直接到位
+							next_targets = {}
+							has_target = false
 						end
+					else
+						-- ALL 模式（cam_mode == 0）：换成当前所有活着玩家的身体；全灭时 targets={} 原地不动
+						local all_t, cnt = collect_live_player_avatars(saved_targets)
+						if cnt > 0 then
+							next_targets = all_t
+							has_target = true
+							if R.cam_snap_pending then
+								want_snap = true
+							end
+						else
+							next_targets = {}
+							has_target = false
+						end
+					end
+
+					-- 进 StateGame 时原版把镜头设成 "static"（state_game.lua:688/719），仅在本地角色/特定战备激活 camera_target 时切回 "follow"；
+					-- 回放中本地 0 玩家，这里在真有身体可跟（单人或 ALL 模式）时主动切回 "follow"。
+					-- 没有身体时不切：follow 且 0 个目标时原版不更新朝向（camera_manager.lua 只在有目标或 static 分支里算 rotation），
+					-- 开场第一个身体出现前若已切 follow，镜头会保持 init 时的单位朝向（看向地平线）；保持 static 则朝向正确、位置不动。
+					if has_target and self.state ~= "follow" and raw_type(self.set_state) == "function" then
+						local old_st = self.state
+						local ok_st, err_st = pcall(self.set_state, self, "follow")
+						if ok_st then
+							if not R.logged_cam_follow_fix then
+								R.logged_cam_follow_fix = true
+								log_msg("回放镜头已从 " .. tostring(old_st) .. " 切回 follow，当前目标=" .. tostring(R.cam_label), "INFO")
+							end
+						elseif not R.logged_cam_follow_fix then
+							R.logged_cam_follow_fix = true
+							log_msg("回放镜头切 follow 失败: " .. tostring(err_st), "WARN")
+						end
+					end
+
+					local saved_interp = self.follow_position_interp
+					local call_dt = raw_type(dt) == "number" and dt or 0
+					if has_target and want_snap and call_dt > 0 then
+						local eff_dt = mmax(CFG.CAM_SNAP_MIN_DT, call_dt)
+						self.follow_position_interp = 1 / eff_dt
+						if call_dt >= CFG.CAM_SNAP_MIN_DT then
+							R.cam_snap_pending = false
+						end
+					elseif raw_type(saved_interp) == "number" then
+						self.follow_position_interp = saved_interp * CFG.REPLAY_CAM_FOLLOW_MUL
+						if has_target and not R.logged_cam_follow_mul then
+							R.logged_cam_follow_mul = true
+							log_msg(sformat("回放镜头跟随倍率已生效: interp %.2f -> %.2f (x%g)",
+								saved_interp, self.follow_position_interp, CFG.REPLAY_CAM_FOLLOW_MUL), "INFO")
+						end
+					end
+
+					self.targets = next_targets
+					local ok, r1, r2 = pcall(orig_cam_upd, self, dt, ...)
+					self.targets = saved_targets
+					self.follow_position_interp = saved_interp
+					if ok then return r1, r2 end
+					if not R.logged_cam_upd_err then
+						R.logged_cam_upd_err = true
+						log_msg("回放 CameraManager.update 异常: " .. tostring(r1), "WARN")
 					end
 					return orig_cam_upd(self, dt, ...)
 				end
 			end
 		end
 
-		-- Hud：挂载 Hud.update（每帧仅执行一次，修正任务 D 挂 pre_update_and_draw_hud 每帧绘制 4 次的问题）
-		-- 【源码】lua__hud__hud.lua:925, 1050-1054
+		-- Hud：挂载 Hud.update（每帧仅执行一次，支持 Tab 隐藏/显示原版 HUD 且保留 hd_gui 进度条）
+		-- 【源码】lua__hud__hud.lua:587-593, 925-990, 1050-1054
 		local hud = rawget(_G, "Hud")
 		if raw_type(hud) == "table" and not R.hooked.Hud then
 			R.hooked.Hud = true
 			local orig_hud_upd = hud.update
 			if raw_type(orig_hud_upd) == "function" then
 				hud.update = function(self, ...)
+					if R.active and R.in_game then
+						if R.hud_hidden then
+							self.hidden = true
+							R.hud_was_hidden_by_us = true
+						elseif R.hud_was_hidden_by_us then
+							R.hud_was_hidden_by_us = false
+							if raw_type(self.show) == "function" then
+								pcall(self.show, self)
+							else
+								self.hidden = false
+							end
+						end
+					end
 					local r1, r2 = orig_hud_upd(self, ...)
 					if R.active and R.in_game then
 						local ok_b, err_b = pcall(BarUI.update_and_draw, self, "hud")
 						if not ok_b then bar_diag_once("hud_err", "Hud 路径出错: " .. tostring(err_b)) end
 					end
 					return r1, r2
+				end
+			end
+		end
+
+		-- TextChat：回放中按聊天键保持历史框全亮（刷新 stopped_time = GAME_TIME，不抢焦点；关闭时原版 0.25s 淡出）
+		-- 【源码】lua__widgets__text_chat.lua:251-262, 483-490
+		local tc = rawget(_G, "TextChat")
+		if raw_type(tc) == "table" and not R.hooked.TextChat then
+			R.hooked.TextChat = true
+			local orig_tc_upd = tc.update
+			if raw_type(orig_tc_upd) == "function" then
+				tc.update = function(self, dt, ...)
+					if R.active and R.in_game then
+						if R.chat_open then
+							local gt = rawget(_G, "GAME_TIME")
+							if raw_type(gt) == "number" then
+								self.stopped_time = gt
+							end
+						end
+						-- 暂停时仍传入真实 dt，确保鼠标滚轮在暂停期间也能翻阅聊天记录
+						if R.player and R.player.paused and raw_type(R.real_dt) == "number" and R.real_dt > 0 then
+							dt = R.real_dt
+						end
+					end
+					return orig_tc_upd(self, dt, ...)
 				end
 			end
 		end
@@ -7102,7 +7740,7 @@ do
 				pcall(hook_game_classes)
 				if R.hooked.StateGame and R.hooked.StateMissionStart and R.hooked.StateTransition
 					and R.hooked.NetworkRoom and R.hooked.CameraManager and R.hooked.Hud
-					and R.hooked.HotjoinManager and R.hooked.MissionManager then
+					and R.hooked.TextChat and R.hooked.HotjoinManager and R.hooked.MissionManager then
 					R.hooked.all_done = true
 				end
 			end
