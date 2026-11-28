@@ -25,12 +25,7 @@ except ImportError:
         return template.format(*args, **kw)
 
 POLL_MS = 3000
-EXPLAIN = [
-    "开着时每局自动录像：自己单人、当房主、去别人房间都会录，不用按任何键。",
-    "录下来的局可以在「战绩」里点开，按「回放」重看：进游戏看到的就是当时的画面，能暂停、拖进度条。",
-    "这些录像也是训练 AI 队友的数据，请尽量开着、别删。",
-    "录像只存在这台电脑上，不会上传。最多保留最近 {0} 局，更早的自动删掉。",
-]
+# 2026-11-28 用户：「录下每局」里的解释文字都删掉（打开开关时弹的提示保留）
 
 
 # ---------------------------------------------------------------- 找游戏进程（netrec_index.is_game_running 用）
@@ -104,9 +99,6 @@ class RecordPage(Page):
         self.state = ui.text(None, "", bold=True)
         lay.addWidget(self.state, 1)
         main.add(w)
-        for n, line in enumerate(EXPLAIN):
-            text = T(line, netrec_index.DEFAULT_KEEP) if "{0}" in line else tr(line)
-            main.add(ui.text(main.body, "· " + text, size=9), top=14 if n == 0 else 6)
 
         files = ui.Card(self.view, "FILES", "录像", fill=ui.SKY)
         files.add(ui.text(files.body, "录像存在：", bold=True, size=9))
