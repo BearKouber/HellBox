@@ -3998,5 +3998,18 @@
 "作者正在做潜兵 AI（会自己打的队友），需要真人的对局录像来训练。\n\n打开「每局自动录」后，每局任务都会录下来（也能在「战绩」里回放）；愿意帮忙的话，可以在「录制」页把录像上传到作者的 Google 云端硬盘。\n\n开启录制后，这个窗口不会再打开。": "The author is building a helldiver AI (a teammate that plays by itself) and needs real match recordings to train it.\n\nWith \"Record every mission\" on, each mission is recorded (and can be replayed from Results); if you'd like to help, you can upload recordings to the author's Google Drive from the Record page.\n\nOnce recording is on, this window won't open again.",
 "开启录制": "Turn on recording",
 "去看上传地址": "See upload link",
-"以后再说": "Later"
+"以后再说": "Later",
+"开启后：数据页可按单个敌人 / 单把武器 / 单个战略配备细改，并可存成多块切换；左侧新增「玩法」「多人」「数据」「昵称」「潜兵」「选图」「分屏」「日志」。关闭后这一行会隐藏。": "On: the Data page can edit individual enemies, weapons and stratagems, and save several blocks to switch between; the sidebar adds Modes, Multiplayer, Data, Names, Helldiver, Map, Split and Logs. Turn it off to hide this row.",
+"开启后：数据页可按单个敌人 / 单个出怪来源细改，并可存成多块切换；左侧新增「玩法」「多人」「数据」「昵称」「潜兵」「选图」「分屏」「日志」。关闭后这一行会隐藏。": "On: the Data page can edit individual enemies and spawn sources, and save several blocks to switch between; the sidebar adds Modes, Multiplayer, Data, Names, Helldiver, Map, Split and Logs. Turn it off to hide this row.",
+"开启后自动关闭开发者模式，左侧只保留「功能」「玩法」「增强」「指针」「录制」「关于」六页，并在「增强」页提供坦克出兵增强、增加坦克基数、班长和军团增强、敌人可更密集；关闭后恢复原样。": "Turns off Developer Mode, keeps only Features / Modes / Boost / Cursor / Record / About on the left, and adds IFV Troop Boost, More IFV Patrols, Squad Leader & Legionnaire Boost, and Denser Enemies to the Boost page. Turn off to restore.",
+"K-ON!增强UI定制版已开启：已关闭开发者模式，左侧只保留「功能」「玩法」「增强」「指针」「录制」「关于」。": "K-ON! Custom UI Edition enabled: Developer Mode turned off; sidebar keeps Features / Modes / Boost / Cursor / Record / About.",
+"开发者模式已开启：左侧新增「玩法」「多人」「数据」「昵称」「潜兵」「选图」「分屏」「日志」。": "Developer mode on: the sidebar now includes Modes, Multiplayer, Data, Names, Helldiver, Map, Split and Logs.",
+"开发者模式的数据块": "Developer-mode data blocks",
+"数据滑条 / K-ON 增强": "data sliders / K-ON boosts",
+"这个模式看不到的数据修改已恢复原版：{0}。要用的话在对应模式里重新点。": "Data changes this mode can't show are back to vanilla: {0}. To use them again, pick them in that mode.",
+"HellBox 版玩法 / 训练场": "HellBox modes / Proving Grounds",
+"环境灯光": "environment lights",
+"普通模式下玩法按原版，已关掉：{0}。要用的话打开开发者模式重新设。": "In normal mode game modes are vanilla; turned off: {0}. Turn on Developer mode to set them again.",
+"这个模式看不到「昵称」页，名字已按原版：我的名字、房间名、2P～4P 名字已清空。要改的话打开开发者模式重新设。": "This mode doesn't show the Names page, so names are vanilla: your name, room name and 2P-4P names were cleared. Turn on Developer mode to set them again.",
+"作者正在做潜兵 AI（会自己打的队友），需要真人的对局录像来训练。\n\n打开「每局自动录」后，每局任务都会录下来；愿意帮忙的话，可以在「录制」页把录像上传到作者的 Google 云端硬盘。\n\n开启录制后，这个窗口不会再打开。": "The author is building a helldiver AI (a teammate that plays by itself) and needs real match recordings to train it.\n\nWith \"Record every mission\" on, each mission is recorded; if you'd like to help, you can upload recordings to the author's Google Drive from the Record page.\n\nOnce recording is on, this window won't open again."
 }

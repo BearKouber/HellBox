@@ -23,8 +23,12 @@ NAV_BOTTOM = ["about"]
 DEV_ONLY = {"logs", "character"}
 DEV_ONLY.add("quick")
 DEV_ONLY.add("multi")  # 2026-11-26 HD1-039 用户定：8 人房间先只在开发者模式显示
+# 2026-11-28 用户定：普通模式不再显示「数据」「玩法」「昵称」，只有开发者模式能看到（K-ON 照旧有自己的简易数据页和玩法）；
+# 看不到的页面里的设置一律按原版（app._drop_hidden）
+DEV_ONLY.update({"data", "play", "names"})
 # 2026-11-28 用户定：旧的「帮作者录对局」去掉，「录制」页换成每局录像开关（能回放、也当 AI 训练数据），所有人都看得到
-KON_PAGES = {"mod", "play", "data", "cursor", "about"}
+# 2026-11-28 用户定：K-ON 加「录制」页（训练 AI 的提醒在 K-ON 也弹，开了录制要能在这里关）
+KON_PAGES = {"mod", "play", "data", "cursor", "record", "about"}
 
 if build.camera_enabled():
     PAGES.insert(2, SplitPage)

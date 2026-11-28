@@ -381,6 +381,53 @@ class DataPage(Page):
         self.v_kon_patrol.set("vanilla")
         self._kon_patrol_change("vanilla")
 
+    def drop_hidden_settings(self, hidden):
+        """app._drop_hidden 调：这一模式看不到的数据设置清回原版（2026-11-28 用户定）。
+        开发者模式只认块；K-ON 只认滑条和增强卡片；普通模式这页看不到，全部原版。「坦克屁股出兵」卡片没了，一律清掉。"""
+        dev = bool(self.app.dev) and not hidden
+        kon = bool(getattr(self.app, "kon", False)) and not hidden
+        what = []
+        if not dev and any(v is not None for v in self.data["live"].values()):
+            self.data["live"] = {k: None for k in self.data["live"]}
+            what.append(tr("开发者模式的数据块"))
+        if not kon and (db.shown_simple(self.data) or db.has_kon(self.data)):
+            self._clear_simple_ui()
+            what.append(tr("数据滑条 / K-ON 增强"))
+        if db.simple_veh(self.data):
+            self.veh = db.clean_veh(None)
+            self.data["veh"] = dict(self.veh)
+            self.v_veh_mode.set("vanilla")
+            self._veh_refresh()
+            what.append(tr("坦克屁股出兵"))
+        if not what:
+            return
+        try:
+            db.write_live(self.data)
+        except OSError as e:
+            self.app.say(T("写不进数据文件：{0}", e), "err")
+            return
+        self.refresh()
+        self.app.say(T("这个模式看不到的数据修改已恢复原版：{0}。要用的话在对应模式里重新点。", tr("、").join(what)), "info")
+
+    def _clear_simple_ui(self):
+        self.data["simple"] = {k: v for k, v in self.data["simple"].items() if k not in db.SHOWN_ROWS}
+        self.kon_data = db.clean_kon(None)
+        self.data["kon"] = dict(self.kon_data)
+        self.v_kon_dense.set(False)
+        self.v_kon_tank.set(False)
+        self.v_kon_tank_cd.set(db.KON_TANK_CD_DEFAULT)
+        self.sl_kon_tank_cd.changed = False
+        self.sl_kon_tank_cd.update()
+        self.btn_kon_tank_cd.setVisible(False)
+        self.v_kon_tank_base.set(False)
+        self.v_kon_patrol.set("vanilla")
+        self.btn_kon_patrol.setVisible(False)
+        for var, default, s, rs in self.sliders.values():
+            var.set(default)
+            s.changed = False
+            s.update()
+            rs.setVisible(False)
+
     def reset_simple(self):
         if not db.shown_simple(self.data) and not db.simple_veh(self.data) and not db.has_kon(self.data):
             self.app.say("已经全是原版了。", "info")
@@ -483,7 +530,9 @@ class DataPage(Page):
         if self.kon_dense_row is not None:
             self.kon_dense_row.setVisible(not dev and kon)
         if self.veh_row is not None:
-            self.veh_row.setVisible(not dev and not kon)
+            # 2026-11-28 用户定：普通模式的数据修改不要了（这页普通模式看不到），「坦克屁股出兵」卡片不再显示；
+            # 开发者模式用怪物属性里生化人坦克的放兵参数，K-ON 用自己的坦克出兵增强
+            self.veh_row.setVisible(False)
         for r in self.kon_rows:
             r.setVisible(not dev and kon)
         self.btn_reset_all.setVisible(not dev)

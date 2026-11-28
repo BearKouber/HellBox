@@ -91,11 +91,11 @@ class AboutPage(Page):
               help="「核心」是 HellBox 所有功能的总开关：开启后把 HellBox 的脚本和指针安装进游戏，关闭后换回原版文件。切换前请先退出游戏。")
         self.kon_var = ui.Var(a.kon)
         s.row("K-ON!增强UI定制版", ui.Toggle(None, self.kon_var, command=self._kon_flip),
-              help="开启后自动关闭开发者模式，左侧只保留「功能」「玩法」「增强」「指针」「关于」五页，并在「增强」页提供坦克出兵增强、增加坦克基数、班长和军团增强、敌人可更密集；关闭后恢复原样。")
+              help="开启后自动关闭开发者模式，左侧只保留「功能」「玩法」「增强」「指针」「录制」「关于」六页，并在「增强」页提供坦克出兵增强、增加坦克基数、班长和军团增强、敌人可更密集；关闭后恢复原样。")
         self.dev_var = ui.Var(a.dev)
         self.dev_row = s.row("开发者模式", ui.Toggle(None, self.dev_var, command=self._dev_flip),
-                             help=("开启后：数据页可按单个敌人 / 单把武器 / 单个战略配备细改，并可存成多块切换；左侧新增「选图」「分屏」「潜兵」「日志」。关闭后这一行会隐藏。") if db.FULL else
-                             ("开启后：数据页可按单个敌人 / 单个出怪来源细改，并可存成多块切换；左侧新增「选图」「分屏」「潜兵」「日志」。关闭后这一行会隐藏。"))
+                             help=("开启后：数据页可按单个敌人 / 单把武器 / 单个战略配备细改，并可存成多块切换；左侧新增「玩法」「多人」「数据」「昵称」「潜兵」「选图」「分屏」「日志」。关闭后这一行会隐藏。") if db.FULL else
+                             ("开启后：数据页可按单个敌人 / 单个出怪来源细改，并可存成多块切换；左侧新增「玩法」「多人」「数据」「昵称」「潜兵」「选图」「分屏」「日志」。关闭后这一行会隐藏。"))
         self.dev_row.setVisible(a.dev)
         self.where = ui.Label("", font=ui.f_mono(9), fg=ui.MUTED)
         self.btn_open = ui.Button(None, "打开文件夹", self._open_game, font=ui.f_zh(9, True), padx=9, pady=2, shadow=2)
@@ -154,12 +154,12 @@ class AboutPage(Page):
         on = bool(self.dev_var.get())
         self.app.set_dev(on)
         self.dev_row.setVisible(self.app.dev)
-        self.app.say("开发者模式已开启：数据页可细改，左侧新增「选图」「分屏」「潜兵」「日志」。" if self.app.dev else "开发者模式已关闭。", "ok")
+        self.app.say("开发者模式已开启：左侧新增「玩法」「多人」「数据」「昵称」「潜兵」「选图」「分屏」「日志」。" if self.app.dev else "开发者模式已关闭。", "ok")
 
     def _kon_flip(self):
         on = bool(self.kon_var.get())
         self.app.set_kon(on)
-        self.app.say("K-ON!增强UI定制版已开启：已关闭开发者模式，左侧只保留「功能」「玩法」「增强」「指针」「关于」。" if on else "K-ON!增强UI定制版已关闭。", "ok")
+        self.app.say("K-ON!增强UI定制版已开启：已关闭开发者模式，左侧只保留「功能」「玩法」「增强」「指针」「录制」「关于」。" if on else "K-ON!增强UI定制版已关闭。", "ok")
 
     def set_dev(self, on):
         if self.dev_var.get() != on:

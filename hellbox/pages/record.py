@@ -30,8 +30,9 @@ POLL_MS = 3000
 # 玩家登录 Google 后把录像拖进去，文件进作者的 Google 云端硬盘
 UPLOAD_URL = "https://docs.google.com/forms/d/e/1FAIpQLSfTbShoWIusLMwF212jy7lJqG-GzW9qCq0IClvBBR8lGilFmA/viewform"
 # 2026-11-28 用户：开发者模式开着、每局录像关着时，每次打开 HellBox（和刚打开开发者模式时）弹一次；开了录制就不再弹
+# 2026-11-28 用户：只要不是普通模式（开发者模式、K-ON）都弹；K-ON 没有「战绩」页，说明里不提回放
 ASK_TEXT = ("作者正在做潜兵 AI（会自己打的队友），需要真人的对局录像来训练。\n\n"
-            "打开「每局自动录」后，每局任务都会录下来（也能在「战绩」里回放）；"
+            "打开「每局自动录」后，每局任务都会录下来；"
             "愿意帮忙的话，可以在「录制」页把录像上传到作者的 Google 云端硬盘。\n\n"
             "开启录制后，这个窗口不会再打开。")
 # 2026-11-28 用户：「录下每局」里的解释文字都删掉（打开开关时弹的提示保留）；说明改放悬停底栏
@@ -284,13 +285,20 @@ class RecordPage(Page):
 
     # ------------------------------------------------------------ 开发者模式提醒
     def set_dev(self, on):
-        # 启动时 app.set_dev(quiet=True) 也会走这里，所以「每次打开 HellBox」和「刚打开开发者模式」都会问一次
+        # 启动时 app.set_dev(quiet=True) 也会走这里，所以「每次打开 HellBox」和「刚打开开发者模式」都会问一次；
+        # K-ON 开着启动时 app 也会先调这里（on=False），看 app.kon
+        self._maybe_ask(on or getattr(self.app, "kon", False))
+
+    def set_kon(self, on):
+        self._maybe_ask(on)
+
+    def _maybe_ask(self, on):
         if on and not self.asked_now and "--check-ui" not in sys.argv:
             self.asked_now = True
             self.app.after(800, self._dev_ask)
 
     def _dev_ask(self):
-        if not self.app.dev or netrec_index.is_recording_enabled():
+        if not (self.app.dev or getattr(self.app, "kon", False)) or netrec_index.is_recording_enabled():
             return
         choice = ui.choose(self.app, tr(ASK_TEXT), tr("开启录制"), tr("去看上传地址"), cancel=tr("以后再说"), kind="info")
         if choice == "first":

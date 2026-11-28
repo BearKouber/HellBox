@@ -256,6 +256,23 @@ class App(QWidget):
             self.nav.set_hidden(hidden)
         if self.current is not None and self.current.key in hidden:
             self.show_page("about")
+        self._drop_hidden()
+
+    def _drop_hidden(self):
+        """2026-11-28 用户定：看不到的设置一律按原版。普通模式没有「数据」「玩法」「昵称」，这几页以前的改动清回原版；
+        开发者模式只认在开发者模式里点的（数据页的滑条 / K-ON 增强不算），K-ON 只认 K-ON 页上的。
+        清掉的不会自己回来，换到别的模式要重新点。启动时和每次换模式都走一遍；界面自检不动设置。"""
+        if "--check-ui" in sys.argv or not getattr(self, "pages", None):
+            return
+        hidden = self.hidden_pages()
+        for p in self.pages:
+            fn = getattr(p, "drop_hidden_settings", None)
+            if fn is None:
+                continue
+            try:
+                fn(p.key in hidden)
+            except Exception as e:
+                logbook.warn("HellBox", f"drop_hidden {p.key}: {e}")
 
     def _master_reason(self):
         script = self.state["script"]

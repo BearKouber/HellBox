@@ -995,6 +995,40 @@ class PlayPage(Page):
         self.cfg["trial"] = ""
         self._save("已取消，下一局照常。")
 
+    def drop_hidden_settings(self, hidden):
+        """app._drop_hidden 调：普通模式这页看不到（2026-11-28 用户定），玩法一律按原版：
+        HellBox 版玩法（修正参数、换弹惊喜、环境、随机掉落）关掉、取消已设好的真训练场、武装配置关掉、无人机探照灯 / 信标更亮关掉。
+        「我的玩法」和武装配置的存档块留着，回开发者模式重新点。"""
+        if not hidden:
+            return
+        what = []
+        if self.cfg.get("custom") == "1" or self.cfg.get("trial"):
+            self.cfg["custom"] = "0"
+            self.cfg["trial"] = ""
+            self.custom_on.set(False)
+            pm.save(self.cfg)
+            what.append(tr("HellBox 版玩法 / 训练场"))
+        if self.lo.get("on") == "1":
+            self.lo["on"] = "0"
+            self.lo_on.set(False)
+            hl.save(self.lo)
+            what.append(tr("武装配置"))
+        import hellbox_hop as hop
+        cur = hop.load()
+        lights = {k: False for k in ("drone_light", "beacon_light") if cur.get(k)}
+        if lights:
+            hop.save(lights)
+            build.write_live_options()
+            for k in lights:
+                if k in self.hop.vars:
+                    self.hop.vars[k].set(False)
+            what.append(tr("环境灯光"))
+        if not what:
+            return
+        self._badge()
+        self.sync()
+        self.app.say(T("普通模式下玩法按原版，已关掉：{0}。要用的话打开开发者模式重新设。", tr("、").join(what)), "info")
+
     # ------------------------------------------------------------ 公共
     def _switch(self, value):
         for r in self.c_rows:

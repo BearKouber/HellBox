@@ -108,6 +108,46 @@ class NamesPage(Page):
 
         self.app.run(action)
 
+    def drop_hidden_settings(self, hidden):
+        """app._drop_hidden 调：普通模式这页看不到（2026-11-28 用户定），名字一律按原版（我的名字、房间名、2P～4P 都清空）。
+        游戏开着就热改，关着就重装一次核心（名字是装的时候写进去的）；启动时游戏状态还不知道，等读到再做。"""
+        if not hidden:
+            return
+        now = [build.get_self_name(), build.get_room_name()] + [build.get_pn_name(n) for n in (2, 3, 4)]
+        if not any((v or "").strip() for v in now):
+            return
+        for k in ("me", "room", "p2", "p3", "p4"):
+            self.vars[k].set("")
+        self._names_reset_tries = 0
+        self.app.after(500, self._reset_names)
+
+    def _reset_names(self):
+        if self.app.busy or self.app.state.get("running") is None:
+            self._names_reset_tries += 1
+            if self._names_reset_tries < 120:
+                self.app.after(1000, self._reset_names)
+            return
+
+        def action():
+            build.set_self_name("")
+            build.set_room_name("")
+            for n in (2, 3, 4):
+                build.set_pn_name(n, "")
+            if build.game_running():
+                import room_name_live
+                for value, magic in (("", room_name_live.MAGIC_SELF), ("", room_name_live.MAGIC),
+                                     (build.pn_mail(), room_name_live.MAGIC_P2)):
+                    try:
+                        self._live_set(value, magic)
+                    except Exception:
+                        pass
+                self.app.pending_install = True
+            elif build.status() in ("on", "old"):
+                build.install()
+            return "这个模式看不到「昵称」页，名字已按原版：我的名字、房间名、2P～4P 名字已清空。要改的话打开开发者模式重新设。"
+
+        self.app.run(action)
+
     def apply_room(self):
         name = self.vars["room"].get()
         self._run(lambda: build.set_room_name(name), lambda: name.strip(), "MAGIC", "房间名已改好（当房主时生效）。")
