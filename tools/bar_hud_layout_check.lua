@@ -264,11 +264,11 @@ end
 
 -- 1~4 左列贴左，5~8 右列贴右，大小 248x76，上下居中且等距
 for i = 1, 4 do
-	check(res_sides.panels[i].x == 32, "sides 左列 P" .. i .. " x 应为 32")
+	check(res_sides.panels[i].x == 16, "sides 左列 P" .. i .. " x 应为 16")
 	check(res_sides.panels[i].w == 248 and res_sides.panels[i].h == 76, "sides 面板大小应与原版一致 248x76")
 end
 for i = 5, 8 do
-	check(res_sides.panels[i].x == 1000, "sides 右列 P" .. i .. " x 应为 1000 (1280-32-248)")
+	check(res_sides.panels[i].x == 1012, "sides 右列 P" .. i .. " x 应为 1012 (1280-20-248)")
 	check(res_sides.panels[i].w == 248 and res_sides.panels[i].h == 76, "sides 面板大小应与原版一致 248x76")
 end
 -- 上下居中：P4 底边 == 720 - P1 顶边
@@ -308,7 +308,7 @@ local p1_owned = { player_go = { exists = function() return true end, owned = fu
 res_sides_solo.inst:draw_hud(0.016, nil, nil, 1, nil, nil, nil, nil, p1_owned)
 local p6_remote = { player_go = { exists = function() return true end, owned = function() return false end } }
 res_sides_solo.inst:draw_hud(0.016, nil, nil, 6, nil, nil, nil, nil, p6_remote)
-check(res_sides_solo.inst.hud_info[6]._drawn_pos ~= nil and res_sides_solo.inst.hud_info[6]._drawn_pos.x == 1000,
+check(res_sides_solo.inst.hud_info[6]._drawn_pos ~= nil and res_sides_solo.inst.hud_info[6]._drawn_pos.x == 1012,
 	"sides+solo 本机按 Tab 开地图后队友 P6 应在右列显示")
 
 -- -----------------------------------------------------------------------------

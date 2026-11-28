@@ -307,7 +307,11 @@ do
 		local DESIGN_H = 720 -- 【源码】lua__gui__hd_gui.lua:16-19（design_resolution.height）
 		local PANEL_DEFAULT_W = 248 -- 【源码】lua__settings__hud_settings_default.lua:17（players.default.width）
 		local SIDE_PER_COL = 4 -- 【用户 2026-11-28】左右两列：左列 1～4 号、右列 5～8 号
-		local SIDE_MARGIN_X = 32 -- 【暂定】左右两列离设计分辨率左右边的距离（同原版 spacing=32；留足随机配装徽章 +18 与倒地抖动 ±6）
+		-- 左右两列离屏幕左右边的距离（设计像素）。2026-11-28 用户：空隙太大，缩小一半（原来两边都是 32）。
+		-- 右列多留 4：原版随机配装徽章画在面板 x=234、宽 32，从面板右边伸出 18（lua__hud__hud.lua 1459），留 20 才不被屏幕边切掉；
+		-- 倒地抖动 ±6 两边都够。
+		local SIDE_MARGIN_LEFT = 16 -- 【用户 2026-11-28】
+		local SIDE_MARGIN_RIGHT = 20 -- 【用户 2026-11-28 + 源码】16 + 徽章多伸出的 2 + 留 2
 		local SIDE_GAP = 32 -- 【暂定】左右两列同列相邻面板之间的垂直净间距（同原版 spacing=32；容得下头顶 30 高冷却战备和 25 高背包框，且 1/5 号开 230 高小地图时顶边 714 <= 720）
 
 		local scaled = false -- 正在缩小画：这时 get_player_hud_pos 给缩放后的坐标（hd_gui:move 会再乘回去）
@@ -351,7 +355,7 @@ do
 				local right = i > SIDE_PER_COL
 				local slot = right and (i - SIDE_PER_COL) or i -- 1..4，从上往下排
 				local row_from_bottom = SIDE_PER_COL - slot -- 3, 2, 1, 0
-				local x = right and (DESIGN_W - SIDE_MARGIN_X - panel_width(self, i)) or SIDE_MARGIN_X
+				local x = right and (DESIGN_W - SIDE_MARGIN_RIGHT - panel_width(self, i)) or SIDE_MARGIN_LEFT
 				local y = bottom_y + row_from_bottom * (hh.normal + SIDE_GAP)
 
 				return Vector3(x, y, 0)

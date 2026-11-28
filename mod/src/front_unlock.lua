@@ -558,44 +558,10 @@ do
 		return true
 	end
 
-	-- 2026-11-25 用户要：开着解锁战线（任何一种）时，等级不够的难度也能打。
-	--   原版 DifficultySettings.required_level_per_planet_difficulty = {1, 2, ..., 15}（难度 n 要 n 级），
-	--   战役星球页（menu_screen_campaign_planet 917 / 1240 / 2010 / 2168 行）、房主发给客机的星球列表（state_menu 3746 行）、
-	--   飞船 NPC 的台词都查它。原地改成全是 1（不换表：NPC 台词用 pairs 遍历它），关掉时改回原值。
-	local function level_unlock()
-		local ds = rawget(_G, "DifficultySettings")
-		local req = type(ds) == "table" and rawget(ds, "required_level_per_planet_difficulty")
-
-		if type(req) ~= "table" then
-			return
-		end
-
-		if G.req_tbl ~= req then
-			G.req_tbl = req
-			G.req_orig = {}
-			G.req_applied = nil
-
-			for k, v in pairs(req) do
-				G.req_orig[k] = v
-			end
-		end
-
-		local want = G.on == true
-
-		if G.req_applied == want then
-			return
-		end
-
-		for k, v in pairs(G.req_orig) do
-			req[k] = want and 1 or v
-		end
-
-		G.req_applied = want
-	end
+	-- 等级不够的难度也能打：2026-11-28 用户要求挪到经验冻结（profile_tool.lua 的 level_unlock），这里不再管。
 
 	local function tick()
 		poll_mailbox()
-		pcall(level_unlock)
 		genocide()
 		hook_events()
 

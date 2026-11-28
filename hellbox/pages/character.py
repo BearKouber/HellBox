@@ -95,7 +95,7 @@ class CharacterPage(Page):
         self.xp_freeze = ui.Var(bool(options.load().get("xp_freeze")))
         self.tg_xp_freeze = ui.Toggle(None, self.xp_freeze, command=self.set_xp_freeze)
         me.row("经验冻结", self.tg_xp_freeze,
-               help="打开后，打完一局不加经验：等级不动，也不会因为升级多出研究点、解锁新装备。任务里捡的样本照常算。只影响自己。",
+               help="装萌新用：打完一局不加经验，等级不动；同时等级不够的难度也能打，按等级解锁的天赋、武器、战略配备、衣服 / 帽子 / 披风全都能用（DLC 照原版）。任务里捡的样本照常算。只影响自己；关掉就回到按等级算。",
                name_w=90)
         me.row("研究点", box, 10, self.btn_rp, 8, self.btn_max, sub=self.rp_sub,
                help="军械库里升级用的点数（10 个样本 = 1 点）。修改时不要开着军械库：退出军械库时会把旧数写回去。")

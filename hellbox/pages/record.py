@@ -10,6 +10,7 @@
 """
 import ctypes
 import os
+import sys
 from ctypes import wintypes
 
 import netrec_index
@@ -25,6 +26,14 @@ except ImportError:
         return template.format(*args, **kw)
 
 POLL_MS = 3000
+# Google 表单（2026-11-26 用户建好，1.12 换录制页时去掉了；2026-11-28 用户要放回来）：
+# 玩家登录 Google 后把录像拖进去，文件进作者的 Google 云端硬盘
+UPLOAD_URL = "https://docs.google.com/forms/d/e/1FAIpQLSfTbShoWIusLMwF212jy7lJqG-GzW9qCq0IClvBBR8lGilFmA/viewform"
+# 2026-11-28 用户：开发者模式开着、每局录像关着时，每次打开 HellBox（和刚打开开发者模式时）弹一次；开了录制就不再弹
+ASK_TEXT = ("作者正在做潜兵 AI（会自己打的队友），需要真人的对局录像来训练。\n\n"
+            "打开「每局自动录」后，每局任务都会录下来（也能在「战绩」里回放）；"
+            "愿意帮忙的话，可以在「录制」页把录像上传到作者的 Google 云端硬盘。\n\n"
+            "开启录制后，这个窗口不会再打开。")
 # 2026-11-28 用户：「录下每局」里的解释文字都删掉（打开开关时弹的提示保留）；说明改放悬停底栏
 
 
@@ -149,6 +158,23 @@ class RecordPage(Page):
         box.lay.addWidget(self.folder, 1)
         files.add(box, top=2)
         self.view.row(files)
+
+        # 2026-11-28 用户：录像文件夹下面放上传地址（以前 1.10 录制页「发给作者」那张）
+        send = ui.Card(self.view, "SEND", "上传给作者", fill=ui.MINT)
+        send.row("上传地址", ui.Label("Google 表单", font=ui.f_zh(9), fg=ui.MUTED), 12,
+                 ui.Button(None, "复制地址", self.copy_url, font=ui.f_zh(9, True), padx=10, pady=2, shadow=2), 8,
+                 ui.Button(None, "打开上传页", self.open_upload, kind="primary", font=ui.f_zh(9, True), padx=10, pady=2,
+                           shadow=2), name_w=120,
+                 help="作者在做潜兵 AI，需要真人对局录像来训练。点「打开上传页」会打开录像文件夹和上传表单，"
+                      "登录 Google 后把录像（.nrec 文件）拖进表单就会存到作者的 Google 云端硬盘。"
+                      "录像是这局的游戏数据（不是视频，没有画面和声音），里面有同局玩家的游戏名。传不传由你决定。")
+        self.url = PathLabel(UPLOAD_URL, font=ui.f_mono(9), fg=ui.INK)
+        ubox = ui.Box(None, fill=ui.INSET, border=2, shadow=0, pad=(8, 4, 8, 4), vertical=False)
+        ubox.lay.addWidget(self.url, 1)
+        send.add(ubox, top=2)
+        self.view.row(send)
+
+        self.asked_now = False
         self._render()
         self.app.after(POLL_MS, self._tick)
 
@@ -239,6 +265,39 @@ class RecordPage(Page):
                 self._render()
             self.app.say(tr("正在搬录像…"), "info")
             self.app.bg(lambda: netrec_index.move_recordings(old, now), done)
+
+    # ------------------------------------------------------------ 上传给作者
+    def copy_url(self):
+        from PySide6.QtGui import QGuiApplication
+        QGuiApplication.clipboard().setText(UPLOAD_URL)
+        self.app.say(tr("上传地址已复制。"), "ok")
+
+    def open_upload(self):
+        import webbrowser
+        self.open_folder()
+        try:
+            webbrowser.open(UPLOAD_URL)
+        except Exception as e:
+            self.app.say(T("打不开浏览器：{0}", e), "err")
+            return
+        self.app.say(tr("已打开录像文件夹和上传页：登录 Google 后把录像拖进表单。"), "ok")
+
+    # ------------------------------------------------------------ 开发者模式提醒
+    def set_dev(self, on):
+        # 启动时 app.set_dev(quiet=True) 也会走这里，所以「每次打开 HellBox」和「刚打开开发者模式」都会问一次
+        if on and not self.asked_now and "--check-ui" not in sys.argv:
+            self.asked_now = True
+            self.app.after(800, self._dev_ask)
+
+    def _dev_ask(self):
+        if not self.app.dev or netrec_index.is_recording_enabled():
+            return
+        choice = ui.choose(self.app, tr(ASK_TEXT), tr("开启录制"), tr("去看上传地址"), cancel=tr("以后再说"), kind="info")
+        if choice == "first":
+            self.on.set(True)
+            self.flip()
+        elif choice == "second":
+            self.app.show_page("record")
 
     def open_folder(self):
         folder = netrec_index.default_netrec_dir()

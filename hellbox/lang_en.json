@@ -3984,5 +3984,19 @@
 "这局录像有 {0} 个玩家位置，你虽然开了「8 人房间」开关，但「核心」还没开，游戏现在还是 4 人原版，直接播会闪退。\n\n请先关闭游戏，在「关于」页打开「核心」装好 8 人版，再重新开游戏点回放。": "This recording uses {0} player slots. 8-Player Room is toggled on, but Core is still off so the game is still vanilla 4-player and will crash.\n\nClose the game, turn on Core in About to install the 8-player build, then reopen the game and click Replay.",
 "这局需要 {0} 人位置，8 人核心尚未生效": "This match needs {0} player slots — 8-player Core is not installed yet",
 "这局录像有 {0} 个玩家位置，但 8 人版核心还没装进游戏里，直接播会闪退。\n\n请先关闭游戏，等 HellBox 自动把 8 人版核心装好，再重新打开游戏点回放。": "This recording uses {0} player slots, but the 8-player Core build has not been installed into the game yet and will crash.\n\nClose the game so HellBox finishes installing the 8-player Core, then reopen the game and click Replay.",
-"正在读取游戏状态，请稍等片刻再点回放。": "Reading game status — please wait a moment and click Replay again."
+"正在读取游戏状态，请稍等片刻再点回放。": "Reading game status — please wait a moment and click Replay again.",
+"装萌新用：打完一局不加经验，等级不动；同时等级不够的难度也能打，按等级解锁的天赋、武器、战略配备、衣服 / 帽子 / 披风全都能用（DLC 照原版）。任务里捡的样本照常算。只影响自己；关掉就回到按等级算。": "For playing as a newbie: finishing a mission gives no XP and your level stays put; difficulties above your level are open, and every level-unlocked perk, weapon, stratagem, armor, helmet and cape can be used (DLC as in the base game). Samples picked up still count. Only affects you; turn it off to go back to your level's unlocks.",
+"上传给作者": "Send to the author",
+"上传地址": "Upload link",
+"Google 表单": "Google Form",
+"复制地址": "Copy link",
+"打开上传页": "Open upload page",
+"作者在做潜兵 AI，需要真人对局录像来训练。点「打开上传页」会打开录像文件夹和上传表单，登录 Google 后把录像（.nrec 文件）拖进表单就会存到作者的 Google 云端硬盘。录像是这局的游戏数据（不是视频，没有画面和声音），里面有同局玩家的游戏名。传不传由你决定。": "The author is building a helldiver AI and needs real match recordings to train it. \"Open upload page\" opens the recording folder and the upload form; sign in to Google and drag recordings (.nrec files) into the form to put them in the author's Google Drive. A recording is the match's game data (not a video, no picture or sound) and includes the in-game names of the players. Sending is up to you.",
+"上传地址已复制。": "Upload link copied.",
+"打不开浏览器：{0}": "Couldn't open the browser: {0}",
+"已打开录像文件夹和上传页：登录 Google 后把录像拖进表单。": "Opened the recording folder and the upload page: sign in to Google and drag recordings into the form.",
+"作者正在做潜兵 AI（会自己打的队友），需要真人的对局录像来训练。\n\n打开「每局自动录」后，每局任务都会录下来（也能在「战绩」里回放）；愿意帮忙的话，可以在「录制」页把录像上传到作者的 Google 云端硬盘。\n\n开启录制后，这个窗口不会再打开。": "The author is building a helldiver AI (a teammate that plays by itself) and needs real match recordings to train it.\n\nWith \"Record every mission\" on, each mission is recorded (and can be replayed from Results); if you'd like to help, you can upload recordings to the author's Google Drive from the Record page.\n\nOnce recording is on, this window won't open again.",
+"开启录制": "Turn on recording",
+"去看上传地址": "See upload link",
+"以后再说": "Later"
 }

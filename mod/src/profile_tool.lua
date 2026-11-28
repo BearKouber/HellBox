@@ -127,9 +127,63 @@ do
 			end })
 			pg._hb_xp_freeze = true
 		end
+
+		-- 2026-11-28 用户要（经验冻结 = 装萌新，但不想没有以前解锁的东西）：开着时按等级解锁的东西一律能用——
+		-- 天赋、主武器、战略配备、衣服 / 帽子 / 披风（ProgressionSettings.ranks[*].unlocks 的 perks / primary_weapon /
+		-- stratagems / customization）。原版只在军械库（menu_screen_armory_profile 69、_unlocks 80 / 160 / 270）和
+		-- 出发选装备（menu_screen_loadout 213 / 267 / 323）用 ProgressionSettings.can_use 查等级，这里包一层：开着就放行。
+		-- 不用原版的 ProgressionSettings.unlock_all：那个还会让百科把没见过的敌人全显示出来（menu_screen_encyclopedia 25 / 366）。
+		-- DLC 照原版（DlcSettings.can_use 另外查，没买的还是不能用）。不写存档：关掉经验冻结就回到按等级算。
+		local can_use = type(ps) == "table" and rawget(ps, "can_use")
+
+		if type(can_use) == "function" and not rawget(ps, "_hb_orig_can_use") then
+			ps._hb_orig_can_use = can_use
+			ps.can_use = function(...)
+				if xp_frozen() then
+					return true
+				end
+
+				return can_use(...)
+			end
+		end
 	end
 
 	pcall(install_xp_freeze)
+
+	-- 2026-11-28 用户要：等级不够的难度也能打，从「解锁其他战线」挪到经验冻结（以前在 front_unlock.lua，2026-11-25 加的）。
+	--   原版 DifficultySettings.required_level_per_planet_difficulty = {1, 2, ..., 15}（难度 n 要 n 级），
+	--   战役星球页（menu_screen_campaign_planet 917 / 1240 / 2010 / 2168 行）、房主发给客机的星球列表（state_menu 3746 行）、
+	--   飞船 NPC 的台词都查它。原地改成全是 1（不换表：NPC 台词用 pairs 遍历它），关掉时改回原值。
+	local function level_unlock()
+		local ds = rawget(_G, "DifficultySettings")
+		local req = type(ds) == "table" and rawget(ds, "required_level_per_planet_difficulty")
+
+		if type(req) ~= "table" then
+			return
+		end
+
+		if G.req_tbl ~= req then
+			G.req_tbl = req
+			G.req_orig = {}
+			G.req_applied = nil
+
+			for k, v in pairs(req) do
+				G.req_orig[k] = v
+			end
+		end
+
+		local want = xp_frozen()
+
+		if G.req_applied == want then
+			return
+		end
+
+		for k, v in pairs(G.req_orig) do
+			req[k] = want and 1 or v
+		end
+
+		G.req_applied = want
+	end
 
 	local function main_pad()
 		return GameSettings.get_main_pad_number()
@@ -231,7 +285,10 @@ do
 			return FREE_ENT[ent] and "free" or "dlc", ent
 		end
 
-		if ProgressionSettings.can_use(name, kind, xp) then
+		-- 经验冻结开着时 can_use 被包成一律放行；「潜兵」页要看真实的等级解锁情况，用原版的
+		local can_use = rawget(ProgressionSettings, "_hb_orig_can_use") or ProgressionSettings.can_use
+
+		if can_use(name, kind, xp) then
 			return "on", item_rank(name, kind) == 1 and "default" or "lv"
 		end
 
@@ -1041,6 +1098,7 @@ do
 		hook_friend()
 		hook_commend()
 		pcall(install_xp_freeze)
+		pcall(level_unlock)
 
 		timer = timer - (dt or 0)
 

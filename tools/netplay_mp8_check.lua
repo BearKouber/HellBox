@@ -394,8 +394,8 @@ for _, mode in ipairs({ "rows", "small", "sides" }) do
 		check(orig_draws == 1 and fake_hud.hud_info[5]._hb8_hidden == nil,
 			mode .. " 回放态 SOLO 不得隐藏面板，必须正常绘制")
 		if mode == "sides" then
-			check(last_pos_p5 and last_pos_p5.x == 1000 and last_pos_p5.y == 484,
-				string.format("sides 回放态 P5 应位于右列顶部 (1000,484)，实际 (%s,%s)",
+			check(last_pos_p5 and last_pos_p5.x == 1012 and last_pos_p5.y == 484,
+				string.format("sides 回放态 P5 应位于右列顶部 (1012,484)，实际 (%s,%s)",
 					tostring(last_pos_p5 and last_pos_p5.x), tostring(last_pos_p5 and last_pos_p5.y)))
 		end
 	end

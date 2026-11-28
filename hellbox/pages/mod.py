@@ -138,7 +138,7 @@ class ModPage(Page):
                                                 font=ui.f_zh(9, True), padx=7, pady=2, shadow=2))
         self.seg_se = self._ctl(ui.Segmented(None, SE_RACES, self.se_race, command=self.set_front,
                                              font=ui.f_zh(9, True), padx=7, pady=2, shadow=2))
-        self._row(ship, "解锁其他战线", "未开放的战线也能选，等级不够的难度也能打。进攻母星 / 保卫超级地球是本机任务，不算进银河战争。退出战役地图再进一次生效。",
+        self._row(ship, "解锁其他战线", "未开放的战线也能选。进攻母星 / 保卫超级地球是本机任务，不算进银河战争。退出战役地图再进一次生效。",
                   extras=(self.seg_front, self.seg_se))
         self.view.row(ship)
 
