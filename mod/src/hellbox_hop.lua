@@ -87,20 +87,16 @@ return function(env)
             if not record or record.weapon~=weapon or record.game~=game then
                 record={weapon=weapon,game=game}; records[character]=record
             end
-            local pressed = input.fire and not record.was_fire
-            record.was_fire=input.fire==true
             local blocked = not supported or character.new_state or input.switch_weapon or input.interact
                 or input.throw or input.dodge or input.melee or input.stratagems or input.map
                 or (name=="CharacterStateCarry" and (character.is_dropping or character.carry_is_switching_weapon or character.carry_is_map))
                 or (name and name:find("Downed",1,true) and input.interact_button==1)
-            if blocked then record.fill=nil
-            elseif input.reload and not input.captain_synthetic_reload then record.fill=true end
-            if not finite(state.rounds) or not finite(state.magazine_capacity) or state.rounds>=state.magazine_capacity
-                or not finite(state.num_mags) or state.num_mags<=0 then record.fill=nil end
-            if pressed and state.rounds>0 and state.fire_timer==0 and not state.is_reloading and not state.reload_abort then record.fill=nil end
-            local fire_ready = state.rounds>0 and (input.fire or input.fire_auto)
-                and (not finite(state.fire_timer) or state.fire_timer<=0)
-            if blocked or not record.fill or not normal[name] or fire_ready or state.reloadable~=true
+            -- 2026-11-28 用户改：不用按 R，打一发自动补一发，弹仓总是满的或只少一发（以前是按一下 R 才一发接一发装满）。
+            --   按着开火时不装（游戏里单发装填开始后开枪打断不了，只能等这一发装完）；翻滚、冲刺、切枪照原版打断。
+            local fill = finite(state.rounds) and finite(state.magazine_capacity) and finite(state.num_mags)
+                and state.rounds<state.magazine_capacity and state.num_mags>0
+            local holding_fire = input.fire or input.fire_auto
+            if blocked or not fill or not normal[name] or holding_fire or state.reloadable~=true
                 or state.is_reloading or state.reload_abort
                 or (name=="CharacterStateCarry" and character.carry_is_reloading) then
                 return native(unit,ctx,dt,component)

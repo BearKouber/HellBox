@@ -101,8 +101,9 @@ class ModPage(Page):
                   extras=(self.seg_supply,), flag="supply", credit=LHGRZR)
         # 「隐藏样本描边」「HUD 显示延迟」2026-11-26 用户要求挪到「显示」页
         h = self.hop = HopRows(self)
-        h.toggle(mission, "bolt_reload", "建构连续装填", "M2016 “建构” 按一下 R 就一发接一发换弹直到装满，"
-                 "中途开枪就停。", credit=HALFSUGAR)
+        # 2026-11-28 用户改：不用按 R，打一发自动补一发（开关名还是 bolt_reload，设置沿用）
+        h.toggle(mission, "bolt_reload", "建构自动装填", "M2016 “建构” 不用按 R：打一发、松开开火就自动补一发，弹仓总是满的或只少一发。"
+                 "按着开火时不装；正在装的这一发开枪打断不了（翻滚、冲刺、切枪可以）。不改装填速度和弹药。", credit=HALFSUGAR)
         self._dh_row(mission, "自动定位任务位置", "黄色问号表示的未定位目标一开局就显示在地图上。当客机时：房主也装了 HellBox（或开着分屏）才生效。", "dh_hidden", OCT)
         mission.add(ui.text(mission.body, "带箱子上车、丢支援装备、补给背包自己用、自动定位任务位置、分屏：当客机时，"
                                           "只在房主也装了 HellBox（或开着分屏）的房间生效；自己当房主、单机、本机多人照常用。",

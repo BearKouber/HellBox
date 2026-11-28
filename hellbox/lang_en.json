@@ -3955,5 +3955,7 @@
 "搬过去 {0} 个录像，{1} 个没搬（正在写或新位置已有同名文件）": "Moved {0} recordings; {1} not moved (still being written, or a file with the same name already exists)",
 "搬过去 {0} 个录像": "Moved {0} recordings",
 "搬录像没有完成：{0}": "Moving recordings failed: {0}",
-"正在搬录像…": "Moving recordings…"
+"正在搬录像…": "Moving recordings…",
+"建构自动装填": "Constitution auto reload",
+"M2016 “建构” 不用按 R：打一发、松开开火就自动补一发，弹仓总是满的或只少一发。按着开火时不装；正在装的这一发开枪打断不了（翻滚、冲刺、切枪可以）。不改装填速度和弹药。": "M2016 Constitution without pressing R: after a shot, once you let go of fire it loads one round, so the magazine is always full or one short. It doesn't load while you hold fire; a round already being loaded can't be cancelled by firing (dodge, sprint or switching weapons can). Reload speed and ammo unchanged."
 }
