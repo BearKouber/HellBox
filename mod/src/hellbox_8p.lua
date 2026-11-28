@@ -996,7 +996,146 @@ do
 			cls._hb8_order = true
 		end
 
+		-- 原版只给 4 个人留了位置、8 人房间会闪退的两处（2026-11-28 用户实机闪退，闪退报告 + 原版源码对上）：
+		-- ① 成就：TrophyManager.set_players 里 player_kill_infos 只建 4 格。5～8 号在「自己电脑管的敌人」身上用枪击杀时，
+		--    on_enemy_killed 对第 5 格取长度（#nil）闪退。补到 8 格（只是记击杀数给「一次杀 7 个」成就用，不上网络）。
+		-- ② 飞船 NPC 对话：dialogue_queues / next_dialogue_ids 只建 4 格，任务结束回飞船建对话队列时第 5 号拿到 nil → pairs 闪退；
+		--    第 5 号走过去按交互也会对 nil 取下标。这里不能补格子：notices 是 uint4 网络字段、next_dialogue_ids 是网络数组，
+		--    多出来的位发不出去。所以 5～8 号不进 NPC 对话：建队列时跳过他们，按交互不理（角色等 1.4 秒自己回到站立，
+		--    character_state_dialogue 18-57 行）。NPC 对话只是飞船上的剧情台词，不影响解锁和经验。
+		local function pad_kill_infos(self)
+			local infos = type(self) == "table" and rawget(self, "player_kill_infos")
+
+			if type(infos) == "table" then
+				for i = #infos + 1, MAX do
+					infos[i] = {}
+				end
+			end
+		end
+
+		local function wrap_trophy(cls)
+			if type(cls) ~= "table" or rawget(cls, "_hb8_trophy") or type(cls.set_players) ~= "function" or type(cls.update) ~= "function" then
+				return
+			end
+
+			local set_players, update = cls.set_players, cls.update
+
+			cls.set_players = function(self, ...)
+				local res = { set_players(self, ...) }
+
+				pad_kill_infos(self)
+
+				return unpack(res)
+			end
+			-- 挂上之前就建好的 4 格表，下一帧也补上
+			cls.update = function(self, ...)
+				pad_kill_infos(self)
+
+				return update(self, ...)
+			end
+			cls._hb8_trophy = true
+		end
+
+		-- 去掉 5～8 号（数字键 > 4）的那几项；没有就原样返回
+		local function first_four(list)
+			if type(list) ~= "table" then
+				return list
+			end
+
+			local over = false
+
+			for k in pairs(list) do
+				if type(k) == "number" and k > OLD_MAX then
+					over = true
+
+					break
+				end
+			end
+
+			if not over then
+				return list
+			end
+
+			local out = {}
+
+			for k, v in pairs(list) do
+				if not (type(k) == "number" and k > OLD_MAX) then
+					out[k] = v
+				end
+			end
+
+			return out
+		end
+
+		local function npc_args(state, command, data)
+			if command == "interact" then
+				local who = type(data) == "table" and data.interacting_unit or data
+				local info = who ~= nil and type(state.player_unit_info) == "table" and state.player_unit_info[who]
+
+				if type(info) == "table" and (tonumber(info.player_id) or 0) > OLD_MAX then
+					return false
+				end
+			elseif command == "create_dialogue_queues" or command == "add_category_to_queue" then
+				if type(data) == "table" then
+					local pi = first_four(data.player_info)
+
+					if pi ~= data.player_info then
+						local copy = {}
+
+						for k, v in pairs(data) do
+							copy[k] = v
+						end
+
+						copy.player_info = pi
+
+						return true, copy
+					end
+				end
+			elseif command == "create_single_dialogue_queue" then
+				if type(data) == "table" and (tonumber(data.player_id) or 0) > OLD_MAX then
+					return false
+				end
+			elseif command == "queue_all_dialogues" then
+				return true, first_four(data)
+			end
+
+			return true, data
+		end
+
+		local function wrap_npc(cls)
+			if type(cls) ~= "table" or rawget(cls, "_hb8_npc") or type(cls.command_master) ~= "function" then
+				return
+			end
+
+			local orig = cls.command_master
+
+			cls.command_master = function(self, unit, context, command, data, ...)
+				local state = type(context) == "table" and context.state
+
+				if type(state) == "table" then
+					local ok, go, new_data = pcall(npc_args, state, command, data)
+
+					if not ok then
+						if not G.npc_err then
+							G.npc_err = true -- 只记一次
+							log("npc dialogue guard error: " .. tostring(go))
+						end
+					elseif not go then
+						return
+					else
+						data = new_data
+					end
+				end
+
+				return orig(self, unit, context, command, data, ...)
+			end
+			cls._hb8_npc = true
+		end
+
 		local function hook_all()
+			-- 这两个防闪退的放最前、各自 pcall：后面哪一步出错也不能让它们挂不上
+			pcall(wrap_trophy, rawget(_G, "TrophyManager"))
+			pcall(wrap_npc, rawget(_G, "InteractableNpcDialogueComponent"))
 			mark_engine_hash()
 			extend_settings(rawget(_G, "GameSettings"))
 			extend_rooms(rawget(_G, "GameSettings"))
