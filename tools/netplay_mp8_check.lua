@@ -209,6 +209,23 @@ for _ = 1, 4 do
 end
 check(table.concat(sseq, ",") == "1,3,5,0", "稀疏槽位循环应为 1,3,5,0，实际 " .. table.concat(sseq, ","))
 
+-- 2026-11-28 W/A/S/D 换人：只在玩家之间轮、首尾相接、不经过 ALL；从 ALL 出发 S/D 到第一位、W/A 到最后一位
+local function walk(start, dir, n)
+	local out, c = {}, start
+	for _ = 1, n do c = Core.step_cam_slot(c, sparse, dir); out[#out + 1] = c end
+	return table.concat(out, ",")
+end
+check(walk(1, 1, 4) == "3,5,1,3", "S/D 下一位应为 3,5,1,3，实际 " .. walk(1, 1, 4))
+check(walk(1, -1, 4) == "5,3,1,5", "W/A 上一位应为 5,3,1,5，实际 " .. walk(1, -1, 4))
+check(Core.step_cam_slot(0, sparse, 1) == 1 and Core.step_cam_slot(0, sparse, -1) == 5, "从 ALL 出发应到首 / 末位")
+check(Core.step_cam_slot(4, sparse, 1) == 1, "当前槽位不在名单里时 S/D 回到第一位")
+check(Core.step_cam_slot(3, {}, 1) == 0, "没有玩家时回 ALL")
+-- 开场默认跟录像的人自己（owned），没有就第一位，花名册空回 ALL
+check(Core.default_cam_slot({ { slot_index = 2 }, { slot_index = 4, owned = true } }) == 4, "默认跟 owned 的那位")
+check(Core.default_cam_slot({ { slot_index = 3 }, { slot_index = 6 } }) == 3, "没有 owned 时跟第一位")
+check(Core.default_cam_slot({}) == 0 and Core.default_cam_slot(nil) == 0, "花名册空时回 ALL")
+print("[OK] W/A/S/D 换人与开场默认跟录像人")
+
 -- 标签与 UTF-8 截断验证（P6 名字含中文：F. Moreau(测试六号潜兵) -> 前 10 字符为 "F. Moreau(" 或含中文不被劈半）
 local lbl0 = Core.format_cam_label(0, nil, nf6.roster)
 local lbl5 = Core.format_cam_label(5, nil, nf6.roster)

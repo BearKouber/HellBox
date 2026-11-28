@@ -1980,6 +1980,37 @@ do
 		return 0
 	end
 
+	-- 2026-11-28 用户要：回放跟分屏阵亡后一样，W/A 换上一位、S/D 换下一位（只在玩家之间轮，首尾相接，不经过 ALL）
+	function CoreUtil.step_cam_slot(cur_mode, slots, dir)
+		if raw_type(slots) ~= "table" or #slots == 0 then
+			return 0
+		end
+		local cur = raw_type(cur_mode) == "number" and floor(cur_mode) or 0
+		local index
+		for i = 1, #slots do
+			if slots[i] == cur then index = i break end
+		end
+		if not index then
+			return dir < 0 and slots[#slots] or slots[1]
+		end
+		return slots[(index - 1 + (dir < 0 and -1 or 1)) % #slots + 1]
+	end
+
+	-- 回放开场默认跟谁：录这局的人自己（花名册 owned），没有就第一位
+	function CoreUtil.default_cam_slot(roster)
+		if raw_type(roster) ~= "table" then return 0 end
+		local first
+		for i = 1, #roster do
+			local rp = roster[i]
+			local slot = raw_type(rp) == "table" and tonumber(rp.slot_index) or nil
+			if slot and slot >= 1 and slot <= CFG.MP8_MAX_PLAYERS then
+				if rp.owned then return floor(slot) end
+				first = first or floor(slot)
+			end
+		end
+		return first or 0
+	end
+
 	-- 生成镜头显示文字：优先读局内当前 player_go 实时名字（换槽准确），再回退花名册，UTF-8 安全截断
 	function CoreUtil.format_cam_label(cam_mode, live_players, roster)
 		if raw_type(cam_mode) ~= "number" or cam_mode <= 0 then
@@ -3745,6 +3776,8 @@ do
 		mission_start_card_pos = CoreUtil.mission_start_card_pos,
 		collect_cam_slots = CoreUtil.collect_cam_slots,
 		next_cam_slot = CoreUtil.next_cam_slot,
+		step_cam_slot = CoreUtil.step_cam_slot,
+		default_cam_slot = CoreUtil.default_cam_slot,
 		format_cam_label = CoreUtil.format_cam_label,
 		NrecStream = NrecStream,
 		NrecFile = NrecFile,
@@ -5042,7 +5075,9 @@ do
 		R.exiting = false
 		R.has_faded_in = false
 		R.fade_in_timer = 0
-		R.cam_mode = 0
+		-- 2026-11-28 用户要：回放视角跟着某个人（分屏局全队散开，框全队看不清），开场跟录像的人自己
+		R.cam_mode = CoreUtil.default_cam_slot(nrec.roster)
+		R.cam_follow_av = nil
 		update_cam_label()
 		R.consumed_trigger_path = nrec_path
 		-- 需求 4：确认打开录像即将进入回放，立即删除 netplay.txt（失败则改名为 netplay-done.txt）
@@ -5134,6 +5169,11 @@ do
 			faster = np("9"),
 			cam_next = np("0"),
 			cam_alt = np("8"),
+			-- 2026-11-28 跟分屏阵亡观战一样：W/A 上一位，S/D 下一位
+			cam_w = resolve_key_idx({ "w" }),
+			cam_a = resolve_key_idx({ "a" }),
+			cam_s = resolve_key_idx({ "s" }),
+			cam_d = resolve_key_idx({ "d" }),
 		}
 		log_msg(sformat(
 			"快捷键索引解析完成: space=%s left=%s right=%s up=%s down=%s esc=%s | num5=%s num4=%s num6=%s num1=%s num3=%s num7=%s num9=%s num0=%s num8=%s",
@@ -5959,6 +5999,18 @@ do
 			update_cam_label()
 			snap_camera_now(p.last_camera_pos)
 			log_msg("回放镜头切换 -> " .. R.cam_label, "INFO")
+		else
+			local dir = 0
+			if key_pressed(k.cam_w) or key_pressed(k.cam_a) then dir = dir - 1 end
+			if key_pressed(k.cam_s) or key_pressed(k.cam_d) then dir = dir + 1 end
+			if dir ~= 0 then
+				local slots = CoreUtil.collect_cam_slots(R.nrec and R.nrec.roster, R.state_game and R.state_game.players)
+				R.cam_mode = CoreUtil.step_cam_slot(R.cam_mode, slots, dir)
+				R.cam_follow_av = nil
+				update_cam_label()
+				snap_camera_now(p.last_camera_pos)
+				log_msg("回放镜头切换(WASD) -> " .. R.cam_label, "INFO")
+			end
 		end
 	end
 
@@ -6911,9 +6963,29 @@ do
 					if R.active and R.in_game and R.cam_mode >= 1 and R.cam_mode <= CFG.MP8_MAX_PLAYERS and raw_type(self.targets) == "table" then
 						local av = find_player_avatar_by_slot(R.cam_mode)
 						if av and Unit.alive(av) then
+							-- 2026-11-28 跟着的人第一次出现 / 复活 / 拖进度后换了新身体：离镜头 40 米以上直接对准，不从远处慢慢横扫过来
+							if av ~= R.cam_follow_av then
+								R.cam_follow_av = av
+								local ok_c, cp = pcall(self.get_position, self)
+								local ok_a, ap = pcall(Unit.world_position, av, 0)
+								if ok_c and cp and ok_a and ap then
+									local cx, cy = Vector3.to_elements(cp)
+									local ax, ay = Vector3.to_elements(ap)
+									if (cx - ax) * (cx - ax) + (cy - ay) * (cy - ay) > 40 * 40 then
+										snap_camera_now(nil)
+									end
+								end
+							end
 							local saved = self.targets
 							-- 原版 targets 的值是 {look_ahead, bias} 表，不能填 true
 							self.targets = { [av] = saved[av] or { look_ahead = 0, bias = 1 } }
+							local ok, r1, r2 = pcall(orig_cam_upd, self, dt, ...)
+							self.targets = saved
+							if ok then return r1, r2 end
+						elseif R.cam_follow_av then
+							-- 跟着的人阵亡 / 暂时没有身体：镜头停在原地等他回来（和分屏阵亡一样不跳去全队），W/A/S/D 可换人
+							local saved = self.targets
+							self.targets = {}
 							local ok, r1, r2 = pcall(orig_cam_upd, self, dt, ...)
 							self.targets = saved
 							if ok then return r1, r2 end
