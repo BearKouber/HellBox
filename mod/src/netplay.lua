@@ -100,6 +100,11 @@ do
 		OBJ_OFFLINE_CLUSTER_LID_GAP = 4, -- 【暂定】离线无引擎 Unit.level 时，同类型摧毁目标按相邻 identifier 差值聚类上限
 		SEEK_OBJ_BANNER_SUPPRESS_FRAMES = 1, -- 【暂定】Seek 落地当帧静默 MissionManager 完成横幅的帧数，防延迟读字段误弹
 		POLISH_J_REV = 1, -- 【暂定】任务 J 版本标记
+		VANILLA_MAX_PLAYERS = 4, -- 【源码】lua__states__state_game.lua:402
+		MP8_MAX_PLAYERS = 8, -- 【源码】mod/eight_players.py
+		HUD_MARGIN_Y = 54, -- 【源码】lua__settings__hud_settings_default.lua:8（加载界面名牌底边）
+		HUD_MINIMIZED_H = 35, -- 【源码】lua__settings__hud_settings_default.lua:146（加载界面名牌高度）
+		MP8_REPLAY_REV = 1, -- 【暂定】任务 I 5～8 人回放适配标记
 	}
 
 	-- RPC 目标模式（与 netrec.lua / foundation__lua__network__network_router.lua 一致）
@@ -1010,7 +1015,7 @@ do
 				local owner_peer = stream:read_str_id(dict)
 				local name = stream:read_str_id(dict)
 				local platform = stream:read_str_id(dict)
-				if slot_index then
+				if slot_index and slot_index >= 1 and slot_index <= CFG.MP8_MAX_PLAYERS then
 					roster_by_slot[slot_index] = {
 						slot_index = slot_index,
 						player_flags = pflags or 0,
@@ -1029,7 +1034,7 @@ do
 		end
 
 		local roster = {}
-		for slot = 1, 8 do
+		for slot = 1, CFG.MP8_MAX_PLAYERS do
 			if roster_by_slot[slot] then
 				roster[#roster + 1] = roster_by_slot[slot]
 			end
@@ -1803,6 +1808,211 @@ do
 		if f.activated == true then return false end
 		if raw_type(f.shuttle_state) == "number" and f.shuttle_state > 0 then return false end
 		return true
+	end
+
+	-- -------------------------------------------------------------------------
+	-- 5～8 人房间回放适配辅助（纯 Lua，供运行时与离线校验脚本共用）
+	-- -------------------------------------------------------------------------
+	function CoreUtil.utf8_truncate(s, max_chars)
+		if raw_type(s) ~= "string" then return "" end
+		local limit = (raw_type(max_chars) == "number" and max_chars > 0) and floor(max_chars) or 10 -- 【暂定】默认最多显示 10 个字符
+		local len = #s
+		if len == 0 then return "" end
+		local i = 1
+		local chars = 0
+		while i <= len and chars < limit do
+			local b = sbyte(s, i)
+			local step = 1
+			if b >= 240 then
+				step = 4
+			elseif b >= 224 then
+				step = 3
+			elseif b >= 192 then
+				step = 2
+			end
+			if i + step - 1 > len then
+				break
+			end
+			i = i + step
+			chars = chars + 1
+		end
+		return ssub(s, 1, i - 1)
+	end
+
+	-- 计算录像至少需要的玩家槽位（看回放者占 0 个玩家位置，见 design.md；取清洗后花名册与文件头的最大槽位号）
+	function CoreUtil.required_player_slots(nrec)
+		if raw_type(nrec) ~= "table" then
+			return 1, 0, 1
+		end
+		local seen = {}
+		local max_slot = 0
+		local function scan_list(list)
+			if raw_type(list) ~= "table" then return end
+			for i = 1, #list do
+				local p = list[i]
+				local slot = raw_type(p) == "table" and tonumber(p.slot_index) or nil
+				if slot and slot >= 1 and slot <= CFG.MP8_MAX_PLAYERS then
+					slot = floor(slot)
+					seen[slot] = true
+					if slot > max_slot then
+						max_slot = slot
+					end
+				end
+			end
+		end
+		scan_list(nrec.roster)
+		if raw_type(nrec.header) == "table" and raw_type(nrec.header.initial_players) == "table" then
+			scan_list(sanitize_roster(nrec.header.initial_players))
+		end
+		local unique_cnt = 0
+		for _ in pairs(seen) do
+			unique_cnt = unique_cnt + 1
+		end
+		local need = mmax(1, max_slot)
+		return need, unique_cnt, max_slot
+	end
+
+	function CoreUtil.check_slot_capacity(nrec, local_max_slots)
+		local cap = (raw_type(local_max_slots) == "number" and local_max_slots >= 1)
+			and floor(local_max_slots) or CFG.VANILLA_MAX_PLAYERS
+		local need, cnt = CoreUtil.required_player_slots(nrec)
+		if need > cap then
+			local msg = sformat(
+				"录像需要 %d 个玩家位置（共 %d 人），但当前游戏只支持 %d 人模式；请关闭游戏，在 HellBox「多人」页打开「8 人房间」并装好核心后再开游戏播放",
+				need, cnt, cap
+			)
+			return false, need, cap, msg
+		end
+		return true, need, cap, nil
+	end
+
+	-- 加载界面 active_players 按 slot_index 去重并升序排列（避免中途换人同槽画重复名牌）
+	function CoreUtil.dedup_mission_start_players(src)
+		if raw_type(src) ~= "table" then return {} end
+		local by_slot = {}
+		local extra = {}
+		for i = 1, #src do
+			local p = src[i]
+			if raw_type(p) == "table" then
+				local slot = tonumber(p.slot_index)
+				if slot and slot >= 1 and slot <= CFG.MP8_MAX_PLAYERS then
+					slot = floor(slot)
+					if not by_slot[slot] then
+						by_slot[slot] = p
+					end
+				else
+					extra[#extra + 1] = p
+				end
+			end
+		end
+		local out = {}
+		for slot = 1, CFG.MP8_MAX_PLAYERS do
+			if by_slot[slot] then
+				out[#out + 1] = by_slot[slot]
+			end
+		end
+		for i = 1, #extra do
+			out[#out + 1] = extra[i]
+		end
+		return out
+	end
+
+	-- 加载界面名牌坐标（设计尺寸 1280×720 居中坐标）：1～4 号照原版，5～8 号放正上方第二排
+	-- 【源码】lua__states__state_mission_start.lua:1343-1345 (96 + 280 * (idx - 1) - 640, 54)
+	function CoreUtil.mission_start_card_pos(idx)
+		local i = (raw_type(idx) == "number" and idx >= 1) and floor(idx) or 1
+		if i <= CFG.VANILLA_MAX_PLAYERS then
+			return 96 + 280 * (i - 1) - 640, CFG.HUD_MARGIN_Y
+		end
+		local col = i - CFG.VANILLA_MAX_PLAYERS
+		local row2_y = CFG.HUD_MARGIN_Y + CFG.HUD_MINIMIZED_H + 12 -- 【暂定】第二排加载名牌与第一排间距 12px
+		return 96 + 280 * (col - 1) - 640, row2_y
+	end
+
+	-- 收集当前可切换镜头的玩家槽位（按升序去重，合并局内活跃槽位与录像花名册）
+	function CoreUtil.collect_cam_slots(roster, live_players)
+		local seen = {}
+		if raw_type(live_players) == "table" then
+			for slot = 1, CFG.MP8_MAX_PLAYERS do
+				local pinfo = live_players[slot]
+				if raw_type(pinfo) == "table" and pinfo.player_go and pinfo.player_go.exists then
+					local ok_e, ex = pcall(pinfo.player_go.exists, pinfo.player_go)
+					if ok_e and ex then
+						seen[slot] = true
+					end
+				end
+			end
+		end
+		if raw_type(roster) == "table" then
+			for i = 1, #roster do
+				local rp = roster[i]
+				local slot = raw_type(rp) == "table" and tonumber(rp.slot_index) or nil
+				if slot and slot >= 1 and slot <= CFG.MP8_MAX_PLAYERS then
+					seen[floor(slot)] = true
+				end
+			end
+		end
+		local slots = {}
+		for slot = 1, CFG.MP8_MAX_PLAYERS do
+			if seen[slot] then
+				slots[#slots + 1] = slot
+			end
+		end
+		if #slots == 0 then
+			slots[1] = 1
+		end
+		return slots
+	end
+
+	function CoreUtil.next_cam_slot(cur_mode, slots)
+		local cur = raw_type(cur_mode) == "number" and floor(cur_mode) or 0
+		if raw_type(slots) ~= "table" or #slots == 0 then
+			return 0
+		end
+		if cur <= 0 then
+			return slots[1]
+		end
+		for i = 1, #slots do
+			if slots[i] > cur then
+				return slots[i]
+			end
+		end
+		return 0
+	end
+
+	-- 生成镜头显示文字：优先读局内当前 player_go 实时名字（换槽准确），再回退花名册，UTF-8 安全截断
+	function CoreUtil.format_cam_label(cam_mode, live_players, roster)
+		if raw_type(cam_mode) ~= "number" or cam_mode <= 0 then
+			return "ALL"
+		end
+		local slot = floor(cam_mode)
+		local label = "P" .. tostring(slot)
+		local found_name = nil
+		if raw_type(live_players) == "table" then
+			local pinfo = live_players[slot]
+			if raw_type(pinfo) == "table" and pinfo.player_go and pinfo.player_go.exists and pinfo.player_go.get then
+				local ok_e, ex = pcall(pinfo.player_go.exists, pinfo.player_go)
+				if ok_e and ex then
+					local ok_n, nm = pcall(pinfo.player_go.get, pinfo.player_go, "name")
+					if ok_n and raw_type(nm) == "string" and nm ~= "" then
+						found_name = nm
+					end
+				end
+			end
+		end
+		if not found_name and raw_type(roster) == "table" then
+			for i = 1, #roster do
+				local rp = roster[i]
+				if raw_type(rp) == "table" and rp.slot_index == slot and raw_type(rp.name) == "string" and rp.name ~= "" then
+					found_name = rp.name
+					break
+				end
+			end
+		end
+		if found_name and found_name ~= "" then
+			label = label .. ":" .. CoreUtil.utf8_truncate(found_name, 10)
+		end
+		return label
 	end
 
 	-- 强度扫描关注的开火/攻击 RPC 表（对照 lua__generated__network_messages.lua）
@@ -3528,6 +3738,14 @@ do
 		compute_bar_layout = compute_bar_layout,
 		eval_bar_visibility = eval_bar_visibility,
 		CoreUtil = CoreUtil,
+		utf8_truncate = CoreUtil.utf8_truncate,
+		required_player_slots = CoreUtil.required_player_slots,
+		check_slot_capacity = CoreUtil.check_slot_capacity,
+		dedup_mission_start_players = CoreUtil.dedup_mission_start_players,
+		mission_start_card_pos = CoreUtil.mission_start_card_pos,
+		collect_cam_slots = CoreUtil.collect_cam_slots,
+		next_cam_slot = CoreUtil.next_cam_slot,
+		format_cam_label = CoreUtil.format_cam_label,
 		NrecStream = NrecStream,
 		NrecFile = NrecFile,
 		IntensityScanner = IntensityScanner,
@@ -3567,7 +3785,7 @@ do
 		suppress_death_fx = false, -- Seek 及后置步进期间屏蔽 on_dead/on_bleed_dead 惨叫与血花
 		suppress_obj_banner_frames = 0, -- Seek 落地帧静默 MissionManager 完成横幅，防延迟字段同步误弹
 		initial_pump_done = false,
-		cam_mode = 0, -- 0 = ALL，1..4 = 指定玩家槽位
+		cam_mode = 0, -- 0 = ALL，1..8 = 指定玩家槽位
 		cam_label = "ALL",
 		scanner = nil, -- IntensityScanner 实例（分帧扫描波形与关键时刻）
 		scanner_applied = false,
@@ -4442,7 +4660,7 @@ do
 
 	local function get_preferred_camera_pos(fallback_kf_pos)
 		local sg = R.state_game
-		if R.cam_mode >= 1 and R.cam_mode <= 4 then
+		if R.cam_mode >= 1 and R.cam_mode <= CFG.MP8_MAX_PLAYERS then
 			local av = find_player_avatar_by_slot(R.cam_mode)
 			if av and Unit.alive(av) then
 				local ok, p = pcall(Unit.world_position, av, 0)
@@ -4489,21 +4707,9 @@ do
 	end
 
 	local function update_cam_label()
-		if R.cam_mode == 0 then
-			R.cam_label = "ALL"
-		else
-			local label = "P" .. tostring(R.cam_mode)
-			if R.nrec and R.nrec.roster then
-				for i = 1, #R.nrec.roster do
-					local rp = R.nrec.roster[i]
-					if rp.slot_index == R.cam_mode and rp.name and rp.name ~= "" then
-						label = label .. ":" .. ssub(rp.name, 1, 10)
-						break
-					end
-				end
-			end
-			R.cam_label = label
-		end
+		local live_players = R.state_game and R.state_game.players
+		local roster = R.nrec and R.nrec.roster
+		R.cam_label = CoreUtil.format_cam_label(R.cam_mode, live_players, roster)
 	end
 
 	-- -------------------------------------------------------------------------
@@ -4565,13 +4771,25 @@ do
 
 	local function build_runtime_adapter()
 		return {
-			on_go_created = function(go_id, owner_peer, _kind, _go_type)
+			on_go_created = function(go_id, owner_peer, _kind, go_type)
+				if go_type == "player_mission" and R.vsession and R.state_game and raw_type(R.state_game.players) == "table" then
+					local obj = R.vsession.objects[go_id]
+					local slot = obj and obj.fields and obj.fields.index
+					local cap = #R.state_game.players
+					if raw_type(slot) == "number" and (slot < 1 or slot > cap) then
+						abort_replay(sformat("录像出现第 %d 号玩家，但当前游戏只有 %d 个位置；请开启 8 人房间后重开游戏再播", slot, cap))
+						return
+					end
+				end
 				local router = R.router
 				if router and router.receiver and router.receiver.game_object_created then
 					local ok, err = pcall(router.receiver.game_object_created, router.receiver, go_id, owner_peer)
 					if not ok then
 						log_msg("game_object_created 异常 go_id=" .. tostring(go_id) .. ": " .. tostring(err), "WARN")
 					end
+				end
+				if go_type == "player_mission" and R.cam_mode > 0 then
+					update_cam_label()
 				end
 			end,
 			on_go_destroyed = function(go_id, destroyer_peer)
@@ -4738,12 +4956,23 @@ do
 		return true
 	end
 
+	local function local_player_slot_capacity(menu_state)
+		local hb8 = rawget(_G, "HellBox8P")
+		local eight_on = (raw_type(hb8) == "table" and hb8.on == true)
+		local cap = eight_on and CFG.MP8_MAX_PLAYERS or CFG.VANILLA_MAX_PLAYERS
+		if raw_type(menu_state) == "table" and raw_type(menu_state.players) == "table" and #menu_state.players >= 1 then
+			cap = mmin(cap, #menu_state.players)
+		end
+		return cap
+	end
+
 	local function build_mission_start_active_players(nrec, map_peer)
 		local out = {}
 		local src = nrec.roster
 		if not src or #src == 0 then
 			src = nrec.header.initial_players or {}
 		end
+		src = CoreUtil.dedup_mission_start_players(src)
 		for i = 1, #src do
 			local p = src[i]
 			out[#out + 1] = {
@@ -4776,6 +5005,16 @@ do
 		if not nrec then
 			log_msg("打开录像失败 (" .. tostring(nrec_path) .. "): " .. tostring(err), "ERROR")
 			R.consumed_trigger_path = nrec_path
+			return
+		end
+
+		local cap = local_player_slot_capacity(menu_state)
+		local ok_cap, need_slots, cap_slots, cap_msg = CoreUtil.check_slot_capacity(nrec, cap)
+		if not ok_cap then
+			log_msg("拦截启动回放（槽位不足）: " .. tostring(cap_msg), "WARN")
+			pcall(nrec.close, nrec)
+			R.consumed_trigger_path = nrec_path
+			consume_trigger_file()
 			return
 		end
 
@@ -4821,7 +5060,7 @@ do
 		end
 
 		log_msg(sformat(
-			"启动回放: %s | role=%s hotjoin=%s seed=%d pg=%s dur=%.1fs kfs=%d roster=%d(raw=%d) footer=%s",
+			"启动回放: %s | role=%s hotjoin=%s seed=%d pg=%s dur=%.1fs kfs=%d roster=%d(raw=%d) max_slot=%d cap=%d footer=%s",
 			tostring(nrec_path),
 			hdr.is_server and "host" or "client",
 			tostring(hdr.hotjoined_game and true or false),
@@ -4831,6 +5070,8 @@ do
 			#nrec.kf_index,
 			#active_players,
 			nrec.raw_roster_count or #active_players,
+			need_slots,
+			cap_slots,
 			tostring(nrec.has_footer)
 		), "INFO")
 
@@ -5378,12 +5619,7 @@ do
 
 			-- =================================================================
 			-- 状态 B：展开态（固定在屏幕最下方状态栏下面，按屏幕尺寸定位，不依赖 HUD 面板）
-			-- =================================================================
-			local bar_w = lay.bar_w
-			local bar_h = lay.bar_h
-			local bar_x = lay.bar_x
-			local bar_y = lay.bar_y
-
+			-- ==========================================================
 			local pad_x = floor(10 * bs)
 			local btn_h = mmax(22, floor(26 * bs))
 			local btn_y = bar_y + floor((bar_h - btn_h) * 0.5)
@@ -5713,7 +5949,8 @@ do
 			log_msg(sformat("回放倍速 -> %.2fx", sp), "INFO")
 		end
 		if key_pressed(k.cam_next) or key_pressed(k.cam_alt) then
-			R.cam_mode = (R.cam_mode + 1) % 5
+			local slots = CoreUtil.collect_cam_slots(R.nrec and R.nrec.roster, R.state_game and R.state_game.players)
+			R.cam_mode = CoreUtil.next_cam_slot(R.cam_mode, slots)
 			update_cam_label()
 			snap_camera_now(p.last_camera_pos)
 			log_msg("回放镜头切换 -> " .. R.cam_label, "INFO")
@@ -5770,7 +6007,7 @@ do
 						R.cam_mode = 0
 					else
 						local slot = tonumber(smatch(cam_arg, "(%d+)"))
-						if slot and slot >= 1 and slot <= 4 then
+						if slot and slot >= 1 and slot <= CFG.MP8_MAX_PLAYERS then
 							R.cam_mode = slot
 						end
 					end
@@ -6287,7 +6524,7 @@ do
 			end
 		end
 
-		-- StateMissionStart：禁止写存档，资源加载完后自动放行进入 StateGame
+		-- StateMissionStart：禁止写存档，资源加载完后自动放行进入 StateGame，第 5～8 人名牌排到第二排
 		local sms = rawget(_G, "StateMissionStart")
 		if raw_type(sms) == "table" and not R.hooked.StateMissionStart then
 			R.hooked.StateMissionStart = true
@@ -6296,6 +6533,34 @@ do
 				sms.do_save = function(self, ...)
 					if R.active then return end
 					return orig_save(self, ...)
+				end
+			end
+			local orig_draw_hud = sms.draw_player_hud
+			if raw_type(orig_draw_hud) == "function" then
+				sms.draw_player_hud = function(self, idx, pinfo, ...)
+					if R.active and raw_type(idx) == "number" and idx > CFG.VANILLA_MAX_PLAYERS
+						and raw_type(self.gui_manager) == "table" and raw_type(self.gui_manager.begin_layout) == "function" then
+						local gm = self.gui_manager
+						local orig_bl = gm.begin_layout
+						local own_bl = rawget(gm, "begin_layout")
+						local rx, ry = CoreUtil.mission_start_card_pos(idx)
+						local replaced = false
+						gm.begin_layout = function(gself, pos, ...)
+							if not replaced then
+								replaced = true
+								return orig_bl(gself, Vector3(rx, ry, 0), ...)
+							end
+							return orig_bl(gself, pos, ...)
+						end
+						local ok_d, r1, r2 = pcall(orig_draw_hud, self, idx, pinfo, ...)
+						rawset(gm, "begin_layout", own_bl)
+						if not ok_d then
+							log_msg("StateMissionStart.draw_player_hud 异常 idx=" .. tostring(idx) .. ": " .. tostring(r1), "WARN")
+							return
+						end
+						return r1, r2
+					end
+					return orig_draw_hud(self, idx, pinfo, ...)
 				end
 			end
 			local orig_upd = sms.update
@@ -6627,7 +6892,7 @@ do
 			end
 		end
 
-		-- CameraManager：默认走原版跟随全部目标，切换为 P1..P4 时临时过滤 targets
+		-- CameraManager：默认走原版跟随全部目标，切换为 P1..P8 时临时过滤 targets
 		local cm = rawget(_G, "CameraManager")
 		if raw_type(cm) == "table" and not R.hooked.CameraManager then
 			R.hooked.CameraManager = true
@@ -6638,7 +6903,7 @@ do
 					if R.active and R.in_game and R.player and R.player.paused and raw_type(R.real_dt) == "number" and R.real_dt > 0 then
 						dt = R.real_dt
 					end
-					if R.active and R.in_game and R.cam_mode >= 1 and R.cam_mode <= 4 and raw_type(self.targets) == "table" then
+					if R.active and R.in_game and R.cam_mode >= 1 and R.cam_mode <= CFG.MP8_MAX_PLAYERS and raw_type(self.targets) == "table" then
 						local av = find_player_avatar_by_slot(R.cam_mode)
 						if av and Unit.alive(av) then
 							local saved = self.targets

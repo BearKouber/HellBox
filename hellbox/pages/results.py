@@ -9,6 +9,7 @@ from pathlib import Path
 from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QTimer
 from PySide6.QtGui import QCursor, QGuiApplication, QPainter
 
+import build
 import loadout_data
 import netrec_index
 import ui
@@ -802,6 +803,10 @@ class ResultsPage(Page):
         if self.opened is not None:
             self._update_replay_bar(keep_feedback=True)
 
+    def sync(self):
+        if self.opened is not None:
+            self._update_replay_bar(keep_feedback=True)
+
     # ------------------------------------------------------------ 读记录
     def _load_all(self):
         return read(), self.rec_index.scan()
@@ -840,6 +845,40 @@ class ResultsPage(Page):
         self.summary.config(text=T('共 {0} 局 · 最近 {1} 局通关 {2} 局', len(shown), len(recent), wins) if recent else "")
 
     # ------------------------------------------------------------ 回放
+    def _replay_capacity_check(self, rec, row, *, refresh_status=False):
+        try:
+            eight_on = build.get_eight_players()
+        except OSError:
+            eight_on = False
+        script = self.app.state.get("script")
+        if refresh_status and script is None:
+            try:
+                script = build.status()
+            except Exception:
+                script = "unknown"
+        try:
+            out_stale = False
+            if eight_on:
+                if not os.path.exists(build.OUT) or not os.path.exists(build.OUT_PATCH):
+                    out_stale = True
+                else:
+                    out_t = os.path.getmtime(build.OUT)
+                    for cfg_p in (build.EIGHT_PLAYERS_FILE, build.EIGHT_HUD_FILE):
+                        if os.path.isfile(cfg_p) and os.path.getmtime(cfg_p) > out_t:
+                            out_stale = True
+                            break
+        except OSError:
+            out_stale = False
+        running = bool(self.app.state.get("running"))
+        return netrec_index.check_replay_capacity(
+            rec,
+            row,
+            eight_on=eight_on,
+            script_status=script,
+            out_stale=out_stale,
+            game_running=running,
+        )
+
     def _update_replay_bar(self, keep_feedback=False):
         prev_rec = self.opened_rec
         rec = netrec_index.match_recording(self.opened, self.recs) if self.opened else None
@@ -850,7 +889,10 @@ class ResultsPage(Page):
             self.replay_note.config(text=note, fg=ui.MUTED)
         else:
             self.btn_replay.set_enabled(True)
-            if not (keep_feedback and self.replay_triggered):
+            ok_cap, _dlg_msg, short_hint = self._replay_capacity_check(rec, self.opened)
+            if not ok_cap:
+                self.replay_note.config(text=short_hint, fg=ui.BAD)
+            elif not (keep_feedback and self.replay_triggered):
                 self.replay_note.config(text="", fg=ui.MUTED)
         if keep_feedback and rec != prev_rec and self._opened_players:
             self._start_rec_loadout_load(rec)
@@ -864,6 +906,11 @@ class ResultsPage(Page):
             self.recs = self.rec_index.scan()
             self._update_replay_bar()
             self.app.say(tr("找不到这局的录像文件"), "err")
+            return
+        ok_cap, dlg_msg, short_hint = self._replay_capacity_check(rec, self.opened, refresh_status=True)
+        if not ok_cap:
+            self.replay_note.config(text=short_hint, fg=ui.BAD)
+            self.app.warn(dlg_msg)
             return
         try:
             netrec_index.write_netplay_trigger(rec.path)

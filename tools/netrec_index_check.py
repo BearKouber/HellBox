@@ -122,6 +122,7 @@ def make_fake_nrec(
     is_training: bool = False,
     planet_name: str = "planet_test",
     players: tuple[str, ...] = ("Helldiver",),
+    footer_roster: list[tuple[int, str, str]] | None = None,
     body_padding: int = 0,
     with_footer: bool = True,
 ) -> Path:
@@ -155,13 +156,19 @@ def make_fake_nrec(
 
     if with_footer and duration_ms is not None:
         footer_offset = len(data)
-        # 构造最小合法 REC_FOOTER（只需总帧数 + 时长 + 其余字段为 0）
+        # 构造最小合法 REC_FOOTER（含总帧数 + 时长 + 可选 roster）
         fpayload = bytearray()
         fpayload += struct.pack("<IIQ", 1800, duration_ms, footer_offset)
         fpayload += struct.pack("<9I", 0, 0, 0, 0, 0, 0, 0, 0, 0)
         fpayload += struct.pack("<IdffI", 1800, 1.0, 0.01, 0.1, 1)
         fpayload += _raw_str("on_exit")
-        fpayload += struct.pack("<B", 0)  # roster_count
+        roster = footer_roster or []
+        fpayload += struct.pack("<B", len(roster))  # roster_count
+        for slot, peer, pname in roster:
+            fpayload += struct.pack("<BBI", slot, 0x00, 1000)
+            fpayload += _raw_str(peer)
+            fpayload += _raw_str(pname)
+            fpayload += _raw_str("win32")
         fpayload += struct.pack("<I", 0)  # kf_count
         fpayload += struct.pack("<I", 0)  # dict_count
         data += bytes([0xFF]) + _uvarint(len(fpayload)) + fpayload
@@ -458,10 +465,108 @@ def check_synthetic_tests() -> None:
             "游戏启动后到飞船会自动开始回放",
             "回到飞船后会自动开始回放",
             "找不到这局的录像文件",
+            "这局需要 {0} 人位置，需先开启「8 人房间」",
+            "这局需要 {0} 人位置，请先打开「核心」",
+            "这局需要 {0} 人位置，8 人核心尚未生效",
+            "这局需要 {0} 人位置，游戏脚本状态异常",
         ]
         missing = [k for k in required_keys if not en_map.get(k)]
         assert not missing, f"lang_en.json 缺少词条: {missing}"
         print(f"[PASS] 测试 6：lang_en.json 解析正常（共 {len(en_map)} 条），新增 {len(required_keys)} 条英文翻译齐全")
+
+        # ---- 7. 5～8 人局 Footer 花名册解析 + 开播前容量拦截检查
+        mp8_dir = tmp / "mp8_cases"
+        mp8_dir.mkdir()
+        # 7a) 开局 1 人、中途加入成 6 人（验证 O(1) 读 Footer roster 不会漏判）
+        mid6 = make_fake_nrec(
+            mp8_dir / "mid_join_6p.nrec",
+            mission_seed=555006,
+            recorded_unix_time=1_795_810_000,
+            duration_ms=180_000,
+            is_server=True,
+            players=("Host1",),
+            footer_roster=[
+                (1, "p1", "Host1"),
+                (2, "p2", "Diver2"),
+                (3, "p3", "Diver3"),
+                (4, "p4", "Diver4"),
+                (5, "p5", "Diver5"),
+                (6, "p6", "Diver6"),
+            ],
+            body_padding=64 * 1024,
+            with_footer=True,
+        )
+        # 7b) 4 人局中途换人：Footer 有 5 条但最大槽位仍是 4（不得误拦）
+        rejoin4 = make_fake_nrec(
+            mp8_dir / "rejoin_4p_5entries.nrec",
+            mission_seed=555004,
+            recorded_unix_time=1_795_811_000,
+            duration_ms=120_000,
+            is_server=True,
+            players=("Host1",),
+            footer_roster=[
+                (1, "p1", "Host1"),
+                (2, "p2a", "Old2"),
+                (2, "p2b", "New2"),
+                (3, "p3", "Diver3"),
+                (4, "p4", "Diver4"),
+            ],
+            with_footer=True,
+        )
+        # 7c) 客机热加入 4 人局：Footer 残留旧 1 号槽重复条目（清洗后 3 人 3 槽）
+        hotjoin3 = make_fake_nrec(
+            mp8_dir / "hotjoin_3p.nrec",
+            mission_seed=555003,
+            recorded_unix_time=1_795_812_000,
+            duration_ms=90_000,
+            is_server=False,
+            players=("Me",),
+            footer_roster=[
+                (1, "p-me", "Me"),
+                (1, "p-host", "Host"),
+                (2, "p-ally", "Ally"),
+                (3, "p-me", "Me"),
+            ],
+            with_footer=True,
+        )
+        # 7d) 6 人崩溃无 Footer 残档（header 只有 1 人，靠 row["players"]=6 兜底拦截）
+        crash6 = make_fake_nrec(
+            mp8_dir / "crash_6p.nrec",
+            mission_seed=555009,
+            recorded_unix_time=1_795_813_000,
+            duration_ms=None,
+            is_server=True,
+            players=("Host1",),
+            with_footer=False,
+        )
+
+        m6 = netrec_index.read_nrec_meta(mid6)
+        m4r = netrec_index.read_nrec_meta(rejoin4)
+        m3h = netrec_index.read_nrec_meta(hotjoin3)
+        mc6 = netrec_index.read_nrec_meta(crash6)
+        assert m6 is not None and m6.max_slot == 6 and m6.required_slots == 6 and len(m6.roster_players) == 6
+        assert m4r is not None and m4r.max_slot == 4 and m4r.required_slots == 4
+        assert m3h is not None and m3h.max_slot == 3 and m3h.required_slots == 3 and m3h.roster_players == ("Host", "Ally", "Me")
+        assert mc6 is not None and mc6.has_footer is False and mc6.required_slots == 1
+
+        # 容量拦截判定矩阵
+        ok1, msg1, hint1 = netrec_index.check_replay_capacity(m6, None, eight_on=False, script_status="on")
+        assert not ok1 and "6" in msg1 and "8 人房间" in msg1 and "6" in hint1
+        ok2, msg2, _ = netrec_index.check_replay_capacity(m6, None, eight_on=True, script_status="off")
+        assert not ok2 and "核心" in msg2
+        ok3, msg3, _ = netrec_index.check_replay_capacity(m6, None, eight_on=True, script_status="old")
+        assert not ok3 and "核心" in msg3
+        ok4, msg4, _ = netrec_index.check_replay_capacity(m6, None, eight_on=True, script_status="on", out_stale=True)
+        assert not ok4 and "核心" in msg4
+        ok5, msg5, _ = netrec_index.check_replay_capacity(m6, None, eight_on=True, script_status="on", out_stale=False)
+        assert ok5 and msg5 == ""
+        # 4 人换人局（5 条花名册但最大槽位 4）在 4 人模式下必须放行
+        ok6, _, _ = netrec_index.check_replay_capacity(m4r, {"players": 4}, eight_on=False, script_status="on")
+        assert ok6
+        # 无 Footer 残档结合战绩 6 人必须拦下
+        ok7, msg7, _ = netrec_index.check_replay_capacity(mc6, {"players": 6}, eight_on=False, script_status="on")
+        assert not ok7 and "6" in msg7
+        print("[PASS] 测试 7：5～8 人局 Footer 花名册 O(1) 解析、4 人换槽不误拦、热加入清洗与开播前拦截矩阵全部通过")
 
     print("\n全部离线单元测试通过！")
 

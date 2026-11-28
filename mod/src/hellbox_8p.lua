@@ -310,7 +310,6 @@ do
 		local SIDE_MARGIN_X = 32 -- 【暂定】左右两列离设计分辨率左右边的距离（同原版 spacing=32；留足随机配装徽章 +18 与倒地抖动 ±6）
 		local SIDE_GAP = 32 -- 【暂定】左右两列同列相邻面板之间的垂直净间距（同原版 spacing=32；容得下头顶 30 高冷却战备和 25 高背包框，且 1/5 号开 230 高小地图时顶边 714 <= 720）
 
-
 		local scaled = false -- 正在缩小画：这时 get_player_hud_pos 给缩放后的坐标（hd_gui:move 会再乘回去）
 		local in_dialogue = false -- 正在画 NPC / 教程对话框：sides 模式下临时退回原版 1 号底排基准，防止对话框顶出屏幕顶部
 
@@ -408,6 +407,12 @@ do
 		local function hide_panel(self, p)
 			if not SOLO or self.state_name == "menu" then
 				return false
+			end
+
+			local np = rawget(_G, "HellBoxNetPlayState")
+
+			if type(np) == "table" and np.active then
+				return false -- 回放时 0 本地玩家（全部 owned=false），不因「只看自己」隐藏全部面板；真联机行为不变
 			end
 
 			local go = type(p) == "table" and p.player_go

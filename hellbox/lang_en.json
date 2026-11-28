@@ -3975,5 +3975,14 @@
 "录像文件夹里现在有几局、一共多大、最近一局是什么时候录的。": "How many missions are in the recording folder, how much space they take, and when the latest was recorded.",
 "换位置可以把录像放到别的盘（不占 C 盘）；换了之后录制和「战绩」里的回放都用新位置，原来的录像可以一起搬过去。": "Change the location to keep recordings on another drive (saves space on C:). Recording and replays in Results both follow the new location, and existing recordings can be moved along.",
 "左右两列": "Left & right columns",
-"1～4 号在屏幕左边竖排一列，5～8 号在右边竖排一列，上下居中、等距、大小不变。": "Players 1–4 stacked on the left, 5–8 on the right, vertically centered, evenly spaced, at normal size."
+"1～4 号在屏幕左边竖排一列，5～8 号在右边竖排一列，上下居中、等距、大小不变。": "Players 1–4 stacked on the left, 5–8 on the right, vertically centered, evenly spaced, at normal size.",
+"这局需要 {0} 人位置，需先开启「8 人房间」": "This match needs {0} player slots — enable 8-Player Room first",
+"这局录像有 {0} 个玩家位置，但现在是 4 人模式，直接播会闪退。\n\n怎么解决：\n1. 先关闭游戏；\n2. 在「关于」页打开「开发者模式」，再到「多人」页打开「8 人房间」（会自动重装核心）；\n3. 装完后重新打开游戏，再点回放。": "This recording uses {0} player slots, but the game is currently in 4-player mode and will crash if played.\n\nHow to fix:\n1. Close the game.\n2. Turn on Developer Mode in About, then open Multiplayer and enable 8-Player Room (this reinstalls Core automatically).\n3. Restart the game and click Replay again.",
+"这局需要 {0} 人位置，游戏脚本状态异常": "This match needs {0} player slots — game scripts are unrecognized",
+"这局录像有 {0} 个玩家位置，但当前游戏脚本无法识别，没法确认 8 人模式已装好，直接播会闪退。\n\n请先关闭游戏，到「关于」页恢复原版并重新打开「核心」，再点回放。": "This recording uses {0} player slots, but the game scripts are unrecognized so 8-player support cannot be verified.\n\nClose the game, restore vanilla in About, turn Core back on, and then click Replay.",
+"这局需要 {0} 人位置，请先打开「核心」": "This match needs {0} player slots — turn on Core first",
+"这局录像有 {0} 个玩家位置，你虽然开了「8 人房间」开关，但「核心」还没开，游戏现在还是 4 人原版，直接播会闪退。\n\n请先关闭游戏，在「关于」页打开「核心」装好 8 人版，再重新开游戏点回放。": "This recording uses {0} player slots. 8-Player Room is toggled on, but Core is still off so the game is still vanilla 4-player and will crash.\n\nClose the game, turn on Core in About to install the 8-player build, then reopen the game and click Replay.",
+"这局需要 {0} 人位置，8 人核心尚未生效": "This match needs {0} player slots — 8-player Core is not installed yet",
+"这局录像有 {0} 个玩家位置，但 8 人版核心还没装进游戏里，直接播会闪退。\n\n请先关闭游戏，等 HellBox 自动把 8 人版核心装好，再重新打开游戏点回放。": "This recording uses {0} player slots, but the 8-player Core build has not been installed into the game yet and will crash.\n\nClose the game so HellBox finishes installing the 8-player Core, then reopen the game and click Replay.",
+"正在读取游戏状态，请稍等片刻再点回放。": "Reading game status — please wait a moment and click Replay again."
 }

@@ -24,6 +24,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
+try:
+    from i18n import T, tr
+except ImportError:
+    def tr(s):
+        return s
+
+    def T(template, *args, **kw):
+        return template.format(*args, **kw)
+
 MAGIC_HEADER = b"NREC"
 MAGIC_TRAILER = b"NEND"
 FORMAT_VERSION = 1
@@ -31,6 +40,11 @@ REC_FOOTER = 0xFF
 
 STEAM_APP_ID = "394510"
 GAME_EXE = "helldivers.exe"
+
+VANILLA_MAX_PLAYERS = 4  # 【源码】lua__states__state_game.lua:402
+MP8_MAX_PLAYERS = 8      # 【源码】mod/eight_players.py
+FOOTER_FIXED_BYTES = 76  # 【源码】mod/src/netplay.lua:857-875 (4+4+8 + 9*4 + 4+8+4+4+4)
+MAX_FOOTER_ROSTER_BYTES = 16384  # 【暂定】只读 Footer 开头到 roster 末尾的上限，不读后续 kf_index/dict
 
 MATCH_WINDOW_SEC = 180.0      # 前后 3 分钟
 DEFAULT_KEEP = 100            # 最多保留最近 100 个 .nrec
@@ -262,6 +276,9 @@ class NrecMeta:
     players: tuple[str, ...]
     duration_ms: int | None
     has_footer: bool
+    roster_players: tuple[str, ...] = ()
+    max_slot: int = 1
+    required_slots: int = 1
 
     @property
     def duration_sec(self) -> float:
@@ -278,6 +295,122 @@ class NrecMeta:
         return self.recorded_unix_time + self.duration_sec
 
 
+def _sanitize_roster_entries(entries: list[tuple[int, str, str]]) -> list[tuple[int, str, str]]:
+    """与 mod/src/netplay.lua sanitize_roster 对齐：去掉热加入残留的旧 1 号槽位重复条目并按槽位排序。"""
+    if len(entries) <= 1:
+        return list(entries)
+    max_slot_for_pn: dict[tuple[str, str], int] = {}
+    for slot, peer, name in entries:
+        if peer and name:
+            pk = (peer, name)
+            if pk not in max_slot_for_pn or slot > max_slot_for_pn[pk]:
+                max_slot_for_pn[pk] = slot
+    out: list[tuple[int, str, str]] = []
+    seen: set[tuple[int, str, str]] = set()
+    for slot, peer, name in entries:
+        pk = (peer, name) if (peer and name) else None
+        is_stale_slot1 = slot == 1 and pk is not None and max_slot_for_pn.get(pk, 1) > 1
+        key = (slot, peer, name)
+        if not is_stale_slot1 and key not in seen:
+            seen.add(key)
+            out.append(key)
+    if not out:
+        return list(entries)
+    out.sort(key=lambda item: (item[0], item[2]))
+    return out
+
+
+def required_slots_for_match(rec: NrecMeta | None, row: dict | None = None) -> int:
+    """估算播放该局录像至少需要多少个玩家槽位（看回放者占 0 槽位，见 design.md）。"""
+    need = rec.required_slots if rec is not None else 1
+    if row and (rec is None or not rec.has_footer):
+        # 崩溃无 Footer 残档可能只有开局玩家，结合战绩人数兜底避免漏判 5~8 人局
+        try:
+            row_players = int(row.get("players") or 0)
+        except (TypeError, ValueError):
+            row_players = 0
+        row_list_len = len(row.get("list") or ())
+        need = max(need, row_players, row_list_len)
+    return max(1, need)
+
+
+def check_replay_capacity(
+    rec: NrecMeta | None,
+    row: dict | None = None,
+    *,
+    eight_on: bool,
+    script_status: str | None,
+    out_stale: bool = False,
+    game_running: bool = False,
+) -> tuple[bool, str, str]:
+    """开播前检查本机槽位上限能否放下这局录像。
+
+    返回 (ok, dialog_msg, short_hint)：
+    - ok=True 时允许播放，dialog_msg / short_hint 均为空；
+    - ok=False 时拦截播放，dialog_msg 用于弹窗说明原因和做法，short_hint 用于按钮旁提示。
+    """
+    _ = game_running
+    need = required_slots_for_match(rec, row)
+    if need <= VANILLA_MAX_PLAYERS:
+        return True, "", ""
+
+    if not eight_on:
+        return (
+            False,
+            T(
+                "这局录像有 {0} 个玩家位置，但现在是 4 人模式，直接播会闪退。\n\n"
+                "怎么解决：\n"
+                "1. 先关闭游戏；\n"
+                "2. 在「关于」页打开「开发者模式」，再到「多人」页打开「8 人房间」（会自动重装核心）；\n"
+                "3. 装完后重新打开游戏，再点回放。",
+                need,
+            ),
+            T("这局需要 {0} 人位置，需先开启「8 人房间」", need),
+        )
+
+    if script_status is None:
+        return (
+            False,
+            tr("正在读取游戏状态，请稍等片刻再点回放。"),
+            T("这局需要 {0} 人位置，8 人核心尚未生效", need),
+        )
+
+    if script_status == "unknown":
+        return (
+            False,
+            T(
+                "这局录像有 {0} 个玩家位置，但当前游戏脚本无法识别，没法确认 8 人模式已装好，直接播会闪退。\n\n"
+                "请先关闭游戏，到「关于」页恢复原版并重新打开「核心」，再点回放。",
+                need,
+            ),
+            T("这局需要 {0} 人位置，游戏脚本状态异常", need),
+        )
+
+    if script_status == "off":
+        return (
+            False,
+            T(
+                "这局录像有 {0} 个玩家位置，你虽然开了「8 人房间」开关，但「核心」还没开，游戏现在还是 4 人原版，直接播会闪退。\n\n"
+                "请先关闭游戏，在「关于」页打开「核心」装好 8 人版，再重新开游戏点回放。",
+                need,
+            ),
+            T("这局需要 {0} 人位置，请先打开「核心」", need),
+        )
+
+    if script_status == "old" or out_stale:
+        return (
+            False,
+            T(
+                "这局录像有 {0} 个玩家位置，但 8 人版核心还没装进游戏里，直接播会闪退。\n\n"
+                "请先关闭游戏，等 HellBox 自动把 8 人版核心装好，再重新打开游戏点回放。",
+                need,
+            ),
+            T("这局需要 {0} 人位置，8 人核心尚未生效", need),
+        )
+
+    return True, "", ""
+
+
 def read_nrec_meta(
     path: Path | str,
     *,
@@ -285,7 +418,7 @@ def read_nrec_meta(
     mtime_ns: int | None = None,
     size: int | None = None,
 ) -> NrecMeta | None:
-    """只读 .nrec 文件头和末尾 16 字节 NEND + Footer 前缀（绝不读正文）。
+    """只读 .nrec 文件头和末尾 16 字节 NEND + Footer 前缀/花名册（绝不读正文）。
 
     任何无法读取或格式错误的文件返回 None，不抛异常。
     """
@@ -347,18 +480,21 @@ def read_nrec_meta(
 
             pcount = hr.u8()
             players: list[str] = []
-            for _ in range(pcount):
-                _slot = hr.u8()
+            header_roster: list[tuple[int, str, str]] = []
+            for idx_p in range(1, pcount + 1):
+                slot = hr.u8() or idx_p
                 _pflags = hr.u8()
                 _xp = hr.u32()
                 pname = hr.raw_str()
-                _peer_id = hr.raw_str()
+                peer_id = hr.raw_str()
                 _plat = hr.raw_str()
                 players.append(pname)
+                header_roster.append((slot, peer_id, pname))
 
-            # O(1) 读末尾 16 字节 NEND 尾标记，再 seek 到 Footer 开头只读 duration_ms
+            # O(1) 读末尾 16 字节 NEND 尾标记，再 seek 到 Footer 开头只读 duration_ms 与 roster（绝不读正文/kf_index/dict）
             duration_ms: int | None = None
             has_footer = False
+            footer_roster: list[tuple[int, str, str]] = []
             if size >= header_end + 16:
                 f.seek(size - 16)
                 tail = f.read(16)
@@ -366,19 +502,50 @@ def read_nrec_meta(
                     footer_offset, t_ver, _t_res = struct.unpack("<QHH", tail[:12])
                     if t_ver == FORMAT_VERSION and header_end <= footer_offset <= size - 16 - 10:
                         f.seek(footer_offset)
-                        fhead = f.read(24)
+                        fhead = f.read(16)
                         try:
                             fr = _BufReader(fhead)
                             rec_type = fr.u8()
                             if rec_type == REC_FOOTER:
                                 payload_len = fr.uvarint()
-                                if payload_len >= 8 and footer_offset + fr.pos + payload_len <= size - 16:
-                                    _total_frames = fr.u32()
-                                    duration_ms = fr.u32()
+                                payload_start = footer_offset + fr.pos
+                                if payload_len >= 8 and payload_start + payload_len <= size - 16:
+                                    want = min(payload_len, MAX_FOOTER_ROSTER_BYTES)
+                                    chunk = fhead[fr.pos:]
+                                    if len(chunk) < want:
+                                        chunk += f.read(want - len(chunk))
+                                    pr = _BufReader(chunk[:want])
+                                    _total_frames = pr.u32()
+                                    duration_ms = pr.u32()
                                     has_footer = True
+                                    if len(chunk) >= FOOTER_FIXED_BYTES:
+                                        try:
+                                            pr.pos = FOOTER_FIXED_BYTES
+                                            _end_reason = pr.raw_str()
+                                            rcount = pr.u8()
+                                            parsed_roster: list[tuple[int, str, str]] = []
+                                            for r_idx in range(1, rcount + 1):
+                                                r_slot = pr.u8() or r_idx
+                                                _r_flags = pr.u8()
+                                                _r_xp = pr.u32()
+                                                r_peer = pr.raw_str()
+                                                r_name = pr.raw_str()
+                                                _r_plat = pr.raw_str()
+                                                parsed_roster.append((r_slot, r_peer, r_name))
+                                            footer_roster = parsed_roster
+                                        except (EOFError, ValueError, struct.error):
+                                            footer_roster = []
                         except (EOFError, ValueError, struct.error):
                             duration_ms = None
                             has_footer = False
+
+            clean_header = _sanitize_roster_entries(header_roster)
+            clean_roster = _sanitize_roster_entries(footer_roster) if footer_roster else clean_header
+            valid_slots = [s for s, _peer, _name in clean_roster if 1 <= s <= MP8_MAX_PLAYERS]
+            valid_slots.extend(s for s, _peer, _name in clean_header if 1 <= s <= MP8_MAX_PLAYERS)
+            max_slot = max(valid_slots) if valid_slots else max(1, len(players))
+            required_slots = max(1, max_slot)
+            roster_players = tuple(name for _s, _peer, name in clean_roster)
 
             return NrecMeta(
                 path=p,
@@ -398,6 +565,9 @@ def read_nrec_meta(
                 players=tuple(players),
                 duration_ms=duration_ms,
                 has_footer=has_footer,
+                roster_players=roster_players,
+                max_slot=max_slot,
+                required_slots=required_slots,
             )
     except (OSError, EOFError, ValueError, struct.error):
         return None

@@ -1206,7 +1206,7 @@ do
 								cn = cn + 1
 								cnames[cn] = fname
 								cvals[cn] = cv
-								if obj.go_type == "player_mission" and (fname == "name" or fname == "xp" or fname == "using_random_loadout" or fname == "platform") then
+								if obj.go_type == "player_mission" and (fname == "name" or fname == "xp" or fname == "using_random_loadout" or fname == "platform" or fname == "index") then
 									meta_changed = true
 								end
 							end
@@ -2381,7 +2381,7 @@ do
 									S.tmp_names[1] = field_name
 									S.tmp_vals[1] = cv
 									emit_go_update_list(self.go_id, 0, S.tmp_names, S.tmp_vals, 1)
-									if obj.go_type == "player_mission" and (field_name == "name" or field_name == "xp" or field_name == "using_random_loadout" or field_name == "platform") then
+									if obj.go_type == "player_mission" and (field_name == "name" or field_name == "xp" or field_name == "using_random_loadout" or field_name == "platform" or field_name == "index") then
 										record_player_meta(self.go_id, obj.owner_peer, obj.fields, true)
 									end
 								end
