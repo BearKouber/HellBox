@@ -630,6 +630,14 @@ do
 				rv.hb8 = n + 1
 			end
 
+			-- 再多一格 hb8p：房里谁开了 8 人模式（见 mark_room）。只加在房间数据里，不加进好友状态
+			if rv.hb8p == nil then
+				local n = #rv
+
+				rv[n + 1] = "hb8p"
+				rv.hb8p = n + 1
+			end
+
 			-- 好友列表里的房间不读房间数据，读的是房里每个人的 Steam 好友状态（friends_data_values 这几格，
 			-- 由 rpc_on_lobby_data_changed 从房间数据里抄）。这里也加一格 hb8，房间数据里的 hb8 就会跟着抄进去，
 			-- 好友列表才认得出 8 人房间（2026-11-26 实测：好友视角 8 人房间显示 4/4、进不来）。原版只认自己那几格，多的不看。
@@ -653,7 +661,92 @@ do
 			gs._hb8_rooms = true
 		end
 
-		-- 自己当房主：房间数据写上 hb8 = 1（每 0.5 秒看一次；换房、房主迁移后也会补上）
+		-- 房里谁开了 8 人模式，大家都要知道（2026-11-28 实机：房主闪退、房主换成别人以后，新房主只在「加入申请」时认人，
+		-- 房里原来的人一个都不认得，一律当原版、按 4 人算，第 5 个人再也进不来，提示房间满了）。
+		-- 房主把认得的人写进房间数据 hb8p（peer_id 末 6 位，逗号隔开，8 个人约 56 个字，房间数据是走网络发的，越短越稳），
+		-- 房里每个人收到「房间数据变了」时记下来；以后谁接手当房主都认得。只记「开了」，不会把人记成原版。
+		local PEER_TAIL = 6
+
+		local function peer_tail(p)
+			return type(p) == "string" and p:sub(-PEER_TAIL) or nil
+		end
+
+		local function lobby_members(lobby)
+			local ok, members = pcall(lobby.members, lobby)
+
+			return ok and type(members) == "table" and members or {}
+		end
+
+		local function modded_tails(lobby)
+			local me = my_peer()
+			local list = {}
+
+			for _, p in ipairs(lobby_members(lobby)) do
+				if p == me or G.peers[p] == true then
+					list[#list + 1] = peer_tail(p)
+				end
+			end
+
+			table.sort(list)
+
+			return table.concat(list, ",")
+		end
+
+		local function learn_tails(str, lobby)
+			if type(str) ~= "string" or type(lobby) ~= "table" then
+				return 0
+			end
+
+			local want, n = {}, 0
+
+			for tl in str:gmatch("[^,%s]+") do
+				want[tl] = true
+			end
+
+			for _, p in ipairs(lobby_members(lobby)) do
+				if want[peer_tail(p)] and G.peers[p] ~= true then
+					G.peers[p] = true
+					n = n + 1
+				end
+			end
+
+			return n
+		end
+
+		G.modded_tails, G.learn_tails = modded_tails, learn_tails
+
+		-- 收到房主发来的房间数据（rpc_on_lobby_data_changed，四个状态各有一个）：记下 hb8p
+		local function learn_room_string(str)
+			local ng, gs = rawget(_G, "NetworkGlobal"), rawget(_G, "GameSettings")
+
+			if type(str) ~= "string" or type(ng) ~= "table" or type(ng.data_string_to_table) ~= "function" or type(gs) ~= "table" then
+				return
+			end
+
+			local data = ng.data_string_to_table(str, gs.room_data_values)
+			local n = learn_tails(data.hb8p, ng.lobby)
+
+			if n > 0 then
+				log("learned " .. n .. " 8p peers from room data")
+			end
+		end
+
+		local function wrap_room_data(cls)
+			if type(cls) ~= "table" or rawget(cls, "_hb8_roomdata") or type(cls.rpc_on_lobby_data_changed) ~= "function" then
+				return
+			end
+
+			local orig = cls.rpc_on_lobby_data_changed
+
+			cls.rpc_on_lobby_data_changed = function(self, sender, str, ...)
+				pcall(learn_room_string, str)
+
+				return orig(self, sender, str, ...)
+			end
+			cls._hb8_roomdata = true
+		end
+
+		-- 自己当房主：房间数据写上 hb8 = 1、hb8p = 房里开了 8 人模式的人（每 0.5 秒看一次；换房、房主迁移后也会补上）
 		local function mark_room()
 			local ng = rawget(_G, "NetworkGlobal")
 			local lobby = type(ng) == "table" and ng.lobby
@@ -664,13 +757,37 @@ do
 
 			local slot = lobby.data_table.hb8
 
-			if slot == nil or lobby.data[slot] == "1" or not lobby:is_valid() or not lobby:is_host() then
+			if slot == nil or not lobby:is_valid() or not lobby:is_host() then
 				return
 			end
 
-			lobby:set_data("hb8", "1")
-			-- 马上通知一次「房间数据变了」：房里每个人据此更新 Steam 好友状态（带上 hb8）。不叫的话要等原版 10 分钟一次的刷新
-			pcall(lobby.update_room_values, lobby)
+			local changed = false
+
+			if lobby.data[slot] ~= "1" then
+				lobby:set_data("hb8", "1")
+				changed = true
+			end
+
+			-- hb8p 排在 hb8 后面：房间数据是按顺序拼的（遇到空格子就停），hb8 必须先有
+			local pslot = lobby.data_table.hb8p
+
+			if pslot ~= nil then
+				local list = modded_tails(lobby)
+
+				if list == "" then
+					list = " "
+				end
+
+				if lobby.data[pslot] ~= list then
+					lobby:set_data("hb8p", list)
+					changed = true
+				end
+			end
+
+			if changed then
+				-- 马上通知一次「房间数据变了」：房里每个人据此更新 Steam 好友状态（带上 hb8）、记下 hb8p。不叫的话要等原版 10 分钟一次的刷新
+				pcall(lobby.update_room_values, lobby)
+			end
 		end
 
 		-- 开游戏进主菜单时原版自动建的房间（state_main_menu），Steam 房间上限写死 4 台电脑，这一处没在 eight_players.py 改成 8
@@ -1212,11 +1329,35 @@ do
 			cls._hb8_results = true
 		end
 
+		-- 原版 DifficultySettings.difficulty_points_scale 只有 1～4 人（1, 1.5, 1.75, 2），遭遇战按房里人数取倍数
+		-- （encounter_manager 310 行 → difficulty_settings 178 行）；5 人起取到 nil，算术报错闪退（2026-11-28 房主实机闪退）。
+		-- 【暂定】5～8 人照最后一档的涨法每多一人 +0.25：2.25 / 2.5 / 2.75 / 3，等用户实测定
+		local DIFF_SCALE_EXTRA = { 2.25, 2.5, 2.75, 3 }
+
+		local function extend_difficulty(ds)
+			local scale = type(ds) == "table" and rawget(ds, "difficulty_points_scale")
+
+			if type(scale) ~= "table" then
+				return
+			end
+
+			for k = 1, 4 do
+				if scale[OLD_MAX + k] == nil then
+					scale[OLD_MAX + k] = DIFF_SCALE_EXTRA[k]
+				end
+			end
+		end
+
 		local function hook_all()
 			-- 这两个防闪退的放最前、各自 pcall：后面哪一步出错也不能让它们挂不上
 			pcall(wrap_trophy, rawget(_G, "TrophyManager"))
 			pcall(wrap_npc, rawget(_G, "InteractableNpcDialogueComponent"))
 			pcall(wrap_results, rawget(_G, "StateMissionEnd"))
+			pcall(extend_difficulty, rawget(_G, "DifficultySettings"))
+
+			for _, name in ipairs({ "StateGame", "StateMenu", "StateMissionStart", "StateMissionEnd" }) do
+				pcall(wrap_room_data, rawget(_G, name))
+			end
 			mark_engine_hash()
 			extend_settings(rawget(_G, "GameSettings"))
 			extend_rooms(rawget(_G, "GameSettings"))
