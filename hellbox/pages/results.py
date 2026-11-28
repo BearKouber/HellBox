@@ -3,6 +3,7 @@
 """
 import json
 import os
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -128,6 +129,85 @@ def read():
     return ingest(text + "\n" + live)
 
 
+# ---------------------------------------------------------------- 闪退 / 中断的局
+# 2026-11-28 用户定：「游戏进行中闪退也会保留战绩而不是只保留打完的，给闪退的标注黄色」。
+# 战绩是任务结束时游戏写的，闪退、掉线、房间散了的局没有；但录像打着就在写（每 32 KB 写一次盘），闪退前的都在。
+# 录像里有、战绩里没有的局补成一行：没有结尾（录像没收尾）= 闪退，有结尾 = 未结算（掉线、房间散了，或旧版漏记）；阵营、难度、类型从地图编号算
+# （DifficultySettings.get_mission_params：百位 = 阵营，后两位 % 20 = 难度），人从录像的花名册来，杀敌这些没记下。
+LOST_SETTLE_SEC = 120   # 录像 2 分钟没再写才算断了（打着的局几秒就写一次）
+LOST_KEEP_SEC = 600     # 断了 10 分钟以上的记进 results.json，录像以后被清掉这一行也还在
+LOST_MIN_SEC = 30       # 不到 30 秒的不算一局（2026-11-28 那局开打 35 秒就闪退了）
+LOST_PREFIX = "lost-"
+
+
+def lost_row(rec, now):
+    """一个录像补成一行战绩；不该补的（太短、还在写、回放时自己一个人的客机录像）返回 None。"""
+    if now - rec.mtime < LOST_SETTLE_SEC:
+        return None
+    seconds = int(round(rec.duration_sec))
+    if seconds < LOST_MIN_SEC:
+        return None
+    roster = list(rec.roster) or [(i + 1, "", n) for i, n in enumerate(rec.players)]
+    if not rec.is_server and len(roster) < 2:  # 当客机一定还有房主；只有自己一个的是异常录像
+        return None
+    seed = int(rec.mission_seed)
+    players = [{"name": name or "?", "kills": 0, "deaths": 0, "teamkills": 0, "shots": 0, "hits": 0, "samples": 0,
+                "extracted": 0, "me": 1 if (peer and peer == rec.local_peer_id) else 0, "lost": 1}
+               for _slot, peer, name in roster]
+    return {"epoch": int(rec.end_time), "seed": seed, "race": seed // 100 % 10 % 3,
+            "difficulty": max(1, min(15, seed % 100 % 20)), "mode": 0, "won": 0, "extracted": 0, "stars": 0,
+            "seconds": seconds, "done": 0, "total": 0, "kills": 0, "deaths": 0, "samples": 0, "teamkills": 0,
+            "players": len(players), "list": players, "lost": "cut" if rec.has_footer else "crash", "rec": rec.filename}
+
+
+def rec_for(row, recs):
+    """这行战绩对应的录像：补出来的行认文件名，正常的行按地图编号 + 时间配。"""
+    name = row.get("rec")
+    if name:
+        return next((r for r in recs if r.filename == name), None)
+    return netrec_index.match_recording(row, recs)
+
+
+def add_lost(rows, recs, now=None):
+    """rows（read() 的结果）里加上闪退 / 中断的局；断了够久的写进 results.json。返回新的 dict。"""
+    now = time.time() if now is None else now
+    real = {k: r for k, r in rows.items() if not r.get("lost")}
+    used = set()
+    for r in real.values():
+        m = netrec_index.match_recording(r, recs)
+        if m is not None:
+            used.add(m.filename)
+    out = dict(real)
+    keep = {}
+    for k, r in rows.items():  # 以前记下的：后来正常战绩配上了同一个录像就不要了
+        if r.get("lost") and r.get("rec") not in used:
+            out[k] = r
+            keep[k] = r
+    for rec in recs:
+        key = LOST_PREFIX + rec.filename
+        if rec.filename in used or key in out:
+            continue
+        row = lost_row(rec, now)
+        if row is None:
+            continue
+        out[key] = row
+        if now - rec.mtime >= LOST_KEEP_SEC:
+            keep[key] = row
+    old = {k for k, r in rows.items() if r.get("lost")}
+    if set(keep) != old:
+        try:
+            saved = json.loads(FILE.read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError):
+            saved = {}
+        saved = {k: r for k, r in saved.items() if not r.get("lost")}
+        saved.update(keep)
+        FOLDER.mkdir(parents=True, exist_ok=True)
+        tmp = FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(saved, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, FILE)
+    return out
+
+
 # ---------------------------------------------------------------- 这局改了什么
 SRC_ZH = {"g": "报复关", "a": "警报", "p": "巡逻"}
 SPREAD_ZH = {1: "小", 2: "中", 3: "大"}
@@ -227,6 +307,10 @@ def time_text(seconds):
 
 
 def outcome(row):
+    if row.get("lost") == "crash":
+        return "闪退", ui.WARN
+    if row.get("lost"):
+        return "未结算", ui.WARN
     if row["won"] and row["extracted"]:
         return "通关并撤离", ui.GOOD
     if row["won"]:
@@ -552,6 +636,8 @@ class PlayerDetailPanel(ui.QWidget):
             ("样本", str(int(player.get("samples") or 0)), ui.INK, 1),
             ("撤离", tr("已撤离") if extracted else tr("未撤离"), ui.GOOD if extracted else ui.MUTED, 1),
         ]
+        if player.get("lost"):
+            stat_specs = [(st_title, "—", ui.MUTED, wt) for st_title, _v, _f, wt in stat_specs]
         for st_title, st_val, st_fg, wt in stat_specs:
             sl.addWidget(_MiniStat(st_title, st_val, fg=st_fg), wt)
         self._lay.addWidget(stats_row)
@@ -809,7 +895,8 @@ class ResultsPage(Page):
 
     # ------------------------------------------------------------ 读记录
     def _load_all(self):
-        return read(), self.rec_index.scan()
+        recs = self.rec_index.scan()
+        return add_lost(read(), recs), recs
 
     def _tick(self):
         if not self.reading:
@@ -837,7 +924,7 @@ class ResultsPage(Page):
                        key=lambda r: r["epoch"], reverse=True)
         ui.clear_layout(self.list_lay)
         for i, row in enumerate(shown[:SHOW_MAX]):
-            rec = netrec_index.match_recording(row, self.recs)
+            rec = rec_for(row, self.recs)
             self.list_lay.addWidget(ResultRow(row, i % 2, self.open_detail, rec=rec))
         self.empty.setVisible(not shown)
         recent = shown[:20]
@@ -881,7 +968,7 @@ class ResultsPage(Page):
 
     def _update_replay_bar(self, keep_feedback=False):
         prev_rec = self.opened_rec
-        rec = netrec_index.match_recording(self.opened, self.recs) if self.opened else None
+        rec = rec_for(self.opened, self.recs) if self.opened else None
         self.opened_rec = rec
         if rec is None:
             self.btn_replay.set_enabled(False)
@@ -1068,10 +1155,11 @@ class ResultsPage(Page):
         self.mods.setVisible(bool(mods_line))
         ui.clear_layout(self.stats_lay)
         stars = "★" * row["stars"] + "☆" * (3 - row["stars"]) if row["stars"] else "—"
-        fill = ui.MINT if row["won"] else ui.SALMON
+        lost = bool(row.get("lost"))
+        fill = ui.YELLOW if lost else (ui.MINT if row["won"] else ui.SALMON)
         for title, value, f in (("结果", word, fill), ("星级", stars, ui.WHITE), ("用时", time_text(row["seconds"]), ui.WHITE),
-                                ("目标", f"{row['done']}/{row['total']}", ui.WHITE),
-                                ("全队杀敌", str(sum(p["kills"] for p in row["list"]) or row["kills"]), ui.WHITE)):
+                                ("目标", "—" if lost else f"{row['done']}/{row['total']}", ui.WHITE),
+                                ("全队杀敌", "—" if lost else str(sum(p["kills"] for p in row["list"]) or row["kills"]), ui.WHITE)):
             self.stats_lay.addWidget(Stat(title, value, f, ui.f_zh(13, True) if title == "结果" else None), 1)
         ui.clear_layout(self.players_lay)
         players = row["list"] or [{"name": tr("我"), "kills": row["kills"], "deaths": row["deaths"],
@@ -1083,10 +1171,13 @@ class ResultsPage(Page):
         for i, pl in enumerate(players):
             acc = f"{pl['hits'] / pl['shots']:.0%}" if pl["shots"] else "—"
             disp_name = pl["name"] + (tr("（我）") if pl["me"] else "")
-            texts = [(disp_name, ui.INK), (str(pl["kills"]), ui.INK),
-                     (str(pl["deaths"]), ui.BAD if pl["deaths"] else ui.INK),
-                     (str(pl["teamkills"]), ui.BAD if pl["teamkills"] else ui.INK), (acc, ui.INK),
-                     (str(pl["samples"]), ui.INK), (tr("是" if pl["extracted"] else "否"), ui.GOOD if pl["extracted"] else ui.MUTED)]
+            if pl.get("lost"):
+                texts = [(disp_name, ui.INK)] + [("—", ui.MUTED)] * 6
+            else:
+                texts = [(disp_name, ui.INK), (str(pl["kills"]), ui.INK),
+                         (str(pl["deaths"]), ui.BAD if pl["deaths"] else ui.INK),
+                         (str(pl["teamkills"]), ui.BAD if pl["teamkills"] else ui.INK), (acc, ui.INK),
+                         (str(pl["samples"]), ui.INK), (tr("是" if pl["extracted"] else "否"), ui.GOOD if pl["extracted"] else ui.MUTED)]
             prow = PlayerRow(
                 texts, i % 2, bool(pl["me"]), self.PCOLS,
                 on_click=lambda idx=i: self._on_player_click(idx),
@@ -1096,8 +1187,15 @@ class ResultsPage(Page):
             )
             self._player_rows.append(prow)
             self.players_lay.addWidget(prow)
-        self.players_note.config(text=tr("点击玩家行展开详情，悬停 1 秒查看装备。") if row["list"] else
-                                 tr("这局是旧版 MOD 记的，只有你自己的数据（新版 MOD 会记下所有玩家）。"))
+        if row.get("lost") == "crash":
+            note = tr("这局中途闪退，只留下了闪退前的录像：能回放、能看装备，杀敌这些数据没记下。")
+        elif row.get("lost"):
+            note = tr("这局没有正常结算（掉线、房间散了，或旧版 HellBox 漏记），只留下了录像：能回放、能看装备，杀敌这些数据没记下。")
+        elif row["list"]:
+            note = tr("点击玩家行展开详情，悬停 1 秒查看装备。")
+        else:
+            note = tr("这局是旧版 MOD 记的，只有你自己的数据（新版 MOD 会记下所有玩家）。")
+        self.players_note.config(text=note)
         self.list_row.hide()
         self.card_row.show()
         self.view.yview_moveto(0)

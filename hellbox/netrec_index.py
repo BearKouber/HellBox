@@ -279,6 +279,8 @@ class NrecMeta:
     roster_players: tuple[str, ...] = ()
     max_slot: int = 1
     required_slots: int = 1
+    local_peer_id: str = ""
+    roster: tuple[tuple[int, str, str], ...] = ()  # (位置, peer_id, 名字)，有 Footer 用 Footer 的，没有用文件头的
 
     @property
     def duration_sec(self) -> float:
@@ -471,7 +473,7 @@ def read_nrec_meta(
 
             planet_name = hr.raw_str()
             _game_id = hr.raw_str()
-            _local_peer_id = hr.raw_str()
+            local_peer_id = hr.raw_str()
             _host_peer_id = hr.raw_str()
             _build_game_rev = hr.raw_str()
             _build_game_hash = hr.raw_str()
@@ -568,6 +570,8 @@ def read_nrec_meta(
                 roster_players=roster_players,
                 max_slot=max_slot,
                 required_slots=required_slots,
+                local_peer_id=local_peer_id,
+                roster=tuple(clean_roster),
             )
     except (OSError, EOFError, ValueError, struct.error):
         return None

@@ -4024,5 +4024,9 @@
 "HellBox 版玩法已打开（含武装配置；进别人房间时跟随房主）。": "HellBox modes turned on (including Loadout; following the host in other rooms).",
 "HellBox 版玩法已关闭：全部照原版。": "HellBox modes turned off: everything vanilla.",
 "在别人房间里：跟随房主的玩法": "In someone else's room: following the host's setup",
-"已关闭：照原版，不跟房主": "Off: vanilla, not following the host"
+"已关闭：照原版，不跟房主": "Off: vanilla, not following the host",
+"闪退": "Crashed",
+"未结算": "No result",
+"这局中途闪退，只留下了闪退前的录像：能回放、能看装备，杀敌这些数据没记下。": "The game crashed during this mission; only the recording up to the crash was kept: you can replay it and see loadouts, but kills and other stats were not recorded.",
+"这局没有正常结算（掉线、房间散了，或旧版 HellBox 漏记），只留下了录像：能回放、能看装备，杀敌这些数据没记下。": "This mission never reached the results screen normally (disconnect, room closed, or missed by an older HellBox); only the recording was kept: you can replay it and see loadouts, but kills and other stats were not recorded."
 }
