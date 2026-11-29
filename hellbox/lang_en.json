@@ -4066,5 +4066,7 @@
 "只让 HellBox 玩家进：{0}，开 8 人房间、打开核心时一起装。": "HellBox players only: {0}; will be installed when 8-Player Room and Core are turned on.",
 "只让 HellBox 玩家进：{0}，下次开游戏生效。": "HellBox players only: {0}. Takes effect next game launch.",
 "一直开着；六格都是「自由」时等于不限制。": "Always on; when all 6 slots are set to \"Free\", no restriction is applied.",
-"普通模式下你自己的玩法按原版（进别人房间照样跟随房主），已清掉：{0}。要用的话打开开发者模式重新设。": "In normal mode your own game modes stay vanilla (you still follow the host in other rooms); cleared: {0}. Turn on Developer mode to set them again."
+"普通模式下你自己的玩法按原版（进别人房间照样跟随房主），已清掉：{0}。要用的话打开开发者模式重新设。": "In normal mode your own game modes stay vanilla (you still follow the host in other rooms); cleared: {0}. Turn on Developer mode to set them again.",
+"原版 = 照游戏；自己改 = 逐捆换怪和数量；倍数 = 种类照原版、数量乘倍数（可以是 1.5、2.5 这样的半档）；不出 = 这条来源一只都不出。": "Vanilla = as the game does; Custom = change enemies and counts per bundle; Multiply = vanilla enemies, multiplied by a factor (half steps like 1.5 or 2.5 allowed); None = this source spawns nothing.",
+"每一捆的数量 × 这个数（每次 ±0.5，四舍五入取整，每捆至少 1 只）": "Each bundle's count × this number (±0.5 per step, rounded to the nearest whole number, at least 1 per bundle)"
 }

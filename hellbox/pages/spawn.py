@@ -3,6 +3,7 @@
 """
 import copy
 import json
+import math
 import os
 
 from PySide6.QtCore import Qt
@@ -307,7 +308,7 @@ class SpawnEditor:
         self.seg_mode = ui.Segmented(None, MODES, self.v_mode, command=self._mode_changed, **seg)
         self.btn_src_reset = small_button("这一条还原", self._reset_src)
         main.head_lay.addWidget(self.btn_src_reset, 0, VC)
-        main.row("方式", self.seg_mode, name_w=90, help="原版 = 照游戏；自己改 = 逐捆换怪和数量；倍数 = 种类照原版、数量翻倍；不出 = 这条来源一只都不出。")
+        main.row("方式", self.seg_mode, name_w=90, help="原版 = 照游戏；自己改 = 逐捆换怪和数量；倍数 = 种类照原版、数量乘倍数（可以是 1.5、2.5 这样的半档）；不出 = 这条来源一只都不出。")
         self.v_cap = ui.Var("16")
         self.cap_step = ui.Stepper(None, self.v_cap, 1, CAP_MAX, command=self._cap_changed)
         self.cap_note = ui.Label("", font=ui.f_zh(9), fg=ui.MUTED)
@@ -534,13 +535,13 @@ class SpawnEditor:
             t.setContentsMargins(8, 2, 8, 0)
             self.panel_lay.addWidget(t)
         elif s["mode"] == "mult":
-            var = ui.Var(str(s["mult"]))
-            st = ui.Stepper(None, var, 1, 20, command=lambda: self._mult_changed(var))
+            var = ui.Var("%g" % s["mult"])
+            st = ui.Stepper(None, var, 0.5, 20, step=0.5, command=lambda: self._mult_changed(var), is_float=True)
             r = ui.HoverRow("倍数")
             r.lay.addWidget(ui.Label("倍数", font=ui.f_zh(11, True)), 0, VC)
             r.lay.addSpacing(40)
             r.lay.addWidget(st, 0, VC)
-            r.lay.addWidget(ui.Label("每一捆刷出来的数量 × 这个数", font=ui.f_zh(9), fg=ui.MUTED), 0, VC)
+            r.lay.addWidget(ui.Label("每一捆的数量 × 这个数（每次 ±0.5，四舍五入取整，每捆至少 1 只）", font=ui.f_zh(9), fg=ui.MUTED), 0, VC)
             r.lay.addStretch(1)
             self.panel_lay.addWidget(r)
             self.controls.append(st)
@@ -548,10 +549,17 @@ class SpawnEditor:
             self._build_custom_panel()
 
     def _mult_changed(self, var):
-        val = _num(var.get(), 0)
-        if val < 1:
+        try:
+            v = float(var.get())
+        except (TypeError, ValueError):
             return
-        self.state[self.src]["mult"] = min(20, val)
+        if not math.isfinite(v):
+            return
+        val = max(0.5, min(20.0, round(v * 2) / 2))
+        fmt = "%g" % val
+        if var.get() != fmt:
+            var.set(fmt)
+        self.state[self.src]["mult"] = val
         self._refresh_menu()
         self._mark_pending()
 
@@ -672,7 +680,14 @@ def race_command(rd, race):
         if s["mode"] == "none":
             cmd = f"{k_mode}=none;{k_logic}=off;{k_map}="
         elif s["mode"] == "mult":
-            cmd = f"{k_mode}=mult;{k_mult}={int(s['mult'])};{k_logic}=off;{k_map}="
+            try:
+                mult = float(s["mult"])
+            except (TypeError, ValueError):
+                mult = 2.0
+            if not math.isfinite(mult):
+                mult = 2.0
+            mult = max(0.5, min(20.0, round(mult * 2) / 2))
+            cmd = f"{k_mode}=mult;{k_mult}={mult:g};{k_logic}=off;{k_map}="
         elif s["mode"] == "custom":
             entries = []
             for key, comp in (s.get("map") or {}).items():
