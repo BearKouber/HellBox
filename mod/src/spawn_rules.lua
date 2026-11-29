@@ -1749,6 +1749,18 @@ do
 				if rawget(_G, "HellBoxLog") then HellBoxLog("spawn_rules", G.last_error) end
 			end
 
+			return G.alarm_window(self, orig, self, dt, ...)
+		end
+
+		-- 2026-11-29 分屏每组各放一波增援（分屏模块 encounters.lua dispatch_by_group）也要在同样的上限下判断，
+		--   所以把「警报这一步的上限」单独拿出来给它用：fn 在和原版警报 update 一样的上限下跑。
+		G.alarm_window = function(self, fn, ...)
+			local cfg = active()
+
+			if not cfg or type(self) ~= "table" or type(self.waves_easy) ~= "table" then
+				return fn(...)
+			end
+
 			local alift = lift(cfg, "a")
 			local amod = alift ~= nil
 			local gs = rawget(_G, "GameSettings")
@@ -1756,7 +1768,7 @@ do
 
 			-- 警报没改、全局也没抬：完全原版
 			if not amod and (type(base_max) ~= "number" or base_max == (G.cap_orig or base_max)) then
-				return orig(self, dt, ...)
+				return fn(...)
 			end
 
 			-- 警报这一步：改过且上限放开 = 自己和全局都放到上限（lift）；没改 = 全局压回原版 16，照原版刷
@@ -1770,7 +1782,7 @@ do
 				self.max_num_enemies = alift
 			end
 
-			local res = { pcall(orig, self, dt, ...) }
+			local res = { pcall(fn, ...) }
 
 			if type(base_max) == "number" then
 				gs.MAX_NUM_ALLOWED_ENEMIES = base_max
