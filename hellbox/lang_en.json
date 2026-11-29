@@ -4064,5 +4064,7 @@
 "8 人房间已开启、分屏已打开，打开核心时一起装。": "8-Player Room and Split Screen enabled; will be installed when Core is turned on.",
 "8 人房间已开启、分屏已打开，下次开游戏生效。": "8-Player Room and Split Screen enabled. Takes effect next game launch.",
 "只让 HellBox 玩家进：{0}，开 8 人房间、打开核心时一起装。": "HellBox players only: {0}; will be installed when 8-Player Room and Core are turned on.",
-"只让 HellBox 玩家进：{0}，下次开游戏生效。": "HellBox players only: {0}. Takes effect next game launch."
+"只让 HellBox 玩家进：{0}，下次开游戏生效。": "HellBox players only: {0}. Takes effect next game launch.",
+"一直开着；六格都是「自由」时等于不限制。": "Always on; when all 6 slots are set to \"Free\", no restriction is applied.",
+"普通模式下你自己的玩法按原版（进别人房间照样跟随房主），已清掉：{0}。要用的话打开开发者模式重新设。": "In normal mode your own game modes stay vanilla (you still follow the host in other rooms); cleared: {0}. Turn on Developer mode to set them again."
 }

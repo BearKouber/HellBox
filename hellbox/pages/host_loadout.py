@@ -20,7 +20,7 @@ STATIC = {"stratagem_metaldetector", "stratagem_hellbomb", "stratagem_emergency_
 
 
 def default():
-    return {"on": "0", **{k: "" for k in SLOTS}, **{"name." + k: "" for k in SLOTS}}
+    return {"on": "1", **{k: "" for k in SLOTS}, **{"name." + k: "" for k in SLOTS}}
 
 
 def load():
@@ -35,6 +35,13 @@ def load():
             k, _, v = line.partition("=")
             if k in cfg:
                 cfg[k] = v.strip()
+    # 2026-11-29 用户定：玩法默认一直开着、不能关；旧设置里存的「关」改成开着并清空六格（= 不限制）
+    if cfg["on"] != "1":
+        cfg["on"] = "1"
+        for k in SLOTS:
+            cfg[k] = ""
+            cfg["name." + k] = ""
+        cfg["_was_off"] = "1"
     return cfg
 
 

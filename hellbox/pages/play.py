@@ -150,15 +150,11 @@ class PlayPage(Page):
         self.view_var = ui.Var("custom")
         self.seg_view = ui.Segmented(None, [("custom", "HellBox 版"), ("trial", "试炼场")],
                                      self.view_var, command=self._switch, font=ui.f_zh(10, True), padx=12, pady=4, shadow=3)
-        self.custom_on = ui.Var(self.cfg["custom"] == "1")
-        self.custom_toggle = ui.Toggle(None, self.custom_on, command=self._custom_toggled)
-        ui.hover_help(self.custom_toggle, "HellBox 版", self._custom_help)
         self.custom_sub = ui.Label("", font=ui.f_zh(9), fg=ui.MUTED, wrap=True)
         _card_sep(top)
         r1 = ui.HoverRow("", None)
         r1.lay.addWidget(self.seg_view, 0, Qt.AlignmentFlag.AlignVCenter)
         r1.lay.addStretch(1)
-        r1.lay.addWidget(self.custom_toggle, 0, Qt.AlignmentFlag.AlignVCenter)
         top.blay.addWidget(r1)
         top.blay.addWidget(self.custom_sub)
         self.custom_sub.setContentsMargins(10, 0, 10, 6)
@@ -166,38 +162,19 @@ class PlayPage(Page):
         self.view.row(top)
 
         self._build_custom()
-        self._unify_master()
+        # 2026-11-29 用户定：玩法一直开着；旧设置文件里存的「关」在启动时改写为 1（自检不碰真设置）
+        migrated_cfg = self.cfg.pop("_was_off", None)
+        migrated_lo = self.lo.pop("_was_off", None)
+        if (migrated_cfg or migrated_lo) and "--check-ui" not in sys.argv:
+            try:
+                pm.save(self.cfg)
+                hl.save(self.lo)
+            except OSError:
+                pass
         self._build_trial()
         self._switch(self.view_var.get())
         room_desc.refresh()
         self.app.after(500, self._tick)
-
-    def _custom_help(self):
-        return ("一个开关管全部：开启后，每一关都会包含修正参数、换弹惊喜、环境和武装配置，直到关掉；进别人房间时跟随房主的玩法"
-                "（你这页的设置回自己房间才用）。关掉 = 全部照原版，在别人房间里也不跟房主。"
-                "修正参数、武装配置需要你当房主；换弹惊喜、鬼城只对安装并运行 HellBox 的玩家有效。")
-
-    # 总开关（2026-11-28 用户定：「一个控件所有控制，想玩玩法必须跟房主一致」）：
-    # play.txt 的 custom、follow 和武装配置的 on 三个一起开关；文件格式不变，游戏里的脚本照旧读这三项。
-    def _set_master(self, on):
-        v = "1" if on else "0"
-        self.cfg["custom"] = v
-        self.cfg["follow"] = v
-        self.lo["on"] = v
-
-    def _unify_master(self):
-        """以前三个分开开关的，打开 HellBox 时按 HellBox 版玩法那一个统一。"""
-        if "--check-ui" in sys.argv:  # 自检时不碰真设置（游戏开着会马上读）
-            return
-        on = self.cfg.get("custom") == "1"
-        if self.cfg.get("follow", "1") == ("1" if on else "0") and self.lo.get("on") == ("1" if on else "0"):
-            return
-        self._set_master(on)
-        try:
-            pm.save(self.cfg)
-            hl.save(self.lo)
-        except OSError:
-            pass
 
     # ------------------------------------------------------------ HellBox 版
     def _build_custom(self):
@@ -237,9 +214,6 @@ class PlayPage(Page):
     def _is_guest(self):
         return bool(self.app.state.get("running")) and self.status.get("role") == "guest"
 
-    def _follow(self):
-        return self.cfg.get("follow") != "0"
-
     def _host_items(self):
         st = self.status
         state = st.get("host_state") or "err"
@@ -271,10 +245,7 @@ class PlayPage(Page):
                 first += tr("（房主的 HellBox 是旧版，只有武装配置能跟）")
         else:
             first = tr("房主未开启 HellBox 版玩法。") if state == "ok" else tr("房主的 HellBox 是旧版，只有武装配置能跟，房主没定武装配置。")
-        if self._follow():
-            second = tr("你这页 HellBox 版的设置现在不生效。")
-        else:
-            second = tr("你关了 HellBox 版玩法：照原版，不跟房主。")
+        second = tr("你这页 HellBox 版的设置现在不生效。")
         return first, second
 
     # ------------------------------------------------------------ 我的玩法
@@ -323,7 +294,6 @@ class PlayPage(Page):
             return
         p = self.mp_list[int(value)]
         c = self.cfg
-        self._set_master(True)
         c["cond"] = "reload_surprise" if p["surprise"] else ""
         c["event"] = ",".join(p["events"])
         c["drop"] = ",".join(p["drop"])
@@ -536,7 +506,7 @@ class PlayPage(Page):
         self.lo_reading = False
         card = ui.Card(self.view, "LOADOUT", "武装配置", fill=ui.TAN)
         self.lo_sub = ui.Label("", font=ui.f_zh(9), fg=ui.MUTED)
-        card.row("状态", sub=self.lo_sub, help="跟着页面最上面 HellBox 版玩法的开关一起开关，不用单独开。")
+        card.row("状态", sub=self.lo_sub, help="一直开着；六格都是「自由」时等于不限制。")
         seg = dict(font=ui.f_zh(9, True), padx=9, pady=2, shadow=2)
         self.lo_block_var = ui.Var("")
         self.lo_block_drop = ui.Dropdown(None, [("", "— 选一块 —")], self.lo_block_var, command=self._lo_use_block,
@@ -792,10 +762,6 @@ class PlayPage(Page):
         n = hl.locked_count(self.lo)
         st = hl.read_status() if self.app.state.get("running") else {}
         role, rule = st.get("role"), (st.get("rule") or "").strip()
-        if role == "guest" and not self._follow():
-            if (st.get("host_rule") or "").strip().startswith("1|"):
-                return tr("你在别人的房间：房主已确定武装配置，但你关了 HellBox 版玩法，照你自己的武装配置。"), ui.WARN
-            return tr("你在别人的房间里：照你自己的武装配置。"), ui.MUTED
         if role == "guest":
             if st.get("api") not in (None, "", "ok"):
                 return T("你在别人的房间里，读不到房主的武装配置规则（{0}），照你自己的武装配置。", st.get("api")), ui.WARN
@@ -803,8 +769,6 @@ class PlayPage(Page):
                 fx, rd = hl.counts(rule.split("|")[1:])
                 return T("你在别人的房间里：房主定了固定 {0} 格、随机 {1} 格，按房主的来（你这里的设置这时不管用）。", fx, rd), ui.WARN
             return tr("你在别人的房间里：房主没定武装配置。"), ui.MUTED
-        if self.lo["on"] != "1":
-            return tr("HellBox 版玩法关着：照自己的武装配置。"), ui.MUTED
         if not n:
             return tr("已开启，但六格都是「自由」。"), ui.MUTED
         locked = self._lo_locked()
@@ -875,18 +839,6 @@ class PlayPage(Page):
             row.setVisible(ghost)
             if row.sep is not None:
                 row.sep.setVisible(ghost)
-
-    def _custom_toggled(self):
-        on = bool(self.custom_on.get())
-        self._set_master(on)
-        try:
-            hl.save(self.lo)
-        except OSError as e:
-            self.app.say(T("保存失败：{0}", e), "err")
-            return
-        self._lo_blocks_fill()
-        self._save(tr("HellBox 版玩法已打开（含武装配置；进别人房间时跟随房主）。") if on
-                   else tr("HellBox 版玩法已关闭：全部照原版。"))
 
     def _pick_c_mod(self, key):
         evs = self._events()
@@ -1008,19 +960,26 @@ class PlayPage(Page):
         self._save("已取消，下一局照常。")
 
     def drop_hidden_settings(self, hidden):
-        """app._drop_hidden 调：普通模式这页看不到（2026-11-28 用户定），玩法一律按原版：
-        HellBox 版玩法（修正参数、换弹惊喜、环境、随机掉落）关掉、取消已设好的真训练场、武装配置关掉、无人机探照灯 / 信标更亮关掉。
+        """app._drop_hidden 调：普通模式这页看不到（2026-11-28 用户定），自己选的玩法按原版（总开关一直开着，进别人房间照样跟随房主）：
+        把 cond / event / env / trial 清空、武装配置六格清成自由、无人机探照灯 / 信标更亮关掉。
         「我的玩法」和武装配置的存档块留着，回开发者模式重新点。"""
         if not hidden:
             return
         what = []
-        if self.cfg.get("custom") == "1" or self.cfg.get("trial") or self.lo.get("on") == "1":
-            self._set_master(False)
+        if self.cfg.get("cond") or self.cfg.get("event") or self.cfg.get("env") or self.cfg.get("trial"):
+            self.cfg["cond"] = ""
+            self.cfg["event"] = ""
+            self.cfg["env"] = ""
             self.cfg["trial"] = ""
-            self.custom_on.set(False)
             pm.save(self.cfg)
-            hl.save(self.lo)
             what.append(tr("HellBox 版玩法 / 训练场"))
+        if hl.locked_count(self.lo):
+            for slot in hl.SLOTS:
+                self.lo[slot] = ""
+                self.lo["name." + slot] = ""
+            self._lo_fill()
+            hl.save(self.lo)
+            what.append(tr("武装配置"))
         import hellbox_hop as hop
         cur = hop.load()
         lights = {k: False for k in ("drone_light", "beacon_light") if cur.get(k)}
@@ -1033,9 +992,11 @@ class PlayPage(Page):
             what.append(tr("环境灯光"))
         if not what:
             return
+        self._lo_blocks_fill()
         self._badge()
         self.sync()
-        self.app.say(T("普通模式下玩法按原版，已关掉：{0}。要用的话打开开发者模式重新设。", tr("、").join(what)), "info")
+        self.app.say(T("普通模式下你自己的玩法按原版（进别人房间照样跟随房主），已清掉：{0}。要用的话打开开发者模式重新设。",
+                       tr("、").join(what)), "info")
 
     # ------------------------------------------------------------ 公共
     def _switch(self, value):
@@ -1043,8 +1004,7 @@ class PlayPage(Page):
             r.setVisible(value == "custom")
         for r in self.t_rows:
             r.setVisible(value == "trial")
-        for w in (self.custom_toggle, self.custom_sub):
-            w.setVisible(value == "custom")
+        self.custom_sub.setVisible(value == "custom")
         self.guest_row.setVisible(value == "custom" and self._is_guest())
         self.view_note.config(text=tr(
             "任何关卡都能用；修正参数你当房主全队都有，其余只对安装了 HellBox 的玩家有效，房主说了算。"
@@ -1083,11 +1043,11 @@ class PlayPage(Page):
     def _badge(self):
         c, parts = self.cfg, []
         if self._is_guest():
-            parts.append(tr("别人房间：玩法照房主") if self._follow() else tr("别人房间：玩法不跟房主"))
+            parts.append(tr("别人房间：玩法照房主"))
         else:
-            if c["custom"] == "1" and (c["cond"] or self._events() or self._env()):
+            if c["cond"] or self._events() or self._env():
                 parts.append(tr("HellBox 玩法已开启"))
-            if self.lo["on"] == "1" and hl.locked_count(self.lo):
+            if hl.locked_count(self.lo):
                 parts.append(tr("武装配置已开启"))
         if c["trial"] and self.status.get("state") != "done":
             parts.append(tr("下一局：试炼场"))
@@ -1102,20 +1062,16 @@ class PlayPage(Page):
         if hasattr(self, "hop"):
             self.hop.sync(self.app.mod_on() and not self.app.busy)
         c = self.cfg
-        on = c["custom"] == "1"
-        if self.custom_on.get() != on:
-            self.custom_on.set(on)
         guest = self._is_guest()
         self.guest_row.setVisible(guest and self.view_var.get() == "custom")
         if guest:
             first, second = self._guest_text()
             self.guest_lab.config(text=first)
             self.guest_note.config(text=second)
-        sub = ""
         evs = self._events()
         if guest:
-            sub = tr("在别人房间里：跟随房主的玩法") if on else tr("已关闭：照原版，不跟房主")
-        elif on:
+            sub = tr("在别人房间里：跟随房主的玩法")
+        else:
             names = [pm.NAMES[k] for k in [c["cond"], *evs, self._env()] if k in pm.NAMES]
             sub = T("已开启：{0}", tr("、").join(tr(n) for n in names)) if names else tr("已开启，但尚未选择玩法")
             if "emp" in evs:

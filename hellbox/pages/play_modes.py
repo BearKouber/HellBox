@@ -158,7 +158,7 @@ def blocked(diff, chal, cond, mod):
     return None
 
 
-DEFAULT = {"custom": "0", "follow": "1", "cond": "reload_surprise", "event": "drop", "drop": "", "env": "", "trial": "",
+DEFAULT = {"custom": "1", "follow": "1", "cond": "", "event": "", "drop": "", "env": "", "trial": "",
            "race": "bugs", "tod": "night", "diff": "1", "chal": "exterminate_determined_by_enemy",
            "pcond": "reload_surprise", "pmod": "ghost_town", "terrain": ""}
 ORDER = ["custom", "follow", "cond", "event", "drop", "env", "trial", "race", "tod", "diff", "chal", "pcond", "pmod", "terrain"]
@@ -196,6 +196,19 @@ def load():
             k, _, v = line.partition("=")
             if k in cfg:
                 cfg[k] = v.strip()
+    # 2026-11-29 用户定：玩法默认一直开着、不能关；旧设置里存的「关」改成开着但清空选中项（效果照原版）
+    was_off = False
+    if cfg["custom"] != "1":
+        cfg["custom"] = "1"
+        cfg["cond"] = ""
+        cfg["event"] = ""
+        cfg["env"] = ""
+        was_off = True
+    if cfg["follow"] != "1":
+        cfg["follow"] = "1"
+        was_off = True
+    if was_off:
+        cfg["_was_off"] = "1"
     try:
         idx = int(cfg["terrain"]) // 10000000
     except ValueError:
