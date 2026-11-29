@@ -1073,7 +1073,7 @@ class PlayPage(Page):
             sub = tr("在别人房间里：跟随房主的玩法")
         else:
             names = [pm.NAMES[k] for k in [c["cond"], *evs, self._env()] if k in pm.NAMES]
-            sub = T("已开启：{0}", tr("、").join(tr(n) for n in names)) if names else tr("已开启，但尚未选择玩法")
+            sub = T("当前玩法：{0}", tr("、").join(tr(n) for n in names)) if names else tr("还没选玩法，和原版一样")
             if "emp" in evs:
                 sub += tr("（电磁干扰只在虫族、生化人关卡有）")
             if "drop" in evs and not [k for k in self._drop_keys() if not self._drop_locked(k)]:
