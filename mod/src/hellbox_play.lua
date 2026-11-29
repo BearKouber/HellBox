@@ -869,16 +869,43 @@ do
 		EntityAux.queue_command_master(unit, "stratagem", "set_thrown_direction", Vector3Aux.box({}, Vector3(0, 0, 0)))
 	end
 
+	local GROUND_FROM_Z = 100 -- 【源码】lua__managers__spawn_manager.lua:409（从 z=100 往下做实地射线检测）
+	local GROUND_RAY_LEN = 500 -- 【源码】lua__managers__spawn_manager.lua:407（射线长度 500）
+	local GROUND_MIN = -0.2 -- 【源码】lua__managers__spawn_manager.lua:34,80（实地高度下界，开区间）
+	local GROUND_MAX = 1 -- 【源码】lua__managers__spawn_manager.lua:34,80（实地高度上界，开区间）
+	local DROP_TRIES = 8 -- 【暂定】每次随机掉落一次在圆环内采样的候选点数
+	local DROP_LIFT = 0.5 -- 【暂定】生成在实地上方的高度偏移（米），避免嵌进斜坡
+	local DROP_NO_GROUND_LOG_STEP = 20 -- 【暂定】找不到实地时，每关第 1 次及之后每满 20 次记一条日志
+
+	local function drop_ground(pw, p)
+		if not pw or not p then
+			return nil
+		end
+
+		local ok, hit, pos = pcall(PhysicsWorld.immediate_raycast, pw, Vector3(p.x, p.y, GROUND_FROM_Z), Vector3(0, 0, -1),
+			GROUND_RAY_LEN, "closest", "collision_filter", "spawn_check")
+
+		if ok and hit and pos and type(pos.z) == "number" and pos.z > GROUND_MIN and pos.z < GROUND_MAX then
+			return pos.z
+		end
+
+		return nil
+	end
+
 	local function drop_update(state, dt)
 		local names = host_custom(state) and drop_names() or nil
 
 		if not names or #names == 0 then
-			G.drop_state, G.drop_timer = nil, nil
+			G.drop_state, G.drop_timer, G.drop_no_ground = nil, nil, nil
 
 			return
 		end
 
 		if G.drop_state ~= state or not G.drop_timer then
+			if G.drop_state ~= state then
+				G.drop_no_ground = 0
+			end
+
 			G.drop_state, G.drop_timer = state, 15
 		end
 
@@ -897,10 +924,32 @@ do
 		end
 
 		local pos = Unit.world_position(units[math.random(#units)], 0)
-		local pts = SpatialSpawnUtlity.generate_points_in_donut(pos, 4, 10, 360, Quaternion.identity(), 1, 1, state.world_proxy:get_world())
-		local at = pts and pts[1]
+		local world = state.world_proxy:get_world()
+		local pts = SpatialSpawnUtlity.generate_points_in_donut(pos, 4, 10, 360, Quaternion.identity(), DROP_TRIES, 1, world)
+		local pw = world and World.physics_world(world) or nil
+		local at
+
+		if type(pts) == "table" and pw then
+			for _, p in ipairs(pts) do
+				local gz = drop_ground(pw, p)
+
+				if gz ~= nil then
+					at = Vector3(p.x, p.y, gz + DROP_LIFT)
+
+					break
+				end
+			end
+		end
 
 		if not at then
+			local n = (G.drop_no_ground or 0) + 1
+
+			G.drop_no_ground = n
+
+			if n == 1 or n % DROP_NO_GROUND_LOG_STEP == 0 then
+				log(string.format("drop: no solid ground in %d tries (count=%d)", type(pts) == "table" and #pts or 0, n))
+			end
+
 			return
 		end
 
@@ -1687,6 +1736,7 @@ do
 	end
 
 	G.drop_update = drop_update  -- 离线测试用
+	G.drop_ground = drop_ground
 	G.with_fake = with_fake
 	G.self_on = self_on
 	G.ghost_on = ghost_on

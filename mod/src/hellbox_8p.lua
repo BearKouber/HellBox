@@ -1906,14 +1906,15 @@ do
 
 		G.results_slot = results_slot
 
-		-- 第 slot 栏（共 n 栏）：返回 缩放、横向偏移、纵向偏移（都是缩放前的设计坐标）。col = 原版拿来算位置的栏号
-		local function results_place(n, slot, col, user)
+		-- 第 slot 栏（共 n 栏）：返回 缩放、横向偏移、纵向偏移（都是缩放前的设计坐标）。col = 原版拿来算位置的栏号，bottom 默认用结算界面底边
+		local function results_place(n, slot, col, user, bottom)
 			local k = math.min(1, RESULT_W / ((n - 1) * RESULT_PITCH + RESULT_PANEL))
 			-- 原版这一栏左边（相对屏幕中心）= 280×(col−1) − 544；要的位置：第 slot 栏中心 = (slot − (n+1)/2) × 280 × k（缩放后），
 			-- 换回缩放前坐标再减去栏的半宽 124
 			local dx = RESULT_PITCH * (slot - col) + RESULT_PITCH / 2 * (OLD_MAX - n)
 			local u = (type(user) == "number" and user > 0) and user or 1
-			local dy = (RESULT_BOTTOM - 360 * (1 - k) / u) / k - RESULT_BOTTOM
+			local b = type(bottom) == "number" and bottom or RESULT_BOTTOM
+			local dy = (b - 360 * (1 - k) / u) / k - b
 
 			return k, dx, dy
 		end
@@ -1956,6 +1957,72 @@ do
 			cls._hb8_results = true
 		end
 
+		-- 加载界面 5～8 人（【用户 2026-11-29】：「落地前的加载界面人多时显示不全、被挤到后面。改成和结算画面一样的排法，自适应居中。」）。
+		-- 原版 StateMissionStart.draw_player_hud（lua__states__state_mission_start.lua:1341-1422）同样按 x = 96 + 280×(col−1) − 640、
+		-- "center"/"bottom"、名牌宽 248 摆每一栏，底边离下 54（1343 行）；4 人及以下不动，5～8 人和结算界面共用 RESULT_W 缩小居中。
+		-- 回放（netplay.lua，HellBoxNetPlayState.active 为真）自己挂了第二排，回放期间这里不动。
+		local LOADING_BOTTOM = 54 -- 【源码】lua__states__state_mission_start.lua:1343（原版加载界面名牌底边离下）
+
+		local function loading_count(self)
+			local list = type(self) == "table" and self.active_players
+
+			if type(list) ~= "table" then
+				return 0
+			end
+
+			local n = 0
+
+			for _, info in ipairs(list) do
+				if type(info) == "table" then
+					n = n + 1
+				end
+			end
+
+			return n
+		end
+
+		local function wrap_mission_start(cls)
+			if type(cls) ~= "table" or rawget(cls, "_hb8_loading") or type(cls.draw_player_hud) ~= "function" then
+				return
+			end
+
+			local orig = cls.draw_player_hud
+
+			cls.draw_player_hud = function(self, col, info, ...)
+				local np = rawget(_G, "HellBoxNetPlayState")
+
+				if type(np) == "table" and np.active then
+					return orig(self, col, info, ...)
+				end
+
+				local gm = type(self) == "table" and self.gui_manager
+				local ok, n = pcall(loading_count, self)
+
+				if not ok or n <= OLD_MAX or type(col) ~= "number" or col < 1 or col > n or type(gm) ~= "table" or gm.ignore_scale
+					or type(gm.begin_scale) ~= "function" or type(gm.begin_group) ~= "function" or type(gm.end_group) ~= "function" then
+					return orig(self, col, info, ...)
+				end
+
+				local k, dx, dy = results_place(n, col, col, gm.ui_scale_user, LOADING_BOTTOM)
+				local old_h, old_v = gm.scale_horizontal, gm.scale_vertical
+
+				gm:begin_scale(k, k)
+				gm:begin_group(dx, dy)
+
+				local res = { pcall(orig, self, col, info, ...) }
+
+				pcall(gm.end_group, gm)
+				gm.scale_horizontal, gm.scale_vertical = old_h, old_v
+
+				if not res[1] then
+					error(res[2], 0)
+				end
+
+				return unpack(res, 2)
+			end
+			cls._hb8_loading = true
+		end
+
 		-- 原版 DifficultySettings.difficulty_points_scale 只有 1～4 人（1, 1.5, 1.75, 2），遭遇战按房里人数取倍数
 		-- （encounter_manager 310 行 → difficulty_settings 178 行）；5 人起取到 nil，算术报错闪退（2026-11-28 房主实机闪退）。
 		-- 【暂定】5～8 人照最后一档的涨法每多一人 +0.25：2.25 / 2.5 / 2.75 / 3，等用户实测定
@@ -1980,6 +2047,7 @@ do
 			pcall(wrap_trophy, rawget(_G, "TrophyManager"))
 			pcall(wrap_npc, rawget(_G, "InteractableNpcDialogueComponent"))
 			pcall(wrap_results, rawget(_G, "StateMissionEnd"))
+			pcall(wrap_mission_start, rawget(_G, "StateMissionStart"))
 			pcall(extend_difficulty, rawget(_G, "DifficultySettings"))
 
 			for _, name in ipairs({ "StateGame", "StateMenu", "StateMissionStart", "StateMissionEnd" }) do
