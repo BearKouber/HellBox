@@ -16,7 +16,7 @@ import struct
 HERE = os.path.dirname(os.path.abspath(__file__))
 CAMERA_LUAC = os.path.join(HERE, "camera", "runtime.luac")
 # 分屏模块字节码的 sha256（半糖 runtime.sha256 第二行；换了新版分屏要一起改）
-CAMERA_LUAC_SHA = "b37d24df91dff5f1f1544f3c3c1f71d748a20488ba2c4c727f94ef730faea3b8"  # 2026-11-28 坐后排镜头也往前多看（读车同步过来的 look_ahead）；2026-11-26 下车动作期间不收自己的镜头
+CAMERA_LUAC_SHA = "c62cade51c8eefea08b8ae0c848d0d10a238297b667c172a50e18ae89e6e8f83"  # 2026-11-29 分屏刷怪重做（按距离分组、每组一份出怪上限、每组各放增援、巡逻刷在禁刷圈外的环里、卡死清理）； 2026-11-28 坐后排镜头也往前多看（读车同步过来的 look_ahead）；2026-11-26 下车动作期间不收自己的镜头
 # 原版启动脚本的 sha256（boot.rs VANILLA_SCRIPT_SHA）：不是这个版本就不接，免得接坏
 VANILLA_SCRIPT_SHA = "8274d9e67af56be5f07bbff994ba4e7366599e439014d665c092c02a9f6ec624"
 BOOT_ID = bytes([0xe2, 0x17, 0xd1, 0x2c, 0xfa, 0x8d, 0x4e, 0xa1, 0x81, 0xdc, 0xbd, 0x8a, 0x61, 0x8a, 0x04, 0x37])
