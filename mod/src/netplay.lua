@@ -850,6 +850,7 @@ do
 		hdr.is_last_mission = (floor(hflags / 2) % 2) >= 1
 		hdr.is_server = (floor(hflags / 4) % 2) >= 1
 		hdr.hotjoined_game = (floor(hflags / 8) % 2) >= 1
+		hdr.is_hb_ghost = (floor(hflags / 16) % 2) >= 1
 		hdr.planet_name = stream:read_raw_str() or ""
 		hdr.game_id = stream:read_raw_str() or ""
 		hdr.local_peer_id = stream:read_raw_str() or ""
@@ -5389,10 +5390,11 @@ do
 		end
 
 		log_msg(sformat(
-			"启动回放: %s | role=%s hotjoin=%s seed=%d pg=%s dur=%.1fs kfs=%d roster=%d(raw=%d) max_slot=%d cap=%d footer=%s",
+			"启动回放: %s | role=%s hotjoin=%s hb_ghost=%s seed=%d pg=%s dur=%.1fs kfs=%d roster=%d(raw=%d) max_slot=%d cap=%d footer=%s",
 			tostring(nrec_path),
 			hdr.is_server and "host" or "client",
 			tostring(hdr.hotjoined_game and true or false),
+			tostring(hdr.is_hb_ghost and true or false),
 			hdr.mission_seed or 0,
 			tostring(pg_seed),
 			(nrec.duration_ms or 0) / 1000,

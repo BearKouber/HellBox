@@ -288,6 +288,7 @@ def parse_header(r: Reader) -> dict[str, Any]:
     hdr["is_last_mission"] = bool(hflags & 0x02)
     hdr["is_server"] = bool(hflags & 0x04)
     hdr["hotjoined_game"] = bool(hflags & 0x08)
+    hdr["is_hb_ghost"] = bool(hflags & 0x10)
     hdr["planet_name"] = hr.raw_str()
     hdr["game_id"] = hr.raw_str()
     hdr["local_peer_id"] = hr.raw_str()

@@ -1856,11 +1856,21 @@ do
 			host_peer = my_peer
 		end
 
+		local is_hb_ghost = false
+		local hp = rawget(_G, "HellBoxPlay")
+		if raw_type(hp) == "table" and raw_type(hp.will_ghost) == "function" then
+			local ok_g, g = pcall(hp.will_ghost, params)
+			if ok_g and g then
+				is_hb_ghost = true
+			end
+		end
+
 		local init_players = collect_initial_players(params)
 		local hflags = ((params and params.is_training) and 1 or 0)
 			+ ((params and params.is_last_mission) and 2 or 0)
 			+ (is_server and 4 or 0)
 			+ ((params and params.hotjoined_game) and 8 or 0)
+			+ (is_hb_ghost and 16 or 0)
 
 		local hparts = {}
 		local hn = 1
@@ -1959,7 +1969,7 @@ do
 
 		buf_push(header_full)
 		active = true
-		log_msg("开始录制：" .. path .. " (seed=" .. tostring(seed) .. ", is_server=" .. tostring(is_server) .. ")", "INFO")
+		log_msg("开始录制：" .. path .. " (seed=" .. tostring(seed) .. ", is_server=" .. tostring(is_server) .. ", hb_ghost=" .. tostring(is_hb_ghost) .. ")", "INFO")
 	end
 
 	-- =========================================================================

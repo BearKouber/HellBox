@@ -403,5 +403,46 @@ do
 	check(#logs == 4, "新关卡第 1 次找不到实地再记 1 条日志")
 end
 
+-- 5. 回放鬼城按录像本身显示（不受本地鬼城设置影响；录像带 is_hb_ghost 则按录像开鬼城）
+do
+	local gl_normal = { time_of_day = "day", world_proxy = {} }
+	local gl_pg = { time_of_day = "day", world_proxy = {}, provinggrounds_params = { sub_modifier = "emp" } }
+
+	-- 本地开鬼城 + 正常游戏：ghost_on 与 will_ghost 为真，试炼场为假
+	env.HellBoxNetPlayState = nil
+	G.off = false
+	G.frozen = nil
+	G.eff = nil
+	G.cfg = { custom = true, cond = "", events = { drop = true }, env = "ghost_town", drop_list = { "stratagem_ammo" } }
+
+	check(G.ghost_on(gl_normal) == true, "正常游戏本地开鬼城 -> ghost_on=true")
+	check(G.will_ghost({}) == true, "正常游戏本地开鬼城 -> will_ghost=true")
+	check(G.will_ghost({ provinggrounds_seed = 12345 }) == false, "原版试炼场 -> will_ghost=false")
+	check(G.ghost_on(gl_pg) == false, "原版试炼场 -> ghost_on=false")
+
+	-- 本地开鬼城 + 回放普通/旧录像（is_hb_ghost=false）：不套本地鬼城，也不走本地事件
+	env.HellBoxNetPlayState = { active = true, nrec = { header = { is_hb_ghost = false } } }
+	check(G.ghost_on(gl_normal) == false, "回放普通录像（本地开鬼城）-> ghost_on=false")
+	check(G.will_ghost({}) == false, "回放期间 -> will_ghost=false")
+	check(G.self_on("marksman") == false, "回放期间不吃本地玩法事件")
+
+	-- 本地关鬼城 + 回放 HellBox 鬼城录像（is_hb_ghost=true）：按录像开鬼城，不吃本地事件
+	G.cfg = { custom = true, cond = "", events = { marksman = true }, env = "", drop_list = {} }
+	env.HellBoxNetPlayState = { active = true, nrec = { header = { is_hb_ghost = true } } }
+	check(G.ghost_on(gl_normal) == true, "回放 HellBox 鬼城录像（本地关鬼城）-> ghost_on=true")
+	check(G.ghost_on(gl_pg) == false, "回放试炼场 -> ghost_on=false（交由原版）")
+	check(G.self_on("marksman") == false, "回放 HellBox 鬼城录像不带本地事件")
+
+	-- HellBox 关闭（G.off=true）：即使录像带 is_hb_ghost 也不套 HellBox 鬼城
+	G.off = true
+	check(G.ghost_on(gl_normal) == false, "HellBox 关闭时回放 -> ghost_on=false")
+
+	-- 退出回放后恢复正常
+	G.off = false
+	env.HellBoxNetPlayState = { active = false, nrec = nil }
+	G.cfg = { custom = true, cond = "", events = {}, env = "ghost_town", drop_list = {} }
+	check(G.ghost_on(gl_normal) == true, "退出回放后恢复本地鬼城 -> ghost_on=true")
+end
+
 print(string.format("PASS=%d FAIL=%d", pass, fail))
 os.exit(fail == 0 and 0 or 1)

@@ -499,6 +499,23 @@ do
 	local KNOWN_EVENTS = { drop = true, emp = true, marksman = true, super_boots = true, what_goes_around = true,
 		get_ammo_from_hits_double_reload_time = true, sidearm_saber = true }
 	local NOTHING = { custom = false, cond = "", events = {}, env = "", drop_list = {} }
+	local REPLAY_GHOST = { custom = true, cond = "", events = {}, env = GHOST, drop_list = {} }
+
+	-- 回放期间（netplay.lua 置 HellBoxNetPlayState.active = true）不套本地玩法 / 鬼城：
+	-- 按录像那局本身是不是 HellBox 鬼城来显示（旧录像无标记 = 不套鬼城；原版试炼场鬼城由 provinggrounds_seed 自己生效）。
+	local function is_replaying()
+		local np = rawget(_G, "HellBoxNetPlayState")
+
+		return type(np) == "table" and np.active == true
+	end
+
+	local function replay_ghost()
+		local np = rawget(_G, "HellBoxNetPlayState")
+		local nrec = type(np) == "table" and np.nrec or nil
+		local hdr = type(nrec) == "table" and nrec.header or nil
+
+		return type(hdr) == "table" and hdr.is_hb_ghost == true
+	end
 
 	-- 下一关打算用的设置：客机 = 房主房间数据里的（跟随开着时）或什么都没有；别的情况 = 自己的 play.txt
 	-- 2026-11-25 用户定：HellBox 关了（hellbox_alive.lua，tick 里记成 G.off）= 玩法全部按原版，马上生效（不等下一关）：
@@ -507,6 +524,10 @@ do
 	local function live()
 		if G.off then
 			return NOTHING
+		end
+
+		if is_replaying() then
+			return replay_ghost() and REPLAY_GHOST or NOTHING
 		end
 
 		return G.eff or G.cfg
@@ -636,6 +657,10 @@ do
 
 	-- 看一眼自己是房主还是客机，算出现在管用的设置；name / state 给了就顺便当房主时发布（没给 = 只读，进关生成地图前用）
 	function G.refresh_role(name, state)
+		if is_replaying() then
+			return
+		end
+
 		local lobby = lobby_now()
 		local ok_host, is_host = false, false
 
@@ -1321,6 +1346,20 @@ do
 			and type(gl.time_of_day) == "string" and gl.time_of_day ~= GHOST and type(gl.world_proxy) == "table"
 	end
 
+	-- 供 netrec.lua 在 StateGame.on_enter 写 .nrec 文件头时查询：这一局是否按 HellBox 鬼城开图
+	local function will_ghost(params)
+		if G.off or is_replaying() then
+			return false
+		end
+
+		pcall(G.refresh_role)
+
+		local c = live()
+
+		return c.custom == true and c.env == GHOST
+			and not (type(params) == "table" and params.provinggrounds_seed and params.provinggrounds_seed ~= 0)
+	end
+
 	-- 带 ghost_town 那套设置的配色（和 mod/ghost_shading.bin 一致，tools/ghost_shading.py 生成）
 	local GHOST_SE = {}
 
@@ -1740,6 +1779,7 @@ do
 	G.with_fake = with_fake
 	G.self_on = self_on
 	G.ghost_on = ghost_on
+	G.will_ghost = will_ghost
 	G.parse_play = parse_play
 	G.play_string = play_string
 
