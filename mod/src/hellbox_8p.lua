@@ -4,11 +4,14 @@
 -- 规则（用户定）：
 -- ① 房间里有原版玩家（没开 8 人模式的）就按 4 人房：总人数到 4 就满；全是开了 8 人模式的才能进到 8 人。
 --    原版游戏只有 4 个位置，房间里一出现第 5 号玩家，原版玩家的游戏就会闪退；所以原版玩家进门还要求 5～8 号位置都空着。
+--    如果「多人」页开了「只让 HellBox 玩家进」（@HELLBOX_8P_ONLY@），不带 |hb8 的玩家一律拦下；飞船出发舱 2 号座位有人时也拦下原版玩家。
 --    怎么认：开了 8 人模式的玩家申请加入时，在 engine_hash（原版房主只写日志、不检查）后面带暗号 |hb8。
 --    房主收到申请（rpc_on_join_request）、本地手柄加入（rpc_add_local_player_request，房主自己的手柄也走这个）时按上面规则拦，
 --    拦下的照原版回「房间已满」。认不出的玩家一律当原版。
 -- ② 救援一次最多复活 4 个人（用户：人多了相当于加一点难度）：救援消息 rpc_on_respawn 的名单只有 4 格，
 --    先救死得早的，多出来的人等下一次救援（下一次会重新收集死人）。
+-- ③ 出发舱（2026-11-29 用户定）：飞船里 4 个舱，全是开了 8 人模式的房间里每舱最多进 2 人（4 × 2 = 8），
+--    所有人都进去后触发原版倒计时 3 秒出发；房里有原版玩家时回到每舱 1 人（防止原版电脑读 2 号座位报错）。
 -- ③ 第 5～8 人：补 4 种颜色和 4 个默认名字；面板两种摆法（「多人」页选）：两排（5～8 号在 1～4 号正上方，1～4 号开地图时上面那排让到地图上方）/ 小一号一排（按在场人数居中）；另有「省略显示」开关（平时只留名字条，按呼叫支援/开地图照常展开）；本机玩家那一栏名字更亮。
 -- ④ 装备界面只有 4 栏：有人在 5～8 号时，每台电脑先画自己的栏（本机 2P 也算），再按顺序补满 4 栏。
 --    原版装备界面只给画出来的栏同步选择，不这么排的话第 5～8 号玩家选的装备发不出去。
@@ -21,8 +24,10 @@ do
 
 	if G.on then
 		local SIG = "|hb8"
+		local HB_ONLY = "@HELLBOX_8P_ONLY@" == "1" -- 【用户 2026-11-29】「只让 HellBox 玩家进」开关，编译时由 build.py 替换
 		local OLD_MAX = 4 -- 原版游戏的位置数
 		local ROW_GAP = 16 -- 【暂定】两排面板之间的空隙（设计尺寸 1280×720 下的像素），等实机截图再调
+		local pod_extra_busy -- 前置声明，实现在下方「出发舱」段
 
 		-- 【用户 2026-11-26 认可】第 5～8 人：红、白、青、粉（饱和度照原版 4 色压低）
 		local COLORS = {
@@ -139,25 +144,41 @@ do
 			cls.rpc_on_join_request = function(self, peer, game_hash, engine_hash, np_id, num_local, ...)
 				if is_host() then
 					local modded = type(engine_hash) == "string" and engine_hash:find(SIG, 1, true) ~= nil
-					local ok, full = pcall(function()
+					local ok, deny_reason = pcall(function()
 						G.peers[peer] = modded
 
 						local used, high, old = scan(self)
 						local n = used + (tonumber(num_local) or 1)
 
 						if not modded then
-							return high or n > OLD_MAX
+							if HB_ONLY then
+								return "hb_only"
+							end
+
+							if pod_extra_busy and pod_extra_busy() then
+								return "pod_busy"
+							end
+
+							if high or n > OLD_MAX then
+								return "full"
+							end
+
+							return nil
 						end
 
-						return old and n > OLD_MAX
+						if old and n > OLD_MAX then
+							return "full"
+						end
+
+						return nil
 					end)
 
 					if not ok then
-						log(tag .. " join check error, deny: " .. tostring(full))
+						log(tag .. " join check error, deny: " .. tostring(deny_reason))
 					end
 
-					if not ok or full then
-						log(string.format("%s deny %s (8p=%s)", tag, tostring(peer), tostring(modded)))
+					if not ok or deny_reason then
+						log(string.format("%s deny %s (8p=%s, reason=%s)", tag, tostring(peer), tostring(modded), ok and deny_reason or "error"))
 						pcall(self.network_router.transmit_to, self.network_router, peer, "rpc_on_join_denied", "network_join_denied_game_full")
 
 						return
@@ -310,6 +331,454 @@ do
 				return unpack(res, 2)
 			end
 			sg._hb8_respawn = true
+		end
+
+		-- 出发舱（2026-11-29 用户定）：飞船里有 4 个出发舱，开了 8 人房间就每舱最多坐 2 人（4 × 2 = 8）；
+		-- 8 个人全进后自然触发原版「所有人都进去了 → 倒计时压到 3 秒」（lua__states__state_menu.lua:1723-1725）。
+		-- 没装 mod 的电脑只有 1 号座位的设置（unknown_891d973a13126b76.lua），看到有人坐 2 号座位会报错，
+		-- 所以房里有原版玩家时回到每舱 1 人（并把 2～4 号座位的人请出去），有人坐 2 号座位时也拒原版玩家进房。
+		local POD_UNIT = "gameobjects/gameobject_hellpod_menu" -- 【源码】lua__generated__unit_path_to_network_object.lua:1074
+		local POD_CAP = 2 -- 【用户 2026-11-29】每舱最多坐 2 人
+		local POD_STALE = 1 -- 【暂定】秒，规则过期时间（不在飞船 / 未更新则回原版每舱 1 人）
+		local POD_KICK_GAP = 1 -- 【暂定】秒，有原版玩家时请出 2～4 号座位玩家的重发间隔
+		local POD_EMPTY = {} -- draw_ui 临时替换 seated_units 用的空表
+
+		G.pod = G.pod or { cap = 1, close_all = false, extra_busy = false, t = -math.huge, kick_t = -math.huge }
+
+		-- 设置表可能套了一层保护（loadout_settings.lua:4420 / strat_params.lua:90-104），写的时候写里面那份
+		local function inner(t)
+			if type(t) ~= "table" then
+				return t
+			end
+
+			if getmetatable(t) == nil then -- 没有元表的普通表（载具等每帧都会问到）：直接取，不建闭包、不 pcall
+				local p = rawget(t, "__protected_table")
+
+				return type(p) == "table" and p or t
+			end
+
+			local ok, p = pcall(function()
+				return t.__protected_table
+			end)
+
+			if ok and type(p) == "table" then
+				return p
+			end
+
+			return t
+		end
+
+		-- 识别出发舱的 seat_info 并幂等补齐第 2 个座位（浅拷贝 1 号座位的全部字段，含 can_interact 函数）
+		local function pod_seats(list)
+			list = inner(list)
+
+			if type(list) ~= "table" then
+				return nil
+			end
+
+			local first = inner(list[1])
+
+			if type(first) ~= "table" or first.name ~= "drop_pod" or first.attach_node ~= "j_character_attach" then
+				return nil
+			end
+
+			if #list == 1 then
+				local copy = {}
+
+				for k, v in pairs(first) do
+					copy[k] = v
+				end
+
+				list[2] = copy
+			end
+
+			return list
+		end
+
+		-- 从上下文或设置管理器取某个单位的出发舱座位表（setup_slave 先调 reload_slave 再赋 state.seat_info，不能只看 state.seat_info）。
+		-- state.seat_info 已经有了就只看它（不是舱就是 nil），没有时才去查设置表，免得载具等每次交互都多查两遍设置
+		local function unit_pod_seats(unit, ctx)
+			local st = type(ctx) == "table" and ctx.state
+
+			if type(st) == "table" and st.seat_info ~= nil then
+				return pod_seats(st.seat_info)
+			end
+
+			local seats
+
+			local cfg = type(ctx) == "table" and inner(ctx.settings)
+
+			if type(cfg) == "table" then
+				seats = pod_seats(cfg.seat_info)
+
+				if seats then
+					return seats
+				end
+			end
+
+			local lsm = rawget(_G, "LuaSettingsManager")
+
+			if unit ~= nil and type(lsm) == "table" and type(lsm.get_settings_by_unit) == "function" then
+				local ok, s = pcall(lsm.get_settings_by_unit, lsm, unit)
+
+				if ok and type(s) == "table" then
+					seats = pod_seats(inner(s).seat_info)
+
+					if seats then
+						return seats
+					end
+				end
+			end
+
+			local ls = rawget(_G, "LoadoutSettings")
+
+			if unit ~= nil and type(ls) == "table" and type(ls.get_upgraded_settings) == "function" then
+				local ok, s = pcall(ls.get_upgraded_settings, unit)
+
+				if ok and type(s) == "table" then
+					seats = pod_seats(inner(s).seat_info)
+
+					if seats then
+						return seats
+					end
+				end
+			end
+
+			return nil
+		end
+
+		local function ensure_pod_settings()
+			local lsm = rawget(_G, "LuaSettingsManager")
+
+			if type(lsm) ~= "table" or type(lsm.get_settings_by_unit_path) ~= "function" then
+				return
+			end
+
+			local ok, cfg = pcall(lsm.get_settings_by_unit_path, lsm, POD_UNIT)
+
+			if ok and type(cfg) == "table" then
+				local raw = inner(cfg)
+
+				if type(raw) == "table" then
+					pod_seats(raw.seat_info)
+				end
+			end
+		end
+
+		local function pod_fresh()
+			return (Application.time_since_launch() - G.pod.t) < POD_STALE
+		end
+
+		local function pod_cap()
+			if G.pod.cap == POD_CAP and pod_fresh() then
+				return POD_CAP
+			end
+
+			return 1
+		end
+
+		pod_extra_busy = function()
+			return G.pod.extra_busy and pod_fresh()
+		end
+
+		local function pod_free_seat(st, seats)
+			seats = seats or (type(st) == "table" and pod_seats(st.seat_info))
+
+			if not seats or type(st) ~= "table" or type(st.seated_units) ~= "table" then
+				return nil
+			end
+
+			local n = math.min(pod_cap(), #seats)
+
+			for k = 1, n do
+				if st.seated_units[k] == nil then
+					return k
+				end
+			end
+
+			return nil
+		end
+
+		-- 临时把 actor_to_seat 里指向 1..n_seats 的项改成 seat_idx，跑完原版（无论成败）先还原再抛错
+		local function with_pod_actor_seat(st, n_seats, seat_idx, fn, ...)
+			local map = type(st) == "table" and st.actor_to_seat
+
+			if type(map) ~= "table" then
+				return fn(...)
+			end
+
+			local saved = {}
+
+			for k, v in pairs(map) do
+				if type(v) == "number" and v >= 1 and v <= n_seats then
+					saved[k] = v
+					map[k] = seat_idx
+				end
+			end
+
+			local res = { pcall(fn, ...) }
+
+			for k, v in pairs(saved) do
+				map[k] = v
+			end
+
+			if not res[1] then
+				error(res[2], 0)
+			end
+
+			return unpack(res, 2)
+		end
+
+		local function update_pod_rules(self)
+			local _u, _h, old = scan(self)
+
+			G.pod.cap = old and 1 or POD_CAP
+
+			local active = 0
+
+			for _, pl in ipairs(self.players or {}) do
+				local go = pl.player_go
+
+				if go ~= nil and go:exists() then
+					active = active + 1
+				end
+			end
+
+			local occupied = 0
+
+			if type(self.get_occupied_drop_pod_count) == "function" then
+				local ok, n = pcall(self.get_occupied_drop_pod_count, self)
+
+				if ok and type(n) == "number" then
+					occupied = n
+				end
+			end
+
+			local ms = self.menu_state
+			local late = ms ~= nil and (ms == self.MENU_STATE_BRIEFING or ms == self.MENU_STATE_LOADOUT or ms == self.MENU_STATE_START_MISSION)
+
+			G.pod.close_all = late or (active > 0 and occupied >= active)
+
+			local now = Application.time_since_launch()
+			local extra_busy = false
+			local em = self.entity_manager
+
+			if type(em) == "table" and type(em.get_master_entities) == "function" then
+				local ok, pods = pcall(em.get_master_entities, em, "drop_pod")
+
+				if ok and type(pods) == "table" then
+					local kicked = 0
+					local can_kick = G.pod.cap == 1 and (now - G.pod.kick_t >= POD_KICK_GAP)
+
+					for pod_unit in pairs(pods) do
+						if EntityAux.has_component_master(pod_unit, "seat") then
+							local seat = EntityAux.state_master(pod_unit, "seat")
+							local su = type(seat) == "table" and seat.seated_units
+
+							if type(su) == "table" then
+								for k = 2, OLD_MAX do
+									local u = su[k]
+
+									if u ~= nil and Unit.alive(u) then
+										extra_busy = true
+
+										if can_kick and self.network_router then
+											local owner = EntityAux.owner(pod_unit)
+
+											if owner ~= nil then
+												pcall(self.network_router.transmit_to, self.network_router, owner, "rpc_on_want_to_exit_seat", pod_unit, u, false)
+												kicked = kicked + 1
+											end
+										end
+									end
+								end
+							end
+						end
+					end
+
+					if kicked > 0 then
+						G.pod.kick_t = now
+						log("pod cap=1: asked " .. kicked .. " player(s) in extra pod seats to exit")
+					end
+				end
+			end
+
+			G.pod.extra_busy = extra_busy
+			G.pod.t = now
+		end
+
+		local function wrap_pod_menu(cls)
+			if type(cls) ~= "table" or rawget(cls, "_hb8_pod") or type(cls.update) ~= "function" then
+				return
+			end
+
+			local orig = cls.update
+
+			cls.update = function(self, ...)
+				local res = { orig(self, ...) }
+				local ok, err = pcall(update_pod_rules, self)
+
+				if not ok and not G.pod_err then
+					G.pod_err = true
+					log("pod rules failed: " .. tostring(err))
+				end
+
+				return unpack(res)
+			end
+			cls._hb8_pod = true
+		end
+
+		-- 舱什么时候关：照原版 lua__components__drop_pod_component.lua:26-65，只在 2 人规则生效时把「有人就关」改成
+		-- 「满员（n >= cap）或全员进舱 / 进入简报后（G.pod.close_all）才关」，空舱保持开着
+		local function wrap_drop_pod(cls)
+			if type(cls) ~= "table" or rawget(cls, "_hb8_pod") or type(cls.update_masters) ~= "function" then
+				return
+			end
+
+			local orig = cls.update_masters
+
+			cls.update_masters = function(self, entities, dt, ...)
+				if pod_cap() ~= POD_CAP then
+					return orig(self, entities, dt, ...)
+				end
+
+				for unit, ctx in pairs(entities) do
+					local state = ctx.state
+					local info = ctx.settings.drop_pod_info
+
+					if not state.is_dropped and not state.is_disabled then
+						local seat = EntityAux.state_master(unit, "seat")
+						local seats = type(seat) == "table" and pod_seats(seat.seat_info)
+						local cap = seats and math.min(POD_CAP, #seats) or 1
+						local n = 0
+
+						for k = 1, OLD_MAX do
+							if seat.seated_units[k] ~= nil and Unit.alive(seat.seated_units[k]) then
+								n = n + 1
+							end
+						end
+
+						local want_open = n == 0 or (n < cap and not G.pod.close_all)
+
+						if want_open ~= state.do_open then
+							state.do_open = want_open
+
+							if state.do_open then
+								state.delay = info.open_delay
+							else
+								state.delay = info.close_delay
+							end
+						end
+
+						if state.do_open ~= state.is_open then
+							state.delay = state.delay - dt
+
+							if state.delay < 0 then
+								state.is_open = state.do_open
+								state.dirty = true
+							end
+						end
+					end
+
+					self:queue_command_master(unit, "seat", "set_enabled", state.is_open and not state.is_disabled)
+				end
+			end
+			cls._hb8_pod = true
+		end
+
+		-- 座位组件：房主端交互挑空座、客机端 can_interact 按空座判断、draw_ui 只画一次「进入」提示
+		local function wrap_seat(cls)
+			if type(cls) ~= "table" then
+				return
+			end
+
+			if type(cls.command_master) == "function" and not rawget(cls, "_hb8_pod_cmd") then
+				local orig_cmd = cls.command_master
+
+				cls.command_master = function(self, unit, context, msg, data, ...)
+					if msg == "interact" then
+						local st = type(context) == "table" and context.state
+						local seats = type(st) == "table" and unit_pod_seats(unit, context)
+
+						if seats then
+							local j = pod_free_seat(st, seats) or 1
+
+							return with_pod_actor_seat(st, #seats, j, orig_cmd, self, unit, context, msg, data, ...)
+						end
+					end
+
+					return orig_cmd(self, unit, context, msg, data, ...)
+				end
+				cls._hb8_pod_cmd = true
+			end
+
+			if type(cls.reload_slave) == "function" and not rawget(cls, "_hb8_pod_reload") then
+				local orig_reload = cls.reload_slave
+
+				cls.reload_slave = function(self, unit, context, ...)
+					local seats = unit_pod_seats(unit, context)
+					local res = { orig_reload(self, unit, context, ...) }
+					local st = type(context) == "table" and context.state
+
+					seats = unit_pod_seats(unit, context) or seats
+
+					if seats and type(st) == "table" and type(st.can_interact) == "function" and st._hb8_ci ~= st.can_interact then
+						local orig_ci = st.can_interact
+						local wrapped = function(interactor, actor, ...)
+							local cur_seats = pod_seats(st.seat_info) or seats
+							local j = pod_free_seat(st, cur_seats)
+
+							if not j then
+								return false
+							end
+
+							return with_pod_actor_seat(st, #cur_seats, j, orig_ci, interactor, actor, ...)
+						end
+
+						st.can_interact = wrapped
+						st._hb8_ci = wrapped
+					end
+
+					return unpack(res)
+				end
+				cls._hb8_pod_reload = true
+			end
+
+			if type(cls.draw_ui) == "function" and not rawget(cls, "_hb8_pod_draw") then
+				local orig_draw = cls.draw_ui
+
+				cls.draw_ui = function(self, data, ...)
+					local ctx = type(data) == "table" and data[2]
+					local st = type(ctx) == "table" and ctx.state
+					local seats = type(st) == "table" and pod_seats(st.seat_info)
+
+					if not seats or #seats < 2 then
+						return orig_draw(self, data, ...)
+					end
+
+					local j = pod_free_seat(st, seats)
+
+					if not j then
+						return
+					end
+
+					local old_info, old_units = st.seat_info, st.seated_units
+
+					st.seat_info = { seats[j] }
+					st.seated_units = POD_EMPTY
+
+					local res = { pcall(orig_draw, self, data, ...) }
+
+					st.seat_info, st.seated_units = old_info, old_units
+
+					if not res[1] then
+						error(res[2], 0)
+					end
+
+					return unpack(res, 2)
+				end
+				cls._hb8_pod_draw = true
+			end
 		end
 
 		-- 状态栏（面板）：HellBox「多人」页选（用户 2026-11-26 / 2026-11-29 要的），编译时填 "@HELLBOX_8P_HUD@"，如 "small" / "rows+compact" / "small+compact"
@@ -1531,6 +2000,10 @@ do
 			wrap_hud(rawget(_G, "Hud"))
 			wrap_loadout(rawget(_G, "MenuScreenLoadout"))
 			wrap_respawn(rawget(_G, "StateGame"))
+			pcall(ensure_pod_settings)
+			pcall(wrap_pod_menu, rawget(_G, "StateMenu"))
+			pcall(wrap_drop_pod, rawget(_G, "DropPodComponent"))
+			pcall(wrap_seat, rawget(_G, "SeatComponent"))
 
 			for name, tag in pairs({ StateGame = "game", StateMenu = "menu", StateMissionStart = "mission_start", StateMissionEnd = "mission_end" }) do
 				local cls = rawget(_G, name)
@@ -1570,6 +2043,6 @@ do
 			wm.update = G.tick
 		end
 
-		log("8 players on, hud " .. HUD_MODE .. (COMPACT and " + compact" or ""))
+		log("8 players on, hud " .. HUD_MODE .. (COMPACT and " + compact" or "") .. (HB_ONLY and ", hellbox only" or ""))
 	end
 end

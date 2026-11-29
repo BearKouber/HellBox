@@ -153,6 +153,9 @@ CARRY_RES = "lua/character_states/character_state_carry"
 # 8 人房间（2026-11-26 HD1-039，「多人」页）："1" = 开，空 / 没有文件 = 关（原版 4 人）。
 #   开着时编译填 src/hellbox_8p.lua 的 "@HELLBOX_8P@"，并把原版几个脚本里玩家数的 4 改成 8（eight_players.py）。改了要在游戏关着时重装
 EIGHT_PLAYERS_FILE = os.path.join(HERE, "eight_players.txt")
+# 只让 HellBox 玩家进（2026-11-29 用户定，「多人」页）："1" = 开，空 / 没有文件 = 关（默认关）。
+#   只在 8 人房间开着时有意义；编译时填 src/hellbox_8p.lua 的 "@HELLBOX_8P_ONLY@"，开着时拒掉所有不带 |hb8 暗号的玩家。
+EIGHT_ONLY_FILE = os.path.join(HERE, "eight_players_only.txt")
 # 8 人房间的状态栏（2026-11-29 用户定：删掉「只看自己」和「左右两列」，新增「省略显示」，「多人」页选）：
 # 摆法 rows 两排（默认）/ small 小一号一排，二选一；另有开关 compact 省略显示（只留名字那一排，按住呼叫支援/打开地图照常展开）。
 # 文件里一行，新格式：""（空 = 两排 + 完整显示）/ "small" / "compact" / "small+compact"。
@@ -188,6 +191,14 @@ def get_eight_players():
 
 def set_eight_players(on):
     _set_line(EIGHT_PLAYERS_FILE, "1" if on else "", "开关", 1)
+
+
+def get_eight_only():
+    return _get_line(EIGHT_ONLY_FILE) == "1"
+
+
+def set_eight_only(on):
+    _set_line(EIGHT_ONLY_FILE, "1" if on else "", "开关", 1)
 
 
 def get_eight_hud():
@@ -229,7 +240,8 @@ def is_public():
 
 def config_paths():
     names = (ROOM_NAME_FILE, SELF_NAME_FILE, *PN_NAME_FILES.values(), COMMEND_FRIENDS_FILE,
-             FRONT_UNLOCK_FILE, GENOCIDE_FILE, CURSOR_SETTINGS_FILE, CARRY_VEHICLE_FILE, EIGHT_PLAYERS_FILE, EIGHT_HUD_FILE,
+             FRONT_UNLOCK_FILE, GENOCIDE_FILE, CURSOR_SETTINGS_FILE, CARRY_VEHICLE_FILE,
+             EIGHT_PLAYERS_FILE, EIGHT_ONLY_FILE, EIGHT_HUD_FILE,
              hellbox_options.FILE, __file__, hellbox_options.__file__, hellbox_hop.FILE, hellbox_hop.__file__)
     return [path for path in names if os.path.isfile(path)]
 
@@ -558,6 +570,7 @@ def compile_lua(res, sources):
     for n in (2, 3, 4):
         text = text.replace(f'"@P{n}_NAME@"', lua_quote(get_pn_name(n)))
     text = text.replace('"@HELLBOX_8P@"', lua_quote("1" if eight_on() else ""))
+    text = text.replace('"@HELLBOX_8P_ONLY@"', lua_quote("1" if get_eight_only() else ""))
     text = text.replace('"@HELLBOX_8P_HUD@"', lua_quote(eight_hud_text()))
     text = text.replace('"@COMMEND_FRIENDS@"', lua_quote("1" if get_commend_friends() else ""))
     text = text.replace('"@FRONT_UNLOCK@"',lua_quote("1" if get_front_unlock() else ""))
