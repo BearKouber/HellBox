@@ -16,7 +16,7 @@ import struct
 HERE = os.path.dirname(os.path.abspath(__file__))
 CAMERA_LUAC = os.path.join(HERE, "camera", "runtime.luac")
 # 分屏模块字节码的 sha256（半糖 runtime.sha256 第二行；换了新版分屏要一起改）
-CAMERA_LUAC_SHA = "c62cade51c8eefea08b8ae0c848d0d10a238297b667c172a50e18ae89e6e8f83"  # 2026-11-29 分屏刷怪重做（按距离分组、每组一份出怪上限、每组各放增援、巡逻刷在禁刷圈外的环里、卡死清理）； 2026-11-28 坐后排镜头也往前多看（读车同步过来的 look_ahead）；2026-11-26 下车动作期间不收自己的镜头
+CAMERA_LUAC_SHA = "0bf8eec0e3ecf5c20fbfd14c001bc43685a2725fdd625e3df1e4009e27562248"  # 2026-11-30 坦克/载具后排恢复 slave look_ahead 且隔绝 peer_modes 倒车暗号 + 修复分屏掉回复活点(载具摧毁防崩/固定炮台/恢复期保持/复活等go_id/下车阻挡延长); 11-29 手柄LB/RB观战+上下车视角; 13人适配; 分屏刷怪重做
 # 原版启动脚本的 sha256（boot.rs VANILLA_SCRIPT_SHA）：不是这个版本就不接，免得接坏
 VANILLA_SCRIPT_SHA = "8274d9e67af56be5f07bbff994ba4e7366599e439014d665c092c02a9f6ec624"
 BOOT_ID = bytes([0xe2, 0x17, 0xd1, 0x2c, 0xfa, 0x8d, 0x4e, 0xa1, 0x81, 0xdc, 0xbd, 0x8a, 0x61, 0x8a, 0x04, 0x37])
@@ -180,6 +180,187 @@ def _boot_record(raw):
     return found
 
 
+def _skip_value(b, p, end):
+    k, p = _uleb(b, p)
+    if k <= 2:
+        return p
+    if k == 3:
+        _, p = _uleb(b, p)
+        return p
+    if k == 4:
+        _, p = _uleb(b, p)
+        _, p = _uleb(b, p)
+        return p
+    n = k - 5
+    if p + n > end:
+        raise CameraError("常量越界")
+    return p + n
+
+
+def _protos(b):
+    """解析 stripped LuaJIT 2.0 字节码的原型列表（照 BridgeCore src/install/embedded.rs）。"""
+    validate_bytecode(b)
+    p = 5
+    result = []
+    stack = []
+    while True:
+        prefix = p
+        size, p = _uleb(b, p)
+        if size == 0:
+            break
+        start = p
+        end = start + size
+        if end > len(b) or size < 4:
+            raise CameraError("原型越界")
+        q = start + 4
+        ngc, q = _uleb(b, q)
+        nnum, q = _uleb(b, q)
+        nbc, q = _uleb(b, q)
+        code = q
+        constants = code + nbc * 4 + b[start + 3] * 2
+        if constants > end:
+            raise CameraError("原型指令越界")
+        q = constants
+        subtree = prefix
+        for _ in range(ngc):
+            kind, q = _uleb(b, q)
+            if q > end:
+                raise CameraError("原型常量越界")
+            if kind == 0:
+                if not stack:
+                    raise CameraError("子原型栈为空")
+                subtree = min(subtree, stack.pop())
+            elif kind == 1:
+                na, q = _uleb(b, q)
+                nh, q = _uleb(b, q)
+                count = nh * 2 + na
+                for _ in range(count):
+                    q = _skip_value(b, q, end)
+            elif 2 <= kind <= 4:
+                for _ in range(4 if kind == 4 else 2):
+                    _, q = _uleb(b, q)
+            else:
+                q += kind - 5
+                if q > end:
+                    raise CameraError("字符串常量越界")
+        for _ in range(nnum):
+            lo, q = _uleb(b, q)
+            if lo & 1:
+                _, q = _uleb(b, q)
+        if q != end:
+            raise CameraError("原型常量长度不符")
+        stack.append(subtree)
+        result.append({
+            "prefix": prefix, "start": start, "end": end,
+            "code": code, "constants": constants,
+            "ngc": ngc, "nnum": nnum, "nbc": nbc, "subtree": subtree,
+        })
+        p = end
+    if stack != [5]:
+        raise CameraError("根原型结构不符")
+    return result
+
+
+def _read_kgc_str(b, p, end):
+    try:
+        n, p2 = _uleb(b, p)
+    except CameraError:
+        return None, p
+    if n < 5:
+        return None, p
+    ln = n - 5
+    if p2 + ln > end:
+        return None, p
+    try:
+        s = b[p2:p2 + ln].decode("utf-8")
+    except UnicodeDecodeError:
+        return None, p
+    return s, p2 + ln
+
+
+def split_embedded(chunk):
+    """无损拆解 BridgeCore 叠加在启动脚本里的所有模块 -> (底层原始字节码, {module_id: adapter_bytes})。
+    逐行对应 BridgeCore src/install/embedded.rs 的 split()，支持 captain/camera/recorder/enemy/optimization 及未来模块。"""
+    current = bytes(chunk)
+    modules = {}
+    while True:
+        ps = _protos(current)
+        if len(ps) < 2:
+            break
+        root = ps[-1]
+        if root["ngc"] < 4 or root["nbc"] < 6:
+            break
+        p = root["constants"]
+        end = root["end"]
+        err_name, p = _read_kgc_str(current, p, end)
+        ok_name, p = _read_kgc_str(current, p, end)
+        if err_name == "CaptainHelldiverBridgeBootError" and ok_name == "CaptainHelldiverBridgeBootOk":
+            mod_id = "captain"
+        elif (isinstance(err_name, str) and err_name.startswith("HelldiversBridgeBootError_")
+              and ok_name == "HelldiversBridgeBootOk_" + err_name[len("HelldiversBridgeBootError_"):]):
+            mod_id = err_name[len("HelldiversBridgeBootError_"):]
+        else:
+            break
+        if p >= end or current[p] != 0:
+            break
+        p += 1
+        pcall_str, p = _read_kgc_str(current, p, end)
+        if pcall_str != "pcall":
+            break
+        n = root["ngc"] - 4
+        expected = (_ins(52, 13, n) + _ins(49, 14, n + 1) + bytes([62, 13, 2, 3])
+                    + _ins(53, 13, n + 2) + _ins(53, 14, n + 3) + bytes([71, 0, 1, 0]))
+        tail = root["code"] + (root["nbc"] - 6) * 4
+        if current[tail:tail + 24] != expected:
+            break
+        adapter = ps[-2]
+        if adapter["end"] != root["prefix"]:
+            raise CameraError("桥接子树不连续")
+        mod_bytes = current[:5] + current[adapter["subtree"]:adapter["end"]] + b"\0"
+        validate_bytecode(mod_bytes)
+        body = bytearray(current[root["start"]:root["start"] + 4])
+        _put_uleb(body, n)
+        _put_uleb(body, root["nnum"])
+        _put_uleb(body, root["nbc"] - 5)
+        body += current[root["code"]:tail]
+        body += bytes([71, 0, 1, 0])
+        body += current[root["code"] + root["nbc"] * 4:root["constants"]]
+        body += current[p:root["end"]]
+        base = bytearray(current[:adapter["subtree"]])
+        _put_uleb(base, len(body))
+        base += body
+        base.append(0)
+        base = bytes(base)
+        if _patch_chunk(base, mod_bytes, mod_id) != current:
+            raise CameraError("内嵌桥接无法无损重建")
+        if mod_id in modules:
+            raise CameraError("启动脚本重复内嵌同名桥接")
+        modules[mod_id] = mod_bytes
+        current = base
+    return current, modules
+
+
+def extract_boot_chunk(raw):
+    """从解压后的 bundle/patch 字节里取出启动脚本字节码；该文件不含启动脚本时返回 None。"""
+    try:
+        start, size = _boot_record(raw)
+    except CameraError:
+        return None
+    return raw[start + 44:start + 36 + size]
+
+
+def compose_boot(base_chunk, modules):
+    """把 modules ({module_id: bytecode}) 按 BridgeCore 的 BTreeMap 字典序叠到原版启动字节码上。"""
+    if _sha(base_chunk) != VANILLA_SCRIPT_SHA:
+        raise CameraError("启动脚本版本未验证；其他资源可修改，但不能跳过启动脚本校验")
+    chunk = bytes(base_chunk)
+    for mod_id in sorted(modules):
+        mod_bytes = modules[mod_id]
+        validate_bytecode(mod_bytes)
+        chunk = _patch_chunk(chunk, mod_bytes, mod_id)
+    return chunk
+
+
 def load_module():
     with open(CAMERA_LUAC, "rb") as f:
         b = f.read()
@@ -189,16 +370,25 @@ def load_module():
     return b
 
 
-def stack(raw, module=None, module_id="camera"):
-    """raw = 解压后的核心包数据（build.py 压缩之前）。返回接好分屏的新数据。"""
-    module = load_module() if module is None else module
-    validate_bytecode(module)
+def stack(raw, module=None, module_id="camera", extra_modules=None, include_camera=True):
+    """raw = 解压后的核心包数据（build.py 压缩之前）。返回接好分屏与外部 BridgeCore 模块的新数据。
+    兼容：如果 raw 自身或 extra_modules 里已有 BridgeCore 模块（如 captain / recorder / enemy / optimization），
+    无损拆分底层原版启动脚本后，按 BridgeCore 的字典序把所有模块一起叠回。"""
     start, size = _boot_record(raw)
     boot = raw[start + 44:start + 36 + size]
-    validate_bytecode(boot)
-    if _sha(boot) != VANILLA_SCRIPT_SHA:
-        raise CameraError("启动脚本版本未验证；其他资源可修改，但不能跳过启动脚本校验")
-    chunk = _patch_chunk(boot, module, module_id)
+    base, existing = split_embedded(boot)
+    merged = dict(existing)
+    if extra_modules:
+        for k, v in extra_modules.items():
+            if v is not None:
+                merged[k] = v
+    if include_camera:
+        cam = load_module() if module is None else module
+        validate_bytecode(cam)
+        merged[module_id] = cam
+    if not merged:
+        return raw
+    chunk = compose_boot(base, merged)
     out = bytearray(raw[:start + 44])
     struct.pack_into("<I", out, start + 28, len(chunk) + 8)
     struct.pack_into("<I", out, start + 36, len(chunk))

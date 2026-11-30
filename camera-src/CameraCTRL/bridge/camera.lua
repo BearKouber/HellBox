@@ -23,6 +23,11 @@ return function(host,modes,vehicles,focus_factory,view_factory)
         local group=groups and groups[name]
         return group and group.master and EntityAux.has_component_master(unit,name) and group.master[unit]
     end
+    local function slave_context(game,unit,name)
+        local groups=game.entity_manager and game.entity_manager.component_name_to_contexts
+        local group=groups and groups[name]
+        return group and group.slave and group.slave[unit]
+    end
     local function valid(current)
         return current and game_now()==current.game and Unit.alive(current.unit)
             and own(current.game)==current.unit
@@ -60,7 +65,9 @@ return function(host,modes,vehicles,focus_factory,view_factory)
         local groups=game.entity_manager.component_name_to_contexts
         local group=groups.vehicle
         local vehicle=group and ((group.master or {})[seat] or (group.slave or {})[seat])
-        return seat,not vehicle
+        local sw=groups.stationary_weapon
+        local stationary=sw and ((sw.master or {})[seat] or (sw.slave or {})[seat])
+        return seat,not (vehicle or stationary)
     end
     -- A missing master/ambiguous local player is not necessarily a new avatar.
     -- Retain our baseline while synchronization settles, without writing through
@@ -113,13 +120,47 @@ return function(host,modes,vehicles,focus_factory,view_factory)
         return state and not dead(current.game,current.unit)
             and not unsupported
     end
+    local function seat_transition(current)
+        local groups=current.game and current.game.entity_manager and current.game.entity_manager.component_name_to_contexts
+        local group=groups and groups.character
+        if not group then return false end
+        local master=group.master and group.master[current.unit]
+        local ms=master and master.state
+        if ms then
+            if ms.seat_info~=nil or ms.is_exiting or ms.exit_seat_blocked then return true end
+            if type(ms.current_state)=="table" and ms.current_state.name=="CharacterStateSeated" then return true end
+        end
+        local slave=group.slave and group.slave[current.unit]
+        local ss=slave and slave.state
+        if ss and ss.seat_info~=nil then return true end
+        return false
+    end
+    local function recovering(current)
+        if not current or current.spectating or game_now()~=current.game
+            or CameraManager~=current.manager or current.manager.viewport~=current.viewport
+            or current.manager.state~="follow" or not Unit.alive(current.unit)
+            or dead(current.game,current.unit) then return false end
+        local found,owned_count=false,0
+        for _,player in ipairs(current.game.players or {}) do
+            local go=player.player_go
+            if go==current.player then found=true end
+            if go and go:exists() and go:owned() then owned_count=owned_count+1 end
+        end
+        if not found or owned_count>1 or not current.player:exists()
+            or current.player:get("avatar_unit")~=current.unit then return false end
+        local _,unsupported=seat_for(current.game,current.unit)
+        return not unsupported
+    end
     local function rendered(current)
         if current and current.spectating then
             return scene_valid(current) and current.manager.state=="follow"
                 and current.present and Unit.alive(current.display_unit)
         end
         local exiting=current.seat_exit_until and Application.time_since_launch()<current.seat_exit_until
-        return supported(current) and (current.original_active or current.seat or exiting) and current.present and Unit.alive(current.display_unit)
+        local live_seat,live_unsupported=seat_for(current.game,current.unit)
+        local in_seat=current.seat or (live_seat and not live_unsupported) or exiting or seat_transition(current)
+        return (supported(current) or recovering(current)) and (current.original_active or in_seat)
+            and current.present and Unit.alive(current.display_unit)
     end
     local function candidates(current)
         local result={}
@@ -138,6 +179,18 @@ return function(host,modes,vehicles,focus_factory,view_factory)
         end
         return result
     end
+    local function pad_button_down(pad,name)
+        if not pad or type(pad.button_index)~='function' or type(pad.button)~='function' then return false end
+        if type(pad.active)=='function' then
+            local ok_a,active=pcall(pad.active)
+            if ok_a and not active then return false end
+        end
+        local ok,value=pcall(function()
+            local idx=pad.button_index(name)
+            return idx and pad.button(idx)
+        end)
+        return ok and (value==true or (type(value)=='number' and value>0.5)) or false
+    end
     local function spectator_input(current)
         local keys={}
         if Keyboard and Keyboard.button_index and Keyboard.button then
@@ -146,8 +199,36 @@ return function(host,modes,vehicles,focus_factory,view_factory)
                 keys[key]=ok and (value==true or (type(value)=='number' and value>0.5)) or false
             end
         end
+        -- HellBox 2026-11-29：手柄死亡观战用 LB / RB 切换队友视角
         local game=current.game
-        return keys,(game.text_chat and game.text_chat.active) or false
+        local pad_num
+        for _,player in ipairs(game.players or {}) do
+            if player.player_go==current.player then pad_num=player.pad_number;break end
+        end
+        local checked_pad=false
+        if type(pad_num)=='number' and pad_num>=1 and pad_num<=4 then
+            local pad=rawget(_G,'Pad'..tostring(pad_num))
+            if pad then
+                checked_pad=true
+                keys.lb=pad_button_down(pad,'left_shoulder')
+                keys.rb=pad_button_down(pad,'right_shoulder')
+            end
+        end
+        if not checked_pad then
+            for i=1,4 do
+                local pad=rawget(_G,'Pad'..tostring(i))
+                if pad then
+                    if pad_button_down(pad,'left_shoulder') then keys.lb=true end
+                    if pad_button_down(pad,'right_shoulder') then keys.rb=true end
+                end
+            end
+        end
+        local blocked=(game.text_chat and game.text_chat.active) or false
+        if not blocked and game.pause_menu and type(game.pause_menu.is_active)=='function' then
+            local ok_p,pa=pcall(game.pause_menu.is_active,game.pause_menu)
+            if ok_p and pa then blocked=true end
+        end
+        return keys,blocked
     end
     local function hook(current,object,key,make,resource)
         local prior=rawget(object,key)
@@ -227,7 +308,8 @@ return function(host,modes,vehicles,focus_factory,view_factory)
     end
     local function safe_return(current)
         if other_targets(current)==0 then return true end
-        return current.manager:is_position_inside_frustum(Unit.world_position(current.seat or current.unit,0),0.12,0.12,0.12,0.12)
+        local anchor=current.seat and Unit.alive(current.seat) and current.seat or current.unit
+        return current.manager:is_position_inside_frustum(Unit.world_position(anchor,0),0.12,0.12,0.12,0.12)
     end
     local function visual(current)
         if not rendered(current) then return end
@@ -242,15 +324,26 @@ return function(host,modes,vehicles,focus_factory,view_factory)
             position=current.focus.look(target and not dead(current.game,target.unit)
                 and Unit.alive(target.focus) and Unit.world_position(target.focus,0) or nil)
         else
-            local anchor=current.seat or current.unit
+            local live_seat,live_unsupported=seat_for(current.game,current.unit)
+            local seat_alive=current.seat and Unit.alive(current.seat) and current.seat or nil
+            local active_seat=seat_alive or (live_seat and not live_unsupported and live_seat) or nil
+            local anchor=active_seat or current.unit
             -- HellBox：原版往前多看（character / vehicle 组件每帧算的 look_ahead，载具倒车时朝后）
             local ahead
             -- 注意：分屏开着时作者 peer_modes 把自己人物的 look_ahead / is_reverse 拿去给队友发暗号（8～15、is_reverse=true，
             -- 每 0.5 秒变一次），真值存在 current.mode_wire 里；直接读字段会让镜头往身后来回猛冲（2026-11-19 用户实测：摇晃、反方向）。
-            local look=current.seat and context(current.game,current.seat,"camera_target") or current.target
+            -- HellBox 2026-11-28 & 11-30：载具归司机端管，坐后排/坦克炮手位时只有 slave camera_target；
+            -- 只找 master 会回落到人物自己的 current.target，绕过 mode_wire 直接读到 8~15 倒车暗号导致镜头往车后猛冲和抖动。
+            -- 乘车时优先读载具 master，其次读载具 slave；两者都未就绪时绝不回落到 current.target。
+            local look
+            if active_seat then
+                look=context(current.game,active_seat,"camera_target") or slave_context(current.game,active_seat,"camera_target")
+            else
+                look=current.target
+            end
             local look_state=look and look.state
             local amount,reverse
-            if not current.seat and current.mode_wire then
+            if not active_seat and current.mode_wire then
                 amount,reverse=current.mode_wire.look_ahead,current.mode_wire.is_reverse
             elseif look_state then
                 amount,reverse=look_state.look_ahead,look_state.is_reverse
@@ -525,8 +618,11 @@ return function(host,modes,vehicles,focus_factory,view_factory)
         end
         if record and record.spectating then
             local target=unit and context(game,unit,'camera_target')
+            local controllers=game and game.entity_manager and game.entity_manager.components
+            local tc=controllers and controllers.camera_target
+            local net_ready=target and target.go_id and tc and tc.replicator and tc.replicator.network_session
             local resumed=unit and not dead(game,unit) and target and target.state.active
-                and context(game,unit,'mover')
+                and net_ready and context(game,unit,'mover')
             if not scene_valid(record) or mask==0 or record.error
                 or record.manager.state~='follow' or resumed then
                 cleanup(record);record=nil;status.owned=0
@@ -562,15 +658,20 @@ return function(host,modes,vehicles,focus_factory,view_factory)
         local exiting=false
         if record then
             local now=Application.time_since_launch()
-            if record.seat and not seat and want then record.seat_exit_until=now+0.25;record.seat_exit_cap=now+3 end
+            local in_trans=seat_transition(record)
+            if ((record.seat and not seat) or (not seat and not record.original_active and not record.seat_exit_until and in_trans)) and want then
+                record.seat_exit_until=now+0.25;record.seat_exit_cap=now+3
+            end
             record.seat=seat
             if record.original_active or seat or not want then record.seat_exit_until=nil end
-            -- HellBox 2026-11-26（用户：上下车动作期间镜头会被拉到其他队友那边）：原版下车先清 current_seat_unit，
-            -- 下车动作（character.seat_info.exit_time，0.67～2.4 秒）播完、离开 CharacterStateSeated 时才把人物镜头 activate。
-            -- 作者只等 0.25 秒：动作没播完就收掉自己的镜头，这时自己的镜头目标还关着，原版镜头只框队友 = 拉到队友那边，
-            -- 位置限制也被提前还原。改成动作播着就一直算「正在下车」，最多 3 秒。
-            if record.seat_exit_until and character and not seat and character.state.seat_info~=nil then
-                record.seat_exit_until=math.max(record.seat_exit_until,math.min(now+0.25,record.seat_exit_cap or now))
+            -- HellBox 2026-11-26 & 11-29（用户：上下车动作期间镜头会被拉到其他队友那边）：
+            -- 原版下车先清 current_seat_unit，下车插值 seat_info 写在 slave character（而非 master！）上，
+            -- 且 exit_seat_blocked 寻找安全落点时仍留在 CharacterStateSeated，播完才在 on_exit 里 activate 人物镜头。
+            -- 这里同时检查 master 与 slave 的 seat_info / CharacterStateSeated / is_exiting / exit_seat_blocked，最多保持 3 秒。
+            if record.seat_exit_until and character and not seat and in_trans then
+                local cap=record.seat_exit_cap or now
+                if character.state and character.state.exit_seat_blocked then cap=math.max(cap,now+0.25) end
+                record.seat_exit_until=math.max(record.seat_exit_until,math.min(now+0.25,cap))
             end
             exiting=record.seat_exit_until and now<record.seat_exit_until
         end

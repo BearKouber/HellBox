@@ -139,17 +139,34 @@ do
 
 	G.effective_main = effective_main
 
+	local function hb_alive()
+		local a = rawget(_G, "HellBoxAlive")
+
+		return not (type(a) == "table" and type(a.off) == "function" and a.off())
+	end
+
+	local function effective_name()
+		return hb_alive() and G.name or ""
+	end
+
 	if type(sm) == "table" and type(sm.get_name) == "function" and sm.get_name ~= G.wrapped_get_name then
 		local orig = sm.get_name
 
 		G.orig_get_name = orig
 		G.wrapped_get_name = function(self, pad, ...)
 			local name = orig(self, pad, ...)
+
+			if not hb_alive() then
+				return name
+			end
+
 			local ok, mp = pcall(effective_main, pad)
 
 			if not ok then
 				return name
 			end
+
+			local cur_name = effective_name()
 
 			if pad == nil or pad == mp then
 				G.issued[name] = true
@@ -159,8 +176,8 @@ do
 					G.issued[name] = true
 				end
 
-				if G.name ~= "" then
-					name = fit(G.name)
+				if cur_name ~= "" then
+					name = fit(cur_name)
 					G.issued[name] = true
 				end
 			elseif type(pad) == "number" and type(name) == "string" then
@@ -169,8 +186,8 @@ do
 				if type(nick) == "string" and name == string.format("%s #%d", nick, pad) then
 					G.issued[name] = true
 
-					if G.name ~= "" then
-						name = fit(G.name, string.format(" #%d", pad))
+					if cur_name ~= "" then
+						name = fit(cur_name, string.format(" #%d", pad))
 						G.issued[name] = true
 					end
 				end
@@ -271,6 +288,52 @@ do
 		t[7] = seq
 	end
 
+	local file_timer = 0
+
+	local function poll_file(dt)
+		file_timer = file_timer - (dt or 0)
+
+		if file_timer > 0 then
+			return
+		end
+
+		file_timer = 0.8
+
+		local alive_now = hb_alive()
+		local changed = (G.last_alive ~= nil and G.last_alive ~= alive_now)
+
+		G.last_alive = alive_now
+
+		local appdata = os.getenv and os.getenv("APPDATA")
+		local f = appdata and io and io.open and io.open(appdata .. "/Arrowhead/Helldivers/hellbox/names.txt", "rb")
+
+		if f then
+			local text = f:read("*a") or ""
+
+			f:close()
+
+			if text ~= G.file_text and text:match("^HBNAMES1") then
+				G.file_text = text
+
+				for line in text:gmatch("[^\r\n]+") do
+					local v = line:match("^self=(.*)$")
+
+					if v ~= nil and v ~= G.name then
+						G.name = v
+						changed = true
+					end
+				end
+			end
+		end
+
+		if changed then
+			G.changes = (G.changes or 0) + 1
+			pcall(rename_live)
+		end
+	end
+
+	pcall(poll_file, 1)
+
 	local wm = rawget(_G, "WorldManager")
 
 	if type(wm) == "table" and type(wm.update) == "function" and wm.update ~= G.wrapped then
@@ -283,6 +346,8 @@ do
 				G.errors = (G.errors or 0) + 1
 				G.last_error = err
 			end
+
+			pcall(poll_file, dt)
 
 			return orig(self, dt, ...)
 		end

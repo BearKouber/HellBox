@@ -31,6 +31,12 @@ do
 
 		-- 参数照原版：draw_player_name_in_world(self, dt, hud_info, player, unit, health, shield, character, name, ...)
 		hud.draw_player_name_in_world = function(self, dt, info, player, unit, ...)
+			local a = rawget(_G, "HellBoxAlive")
+
+			if type(a) == "table" and type(a.off) == "function" and a.off() then
+				return orig(self, dt, info, player, unit, ...)
+			end
+
 			if unit ~= nil and gone(unit) then
 				pcall(function()
 					local texts = info.gui_objects.texts

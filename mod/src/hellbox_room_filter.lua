@@ -16,6 +16,11 @@ do
 	local HEX_SEP = "[Hex \194\183"
 
 	local function hidden(room, enabled)
+		local a = rawget(_G, "HellBoxAlive")
+		if type(a) == "table" and type(a.off) == "function" and a.off() then
+			return false
+		end
+
 		if not (enabled and type(room) == "table" and type(room.name) == "string") then
 			return false
 		end

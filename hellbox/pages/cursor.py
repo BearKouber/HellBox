@@ -100,27 +100,33 @@ class Tile(QWidget):
             p.drawPixmap(2, 2, self.pm)
 
 
-CURSOR_STATE = {"on": ("已替换", ui.GOOD), "old": ("待更新", ui.WARN), "off": ("原版", ui.MUTED),
-                "unknown": ("无法识别", ui.BAD)}
+CURSOR_STATE = {"on": ("已开启", ui.GOOD), "old": ("已开启", ui.GOOD), "off": ("原版", ui.MUTED),
+                "unknown": ("原版", ui.MUTED)}
 
 
 class CursorPage(Page):
     key = "cursor"
     tab = "指针"
-    when = "需先关闭游戏；装好后重新打开游戏生效"
+    when = "游戏运行时也能修改，立即生效"
     when_color = ui.MINT
 
     def build(self):
         cfg = cursor_mod.load()
         self.state_lab = ui.Label("", font=ui.f_zh(10, True))
         self.head_lay.addWidget(self.state_lab, 0, ui.Qt.AlignmentFlag.AlignVCenter)
+        self.enabled = ui.Var(bool(cfg["on"]))
         self.color = tuple(cfg["color"])
         self.opacity = ui.Var(cfg["opacity"])
         self.outline = ui.Var(cfg["outline"])
         self._pending = None
+        self._save_pending = None
 
         # ---- 左：设置
         card = ui.Card(self.view, "CURSOR", "指针设置", fill=ui.MINT)
+        self.tg_on = ui.Toggle(None, self.enabled, command=self._toggle_on)
+        card.row("启用自定义指针", self.tg_on,
+                 help="开启后使用热切换自定义颜色指针；关闭或退出 HellBox 后立即恢复原版系统光标。")
+
         self._label(card, "颜色")
         sw, swl = ui.hbox()
         self.swatches = []
@@ -141,19 +147,16 @@ class CursorPage(Page):
         self._label(card, "不透明度")
         self.op_text = ui.Label("", font=ui.f_mono(12, True))
         self.op_text.setFixedWidth(ui.chars(self.op_text.font(), 5))
-        card.add(ui.line(ui.Slider(None, self.opacity, 30, 100, command=lambda final: self.schedule(), width=250),
+        card.add(ui.line(ui.Slider(None, self.opacity, 30, 100, command=lambda final: self.schedule(final), width=250),
                          8, self.op_text))
 
         self._label(card, "黑边")
         w, lay = ui.hbox()
-        lay.addWidget(ui.Toggle(None, self.outline, command=self.refresh), 0, ui.Qt.AlignmentFlag.AlignVCenter)
+        lay.addWidget(ui.Toggle(None, self.outline, command=self._on_param_change), 0, ui.Qt.AlignmentFlag.AlignVCenter)
         lay.addStretch(1)
         card.add(w)
 
-        self.btn_install = ui.Button(None, "装到游戏里", self.install, kind="primary")
-        self.btn_restore = ui.Button(None, "恢复原版", self.restore)
-        card.add(ui.line(self.btn_install, 14, self.btn_restore), top=18)
-        self.hint = card.add(ui.text(card.body, "", muted=True, size=9), top=10)
+        self.hint = card.add(ui.text(card.body, "", muted=True, size=9), top=12)
 
         # ---- 右：预览
         pv = ui.Card(self.view, "PREVIEW", "预览", fill=ui.YELLOW)
@@ -188,13 +191,31 @@ class CursorPage(Page):
     # ---- 设置
     def current(self):
         cfg = cursor_mod.load()
-        cfg.update(color=list(self.color), opacity=int(self.opacity.get()),
+        cfg.update(on=bool(self.enabled.get()), color=list(self.color), opacity=int(self.opacity.get()),
                    outline=bool(self.outline.get()))
         return cfg
 
+    def _push_live(self, say_msg=False):
+        cfg = self.current()
+        try:
+            msg = cursor_mod.apply_live(cfg)
+            self.app.state["cursor"] = "on" if cfg["on"] else "off"
+            self.sync()
+            if say_msg:
+                self.app.say(msg, "ok")
+        except OSError as e:
+            self.app.say(T("没有完成：{0}", e), "err")
+
+    def _toggle_on(self):
+        self._push_live(say_msg=True)
+
+    def _on_param_change(self):
+        self.refresh()
+        self._push_live(say_msg=False)
+
     def set_color(self, rgb):
         self.color = tuple(rgb)
-        self.refresh()
+        self._on_param_change()
 
     def pick_color(self):
         c = QColorDialog.getColor(QColor(*self.color), self.app, "选指针颜色")
@@ -210,10 +231,15 @@ class CursorPage(Page):
         self.custom.draw(True)
         self.custom.setVisible(custom)
 
-    def schedule(self):
+    def schedule(self, final=False):
         self.op_text.config(text=f"{int(self.opacity.get())}%")
         ui.cancel(self._pending)
         self._pending = ui.after(60, self.refresh)
+        ui.cancel(self._save_pending)
+        if final:
+            self._push_live(say_msg=False)
+        else:
+            self._save_pending = ui.after(180, lambda: self._push_live(say_msg=False))
 
     def refresh(self):
         self._pending = None
@@ -228,37 +254,21 @@ class CursorPage(Page):
 
     def _loaded(self, ok, res):
         if ok:
-            self.pv_note.config(text="这里只是预览，点击「装到游戏里」才会生效。\n“不瞄准”需要在游戏设置里开启“准星总是可见”。")
+            self.pv_note.config(text="调节颜色、不透明度、黑边会立即热生效；关闭开关或关闭 HellBox 立刻恢复原版指针。\n“不瞄准”需要在游戏设置里开启“准星总是可见”。")
             self.refresh()
         else:
-            self.pv_note.config(text=T('读不到原版指针：{0}', tr(str(res))), fg=ui.BAD)
+            self.pv_note.config(text=T('读不到原版指针预览：{0}（不影响游戏内热生效）', tr(str(res))), fg=ui.MUTED)
         self.sync()
 
-    # ---- 装 / 还原
-    def install(self):
-        cfg = self.current()
-
-        def action():
-            cursor_mod.save(cfg)
-            return cursor_mod.install() + "重新打开游戏就生效。"
-
-        self.app.run(action, working="正在装指针…（大概十几秒）")
-
-    def restore(self):
-        cfg = self.current()
-
-        def action():
-            cursor_mod.save(cfg)
-            return cursor_mod.restore() + "重新打开游戏就生效。"
-
-        self.app.run(action, working="正在恢复原版指针…")
-
     def sync(self):
-        running = bool(self.app.state["running"])
-        ok = not self.app.busy and not running and cursor_mod.ready()
-        self.btn_install.set_enabled(ok)
-        self.btn_restore.set_enabled(ok and self.app.state["cursor"] != "off")
-        self.hint.config(text="游戏正在运行，请先关闭游戏再安装。" if running else "", fg=ui.WARN)
-        self.hint.setVisible(running)
-        text, color = CURSOR_STATE.get(self.app.state.get("cursor"), ("…", ui.MUTED))
+        on = self.app.mod_on()
+        live = on and not self.app.busy
+        self.tg_on.set_enabled(live)
+        if not on:
+            self.hint.config(text="「核心」未开启，请先到「关于」页开启核心。", fg=ui.WARN)
+        else:
+            self.hint.config(text="热切换：不需要关闭游戏，调节参数 1 秒内生效。", fg=ui.MUTED)
+        self.hint.setVisible(True)
+        cur = "on" if self.enabled.get() else "off"
+        text, color = CURSOR_STATE.get(cur, ("…", ui.MUTED))
         self.state_lab.config(text=T("现在：{0}", tr(text)), fg=color)

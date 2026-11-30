@@ -164,6 +164,10 @@ class ModPage(Page):
                                  "启用后刷怪不用图外和墙后面的位置；复活落点和墙、地图边至少隔 5 米，落到外面或太贴边就往里拉。"
                                  "怎么刷、刷几只照原版。刷怪由房主决定；当客机时只在有 MOD 的房间管自己的复活。",
                   flag="spawn_inside")
+        self._row(fix, "下车防穿地", "修复载具停在斜坡、洼地或台阶边缘时，下车点落在地表碰撞网格下方导致直接掉穿地图的问题。"
+                                 "仅当脚下本来有实心地面时将落点抬回地表；若车门探出悬崖外、下方本来无地面，仍照原版掉下去。"
+                                 "对载具归属方及本机下车均生效，无 HellBox 的队友照常同玩。",
+                  flag="seat_exit_fix")
         self._row(fix, "聊天输入法防闪退", "修复原版用中文输入法在聊天框打字可能闪退的问题。",
                   flag="ime_fix", credit=HALFSUGAR)
         self._dh_row(fix, "配合 QoL 的两处修正", "只在游戏里装了 QoL Mod 时有用：结算、星球奖励界面的名字照 QoL「名字用聊天字体」的设置；"
@@ -239,13 +243,9 @@ class ModPage(Page):
     def _campaign(self, update):
         def action():
             update()
+            build.write_live_options()
             if build.game_running():
-                from room_name_live import MAGIC_FRONT, live_set
-                live_set(build.front_mail(), magic=MAGIC_FRONT)
-                self.app.pending_install = True
-                return "已改，之后新出的星球生效。"
-            if build.status() in ("on", "old"):
-                build.install()
+                return "已改，游戏内热生效（战线需退出战役地图再进，报复关对之后新出的星球生效）。"
             return "已改，下次开游戏生效。"
 
         self.app.run(action)
@@ -313,13 +313,10 @@ class ModPage(Page):
 
         def action():
             build.set_commend_friends(on)
+            build.write_live_options()
             word = tr("打开") if on else tr("关闭")
             if build.game_running():
-                profile_feed.send("cf=1" if on else "cf=0")
-                self.app.pending_install = True
                 return T('好友点赞已{0}，下次打开右键菜单生效。', word)
-            if build.status() in ("on", "old"):
-                build.install()
             return T('好友点赞已{0}，下次开游戏生效。', word)
 
         self.app.run(action)

@@ -1,27 +1,35 @@
--- [hellbox drone light] 鬼城里的两盏灯（2026-11-20 HD1-035；同日第四版）。
+-- [hellbox drone light] 鬼城里的三盏灯（2026-11-20 HD1-035；2026-11-29 新增全载具车灯）。
 -- 用户：「鬼城太黑了……给小蜜蜂做成可以发光的，发光多少可以调整……只在鬼城生效灯光就更好了」；
 --   第一版不亮后：「加一个更亮的小蜜蜂和更亮的信标两个控件」；第二、三版试过探照灯和「所有地图」选项，
 --   用户实测后定：「探照灯删除，保留光圈，默认只在触发鬼城时候亮，这个选项删除」，光圈「也需要是逐渐变暗」。
+--   2026-11-29 用户：「所有载具上面没有车灯，但是机甲有，这个可以加上去吗？在鬼城时候开车可以有这个灯，效果可以跟机器人一样，
+--   可以自动适配无 hellbox 的玩家，两个人画面分别是有灯和没灯的效果最好」。
 --
 -- 设置在 hop.txt（hellbox_hop.lua 每秒读，这里看 HellBoxHop.config）：
---   drone_light / drone_light_percent、beacon_light / beacon_light_percent
+--   drone_light / drone_light_percent、beacon_light / beacon_light_percent、vehicle_light / vehicle_light_percent
 -- 灯光是每台电脑自己画的：只有装了 HellBox、开了开关、这一关是鬼城的电脑上才亮，别人看到原版，不传任何东西。
 --
--- 灯源是战备信标 gameobjects/flare_01（游戏脚本不能凭空造灯；信标有 3 盏灯，第一盏 type=0 四面照、intensity=1、照 2 米）。
+-- 灯源是战备信标 gameobjects/flare_01（位于常驻包 resource_packages/mission_common，每局任务必定已加载；
+--   信标有 3 盏灯，支持 Light.set_type(l, Light.SPOT / Light.OMNI)）：
 --   蜜蜂光圈：场上有无人机时在自己电脑上生成一个不联网的信标（World.spawn_unit，不进实体系统），藏起模型、只留一盏灯、白光，
 --     放在自己潜兵头顶 2.5 米，半径 6～14 米、亮度 2～7 倍，照出脚边一圈。
---     只在场上有无人机时才生成：叫无人机就得先扔一个信标，信标资源一定已经加载（没加载就生成会直接闪退）。
 --     无人机进场灯慢慢亮起来，离场（exit）慢慢暗掉；无人机先没了也照样暗完。几架无人机只点一盏灯。
 --   信标更亮：落地亮起来的信标（stratagem 组件 has_been_enabled）灯调亮调远；信标完成 / 取消后
 --     不马上恢复，几秒内慢慢暗回原样；游戏这时用 FlowCallbacks.disable_light 关掉的灯先替它开着，暗完再关；
---     信标先被收走了（东西落地）灯就跟着没了，和原版一样。2026-11-21 用户：以前这时原地补一盏灯接着暗，
---     落地时信标周围出现「颜色很奇怪、慢慢缩小」的光圈，要去掉（颜色怪：记下的颜色是引擎当帧的临时值，过几帧就成了乱数）。
+--     信标先被收走了（东西落地）灯就跟着没了，和原版一样。
+--   载具车灯：原版 VehicleComponent 对所有载具都发 flashlight_on，但仅机甲（exosuit）模型自带车灯，APC / HAV / 堡垒坦克 / 摩托车没有。
+--     这里在鬼城中监测场上所有 apc / bike 类型且自身无灯的载具，当 1 号驾驶位有活人、载具未毁且落地完成时，
+--     在本地生成隐形 flare_01（摩托车 1 盏居中前大灯，APC/HAV/堡垒坦克左右 2 盏对称前大灯），
+--     用 Light.set_type(l, "spot")（注意 Bitsquid 引擎此接口只认字符串 "spot"/"omni"/"directional"，传数字无效）
+--     将第 1 盏灯设为朝车头前方微俯的聚光灯，关闭其余灯（不加全向点光源，避免车身周围一片泛光）；
+--     下车或载具损毁时自动熄灭销毁。纯本地渲染，无 HellBox 玩家看到原版无灯。
 -- 第一次的关键数值写进 HellBox 日志，实测后好校准。全部 pcall 包着，哪一步不行就是不亮，不影响游戏。
 do
 	local G = HellBoxDroneLight or {}
 
 	HellBoxDroneLight = G
 	G.beacons = G.beacons or {}   -- 信标 -> rec
+	G.vehicles = G.vehicles or {} -- 载具 -> rec
 
 	local FLARE = "gameobjects/flare_01"
 	local ABOVE_DRONE = 8         -- 找不到自己的潜兵时，灯放在无人机脚下那个点上方几米（无人机本身的位置是地面上的点）
@@ -29,7 +37,10 @@ do
 	local ENTER_FADE = 2.5        -- 无人机进场时灯亮起来要几秒
 	local EXIT_FADE = 6           -- 无人机离场时灯暗下去要几秒
 	local BEACON_FADE = 4         -- 信标结束后亮光暗回原样要几秒
+	local VEH_ON_FADE = 0.25      -- 载具上车开灯渐变秒数
+	local VEH_OFF_FADE = 0.4      -- 载具下车关灯渐变秒数
 	local WARM = { 1, 0.95, 0.85 }
+	local HEADLIGHT_COLOR = { 1, 0.96, 0.88 }
 	local logged = {}
 
 	local function log(text)
@@ -418,9 +429,193 @@ do
 		rawset(fc, "_hb_beacon_fade", true)
 	end
 
+	-- ================================================================ 载具车灯（鬼城）
+	local function drop_vehicle(unit)
+		local rec = G.vehicles[unit]
+		G.vehicles[unit] = nil
+		if rec and rec.lamps then
+			for _, lp in ipairs(rec.lamps) do
+				destroy(lp.unit, lp.world)
+			end
+		end
+	end
+
+	local function drop_all_vehicles()
+		for unit in pairs(G.vehicles) do
+			drop_vehicle(unit)
+		end
+	end
+
+	local function mission_pkg_ready()
+		local boot = rawget(_G, "Boot")
+		local pm = type(boot) == "table" and boot.package_manager
+		if type(pm) == "table" and type(pm.is_package_online) == "function" then
+			local ok, on = pcall(pm.is_package_online, pm, "resource_packages/mission_common")
+			if ok then
+				return on == true
+			end
+		end
+		return true
+	end
+
+	local function spawn_spot_lamp(side_offset)
+		local unit, w, lights = spawn_lamp_unit()
+		if not unit then
+			return nil
+		end
+		if #lights == 0 then
+			destroy(unit, w)
+			return nil
+		end
+		local spot = lights[1]
+		for i, l in ipairs(lights) do
+			pcall(Light.set_enabled, l, i == 1)
+			pcall(Light.set_casts_shadows, l, false)
+		end
+		-- 引擎 Light.set_type 只接受字符串 "spot" / "omni" / "directional"（传数字 Light.SPOT 不会生效）
+		pcall(Light.set_type, spot, "spot")
+		pcall(Light.set_color, spot, Vector3(HEADLIGHT_COLOR[1], HEADLIGHT_COLOR[2], HEADLIGHT_COLOR[3]))
+		pcall(Light.set_falloff_start, spot, 3.5)
+		pcall(Light.set_falloff_exponent, spot, 0.8)
+		pcall(Light.set_spot_angle_start, spot, math.rad(20))
+		pcall(Light.set_spot_angle_end, spot, math.rad(38))
+		pcall(Light.set_spot_falloff_exponent, spot, 1.0)
+		return { unit = unit, world = w, spot = spot, side = side_offset }
+	end
+
+	local function make_vehicle_lamp(vtype)
+		if not mission_pkg_ready() then
+			return { failed = true }
+		end
+		local offsets = (vtype == "bike") and { 0 } or { -0.65, 0.65 }
+		local lamps = {}
+		for _, off in ipairs(offsets) do
+			local lp = spawn_spot_lamp(off)
+			if not lp then
+				for _, prev in ipairs(lamps) do
+					destroy(prev.unit, prev.world)
+				end
+				return { failed = true }
+			end
+			lamps[#lamps + 1] = lp
+		end
+		if not logged.vehicle then
+			logged.vehicle = true
+			local after_type = getter("type", lamps[1].spot)
+			log(string.format("vehicle light: created for %s (beams=%d, after_type=%s)", tostring(vtype), #lamps, tostring(after_type)))
+		end
+		return { lamps = lamps, level = 0, vtype = vtype }
+	end
+
+	local function vehicle_lamps_alive(rec)
+		if not rec or not rec.lamps or #rec.lamps == 0 then
+			return false
+		end
+		for _, lp in ipairs(rec.lamps) do
+			if not lp.unit or not Unit.alive(lp.unit) then
+				return false
+			end
+		end
+		return true
+	end
+
+	local function shine_vehicle(rec, veh_unit, vtype, p)
+		local ok_p, pos = pcall(Unit.world_position, veh_unit, 0)
+		local ok_r, rot = pcall(Unit.world_rotation, veh_unit, 0)
+		if not (ok_p and pos and ok_r and rot) then
+			return
+		end
+		local fwd = Quaternion.forward(rot)
+		local right = Quaternion.right(rot)
+		local up = Quaternion.up(rot)
+		local is_bike = (vtype == "bike")
+		local front = is_bike and 1.0 or 1.85
+		local height = is_bike and 1.15 or 1.45
+		-- 朝车头正前方微俯约 12° 照亮前方地面（略增俯角与强度，亮度高于机甲车灯，不做车身泛光）
+		local beam_dir = Vector3.normalize(fwd - up * 0.21)
+		local lamp_rot = Quaternion.look(beam_dir, up)
+		local k = rec.level * rec.level
+		local reach = 20 + 0.22 * p
+		local dual_mul = (#rec.lamps > 1) and 0.85 or 1.0
+		local inten = (5.5 + 12.5 * p / 100) * dual_mul * k
+		for _, lp in ipairs(rec.lamps) do
+			local lamp_pos = pos + fwd * front + right * lp.side + up * height
+			pcall(Unit.set_local_position, lp.unit, 0, lamp_pos)
+			pcall(Unit.set_local_rotation, lp.unit, 0, lamp_rot)
+			pcall(Light.set_falloff_end, lp.spot, reach)
+			pcall(Light.set_intensity, lp.spot, inten)
+		end
+	end
+
+	local function vehicle_has_own_light(unit)
+		local ok, n = pcall(Unit.num_lights, unit)
+		return ok and type(n) == "number" and n > 0
+	end
+
+	local function update_vehicles(state, c)
+		-- 兼容老配置未写 vehicle_light 字段时默认开启，仅显式为 "0" 时关闭
+		if c.vehicle_light == "0" then
+			if next(G.vehicles) then
+				drop_all_vehicles()
+			end
+			return
+		end
+		local p = pct(c, "vehicle_light_percent")
+		local d = dt()
+		local seen = {}
+		for unit, ctx in pairs(contexts(state, "vehicle", "slave")) do
+			if Unit.alive(unit) then
+				local s = type(ctx) == "table" and ctx.state
+				local vinfo = type(s) == "table" and s.vehicle_info
+				local vtype = type(vinfo) == "table" and vinfo.vehicle_type
+				if (vtype == "apc" or vtype == "bike") and not vehicle_has_own_light(unit) then
+					local dead = s.health_state and s.health_state.is_dead
+					if not dead then
+						seen[unit] = true
+						local spawned = (tonumber(s.spawn_timer) or 0) <= 0
+						local driver = s.seat_state and s.seat_state.seated_units and s.seat_state.seated_units[1]
+						local driver_on = spawned and driver ~= nil and Unit.alive(driver)
+						local rec = G.vehicles[unit]
+						if rec and not rec.failed and not vehicle_lamps_alive(rec) then
+							drop_vehicle(unit)
+							rec = nil
+						end
+						if driver_on then
+							if not rec then
+								rec = make_vehicle_lamp(vtype)
+								G.vehicles[unit] = rec
+							end
+							if not rec.failed then
+								rec.level = math.min(1, rec.level + d / VEH_ON_FADE)
+								shine_vehicle(rec, unit, vtype, p)
+							end
+						elseif rec then
+							if rec.failed then
+								G.vehicles[unit] = nil
+							else
+								rec.level = rec.level - d / VEH_OFF_FADE
+								if rec.level <= 0 then
+									drop_vehicle(unit)
+								else
+									shine_vehicle(rec, unit, vtype, p)
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+		for unit in pairs(G.vehicles) do
+			if not seen[unit] then
+				drop_vehicle(unit)
+			end
+		end
+	end
+
 	-- ================================================================
 	local function release_all()
 		drop_lamp()
+		drop_all_vehicles()
 		for unit, rec in pairs(G.beacons) do
 			if Unit.alive(unit) then
 				restore_beacon(rec)
@@ -433,7 +628,7 @@ do
 		local state = game_state()
 		local c = state and config()
 		if not (state and ghost(state)) then
-			if G.lamp or next(G.beacons) then
+			if G.lamp or next(G.beacons) or next(G.vehicles) then
 				release_all()
 			end
 			return
@@ -441,6 +636,7 @@ do
 		hook_flow()
 		update_lamp(state, c)
 		update_beacons(state, c)
+		update_vehicles(state, c)
 	end
 	G.update = update
 	G.release_all = release_all

@@ -170,6 +170,8 @@ do
 	local live = {}
 	local defaults = hop_defaults or {}
 	local config = setmetatable({}, {__index = function(_, key)
+		local a = rawget(_G, "HellBoxAlive")
+		if type(a) == "table" and type(a.off) == "function" and a.off() then return "0" end
 		local value = live[key]
 		if value == nil then value = defaults[key] end
 		return value

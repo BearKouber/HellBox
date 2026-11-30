@@ -157,8 +157,9 @@ do
 	local env = make_env("p1", lobby)
 	local ds = env.DifficultySettings
 
-	check(#ds.difficulty_points_scale == 8, "难度倍数补到 8 档")
+	check(#ds.difficulty_points_scale == 15, "难度倍数补到 15 档")
 	check(ds.difficulty_points_scale[4] == 2, "1～4 档不动")
+	check(ds.difficulty_points_scale[13] == 4.25, "13 人档为 4.25")
 
 	-- 照抄原版 difficulty_settings 172-192 行
 	local function calc(mission_diff, dist, pct, n)
@@ -174,7 +175,7 @@ do
 
 	local last = 0
 
-	for n = 1, 8 do
+	for n = 1, 13 do
 		local ok, v = pcall(calc, 10, 0.5, 0.5, n)
 
 		check(ok and type(v) == "number", n .. " 人难度算得出 " .. tostring(v))
@@ -296,6 +297,136 @@ do
 	nmenu.players = players_of({ P[2], P[3], P[4], P[5] })
 	nenv.StateMenu.rpc_on_join_request(nmenu, P[6], "hash", "eh|hb8", "np", 1)
 	check(#naccepted == 0 and #ndenied == 2, "申请时说自己是原版的，名单里有也按原版算")
+end
+
+-- ========== 5. 三级版本兼容（原版 4 / 老版 8 / 新版 13）与 13 人房主迁移
+do
+	local P13 = {}
+
+	for i = 1, 14 do
+		P13[i] = string.format("11000013000%04x", i)
+	end
+
+	local LEGACY8 = "110000180008888"
+	local hl = new_lobby({ P13[1], P13[2], P13[3], P13[4], P13[5], P13[6], P13[7], P13[8], P13[9] }, P13[1], P13[1])
+	local henv, hrun, hdenied, haccepted = make_env(P13[1], hl)
+
+	for i = 2, 8 do
+		henv.HellBox8P.peer_cap[P13[i]] = 13
+		henv.HellBox8P.peers[P13[i]] = true
+	end
+
+	hrun()
+
+	local str13 = hl:get_room_data_string()
+	local parsed13 = data_string_to_table(str13, henv.GameSettings.room_data_values)
+
+	check(parsed13.hb8 == "1" and parsed13.hb13 == "1", "房间数据同时写 hb8=1 与 hb13=1")
+	check(type(parsed13.hb13p) == "string" and parsed13.hb13p:find(P13[8]:sub(-6), 1, true), "房间数据写 13p 末 6 位名单")
+
+	-- 全员 13 人版：第 9～13 人可进，第 14 人被拒
+	local hmenu = setmetatable({ players = players_of({ P13[1], P13[2], P13[3], P13[4], P13[5], P13[6], P13[7], P13[8] }), network_router = router(hdenied) }, { __index = henv.StateMenu })
+
+	henv.StateMenu.rpc_on_join_request(hmenu, P13[9], "hash", "eh|hb8|hb13", "np", 1)
+	check(#haccepted == 1 and haccepted[1] == P13[9], "全员新版允许第 9 人加入")
+
+	-- 老版 8 人客户端试图进已有第 9 号位的房间：必须拒绝防对方闪退
+	hmenu.players = players_of({ P13[1], P13[2], P13[3], P13[4], P13[5], P13[6], P13[7], P13[8], P13[9] })
+	henv.StateMenu.rpc_on_join_request(hmenu, LEGACY8, "hash", "eh|hb8", "np", 1)
+	check(#hdenied == 1, "9 号位有人时拒绝老版 8 人客户端")
+
+	-- 房里有老版 8 人客户端（在 1～8 号内）：上限降为 8，第 9 人被拒
+	henv.HellBox8P.peer_cap[LEGACY8] = 8
+	henv.HellBox8P.peers[LEGACY8] = true
+	hmenu.players = players_of({ P13[1], P13[2], P13[3], P13[4], P13[5], P13[6], P13[7], LEGACY8 })
+	henv.StateMenu.rpc_on_join_request(hmenu, P13[10], "hash", "eh|hb8|hb13", "np", 1)
+	check(#hdenied == 2, "房里有老版 8 人玩家时按 8 人上限拒第 9 人")
+
+	-- 全员新版 13 人已满：第 14 人被拒
+	local full13 = {}
+
+	for i = 1, 13 do
+		full13[i] = P13[i]
+		henv.HellBox8P.peer_cap[P13[i]] = 13
+		henv.HellBox8P.peers[P13[i]] = true
+	end
+
+	hmenu.players = players_of(full13)
+	henv.StateMenu.rpc_on_join_request(hmenu, P13[14], "hash", "eh|hb8|hb13", "np", 1)
+	check(#hdenied == 3, "13 人满员时拒第 14 人")
+
+	-- 新版房主迁移后通过 hb13p 认得 13p 玩家，可继续放进第 9 人
+	local cl13 = new_lobby({ P13[2], P13[3], P13[4], P13[5], P13[6], P13[7], P13[8], P13[9], P13[10] }, P13[1], P13[2])
+	local cenv13, _, cdenied13, caccepted13 = make_env(P13[2], cl13)
+
+	cenv13.StateMenu.rpc_on_lobby_data_changed(setmetatable({}, { __index = cenv13.StateMenu }), P13[1], str13)
+	cl13.host_peer = P13[2]
+
+	local cmenu13 = setmetatable({ players = players_of({ P13[2], P13[3], P13[4], P13[5], P13[6], P13[7], P13[8], P13[1] }), network_router = router(cdenied13) }, { __index = cenv13.StateMenu })
+
+	cenv13.StateMenu.rpc_on_join_request(cmenu13, P13[9], "hash", "eh|hb8|hb13", "np", 1)
+	check(#caccepted13 == 1 and #cdenied13 == 0, "13 人房主迁移后凭 hb13p 允许第 9 人加入")
+end
+
+-- ========== 6. 关闭 HellBox（HellBoxAlive.on() == false）时多人不生效，按原版 4 人运行
+do
+	local alive_flag = true
+	local created_n = {}
+	local hl = new_lobby({ P[1], P[2], P[3], P[4] }, P[1], P[1])
+	local henv, hrun, hdenied, haccepted = make_env(P[1], hl)
+	henv.HellBoxAlive = { on = function() return alive_flag end, off = function() return not alive_flag end }
+	henv.NetworkRoom = { create = function(_self, n) created_n[#created_n + 1] = n end }
+	henv.MenuScreenCampaignMultiplayer = {
+		extract_room_info = function(_self, _name, _data) return { num_players = 4 } end,
+		extract_friend_room_info = function(_self, _name, _info) return { num_players = 4 } end,
+		draw_rooms_info = function() end,
+		trigger_join_dialog = function(self) self.last_join_n = self.displayable_rooms[self.selected_room].num_players end,
+	}
+	for i = 2, 4 do
+		henv.HellBox8P.peer_cap[P[i]] = 13
+		henv.HellBox8P.peers[P[i]] = true
+	end
+
+	-- 开着 HellBox：engine_hash 带 |hb8|hb13、建房用 13、房间数据有 hb8/hb13、第 5 人可进
+	hrun()
+	check(henv.BUILD_ENGINE_HASH == "test_hash|hb8|hb13", "HellBox 开着时 engine_hash 带 |hb8|hb13")
+	henv.NetworkRoom:create(4)
+	check(created_n[#created_n] == 13, "HellBox 开着时建房上限改为 13")
+	local on_data = data_string_to_table(hl:get_room_data_string(), henv.GameSettings.room_data_values)
+	check(on_data.hb8 == "1" and on_data.hb13 == "1", "HellBox 开着时房间数据带 hb8/hb13")
+
+	-- 关闭 HellBox：engine_hash 还原、建房用 4、房间数据清空、第 5 人被拒、<=4 人允许原版玩家进、房间列表按 4 人算
+	alive_flag = false
+	hrun()
+	check(henv.BUILD_ENGINE_HASH == "test_hash", "HellBox 关闭后 engine_hash 还原为原版")
+	henv.NetworkRoom:create(4)
+	check(created_n[#created_n] == 4, "HellBox 关闭后建房上限保持原版 4")
+	local off_data = data_string_to_table(hl:get_room_data_string(), henv.GameSettings.room_data_values)
+	check(off_data.hb8 == nil and off_data.hb13 == nil and off_data.hb8p == nil and off_data.hb13p == nil, "HellBox 关闭后房间数据清空 hb8/hb13")
+
+	local menu = setmetatable({ players = players_of({ P[1], P[2], P[3], P[4] }), network_router = router(hdenied) }, { __index = henv.StateMenu })
+	henv.StateMenu.rpc_on_join_request(menu, P[5], "hash", "eh|hb8|hb13", "np", 1)
+	check(#haccepted == 0 and #hdenied == 1, "HellBox 关闭后第 5 人（即使有 HellBox）也被拒")
+
+	menu.players = players_of({ P[1], P[2], P[3] })
+	henv.StateMenu.rpc_on_join_request(menu, VANILLA, "hash", "eh", "np", 1)
+	check(#haccepted == 1 and haccepted[1] == VANILLA, "HellBox 关闭后 <=4 人时允许原版无 MOD 玩家进房")
+
+	local mp = setmetatable({ displayable_rooms = {}, selected_room = 1 }, { __index = henv.MenuScreenCampaignMultiplayer })
+	local r13 = mp:extract_room_info("room", hl:get_room_data_string() .. "|1| |1| ")
+	r13._hb8_cap = 13
+	mp.displayable_rooms[1] = r13
+	mp:draw_rooms_info()
+	check(r13["#MAX_PLAYERS"] == 4, "HellBox 关闭后房间列表显示上限按原版 4")
+	mp:trigger_join_dialog()
+	check(mp.last_join_n == 4, "HellBox 关闭后进房校验不做 13 人偏移")
+
+	-- 重新打开 HellBox：恢复多人上限与标记
+	alive_flag = true
+	hrun()
+	check(henv.BUILD_ENGINE_HASH == "test_hash|hb8|hb13", "重新打开 HellBox 后恢复 engine_hash 多人标记")
+	mp:draw_rooms_info()
+	check(r13["#MAX_PLAYERS"] == 13, "重新打开 HellBox 后房间列表恢复显示 13")
 end
 
 print(string.format("PASS=%d FAIL=%d", pass, fail))

@@ -518,8 +518,10 @@ do
 			local orig = cls.on_enter
 
 			G.on_enter = function(...)
+				local a = rawget(_G, "HellBoxAlive")
+				local off = type(a) == "table" and type(a.off) == "function" and a.off() or false
 				local self = (...)
-				if G.pending and rawget(_G, "SaveManager") and (not self.parent or self.parent.is_server) then
+				if not off and G.pending and rawget(_G, "SaveManager") and (not self.parent or self.parent.is_server) then
 					G.pending = false
 					SaveManager:set("available_planets", nil)
 					SaveManager:set("current_planet", nil)

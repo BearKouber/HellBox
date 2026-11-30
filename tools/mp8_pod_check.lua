@@ -698,22 +698,23 @@ local P = {
 }
 local OLD_PEER = "11000019999999"
 
--- ========== 1. 设置表补到 2 个座位、幂等、__protected_table 穿透、1 号座位原样
+-- ========== 1. 设置表补到 4 个座位、幂等、__protected_table 穿透、1 号座位原样
 do
 	local h = make_harness({ me = P[1], protected = false })
 	local si = h.pod_seats_raw.seat_info
-	check(#si == 2, "设置表补到 2 个座位")
+	check(#si == 4, "设置表补到 4 个座位")
 	check(si[1].name == "drop_pod" and si[1].attach_node == "j_character_attach" and si[1].enter_time == 3 and si[1].actor == "c_interact_collision", "1 号座位字段原样")
 	check(si[2] ~= si[1] and si[2].name == "drop_pod" and si[2].attach_node == "j_character_attach" and si[2].can_interact == si[1].can_interact, "2 号座位浅拷贝自 1 号且含 can_interact")
+	check(si[4] ~= si[1] and si[4].name == "drop_pod" and si[4].can_interact == si[1].can_interact, "4 号座位浅拷贝自 1 号且含 can_interact")
 	-- 推进 1 秒让 hook_all 再跑一次，验证幂等
 	h.set_time(12.0)
 	h.tick_wm()
-	check(#si == 2, "hook_all 再跑一次仍是 2 个座位（幂等）")
+	check(#si == 4, "hook_all 再跑一次仍是 4 个座位（幂等）")
 
 	-- 代理保护表（__protected_table）测试
 	local hp = make_harness({ me = P[1], protected = true })
-	check(#hp.pod_seats_raw == 2, "带 __protected_table 的设置表同样补到 2 个座位")
-	check(hp.pod_seats_raw[2].name == "drop_pod" and hp.pod_seats_raw[2].enter_time == 3, "保护表 2 号座位字段完整")
+	check(#hp.pod_seats_raw == 4, "带 __protected_table 的设置表同样补到 4 个座位")
+	check(hp.pod_seats_raw[2].name == "drop_pod" and hp.pod_seats_raw[4].enter_time == 3, "保护表 2～4 号座位字段完整")
 end
 
 -- ========== 2. 全 8 人模式房间：同舱 2 人、第 3 人拒、1 人开着、2 人 2.5 秒关、8 人全进压到 3 秒
@@ -727,7 +728,7 @@ do
 
 	local pod1 = h.pods[1]
 	local ctx1 = pod1.master_components.seat
-	check(ctx1.state.actor_to_seat[0] == 2, "前置核对：原版 var_0_3 在 2 座位时把 actor 0 映射到 2")
+	check(ctx1.state.actor_to_seat[0] == 4, "前置核对：原版 var_0_3 在 4 座位时把 actor 0 映射到 4")
 
 	local chars = {}
 	for i = 1, 8 do
@@ -737,7 +738,7 @@ do
 	-- 第 1 个人进舱 1 → 应坐 1 号座位
 	h.seat_inst:command_master(pod1, ctx1, "interact", { interactor = chars[1], actor = 0 })
 	check(ctx1.state.seated_units[1] == chars[1] and ctx1.state.seated_units[2] == nil, "8 人房第 1 人进舱坐 1 号座位")
-	check(ctx1.state.actor_to_seat[0] == 2, "command_master 完后 actor_to_seat 还原")
+	check(ctx1.state.actor_to_seat[0] == 4, "command_master 完后 actor_to_seat 还原")
 
 	-- 舱 1 只有 1 人时，跑 4 秒（超过 2.5 秒）仍保持开着、set_enabled 为 true
 	for step = 1, 8 do
@@ -794,7 +795,7 @@ do
 	local c1 = h.make_char(P[1])
 	local c2 = h.make_char(P[2])
 
-	check(ctx1.state.actor_to_seat[0] == 2, "有原版玩家前 actor_to_seat 原值仍是 2")
+	check(ctx1.state.actor_to_seat[0] == 4, "有原版玩家前 actor_to_seat 原值仍是 4")
 	h.seat_inst:command_master(pod1, ctx1, "interact", { interactor = c1, actor = 0 })
 	check(ctx1.state.seated_units[1] == c1 and ctx1.state.seated_units[2] == nil, "房里有原版玩家时第 1 人坐 1 号座位（绝不坐 2 号）")
 
@@ -810,13 +811,13 @@ do
 	check(pod1.master_components.drop_pod.state.is_open == false, "房里有原版玩家时 1 人过 2.5 秒就关舱")
 end
 
--- ========== 4. 1 号座位人出舱、2 号还有人：下一个人坐 1 号
+-- ========== 4. 1 号座位人出舱、2 号还有人：下一个人坐 1 号（5 人自适应为每舱 2 人）
 do
 	local h = make_harness({ me = P[1] })
-	for i = 2, 4 do
+	for i = 2, 5 do
 		h.env.HellBox8P.peers[P[i]] = true
 	end
-	h.menu.players = h.make_players({ P[1], P[2], P[3], P[4] })
+	h.menu.players = h.make_players({ P[1], P[2], P[3], P[4], P[5] })
 	h.menu:update(0.1)
 
 	local pod1 = h.pods[1]
@@ -830,33 +831,39 @@ do
 	check(ctx1.state.seated_units[1] == c3 and ctx1.state.seated_units[2] == c2, "1 号出舱、2 号有人时，下一个人补进 1 号座位")
 end
 
--- ========== 5. 所有在场人都进舱（3 人：2+1）→ 1 人的舱也关；BRIEFING 后有人的舱都关、空舱保持开
+-- ========== 5. 所有在场人都进舱（5 人：2+2+1）→ 1 人的舱也关；BRIEFING 后有人的舱都关、空舱保持开
 do
 	local h = make_harness({ me = P[1] })
-	h.env.HellBox8P.peers[P[2]] = true
-	h.env.HellBox8P.peers[P[3]] = true
-	h.menu.players = h.make_players({ P[1], P[2], P[3] })
+	for i = 2, 5 do
+		h.env.HellBox8P.peers[P[i]] = true
+	end
+	h.menu.players = h.make_players({ P[1], P[2], P[3], P[4], P[5] })
 	h.menu:update(0.1)
 
-	local c1, c2, c3 = h.make_char(P[1]), h.make_char(P[2]), h.make_char(P[3])
-	h.seat_inst:command_master(h.pods[1], h.pods[1].master_components.seat, "interact", { interactor = c1, actor = 0 })
-	h.seat_inst:command_master(h.pods[1], h.pods[1].master_components.seat, "interact", { interactor = c2, actor = 0 })
-	h.seat_inst:command_master(h.pods[2], h.pods[2].master_components.seat, "interact", { interactor = c3, actor = 0 })
+	local cs = {}
+	for i = 1, 5 do
+		cs[i] = h.make_char(P[i])
+	end
+	h.seat_inst:command_master(h.pods[1], h.pods[1].master_components.seat, "interact", { interactor = cs[1], actor = 0 })
+	h.seat_inst:command_master(h.pods[1], h.pods[1].master_components.seat, "interact", { interactor = cs[2], actor = 0 })
+	h.seat_inst:command_master(h.pods[2], h.pods[2].master_components.seat, "interact", { interactor = cs[3], actor = 0 })
+	h.seat_inst:command_master(h.pods[2], h.pods[2].master_components.seat, "interact", { interactor = cs[4], actor = 0 })
+	h.seat_inst:command_master(h.pods[3], h.pods[3].master_components.seat, "interact", { interactor = cs[5], actor = 0 })
 
 	h.set_time(h.get_time() + 0.1)
 	h.menu:update(0.1)
-	check(h.env.HellBox8P.pod.close_all == true, "3 人全部进舱（2+1）时 close_all 为真")
+	check(h.env.HellBox8P.pod.close_all == true, "5 人全部进舱（2+2+1）时 close_all 为真")
 	h.dp_inst:update_masters(h.pod_master_map, 2.6)
 	check(h.pods[1].master_components.drop_pod.state.is_open == false, "2 人舱关上")
-	check(h.pods[2].master_components.drop_pod.state.is_open == false, "全员进舱后 1 人的舱也关上")
-	check(h.pods[3].master_components.drop_pod.state.is_open == true, "空舱保持开着（不随出发 drop）")
+	check(h.pods[3].master_components.drop_pod.state.is_open == false, "全员进舱后 1 人的舱也关上")
+	check(h.pods[4].master_components.drop_pod.state.is_open == true, "空舱保持开着（不随出发 drop）")
 
 	-- BRIEFING 阶段即使有人没进舱，有人的舱也要关
 	local h2 = make_harness({ me = P[1] })
-	for i = 2, 4 do
+	for i = 2, 5 do
 		h2.env.HellBox8P.peers[P[i]] = true
 	end
-	h2.menu.players = h2.make_players({ P[1], P[2], P[3], P[4] })
+	h2.menu.players = h2.make_players({ P[1], P[2], P[3], P[4], P[5] })
 	h2.menu:update(0.1)
 	h2.seat_inst:command_master(h2.pods[1], h2.pods[1].master_components.seat, "interact", { interactor = h2.make_char(P[1]), actor = 0 })
 	h2.menu.menu_state = h2.menu.MENU_STATE_BRIEFING
@@ -868,12 +875,14 @@ do
 	check(h2.pods[2].master_components.drop_pod.state.is_open == true, "BRIEFING 后空舱仍开着")
 end
 
--- ========== 6. 客机 can_interact（含 setup_slave 时序与朝向判断）
+-- ========== 6. 客机 can_interact（含 setup_slave 时序与朝向判断；5 人自适应每舱 2 人）
 do
 	local h = make_harness({ me = P[2], host_peer = P[1] })
-	-- 客机通过 hb8p 名单认得 P[1]
-	h.env.HellBox8P.tails[P[1]:sub(-6)] = true
-	h.menu.players = h.make_players({ P[1], P[2] })
+	-- 客机通过 hb8p 名单认得 P[1]、P[3..5]
+	for _, idx in ipairs({ 1, 3, 4, 5 }) do
+		h.env.HellBox8P.tails[P[idx]:sub(-6)] = true
+	end
+	h.menu.players = h.make_players({ P[1], P[2], P[3], P[4], P[5] })
 	h.menu:update(0.1)
 
 	-- 模拟原版 setup_slave：调用 reload_slave 时 state.seat_info 还是 nil！
@@ -908,11 +917,13 @@ do
 	check(slave_state.can_interact(facing_player, act) == false, "客机有原版玩家时 1 号有人 → can_interact=false")
 end
 
--- ========== 7. draw_ui 绘制次数、还原与异常安全；command_master 抛错还原 actor_to_seat
+-- ========== 7. draw_ui 绘制次数、还原与异常安全；command_master 抛错还原 actor_to_seat（5 人房每舱 2 人）
 do
 	local h = make_harness({ me = P[1] })
-	h.env.HellBox8P.peers[P[2]] = true
-	h.menu.players = h.make_players({ P[1], P[2] })
+	for i = 2, 5 do
+		h.env.HellBox8P.peers[P[i]] = true
+	end
+	h.menu.players = h.make_players({ P[1], P[2], P[3], P[4], P[5] })
 	h.menu:update(0.1)
 
 	local pod1 = h.pods[1]
@@ -1058,8 +1069,10 @@ end
 -- ========== 10. 规则过期：StateMenu.update 超过 POD_STALE 没跑 → 回每舱 1 人（update_masters 走原版）
 do
 	local h = make_harness({ me = P[1] })
-	h.env.HellBox8P.peers[P[2]] = true
-	h.menu.players = h.make_players({ P[1], P[2] })
+	for i = 2, 5 do
+		h.env.HellBox8P.peers[P[i]] = true
+	end
+	h.menu.players = h.make_players({ P[1], P[2], P[3], P[4], P[5] })
 	h.set_time(30.0)
 	h.menu:update(0.1)
 
@@ -1078,6 +1091,79 @@ do
 	h.reset_vanilla_dp_calls()
 	h.dp_inst:update_masters(h.pod_master_map, 2.6)
 	check(h.get_vanilla_dp_calls() == 1 and pod1.master_components.drop_pod.state.is_open == false, "规则过期后回每舱 1 人，update_masters 走原版且 1 人关舱")
+end
+
+-- ========== 11. 13 人自适应出发舱（1～4 人 1/舱、5～8 人 2/舱、9～12 人 3/舱、13 人 4/舱）与老版 8 人降级请出
+do
+	local P13 = {}
+	for i = 1, 13 do
+		P13[i] = string.format("1100001300%04x", i)
+	end
+	local LEGACY8 = "11000018008888"
+
+	local h = make_harness({ me = P13[1] })
+	for i = 2, 13 do
+		h.env.HellBox8P.peer_cap[P13[i]] = 13
+		h.env.HellBox8P.peers[P13[i]] = true
+	end
+
+	-- 4 人 → cap=1
+	h.menu.players = h.make_players({ P13[1], P13[2], P13[3], P13[4] })
+	h.menu:update(0.1)
+	check(h.env.HellBox8P.pod.cap == 1, "4 人全员新版时自适应 cap == 1")
+
+	-- 8 人 → cap=2
+	h.menu.players = h.make_players({ P13[1], P13[2], P13[3], P13[4], P13[5], P13[6], P13[7], P13[8] })
+	h.menu:update(0.1)
+	check(h.env.HellBox8P.pod.cap == 2, "8 人全员新版时自适应 cap == 2")
+
+	-- 12 人 → cap=3（3 × 4）
+	local list12 = {}
+	for i = 1, 12 do list12[i] = P13[i] end
+	h.menu.players = h.make_players(list12)
+	h.menu:update(0.1)
+	check(h.env.HellBox8P.pod.cap == 3, "12 人全员新版时自适应 cap == 3（3x4）")
+
+	-- 13 人 → cap=4（最多 4 人/舱，全部 13 人能进舱并触发 3 秒倒计时）
+	h.menu.players = h.make_players(P13)
+	h.menu:update(0.1)
+	check(h.env.HellBox8P.pod.cap == 4, "13 人全员新版时自适应 cap == 4")
+
+	local chars13 = {}
+	for i = 1, 13 do chars13[i] = h.make_char(P13[i]) end
+	-- 1 号舱坐 4 人，2～4 号舱各坐 3 人 = 13 人
+	for k = 1, 4 do
+		h.seat_inst:command_master(h.pods[1], h.pods[1].master_components.seat, "interact", { interactor = chars13[k], actor = 0 })
+	end
+	for p_idx = 2, 4 do
+		for k = 1, 3 do
+			local idx = 4 + (p_idx - 2) * 3 + k
+			h.seat_inst:command_master(h.pods[p_idx], h.pods[p_idx].master_components.seat, "interact", { interactor = chars13[idx], actor = 0 })
+		end
+	end
+	check(h.menu:get_occupied_drop_pod_count() == 13, "13 人全部进舱（4+3+3+3）计数 == 13")
+	h.menu.countdown_timer = 25
+	h.menu.menu_state = h.menu.MENU_STATE_COUNTDOWN
+	h.menu.last_menu_state = h.menu.MENU_STATE_COUNTDOWN
+	h.set_time(h.get_time() + 0.1)
+	h.menu:update(0.1)
+	check(h.menu.countdown_timer <= 3, "13 人全进后原版倒计时压到 3 秒")
+	check(h.env.HellBox8P.pod.close_all == true, "13 人全进后 close_all 为真")
+
+	-- 老版 8 人客户端试图进有 3/4 号座有人坐的飞船 → 被拒（reason=pod_busy）
+	local denied_n = #h.rpcs_router
+	h.menu:rpc_on_join_request(LEGACY8, "gh", "eh|hb8", "np", 1)
+	check(#h.rpcs_router == denied_n + 1, "3/4 号座有人时拒绝老版 8 人客户端")
+
+	-- 房里有老版 8 人玩家时，safe_cap 降到 2，请出 3、4 号座位的人
+	h.env.HellBox8P.peer_cap[LEGACY8] = 8
+	h.env.HellBox8P.peers[LEGACY8] = true
+	h.menu.players = h.make_players({ P13[1], P13[2], P13[3], P13[4], P13[5], P13[6], P13[7], LEGACY8 })
+	local kick_before = #h.rpcs_router
+	h.set_time(h.get_time() + 2.0)
+	h.menu:update(0.1)
+	check(h.env.HellBox8P.pod.safe_cap == 2 and h.env.HellBox8P.pod.cap == 2, "有老版 8 人玩家时出发舱安全上限降为 2")
+	check(#h.rpcs_router > kick_before, "有老版 8 人玩家时请出 3～4 号座位的玩家")
 end
 
 print(string.format("PASS=%d FAIL=%d", pass, fail))

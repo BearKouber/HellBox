@@ -688,3 +688,150 @@ controller.replicator.network_session=session
 assert(waiting.frame(3).applied==3 and not waiting.mover.state.keep_inside_screen)
 waiting.frame(0)
 print('PASS rebinding waits for network publishing readiness without latching an error')
+
+-- HellBox 2026-11-29: gamepad LB/RB death spectating
+do
+    local pad_state={left_shoulder=false,right_shoulder=false}
+    Pad1={active=function() return true end,button_index=function(k) return k end,button=function(k) return pad_state[k] and 1 or 0 end}
+    local watching=fixture()
+    watching.game.players[1].pad_number=1
+    local function peer(unit)
+        return {player_go={exists=function() return true end,owned=function() return false end,get=function() return unit end}}
+    end
+    watching.units[98]=true
+    watching.game.players[2]=peer(99);watching.game.players[3]=peer(98)
+    watching.positions[99]=vector(100,0,0);watching.positions[98]=vector(200,0,0)
+    watching.frame(3);local view=watching.manager:camera()
+    watching.character.state.is_dead=true
+    watching.frame(3)
+    watching.time(3);assert(watching.frame(3).detail=='spectator_follow')
+    assert(watching.camera_positions[view].x==100)
+    pad_state.right_shoulder=true;watching.frame(3);assert(watching.camera_positions[view].x==200)
+    watching.frame(3);assert(watching.camera_positions[view].x==200,'held RB does not repeat')
+    pad_state.right_shoulder=false;watching.frame(3)
+    pad_state.left_shoulder=true;watching.frame(3);assert(watching.camera_positions[view].x==100)
+    pad_state.left_shoulder=false;watching.frame(3)
+    watching.frame(0)
+    Pad1=nil
+    print('PASS gamepad LB/RB spectator target switching')
+end
+
+-- HellBox 2026-11-29: boarding deactivation before tick and slave seat_info dismount hold
+do
+    local boarding=fixture(true)
+    local contexts=boarding.groups
+    contexts.camera_target.master[88]={state={active=true,look_ahead=0,is_reverse=false},go_id=88}
+    contexts.mover.master[88]={state={keep_inside_screen=true}}
+    contexts.vehicle={master={[88]={}}}
+    contexts.seat={master={[88]={state={seated_units={[1]=42}}}}}
+    contexts.character.slave={[42]={state={}}}
+    assert(boarding.frame(3).applied==3)
+    local display=boarding.manager:camera()
+    -- Same-frame boarding: current_seat_unit set & native camera_target deactivated before tick()
+    boarding.character.state.current_seat_unit=88
+    CameraTargetComponent.command_master({},42,boarding.target,'deactivate')
+    boarding.viewport:render()
+    assert(boarding.draws[#boarding.draws]==display,'boarding never flashes team camera before tick')
+    assert(boarding.frame(3).applied==3)
+    -- Dismounting with seat_info only on slave (matching real CharacterComponent.handle_seated)
+    boarding.character.state.current_seat_unit=nil
+    contexts.seat.master[88].state.seated_units[1]=nil
+    contexts.character.slave[42].state.seat_info={exit_time=1.5}
+    assert(boarding.frame(3).applied==3)
+    for _,t in ipairs({1.3,1.8,2.4}) do
+        boarding.time(t)
+        assert(boarding.frame(3).applied==3,'slave seat_info holds camera at '..t)
+        assert(boarding.manager:camera()==display and boarding.destroy_count()==0)
+    end
+    contexts.character.slave[42].state.seat_info=nil
+    boarding.character.state.current_state={name='CharacterStateSeated'}
+    boarding.time(2.8)
+    assert(boarding.frame(3).applied==3,'CharacterStateSeated holds camera during exit_seat_blocked')
+    boarding.character.state.current_state=nil
+    CameraTargetComponent.command_master({},42,boarding.target,'activate')
+    assert(boarding.frame(3).applied==3 and boarding.manager:camera()==display)
+    boarding.frame(0)
+    print('PASS boarding pre-tick hold and slave seat_info / CharacterStateSeated dismount hold')
+end
+
+-- HellBox 2026-11-30: tank rear gunner (slave-only vehicle camera_target) with peer_modes active
+-- must follow vehicle slave look_ahead/is_reverse and NEVER read character peer_modes wire (8..15, reverse).
+do
+    local gunner=fixture(true)
+    local contexts=gunner.groups
+    -- Driver (remote unit 99) owns vehicle 88; local gunner (42) is in seat 2 and only has slave contexts.
+    contexts.vehicle={slave={[88]={}}}
+    contexts.seat={slave={[88]={state={seated_units={[1]=99,[2]=42}}}}}
+    contexts.camera_target.slave[88]={state={active=false,look_ahead=12,is_reverse=false}}
+    gunner.positions[88]=vector(50,100,0)
+    assert(gunner.frame(3).applied==3)
+    local display=gunner.manager:camera()
+    gunner.character.state.current_seat_unit=88
+    CameraTargetComponent.command_master({},42,gunner.target,'deactivate')
+    assert(gunner.frame(3).applied==3)
+    -- peer_modes carrier is active on character target (8..15, is_reverse=true)
+    assert(gunner.target.state.is_reverse and gunner.target.state.look_ahead>=8)
+    gunner.time(60);gunner.frame(3)
+    local at=gunner.camera_positions[display]
+    -- Expected center = (50-1, 100+12-1, 0) = (49, 111, 0); camera y = center.y - 17 = 94
+    assert(math.abs(at.x-49)<1e-3 and math.abs((at.y+17)-111)<1e-3,
+        'gunner should look ahead +12 along tank slave, got ('..at.x..','..(at.y+17)..')')
+    -- Reverse driving on vehicle slave
+    contexts.camera_target.slave[88].state.is_reverse=true
+    gunner.time(120);gunner.frame(3)
+    at=gunner.camera_positions[display]
+    assert(math.abs((at.y+17)-87)<1e-3,'gunner should look backwards -12 on reverse, got '..(at.y+17))
+    -- If vehicle slave camera_target is temporarily missing, must NOT fall back to character wire signal
+    contexts.camera_target.slave[88]=nil
+    gunner.time(180);gunner.frame(3)
+    at=gunner.camera_positions[display]
+    assert(math.abs((at.y+17)-99)<1e-3,'missing vehicle target must not read character wire, got '..(at.y+17))
+    -- Vehicle destroyed between tick() and render() must not crash or drop personal camera
+    gunner.positions[42]=vector(50,100,0)
+    gunner.units[88]=nil
+    gunner.viewport:render()
+    assert(gunner.draws[#gunner.draws]==display,'destroyed seat between tick and render stays on display without error')
+    gunner.character.state.current_seat_unit=nil
+    CameraTargetComponent.command_master({},42,gunner.target,'activate')
+    assert(gunner.frame(3).applied==3)
+    gunner.frame(0)
+    print('PASS tank rear gunner slave look-ahead, wire isolation, and destroyed-seat render safety')
+end
+
+-- HellBox 2026-11-30: stationary turret seat, transient recovery gap, and respawn go_id wait keep personal view
+do
+    local t=fixture(true)
+    t.groups.stationary_weapon={master={[88]={}}}
+    t.positions[88]=vector(20,30,0)
+    assert(t.frame(3).applied==3)
+    local display=t.manager:camera()
+    t.character.state.current_seat_unit=88
+    assert(t.frame(3).applied==3 and t.manager:camera()==display,'stationary_weapon seat retains personal camera')
+    t.character.state.current_seat_unit=nil
+    assert(t.frame(3).applied==3)
+    -- Transient ownership gap (0 local players) keeps personal display rendered instead of flashing to respawn/team camera
+    t.owner(false)
+    t.viewport:render()
+    assert(t.draws[#t.draws]==display,'transient ownership gap keeps rendering personal camera')
+    -- Local co-op (2 local players) still yields to shared camera
+    t.owner(true)
+    t.game.players[2]={player_go={exists=function() return true end,owned=function() return true end,get=function() return 99 end}}
+    t.viewport:render()
+    assert(t.draws[#t.draws]==100,'local co-op yields to shared camera')
+    t.game.players[2]=nil
+    t.frame(0)
+    -- Respawn without go_id yet holds spectating instead of dropping to team camera prematurely
+    local sp=fixture()
+    sp.frame(3);sp.character.state.is_dead=true;sp.frame(3)
+    sp.units[42]=nil;sp.units[88]=true
+    sp.game.players[1].player_go.get=function() return 88 end
+    sp.groups.character.master[88]={state={}}
+    sp.groups.camera_target.master[88]={state={active=true},network_fields={{name='active'}},go_id=nil}
+    sp.groups.camera_target.slave[88]={state={active=false}}
+    sp.groups.mover.master[88]={state={keep_inside_screen=true}}
+    assert(sp.camera.tick(3,0).applied==3 and sp.destroy_count()==0,'waits for go_id before leaving spectate')
+    sp.groups.camera_target.master[88].go_id=88
+    assert(sp.camera.tick(3,0).applied==3 and sp.destroy_count()==1,'rebinds immediately once go_id is ready')
+    sp.camera.tick(0,0)
+    print('PASS stationary turret seat, transient recovery hold, local co-op yield, and respawn go_id wait')
+end

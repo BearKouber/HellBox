@@ -115,12 +115,22 @@ do
 		return name
 	end
 
+	local function hb_alive()
+		local a = rawget(_G, "HellBoxAlive")
+
+		return not (type(a) == "table" and type(a.off) == "function" and a.off())
+	end
+
 	if type(sm) == "table" and type(sm.get_name) == "function" and sm.get_name ~= G.wrapped_get_name then
 		local orig = sm.get_name
 
 		G.orig_get_name = orig
 		G.wrapped_get_name = function(self, pad, ...)
 			local name = orig(self, pad, ...)
+
+			if not hb_alive() then
+				return name
+			end
 
 			if pad ~= nil and type(pad) == "number" then
 				-- 1P 用 self_name.lua 认的（手柄玩家跳过标题画面时，主手柄原版会错当成键鼠）
@@ -242,6 +252,61 @@ do
 		t[7] = seq
 	end
 
+	local file_timer = 0
+
+	local function poll_file(dt)
+		file_timer = file_timer - (dt or 0)
+
+		if file_timer > 0 then
+			return
+		end
+
+		file_timer = 0.8
+
+		local alive_now = hb_alive()
+		local changed = (G.last_alive ~= nil and G.last_alive ~= alive_now)
+
+		G.last_alive = alive_now
+
+		local appdata = os.getenv and os.getenv("APPDATA")
+		local f = appdata and io and io.open and io.open(appdata .. "/Arrowhead/Helldivers/hellbox/names.txt", "rb")
+
+		if f then
+			local text = f:read("*a") or ""
+
+			f:close()
+
+			if text ~= G.file_text and text:match("^HBNAMES1") then
+				G.file_text = text
+
+				local next_names = { G.names[1] or "", G.names[2] or "", G.names[3] or "" }
+
+				for line in text:gmatch("[^\r\n]+") do
+					local idx, v = line:match("^p([234])=(.*)$")
+
+					if idx then
+						next_names[tonumber(idx) - 1] = v
+					end
+				end
+
+				for i = 1, 3 do
+					if next_names[i] ~= G.names[i] then
+						changed = true
+					end
+				end
+
+				G.names = next_names
+			end
+		end
+
+		if changed then
+			G.changes = (G.changes or 0) + 1
+			pcall(rename_live)
+		end
+	end
+
+	pcall(poll_file, 1)
+
 	local wm = rawget(_G, "WorldManager")
 
 	if type(wm) == "table" and type(wm.update) == "function" and wm.update ~= G.wrapped then
@@ -254,6 +319,8 @@ do
 				G.errors = (G.errors or 0) + 1
 				G.last_error = err
 			end
+
+			pcall(poll_file, dt)
 
 			return orig(self, dt, ...)
 		end

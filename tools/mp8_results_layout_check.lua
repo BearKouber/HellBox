@@ -256,6 +256,34 @@ for _, scr in ipairs({ { 1920, 1080 }, { 2560, 1080 }, { 1280, 720 } }) do
 			check(near(design, 1200, 1.5), tag .. " " .. n .. " 人整排宽 1200 设计像素（实际 " .. string.format("%.1f", design) .. "）")
 		end
 
+		-- 9～13 人：自动折成上下两排居中，宽度不超过 1200、不重叠、左右对称、上排顶边不压顶部标题（<= 510 设计像素）
+		local mid2 = scr[1] / 2
+
+		for n = 9, 13 do
+			local mask = {}
+
+			for i = 1, n do
+				mask[i] = true
+			end
+
+			local d = draw(St, new_gui(scr[1], scr[2], user), players(mask))
+			local n_top = math.ceil(n / 2)
+
+			check(d[1].left >= 0 and d[n_top].right <= scr[1], tag .. " " .. n .. " 人上排都在屏幕里")
+			check(d[n_top + 1].left >= 0 and d[n].right <= scr[1], tag .. " " .. n .. " 人下排都在屏幕里")
+			check(near(mid2 - d[1].left, d[n_top].right - mid2), tag .. " " .. n .. " 人上排左右对称居中")
+			check(near(mid2 - d[n_top + 1].left, d[n].right - mid2), tag .. " " .. n .. " 人下排左右对称居中")
+			check(d[1].bottom > d[n_top + 1].bottom, tag .. " " .. n .. " 人上排在下排上方")
+
+			for i = 2, n_top do
+				check(d[i].left > d[i - 1].right, tag .. " " .. n .. " 人上排不重叠")
+			end
+
+			for i = n_top + 2, n do
+				check(d[i].left > d[i - 1].right, tag .. " " .. n .. " 人下排不重叠")
+			end
+		end
+
 		-- 中间有人退出：在场 5 人，按在场的人排（没有空位）
 		local gui = new_gui(scr[1], scr[2], user)
 		local gap = draw(St, gui, players({ true, false, true, true, true, true }))

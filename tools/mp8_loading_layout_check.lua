@@ -279,6 +279,28 @@ for _, scr in ipairs({ { 1920, 1080 }, { 2560, 1080 }, { 1280, 720 } }) do
 
 			check(near(design, 1200, 1.5), tag .. " " .. n .. " 人整排宽 1200 设计像素（实际 " .. string.format("%.1f", design) .. "）")
 		end
+
+		-- 9～13 人加载界面：自动折成两排居中，都在屏幕内、对称、不重叠
+		local mid2 = scr[1] / 2
+
+		for n = 9, 13 do
+			local d = draw(St, new_gui(scr[1], scr[2], user), n)
+			local n_top = math.ceil(n / 2)
+
+			check(d[1].left >= 0 and d[n_top].right <= scr[1], tag .. " " .. n .. " 人加载上排在屏幕里")
+			check(d[n_top + 1].left >= 0 and d[n].right <= scr[1], tag .. " " .. n .. " 人加载下排在屏幕里")
+			check(near(mid2 - d[1].left, d[n_top].right - mid2), tag .. " " .. n .. " 人加载上排左右对称居中")
+			check(near(mid2 - d[n_top + 1].left, d[n].right - mid2), tag .. " " .. n .. " 人加载下排左右对称居中")
+			check(d[1].bottom > d[n_top + 1].bottom, tag .. " " .. n .. " 人加载上排在下排上方")
+
+			for i = 2, n_top do
+				check(d[i].left > d[i - 1].right, tag .. " " .. n .. " 人加载上排不重叠")
+			end
+
+			for i = n_top + 2, n do
+				check(d[i].left > d[i - 1].right, tag .. " " .. n .. " 人加载下排不重叠")
+			end
+		end
 	end
 end
 

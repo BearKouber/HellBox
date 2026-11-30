@@ -26,6 +26,8 @@ OWN = {
     "mods": ("改数据", "Data Mods"),
     "uncapped": ("破限", "Uncapped"),
     "saber": ("军刀", "Saber"),
+    "boss_invasion": ("Boss入侵", "Boss Invasion"),
+    "better_loadout": ("更好战备", "Better Loadout"),
     "modes": ("玩法", "Modes"),
     "inferno": ("炼狱", "Inferno"),
 }
@@ -43,7 +45,8 @@ GAME_FALLBACK = {
     "events": ("修正参数", "Modifiers"),
 }
 EVENT_WORD = {"emp": "emp", "get_ammo_from_hits_double_reload_time": "ammo", "marksman": "marksman",
-              "super_boots": "boots", "what_goes_around": "retaliate", "sidearm_saber": "saber"}
+              "super_boots": "boots", "what_goes_around": "retaliate", "sidearm_saber": "saber",
+              "boss_invasion": "boss_invasion", "better_loadout": "better_loadout"}
 MOD_KEYS = ("m_spawn", "m_enemy", "m_weapon", "m_strat", "m_player")
 
 

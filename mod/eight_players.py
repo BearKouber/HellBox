@@ -1,8 +1,8 @@
-"""8 人房间（HD1-039，2026-11-26 用户定：上限 8 人、不用选人数、开了就是 8 人；有原版玩家在就按 4 人）。
+"""13 人房间（原 HD1-039 8 人拓展升级至 13 人；有原版玩家按 4 人，有旧版 8 人玩家按 8 人）。
 
 游戏脚本里「4 个玩家」是写死的数字。这里不重写原版函数：装的时候取玩家自己游戏里编译好的原版脚本，
-只把指定位置的 4 改成 8（字节长度不变），其余一个字节不动。规则部分（原版玩家在就按 4 人、救援一次最多 4 人、
-第 5～8 人的颜色和面板位置、装备界面先画自己那一栏）在 src/hellbox_8p.lua。
+只把指定位置的 4 改成 MAX_PLAYERS（13，字节长度不变），其余一个字节不动。规则部分（版本自动降级、救援一次最多 4 人、
+第 5～13 人的颜色和面板位置、装备界面先画自己那一栏、飞船出发舱自适应每舱 1～4 人）在 src/hellbox_8p.lua。
 
 每个脚本先核对是不是原版（sha256）；被别的 MOD 改过就不装，告诉玩家是哪个脚本。
 位置怎么找的：.work/hd1-039（Neuro 文档仓库）里的 sites.py / show8.py，按「函数序号 / 指令序号」记。
@@ -12,6 +12,8 @@ import struct
 
 import ljbc
 from bundle import LUA, murmur64a, parse
+
+MAX_PLAYERS = 13
 
 # 资源名 -> 原版 bytecode 的 sha256
 VANILLA_SHA = {
@@ -66,7 +68,7 @@ def _set_kshort(buf, p, k):
     at, op, _a, d = ljbc.ins(buf, p, k)
     if op != "KSHORT" or d != 4:
         raise RuntimeError(f"位置不对：第 {k} 条是 {op} {d}")
-    struct.pack_into("<H", buf, at + 2, 8)
+    struct.pack_into("<H", buf, at + 2, MAX_PLAYERS)
 
 
 def _set_kn(buf, p, i):

@@ -16,43 +16,87 @@ do
                        speed = true,  -- 2026-11-23 过场加速回来（借鉴 QoL Mod）
                        strat_nostep = true,  -- 2026-11-26 战备输入优化
                        spawn_inside = true,  -- 2026-11-26 出生地优化（刷怪和复活不出图）
-                       xp_freeze = true}  -- 2026-11-25 经验冻结（profile_tool.lua）
+                       seat_exit_fix = true,  -- 2026-11-30 下车防穿地（hellbox_seat_exit_fix.lua）
+                       xp_freeze = true,  -- 2026-11-25 经验冻结（profile_tool.lua）
+                       commend_friends = true,  -- 2026-11-30 热切换：好友点赞（profile_tool.lua）
+                       eight_players = true,  -- 2026-11-30 热切换：13 人房间（hellbox_8p.lua）
+                       cursor_on = true,  -- 2026-11-30 热切换：软光标指针改色（cursor_color.lua）
+                       cursor_outline = true}
     -- 2026-11-19 补给热键 / 样本描边（Lhgrzr）、输入法防闪退（HalfSugar）
     local ACTION_OK = {reload = true, switch_weapon = true, [""] = true}
     local DROP_KEY_OK = {x = true, z = true, c = true, b = true, h = true, t = true}
     -- 补给热键可选的键：主键盘 4～9（原版键盘只用了 1～3；小键盘是另外的键名，不受影响）
     local SUPPLY_KEY_OK = {["4"] = true, ["5"] = true, ["6"] = true, ["7"] = true, ["8"] = true, ["9"] = true}
     local DROP_FIRST_OK = {weapon = true, backpack = true, [""] = true}
+    local FRONT_OK = {[""] = true, ["1"] = true, home = true, se1 = true, se2 = true, se3 = true}
+    local GENOCIDE_OK = {[""] = true, ["0"] = true, ["33"] = true, ["66"] = true, ["100"] = true}
+
+    -- 2026-11-30：raw 存真实配置，HellBoxAlive.off() 时把对外暴露的 HellBoxOptions / HellBoxCarryOn 全置关（退回原版）
+    local raw = {}
+    for k, v in pairs(cfg) do raw[k] = v end
+    raw.commend_friends = false
+    raw.eight_players = false
+    raw.cursor_on = false
+    raw.cursor_outline = false
+    raw.cursor_color = ""
+    raw.front_mode = ""
+    raw.genocide = ""
+    local raw_carry = HellBoxCarryOn
+
+    local function sync_alive()
+        local a = rawget(_G, "HellBoxAlive")
+        local off = type(a) == "table" and type(a.off) == "function" and a.off() or false
+        if off then
+            for k in pairs(BOOL_KEYS) do cfg[k] = false end
+            cfg.front_mode = ""
+            cfg.genocide = ""
+            cfg.cursor_color = ""
+            HellBoxCarryOn = false
+        else
+            for k, v in pairs(raw) do cfg[k] = v end
+            HellBoxCarryOn = raw_carry
+        end
+    end
+
     local function read_options()
         local appdata = os.getenv and os.getenv("APPDATA")
         local f = appdata and io and io.open and io.open(appdata .. "/Arrowhead/Helldivers/hellbox/options.txt", "rb")
-        if not f then return end
-        local text = f:read("*a") or ""
-        f:close()
-        if text == cfg.options_text or not text:match("^HBOPT1") then return end
-        cfg.options_text = text
-        for line in text:gmatch("[^\r\n]+") do
-            local k, v = line:match("^([%w_]+)=(.*)$")
-            if k and BOOL_KEYS[k] then
-                cfg[k] = v == "true"
-            elseif k == "carry" then
-                HellBoxCarryOn = v ~= "false"
-            elseif k == "action" and ACTION_OK[v] then
-                cfg.action = v
-            elseif k == "drop_key" and DROP_KEY_OK[v] then
-                cfg.drop_key = v
-            elseif k == "drop_first" and DROP_FIRST_OK[v] then
-                cfg.drop_first = v
-            elseif k == "supply_key" and SUPPLY_KEY_OK[v] then
-                cfg.supply_key = v
-            elseif k == "ping_window" and (v == "3" or v == "5" or v == "10") then
-                cfg.ping_window = tonumber(v)
-            elseif k == "speed_factor" and tonumber(v) and tonumber(v) >= 2 and tonumber(v) <= 5 then
-                cfg.speed_factor = math.floor(tonumber(v))
-            elseif k and k:match("^voice[5-8]$") and v:match("^[%w_]+$") then
-                cfg[k] = v
+        if f then
+            local text = f:read("*a") or ""
+            f:close()
+            if text ~= cfg.options_text and text:match("^HBOPT1") then
+                cfg.options_text = text
+                for line in text:gmatch("[^\r\n]+") do
+                    local k, v = line:match("^([%w_]+)=(.*)$")
+                    if k and BOOL_KEYS[k] then
+                        raw[k] = v == "true"
+                    elseif k == "carry" then
+                        raw_carry = v ~= "false"
+                    elseif k == "action" and ACTION_OK[v] then
+                        raw.action = v
+                    elseif k == "drop_key" and DROP_KEY_OK[v] then
+                        raw.drop_key = v
+                    elseif k == "drop_first" and DROP_FIRST_OK[v] then
+                        raw.drop_first = v
+                    elseif k == "supply_key" and SUPPLY_KEY_OK[v] then
+                        raw.supply_key = v
+                    elseif k == "ping_window" and (v == "3" or v == "5" or v == "10") then
+                        raw.ping_window = tonumber(v)
+                    elseif k == "speed_factor" and tonumber(v) and tonumber(v) >= 2 and tonumber(v) <= 5 then
+                        raw.speed_factor = math.floor(tonumber(v))
+                    elseif k == "front_mode" and FRONT_OK[v] then
+                        raw.front_mode = v
+                    elseif k == "genocide" and GENOCIDE_OK[v] then
+                        raw.genocide = v
+                    elseif k == "cursor_color" then
+                        raw.cursor_color = v
+                    elseif k and k:match("^voice[5-8]$") and v:match("^[%w_]+$") then
+                        raw[k] = v
+                    end
+                end
             end
         end
+        sync_alive()
     end
 
     local actions = {

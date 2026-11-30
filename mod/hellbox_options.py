@@ -45,6 +45,7 @@ DEFAULT = {
     "speed": False, "speed_factor": 3,
     "strat_nostep": False,  # 2026-11-26 战备输入优化：键盘输完战备最后一下不再走一步（src/hellbox_qol.lua），默认关 = 原版
     "spawn_inside": False,  # 2026-11-26 出生地优化：刷怪点和复活不出图（src/hellbox_qol.lua），默认关 = 原版
+    "seat_exit_fix": True,  # 2026-11-30 下车防穿地：脚下有实心地面时将低于地表的下车点抬回地面，悬崖外无地面仍照原版掉出（src/hellbox_seat_exit_fix.lua）
     "xp_freeze": False,  # 2026-11-25 经验冻结（需求来自 Oct0pu5）：打完一局不加经验，src/profile_tool.lua 的 install_xp_freeze
 }
 
@@ -100,7 +101,7 @@ def lua_options(quote):
 LIVE = Path(os.environ.get("APPDATA", "")) / "Arrowhead" / "Helldivers" / "hellbox" / "options.txt"
 
 
-def live_text(carry=True):
+def live_text(carry=True, extra=None):
     data = load()
     lines = ["HBOPT1"]
     for key, default in DEFAULT.items():
@@ -113,11 +114,18 @@ def live_text(carry=True):
             value = value if isinstance(value, str) and value in _choices(key) else default
         lines.append(f"{key}={value}")
     lines.append("carry=" + ("true" if carry else "false"))
+    if extra:
+        for k, v in extra.items():
+            if isinstance(v, bool):
+                v = "true" if v else "false"
+            elif v is None:
+                v = ""
+            lines.append(f"{k}={v}")
     return "\n".join(lines) + "\n"
 
 
-def write_live(carry=True):
+def write_live(carry=True, extra=None):
     """写游戏每秒读的开关文件（见 safe_write.py）。"""
     LIVE.parent.mkdir(parents=True, exist_ok=True)
-    safe_write.write_text(LIVE, live_text(carry), crlf=True)
+    safe_write.write_text(LIVE, live_text(carry, extra=extra), crlf=True)
     return LIVE

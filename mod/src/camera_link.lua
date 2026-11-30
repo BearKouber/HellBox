@@ -53,6 +53,12 @@ do
 	end
 
 	local function read_settings(dir)
+		local a = rawget(_G, "HellBoxAlive")
+
+		if type(a) == "table" and type(a.off) == "function" and a.off() then
+			return 0, 4, 4, 0
+		end
+
 		if not dev_on() or not room_ok() then
 			return 0, 4, 4, 0
 		end

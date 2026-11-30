@@ -45,6 +45,12 @@ do
 		local orig = cls.recieve_snapshots
 
 		G.wrapped = function(self, order, snapshots, defend_events, attack_events, season, ...)
+			local a = rawget(_G, "HellBoxAlive")
+
+			if type(a) == "table" and type(a.off) == "function" and a.off() then
+				return orig(self, order, snapshots, defend_events, attack_events, season, ...)
+			end
+
 			local parent = self and self.parent
 
 			if type(parent) ~= "table" or type(parent.exit) ~= "function" then

@@ -31,7 +31,7 @@ except ImportError:
 POLL_MS = 1000
 COLS = 4
 
-TAG_TEXT = {"team": "共享", "self": "客机需装", None: "只有试炼场"}
+TAG_TEXT = {"team": "共享", "self": "客机需装", "multi": "需开多人", None: "只有试炼场"}
 
 
 def two_lines(text, font, width):
@@ -198,6 +198,10 @@ class PlayPage(Page):
         self.beacon_row = self.hop.toggle(c3, "beacon_light", "战备信标更亮",
                                          "战备信标发的光更亮、照得更远；信标用完后几秒内慢慢暗回原样。",
                                          extras=(beacon,))
+        veh = self.hop.steps("vehicle_light_percent", numbers(10, 100, 10, "%"), needs="vehicle_light", width=150)
+        self.vehicle_row = self.hop.toggle(c3, "vehicle_light", "载具车灯",
+                                          "鬼城中驾驶装甲车、坦克、摩托车等载具时自动亮起车头大灯（机甲自带车灯不变）；仅本地渲染，无 HellBox 的队友照常同玩。",
+                                          extras=(veh,))
         self._sync_env_rows()
         self.c_rows += [c3, c2, self._build_loadout()]
         self.c_rows = [self.view.row(c) for c in self.c_rows]
@@ -295,7 +299,12 @@ class PlayPage(Page):
         p = self.mp_list[int(value)]
         c = self.cfg
         c["cond"] = "reload_surprise" if p["surprise"] else ""
-        c["event"] = ",".join(p["events"])
+        evs = list(p["events"])
+        dropped_boss = False
+        if "boss_invasion" in evs and not self._boss_allowed():
+            evs = [e for e in evs if e != "boss_invasion"]
+            dropped_boss = True
+        c["event"] = ",".join(evs)
         c["drop"] = ",".join(p["drop"])
         c["env"] = p["env"]
         for slot in hl.SLOTS:
@@ -305,6 +314,8 @@ class PlayPage(Page):
             if not self.lo["name." + slot] and hl.mode_of(p["slots"][slot]) == "fixed":
                 self.lo["name." + slot] = p["names"].get(slot, "")
         self.mp_name_var.set(p["name"])
+        self._lo_sanitize_for_mode()
+        self._sync_lo_rows()
         self._lo_fill()
         try:
             hl.save(self.lo)
@@ -312,7 +323,10 @@ class PlayPage(Page):
         except OSError as e:
             self.app.say(T("保存失败：{0}", e), "err")
             return
-        self.app.say(T("已用上「{0}」。", p["name"]), "ok")
+        if dropped_boss:
+            self.app.say(T("已用上「{0}」（未开启多人，已跳过「Boss 入侵」）。", p["name"]), "warn")
+        else:
+            self.app.say(T("已用上「{0}」。", p["name"]), "ok")
         self._lo_blocks_fill()
         self._badge()
         self.sync()
@@ -456,14 +470,14 @@ class PlayPage(Page):
         dead = len(picked) - len(keys)
         tail = T("；{0} 个没解锁，不生效", dead) if dead else ""
         if not keys:
-            return T("已选{0}个战备", 0) + tail
+            return T("超级地球支援战备：已选 {0} 个", 0) + tail
         parts = []
         for color, rows in self.drop_pool:
             ok = [r[0] for r in rows if r[0] not in pm.DROP_BAN and not self._drop_locked(r[0])]
             n = sum(1 for k in ok if k in keys)
             if n:
                 parts.append(T("{0}{1}个", tr(dict((c, nm) for c, nm, _t in pm.DROP_COLORS)[color]), n))
-        return T("已选{0}个战备（{1}）", len(keys), tr("、").join(parts)) + tail
+        return T("超级地球支援战备：已选 {0} 个（{1}）", len(keys), tr("、").join(parts)) + tail
 
     def _drop_keys(self):
         return [k for k in pm.split_list(self.cfg.get("drop")) if k not in pm.DROP_BAN]
@@ -494,7 +508,11 @@ class PlayPage(Page):
         self._save("换弹惊喜已" + ("打开" if on else "关闭") + "。")
 
     # ------------------------------------------------------------ 配装块
-    LO_NAMES = (("perk", "天赋"), ("primary", "主武器"), ("s5", "战略配备 1"), ("s6", "战略配备 2"), ("s7", "战略配备 3"), ("s8", "战略配备 4"))
+    LO_NAMES = (
+        ("perk", "天赋"), ("primary", "主武器"),
+        ("sidearm", "副武器"), ("grenade", "手雷"),
+        ("s5", "战略配备 1"), ("s6", "战略配备 2"), ("s7", "战略配备 3"), ("s8", "战略配备 4"),
+    )
     LO_MODES = [("fixed", "固定"), ("free", "自由"), ("random", "随机")]
 
     def _build_loadout(self):
@@ -517,7 +535,7 @@ class PlayPage(Page):
         self.lo_name_entry = ui.Entry(None, self.lo_name_var, width=12, font=ui.f_zh(10), pad=(6, 3))
         self.lo_save_btn = ui.Button(None, "存下", self._lo_save_block, kind="accent", **seg)
         card.row("存成块", self.lo_name_entry, 8, self.lo_save_btn)
-        self.lo_mode_vars, self.lo_segs, self.lo_vars, self.lo_drops = {}, {}, {}, {}
+        self.lo_mode_vars, self.lo_segs, self.lo_vars, self.lo_drops, self.lo_rows = {}, {}, {}, {}, {}
         tip = ("固定 = 队友这一格只能用你定的，下拉框里只显示你已解锁的；自由 = 队友照自己的选；"
                "随机 = 游戏自己的随机武装配置办法，选装备界面显示 ???。")
         extra = {"primary": "副武器游戏里不能选。",
@@ -530,21 +548,75 @@ class PlayPage(Page):
             d = ui.Dropdown(None, [("", "—")], v, command=lambda val, s=slot: self._lo_pick(s, val), width=11,
                             font=ui.f_zh(9, True), shadow=2)
             self.lo_mode_vars[slot], self.lo_segs[slot], self.lo_vars[slot], self.lo_drops[slot] = mv, sg, v, d
-            card.row(name, sg, 8, d)
+            self.lo_rows[slot] = card.row(name, sg, 8, d)
         self.lo_copy = ui.Button(None, "抄我现在这套", self._lo_copy, kind="accent", **seg)
         self.lo_clear = ui.Button(None, "全部自由", self._lo_clear, **seg)
         self.lo_rand = ui.Button(None, "全部随机", self._lo_all_random, **seg)
         card.row("快速设置", self.lo_copy, 8, self.lo_clear, 8, self.lo_rand)
+        if self._lo_sanitize_for_mode() and "--check-ui" not in sys.argv:
+            try:
+                hl.save(self.lo)
+            except OSError:
+                pass
+        self._sync_lo_rows()
         self._lo_fill()
         self._lo_blocks_fill()
         return card
 
+    def _is_better_lo(self):
+        return "better_loadout" in self._events()
+
+    def _lo_active_slots(self):
+        return hl.SLOTS if self._is_better_lo() else hl.BASE_SLOTS
+
+    def _sync_lo_rows(self):
+        if not getattr(self, "lo_rows", None):
+            return
+        better = self._is_better_lo()
+        for slot in ("sidearm", "grenade"):
+            row = self.lo_rows.get(slot)
+            if row is not None:
+                row.setVisible(better)
+                if row.sep is not None:
+                    row.sep.setVisible(better)
+
+    def _lo_sanitize_for_mode(self):
+        changed = False
+        better = self._is_better_lo()
+        if not better:
+            for slot in ("sidearm", "grenade"):
+                if self.lo.get(slot) or self.lo.get("name." + slot):
+                    self.lo[slot] = ""
+                    self.lo["name." + slot] = ""
+                    changed = True
+                self.lo_last.pop(slot, None)
+            if self.lo.get("perk") in hl.EXTRA_PERK_KEYS or self.lo.get("perk") == "perk_mysterious":
+                self.lo["perk"] = ""
+                self.lo["name.perk"] = ""
+                changed = True
+            if self.lo_last.get("perk") in hl.EXTRA_PERK_KEYS or self.lo_last.get("perk") == "perk_mysterious":
+                self.lo_last.pop("perk", None)
+        else:
+            if self.lo.get("perk") in hl.SPLIT_PERKS:
+                self.lo["perk"] = ""
+                self.lo["name.perk"] = ""
+                changed = True
+            if self.lo_last.get("perk") in hl.SPLIT_PERKS:
+                self.lo_last.pop("perk", None)
+        return changed
+
     def _lo_options(self, slot):
         opts = list(self.lo_items.get(hl.kind_of(slot)) or [])
+        better = self._is_better_lo()
+        if slot == "perk" and better:
+            opts = [(k, n) for k, n in opts if k not in hl.SPLIT_PERKS]
+            opts.extend(self.lo_items.get("extra_perk") or [])
         un = pm.read_unlocks()
         if un is not None:
-            opts = [(k, n) for k, n in opts if k in un]
+            opts = [(k, n) for k, n in opts if k in un or k in hl.FREE_ITEMS]
         cur = self.lo[slot] if hl.mode_of(self.lo[slot]) == "fixed" else self.lo_last.get(slot, "")
+        if slot == "perk" and not better and (cur in hl.EXTRA_PERK_KEYS or cur == "perk_mysterious"):
+            cur = ""
         if cur and all(k != cur for k, _ in opts):
             opts.append((cur, self.lo.get("name." + slot) or cur))
         if hl.mode_of(self.lo[slot]) != "fixed" and not cur:
@@ -559,14 +631,16 @@ class PlayPage(Page):
         un = pm.read_unlocks()
         if un is None:
             return None
-        return {k for k, _n in self._lo_options(slot) if not k or k in un}
+        return {k for k, _n in self._lo_options(slot) if not k or k in un or k in hl.FREE_ITEMS}
 
     def _lo_locked(self):
         un = pm.read_unlocks()
         if un is None:
             return []
+        active = set(self._lo_active_slots())
         return [tr(name) for slot, name in self.LO_NAMES
-                if hl.mode_of(self.lo[slot]) == "fixed" and self.lo[slot] not in un]
+                if slot in active and hl.mode_of(self.lo[slot]) == "fixed"
+                and self.lo[slot] not in un and self.lo[slot] not in hl.FREE_ITEMS]
 
     def _lo_fill(self):
         for slot, _ in self.LO_NAMES:
@@ -583,7 +657,10 @@ class PlayPage(Page):
             self.lo_drops[slot].set_enabled(mode == "fixed")
 
     def _lo_name(self, slot, key):
-        return next((n for k, n in self.lo_items.get(hl.kind_of(slot)) or [] if k == key), "")
+        pool = list(self.lo_items.get(hl.kind_of(slot)) or [])
+        if slot == "perk":
+            pool.extend(self.lo_items.get("extra_perk") or [])
+        return next((n for k, n in pool if k == key), "")
 
     def _lo_set(self, slot, value):
         self.lo[slot] = value
@@ -602,8 +679,10 @@ class PlayPage(Page):
         self.sync()
 
     def _lo_current(self, slot):
+        if slot not in hl.BASE_SLOTS:
+            return ""
         cur = self.lo_items.get("loadout")
-        i = hl.SLOTS.index(slot)
+        i = hl.BASE_SLOTS.index(slot)
         return cur[i] if cur and len(cur) > i else ""
 
     def _lo_mode(self, slot, mode):
@@ -617,9 +696,12 @@ class PlayPage(Page):
         elif mode == "random":
             value = hl.RANDOM
         else:
-            items = self.lo_items.get(hl.kind_of(slot)) or []
+            items = list(self.lo_items.get(hl.kind_of(slot)) or [])
+            if slot == "perk" and self._is_better_lo():
+                items = [(k, n) for k, n in items if k not in hl.SPLIT_PERKS]
+                items.extend(self.lo_items.get("extra_perk") or [])
             un = pm.read_unlocks()
-            ok = (lambda k: bool(k)) if un is None else (lambda k: bool(k) and k in un)
+            ok = (lambda k: bool(k)) if un is None else (lambda k: bool(k) and (k in un or k in hl.FREE_ITEMS))
             value = next((k for k in (self.lo_last.get(slot), self._lo_current(slot)) if ok(k)), "") \
                 or next((k for k, _n in items if ok(k)), "")
             if not value:
@@ -642,19 +724,20 @@ class PlayPage(Page):
         if not (self.app.state.get("running") and cur and len(cur) >= 6):
             self.app.say(tr("读不到你现在的武装配置：需要游戏正在运行，位于主菜单或飞船。"), "err")
             return
-        for slot, key in zip(hl.SLOTS, cur):
+        for slot, key in zip(hl.BASE_SLOTS, cur):
             self._lo_set(slot, key)
+        self._lo_sanitize_for_mode()
         self._lo_fill()
         self._lo_save(tr("已抄下你现在这套武装配置。"))
 
     def _lo_clear(self):
-        self._lo_all("", tr("六格都改成「自由」了。"))
+        self._lo_all("", tr("已全部改成「自由」。"))
 
     def _lo_all_random(self):
-        self._lo_all(hl.RANDOM, tr("六格都改成「随机」了。"))
+        self._lo_all(hl.RANDOM, tr("已全部改成「随机」。"))
 
     def _lo_all(self, value, msg):
-        for slot in hl.SLOTS:
+        for slot in self._lo_active_slots():
             if hl.mode_of(self.lo[slot]) == "fixed":
                 self.lo_last[slot] = self.lo[slot]
             self._lo_set(slot, value)
@@ -684,6 +767,8 @@ class PlayPage(Page):
             if not self.lo["name." + slot] and hl.mode_of(b["slots"][slot]) == "fixed":
                 self.lo["name." + slot] = b["names"].get(slot, "")
         self.lo_name_var.set(b["name"])
+        self._lo_sanitize_for_mode()
+        self._sync_lo_rows()
         self._lo_fill()
         self._lo_save(T("已用上「{0}」。", b["name"]))
 
@@ -759,7 +844,8 @@ class PlayPage(Page):
             self.lo_items["loadout"] = items["loadout"]
 
     def _lo_text(self):
-        n = hl.locked_count(self.lo)
+        slots = self._lo_active_slots()
+        n = hl.locked_count(self.lo, slots)
         st = hl.read_status() if self.app.state.get("running") else {}
         role, rule = st.get("role"), (st.get("rule") or "").strip()
         if role == "guest":
@@ -770,18 +856,21 @@ class PlayPage(Page):
                 return T("你在别人的房间里：房主定了固定 {0} 格、随机 {1} 格，按房主的来（你这里的设置这时不管用）。", fx, rd), ui.WARN
             return tr("你在别人的房间里：房主没定武装配置。"), ui.MUTED
         if not n:
-            return tr("已开启，但六格都是「自由」。"), ui.MUTED
+            return tr("已开启，但目前都是「自由」。") if self._is_better_lo() else tr("已开启，但六格都是「自由」。"), ui.MUTED
         locked = self._lo_locked()
         if locked:
             return T("已开启，但这几格固定的是你尚未解锁的，游戏里当「自由」：{0}。换一个已解锁的即可。",
                      tr("、").join(locked)), ui.WARN
-        fx, rd = hl.counts(self.lo[k] for k in hl.SLOTS)
+        fx, rd = hl.counts(self.lo[k] for k in slots)
         what = T("固定 {0} 格、随机 {1} 格", fx, rd)
         if not self.app.state.get("running"):
             return T("已开启：{0}。启动游戏并当房主后生效。", what), ui.GOOD
         if not st:
             return T("已开启：{0}。正在等待游戏回应。", what), ui.WARN
         return T("已开启：{0}。你当房主时，运行 HellBox 的队友按这套配置。", what), ui.GOOD
+
+    def _boss_allowed(self):
+        return bool(build.get_eight_players())
 
     def _custom_support(self, key):
         if key == "reload_surprise":
@@ -807,6 +896,8 @@ class PlayPage(Page):
         "what_goes_around": "你打到队友：队友照样受伤，同样大小的伤害也会打回你自己身上。",
         "reload_surprise": "每次换弹，手里的枪随机换成另一把。",
         "sidearm_saber": "每次出生把手枪换成试炼场「只有近战」里的那把军刀。",
+        "boss_invasion": "在难度 ≥ N12 的普通关卡中，全队每击杀 200 名敌人就会刷出一只对应阵营的 Boss（虫族 / 生化人 / 光能者），并在小地图显示 Boss 图标与血条。",
+        "better_loadout": "副武器与手雷从天赋剥离为独立槽位（严格检测 DLC），新增装填大师 / 机动车驾驶证两大天赋，并启用全套天赋、武器、载具与战略配备强化重做。",
     }
 
     def _hint_custom(self, cell):
@@ -814,6 +905,10 @@ class PlayPage(Page):
         other = self._conflict(cell.key)
         if other:
             return full + "\n" + T("不能和「{0}」一起开，请先取消「{0}」。", tr(pm.NAMES.get(other, other)))
+        if cell.key == "boss_invasion":
+            if not self._boss_allowed():
+                return full + "\n" + tr("当前未开启多人：请先到「多人」页打开 13 人房间后再选择。")
+            return full + "\n" + tr("已开启多人：你当房主时，进入 ≥N12 关卡后主客机都会自动加载对应阵营 Boss 资源；不支持无 HellBox 玩家。")
         if self._custom_support(cell.key) == "team":
             extra = tr("只在虫族、生化人关卡有。") if cell.key == "emp" else ""
             return full + "\n" + tr("你当房主时全队都有；队友无需安装 HellBox。") + extra
@@ -835,13 +930,17 @@ class PlayPage(Page):
 
     def _sync_env_rows(self):
         ghost = self._env() == "ghost_town"
-        for row in (self.drone_row, self.beacon_row):
+        for row in (self.drone_row, self.beacon_row, self.vehicle_row):
             row.setVisible(ghost)
             if row.sep is not None:
                 row.sep.setVisible(ghost)
 
     def _pick_c_mod(self, key):
         evs = self._events()
+        if key == "boss_invasion" and key not in evs and not self._boss_allowed():
+            self.app.say(tr("需要先在「多人」页打开 13 人房间，才能选择「Boss 入侵」。"), "warn")
+            self.sync()
+            return
         if key in evs:
             evs.remove(key)
         elif not self._conflict(key):
@@ -850,6 +949,15 @@ class PlayPage(Page):
         if key == "drop":
             self.drop_open = "drop" in evs
             self._drop_show()
+        if key == "better_loadout":
+            if self._lo_sanitize_for_mode():
+                try:
+                    hl.save(self.lo)
+                except OSError:
+                    pass
+            self._sync_lo_rows()
+            self._lo_fill()
+            self._lo_blocks_fill()
         self._save()
 
     # ------------------------------------------------------------ 真训练场
@@ -1047,7 +1155,7 @@ class PlayPage(Page):
         else:
             if c["cond"] or self._events() or self._env():
                 parts.append(tr("HellBox 玩法已开启"))
-            if hl.locked_count(self.lo):
+            if hl.locked_count(self.lo, self._lo_active_slots()):
                 parts.append(tr("武装配置已开启"))
         if c["trial"] and self.status.get("state") != "done":
             parts.append(tr("下一局：试炼场"))
@@ -1061,6 +1169,11 @@ class PlayPage(Page):
     def sync(self):
         if hasattr(self, "hop"):
             self.hop.sync(self.app.mod_on() and not self.app.busy)
+        xf = pm.xp_freeze_on()
+        if getattr(self, "_last_xp_freeze", None) != xf:
+            self._last_xp_freeze = xf
+            if getattr(self, "lo_drops", None):
+                self._lo_fill()
         c = self.cfg
         guest = self._is_guest()
         self.guest_row.setVisible(guest and self.view_var.get() == "custom")
@@ -1069,6 +1182,15 @@ class PlayPage(Page):
             self.guest_lab.config(text=first)
             self.guest_note.config(text=second)
         evs = self._events()
+        boss_ok = self._boss_allowed()
+        if not boss_ok and "boss_invasion" in evs:
+            evs = [e for e in evs if e != "boss_invasion"]
+            c["event"] = ",".join(e for e in pm.CUSTOM_KEYS if e in evs)
+            if "--check-ui" not in sys.argv:
+                try:
+                    pm.save(c)
+                except OSError:
+                    pass
         if guest:
             sub = tr("在别人房间里：跟随房主的玩法")
         else:
@@ -1076,19 +1198,27 @@ class PlayPage(Page):
             sub = T("当前玩法：{0}", tr("、").join(tr(n) for n in names)) if names else tr("还没选玩法，和原版一样")
             if "emp" in evs:
                 sub += tr("（电磁干扰只在虫族、生化人关卡有）")
+            if "boss_invasion" in evs:
+                sub += tr("（Boss 入侵在难度 ≥ N12 关卡每杀 200 敌人触发）")
             if "drop" in evs and not [k for k in self._drop_keys() if not self._drop_locked(k)]:
                 sub += tr("（随机掉落还没勾战略配备）")
             running = [e for e in pm.split_list(self.status.get("events")) if e in pm.NAMES]
             if running:
                 sub += "  " + T("这一关正在跑：{0}", tr("、").join(tr(pm.NAMES[e]) for e in running))
         self.custom_sub.config(text=sub)
+        self._sync_lo_rows()
         self._lo_sync_vars()
         lo_text, lo_color = self._lo_text()
         self.lo_sub.config(text=lo_text, fg=lo_color)
         for cell in self.c_cond + self.c_mod:
             s = self._custom_support(cell.key)
             sel = c["cond"] == "reload_surprise" if cell.key == "reload_surprise" else cell.key in evs
-            cell.set_state(sel and s is not None, s is not None and not self._conflict(cell.key), TAG_TEXT[s])
+            enabled = s is not None and not self._conflict(cell.key)
+            tag = TAG_TEXT[s]
+            if cell.key == "boss_invasion":
+                enabled = enabled and boss_ok
+                tag = "仅多人房" if boss_ok else "需开多人"
+            cell.set_state(sel and enabled, enabled, tag)
         for cell in self.c_env:
             cell.set_state(cell.key == self._env(), True, TAG_TEXT["self"] if cell.key else "")
         self._sync_env_rows()

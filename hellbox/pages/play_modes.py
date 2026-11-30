@@ -67,6 +67,8 @@ CUSTOM_EVENTS = [
     ("super_boots", "侦察兵", "自带心肺加速器，但受到伤害+50%。", "self"),
     ("what_goes_around", "以牙还牙", "你打到队友的伤害，同样打回你自己。", "self"),
     ("sidearm_saber", "军刀", "把副武器替换为军刀。", "self"),
+    ("boss_invasion", "Boss 入侵", "≥N12 关卡每杀 200 敌人出现阵营 Boss。", "multi"),
+    ("better_loadout", "更好的战略配备", "副武器/手雷独立可选，新增天赋并全面重做天赋与战备。", "self"),
 ]
 CUSTOM_KEYS = [e[0] for e in CUSTOM_EVENTS]
 CONFLICTS = {}  # 2026-11-23：侦察兵改走 HellBox 自己的 boots_update，不再和以牙还牙抢 command_master，可以一起开
@@ -108,6 +110,32 @@ def split_list(text):
 
 UNLOCKS = os.path.join(HB_DIR, "strat-unlocks.txt")
 
+# 非付费 DLC 的按等级解锁原版装备/天赋（与 ProgressionSettings.ranks 完全一致）：
+# 开启「经验冻结」时即使游戏未开、strat-unlocks.txt 仍为低等级快照，也直接放行等级限制；
+# 所有付费 DLC 物品（如 P6/烈焰/焦痕手枪、全地形军靴、精准呼叫、DLC 武器与战备）仍严格按 strat-unlocks.txt / 真实 DLC 权限校验。
+LEVEL_UNLOCKS = {
+    # 按等级解锁的 10 个原版天赋（含燃烧/晕眩/烟雾雷）
+    "perk_lasersight", "perk_adrenaline", "perk_cardio", "perk_heavy_armor",
+    "perk_grenade_incendiary", "perk_grenade_stun", "perk_grenade_smoke",
+    "perk_stratagem_expert", "perk_teleport_shield", "perk_strong_arm",
+    # 按等级解锁的 13 把原版主武器
+    "weapon_assaultrifle", "weapon_lasershotgun", "weapon_bolt_action",
+    "weapon_shotgun", "weapon_submachinegun", "weapon_laserrifle",
+    "weapon_carbine", "weapon_railgun", "weapon_shotgunpump",
+    "weapon_combatrifle", "weapon_machinepistol", "weapon_arcrifle",
+    "weapon_shotgundouble",
+    # 1 级自带的 4 个原版基础战略配备
+    "stratagem_resupply", "stratagem_turret", "stratagem_machinegun", "stratagem_dive_bomb",
+}
+
+
+def xp_freeze_on():
+    try:
+        import hellbox_options as options
+        return bool(options.load().get("xp_freeze"))
+    except Exception:
+        return False
+
 
 def read_unlocks():
     try:
@@ -119,7 +147,10 @@ def read_unlocks():
         return None
     for line in lines[1:]:
         if line.startswith("on="):
-            return set(split_list(line[3:]))
+            out = set(split_list(line[3:]))
+            if xp_freeze_on():
+                out |= LEVEL_UNLOCKS
+            return out
     return None
 
 

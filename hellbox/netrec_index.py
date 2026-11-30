@@ -42,7 +42,7 @@ STEAM_APP_ID = "394510"
 GAME_EXE = "helldivers.exe"
 
 VANILLA_MAX_PLAYERS = 4  # 【源码】lua__states__state_game.lua:402
-MP8_MAX_PLAYERS = 8      # 【源码】mod/eight_players.py
+MP8_MAX_PLAYERS = 13     # 【源码】mod/eight_players.py（已拓展至 13 人）
 FOOTER_FIXED_BYTES = 76  # 【源码】mod/src/netplay.lua:857-875 (4+4+8 + 9*4 + 4+8+4+4+4)
 MAX_FOOTER_ROSTER_BYTES = 16384  # 【暂定】只读 Footer 开头到 roster 末尾的上限，不读后续 kf_index/dict
 
@@ -363,25 +363,25 @@ def check_replay_capacity(
                 "这局录像有 {0} 个玩家位置，但现在是 4 人模式，直接播会闪退。\n\n"
                 "怎么解决：\n"
                 "1. 先关闭游戏；\n"
-                "2. 在「关于」页打开「开发者模式」，再到「多人」页打开「8 人房间」（会自动重装核心）；\n"
+                "2. 在「关于」页打开「开发者模式」，再到「多人」页打开「13 人房间」（会自动重装核心）；\n"
                 "3. 装完后重新打开游戏，再点回放。",
                 need,
             ),
-            T("这局需要 {0} 人位置，需先开启「8 人房间」", need),
+            T("这局需要 {0} 人位置，需先开启「13 人房间」", need),
         )
 
     if script_status is None:
         return (
             False,
             tr("正在读取游戏状态，请稍等片刻再点回放。"),
-            T("这局需要 {0} 人位置，8 人核心尚未生效", need),
+            T("这局需要 {0} 人位置，多人核心尚未生效", need),
         )
 
     if script_status == "unknown":
         return (
             False,
             T(
-                "这局录像有 {0} 个玩家位置，但当前游戏脚本无法识别，没法确认 8 人模式已装好，直接播会闪退。\n\n"
+                "这局录像有 {0} 个玩家位置，但当前游戏脚本无法识别，没法确认多人模式已装好，直接播会闪退。\n\n"
                 "请先关闭游戏，到「关于」页恢复原版并重新打开「核心」，再点回放。",
                 need,
             ),
@@ -392,8 +392,8 @@ def check_replay_capacity(
         return (
             False,
             T(
-                "这局录像有 {0} 个玩家位置，你虽然开了「8 人房间」开关，但「核心」还没开，游戏现在还是 4 人原版，直接播会闪退。\n\n"
-                "请先关闭游戏，在「关于」页打开「核心」装好 8 人版，再重新开游戏点回放。",
+                "这局录像有 {0} 个玩家位置，你虽然开了「13 人房间」开关，但「核心」还没开，游戏现在还是 4 人原版，直接播会闪退。\n\n"
+                "请先关闭游戏，在「关于」页打开「核心」装好 13 人版，再重新开游戏点回放。",
                 need,
             ),
             T("这局需要 {0} 人位置，请先打开「核心」", need),
@@ -403,11 +403,11 @@ def check_replay_capacity(
         return (
             False,
             T(
-                "这局录像有 {0} 个玩家位置，但 8 人版核心还没装进游戏里，直接播会闪退。\n\n"
-                "请先关闭游戏，等 HellBox 自动把 8 人版核心装好，再重新打开游戏点回放。",
+                "这局录像有 {0} 个玩家位置，但 13 人版核心还没装进游戏里，直接播会闪退。\n\n"
+                "请先关闭游戏，等 HellBox 自动把 13 人版核心装好，再重新打开游戏点回放。",
                 need,
             ),
-            T("这局需要 {0} 人位置，8 人核心尚未生效", need),
+            T("这局需要 {0} 人位置，多人核心尚未生效", need),
         )
 
     return True, "", ""
@@ -767,8 +767,10 @@ def prune_old_recordings(
 
     items.sort(key=lambda x: (x[0], x[1]), reverse=True)
     deleted: list[Path] = []
-    for mtime, _name, path in items[keep:]:
+    for mtime, name, path in items[keep:]:
         if cur_now - mtime < protect_recent_sec:
+            continue
+        if name.lower().startswith("shared_"):
             continue
         try:
             os.remove(path)

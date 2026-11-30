@@ -371,8 +371,71 @@ do
 		end
 	end
 
+	local function hb_alive()
+		local a = rawget(_G, "HellBoxAlive")
+
+		return not (type(a) == "table" and type(a.off) == "function" and a.off())
+	end
+
+	local name_file_timer = 0
+
+	local function read_name_file(dt)
+		name_file_timer = name_file_timer - (dt or 0)
+
+		if name_file_timer > 0 then
+			return
+		end
+
+		name_file_timer = 0.8
+
+		local appdata = os.getenv and os.getenv("APPDATA")
+		local f = appdata and io and io.open and io.open(appdata .. "/Arrowhead/Helldivers/hellbox/names.txt", "rb")
+
+		if not f then
+			return
+		end
+
+		local text = f:read("*a") or ""
+
+		f:close()
+
+		if text == G.name_file_text or not text:match("^HBNAMES1") then
+			return
+		end
+
+		G.name_file_text = text
+
+		for line in text:gmatch("[^\r\n]+") do
+			local v = line:match("^room=(.*)$")
+
+			if v ~= nil and v ~= G.name then
+				G.name = v
+				timer = 0
+			end
+		end
+	end
+
+	pcall(read_name_file, 1)
+
+	local function vanilla_nick()
+		local s = rawget(_G, "SelfNameMod")
+
+		if type(s) == "table" and type(s.orig_get_name) == "function" then
+			local ok, n = pcall(s.orig_get_name, UserManager or SteamManager)
+
+			if ok and type(n) == "string" and n ~= "" then
+				return n
+			end
+		end
+
+		local ok, nick = pcall(function() return UserManager:get_name() end)
+
+		return ok and type(nick) == "string" and nick or ""
+	end
+
 	local function enforce(dt)
 		poll_mailbox()
+		pcall(read_name_file, dt)
 
 		local lobby = rawget(_G, "NetworkGlobal") and NetworkGlobal.lobby
 
@@ -386,6 +449,22 @@ do
 		if not lobby:is_host() then
 			timer = 0
 			pcall(report, "guest")
+
+			return
+		end
+
+		-- 2026-11-30：关闭 HellBox 后不加 [HellBox]/[Hex] 标记，恢复原版 Steam 昵称作房间名
+		if not hb_alive() then
+			if ship_ok() then
+				local vn = vanilla_nick()
+
+				if vn ~= "" and lobby.name ~= vn and (lobby.name:find("[HellBox", 1, true) or lobby.name:find("[Hex", 1, true) or G.did_rename) then
+					write_name(lobby, vn)
+					G.did_rename = false
+				end
+			end
+
+			pcall(report, "host", lobby.name)
 
 			return
 		end
@@ -411,6 +490,7 @@ do
 		-- 只在不一样时写：自己改了名字 / 描述（玩法设置）变了 / 引擎（房主迁移）把名字写回了昵称
 		if lobby.name ~= name then
 			write_name(lobby, name)
+			G.did_rename = true
 		end
 
 		pcall(report, "host", lobby.name)

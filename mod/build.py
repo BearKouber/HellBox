@@ -86,6 +86,7 @@ PATCHES = {
         "src/hellbox_dh.lua",  # 2026-11-21 HD1-038：来自 Dive Harder（Oct0pu5）的四项，开关在 HellBoxOptions，要在 hellbox_qol 后面
         "src/hellbox_hop.lua",  # 2026-11-20 HD1-035：半糖 HelldiversOptimization + BetterHUD（tools/make_hop.py 生成，设置 hop.txt 热生效）
         "src/hellbox_name_font.lua",  # 2026-11-26：「显示」页「名字不乱码」：字体里没有的字改用聊天字体画（字表 glyphs.py 装的时候从玩家游戏里读），要在 hellbox_hop 后面
+        "src/hellbox_net_conflict.lua",  # 2026-11-29：「显示」页「网络冲突显示」：网络不稳定掉出房间时将「失去连接」显示为具体与哪位玩家断开连接（hop.txt 热生效）
         "src/hud_name_guard.lua",  # 2026-11-26：人物没了（上撤离机等）头顶名字删掉，不再按最后的位置一直印在屏幕上（原版漏洞，常开）
         "src/hellbox_results.lua",
         "src/planet_refresh.lua",  # 2026-10-22：刷新星球（窗口按钮热发请求，下次打开战役地图重新生成）
@@ -104,6 +105,8 @@ PATCHES = {
         "src/ai_clock.lua",  # 2026-11-05 HD1-028：报复关击杀数上方显示日志时间（gt）和剩余命数，看录像好对日志
         "src/ai_overlay.lua",  # 2026-11-11 HD1-030：游戏画面左边的半透明决策框（陪玩程序 ai\overlay.py 写信箱表 MAGIC_OVERLAY）
         "src/camera_link.lua",  # 2026-11-14：分屏（CameraCTRL）在游戏里自己发控制信号，不用开着 HellBox；没装分屏模块时什么都不做
+        "src/hellbox_jump_fix.lua",  # 2026-11-29：跳包修复（分屏个人镜头视锥体判定 + 射线防重发 + 斜坡高度容差）
+        "src/hellbox_seat_exit_fix.lua",  # 2026-11-30：下车防穿地修复（仅脚下有地面却穿地时抬回地表，悬崖外无地面仍照原版掉出）
         "src/training_loadout.lua",  # 2026-11-14：HellBox 开的训练关，出发前先弹原版选战备界面（HellBox 写 training-loadout.txt 标记）
         "src/hellbox_start.lua",  # 2026-11-16 V0.95：游戏开着、人在飞船上时 HellBox 训练直接进关（start-training.txt），要在 training_loadout 后面
         "src/hellbox_strong.lua",  # 2026-11-25 选图「变强」：一个人打报复关从第 N 波开始、复活币原地重来（hellbox_start 一个人直接进关时设）
@@ -112,6 +115,9 @@ PATCHES = {
         "src/hellbox_self_bright.lua",  # 2026-11-26：「显示」页本机潜兵调亮（盔甲边缘反光 fresnel，关掉让原版重建部件；设置在 hop.txt，热生效）
         "src/host_loadout.lua",  # 2026-11-18 V0.96：房主定配装（host-loadout.txt → 房间数据 hellbox_lo → 开 HellBox 的队友锁格子）
         "src/host_loadout_menu.lua",  # 2026-11-18 V0.97：选装备界面按格子画锁 / ???（照抄原版 draw_menu，要在 host_loadout 后面）
+        "src/better_loadout_menu.lua",  # 「更好的战略配备」：副武器/手雷分离、选装备界面重做、DLC 检测与成员天赋同步
+        "src/better_perks.lua",  # 「更好的战略配备」：6 项天赋改动与新增（含装填大师/机动车驾驶证）
+        "src/better_gear.lua",  # 「更好的战略配备」：38 项武器、背包、载具、炮台与战略配备数值及机制重做
         "src/map_preview.lua",  # 2026-11-14：HellBox 训练模式的地图小方块图（按地图编号生成方块布局写到文件）
         "src/cursor_color.lua",  # 2026-11-03：瞄准指针 mod 的脚本部分（飘回角色的小十字换色，设置在 cursor_settings.json）
     ],
@@ -153,8 +159,8 @@ CARRY_RES = "lua/character_states/character_state_carry"
 # 8 人房间（2026-11-26 HD1-039，「多人」页）："1" = 开，空 / 没有文件 = 关（原版 4 人）。
 #   开着时编译填 src/hellbox_8p.lua 的 "@HELLBOX_8P@"，并把原版几个脚本里玩家数的 4 改成 8（eight_players.py）。改了要在游戏关着时重装
 EIGHT_PLAYERS_FILE = os.path.join(HERE, "eight_players.txt")
-# 只让 HellBox 玩家进（2026-11-29 用户定，「多人」页）："1" = 开，空 / 没有文件 = 关（默认关）。
-#   只在 8 人房间开着时有意义；编译时填 src/hellbox_8p.lua 的 "@HELLBOX_8P_ONLY@"，开着时拒掉所有不带 |hb8 暗号的玩家。
+# 只让 HellBox 玩家进（2026-11-29 用户定：默认合并进多人开关，开启多人拓展时自动禁止无 MOD 玩家进房）。
+#   保留 get_eight_only / set_eight_only 兼容旧调用；编译时只要 eight_on() 为真，"@HELLBOX_8P_ONLY@" 恒为 "1"。
 EIGHT_ONLY_FILE = os.path.join(HERE, "eight_players_only.txt")
 # 8 人房间的状态栏（2026-11-29 用户定：删掉「只看自己」和「左右两列」，新增「省略显示」，「多人」页选）：
 # 摆法 rows 两排（默认）/ small 小一号一排，二选一；另有开关 compact 省略显示（只留名字那一排，按住呼叫支援/打开地图照常展开）。
@@ -194,7 +200,7 @@ def set_eight_players(on):
 
 
 def get_eight_only():
-    return _get_line(EIGHT_ONLY_FILE) == "1"
+    return get_eight_players()
 
 
 def set_eight_only(on):
@@ -239,10 +245,9 @@ def is_public():
 
 
 def config_paths():
-    names = (ROOM_NAME_FILE, SELF_NAME_FILE, *PN_NAME_FILES.values(), COMMEND_FRIENDS_FILE,
-             FRONT_UNLOCK_FILE, GENOCIDE_FILE, CURSOR_SETTINGS_FILE, CARRY_VEHICLE_FILE,
-             EIGHT_PLAYERS_FILE, EIGHT_ONLY_FILE, EIGHT_HUD_FILE,
-             hellbox_options.FILE, __file__, hellbox_options.__file__, hellbox_hop.FILE, hellbox_hop.__file__)
+    """2026-11-30：全部用户控件已改为热切换（options.txt / hop.txt / names.txt），不再把用户设置编进 .patch_N，
+    因此这里只保留会改变编译结果的代码文件，改任何界面控件都不再触发重编 .patch_N。"""
+    names = (__file__, hellbox_options.__file__, hellbox_hop.__file__)
     return [path for path in names if os.path.isfile(path)]
 
 
@@ -285,10 +290,45 @@ def patches():
     return out
 
 
+NAMES_LIVE = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")),
+                          "Arrowhead", "Helldivers", "hellbox", "names.txt")
+
+
+def write_live_names():
+    """把房间名、我的名字、2P～4P 名字写成游戏每秒热读的 names.txt（不再需要写内存或重编核心）。"""
+    os.makedirs(os.path.dirname(NAMES_LIVE), exist_ok=True)
+    lines = [
+        "HBNAMES1",
+        "room=" + get_room_name(),
+        "self=" + get_self_name(),
+        "p2=" + get_pn_name(2),
+        "p3=" + get_pn_name(3),
+        "p4=" + get_pn_name(4),
+    ]
+    safe_write.write_text(NAMES_LIVE, "\n".join(lines) + "\n", crlf=True)
+    return NAMES_LIVE
+
+
 def write_live_options():
-    """把 MOD 页的小功能开关 + 带箱子上车写成游戏每秒读的 options.txt（hellbox_qol.lua）。"""
+    """把全部热切换开关写成游戏每秒读的 options.txt / hop.txt / names.txt。"""
     hellbox_hop.write_live(dev=not is_public())  # 2026-11-20 HD1-035：收进来的 QoL 功能（hop.txt）
-    return hellbox_options.write_live(get_carry_vehicle())
+    try:
+        write_live_names()
+    except OSError:
+        pass
+    import cursor_mod
+    ccfg = cursor_mod.load()
+    g = get_genocide()
+    extra = {
+        "front_mode": get_front_mode(),
+        "genocide": "" if g is None else str(g),
+        "commend_friends": get_commend_friends(),
+        "eight_players": get_eight_players(),
+        "cursor_on": bool(ccfg["on"]),
+        "cursor_color": cursor_mod.lua_setting(),
+        "cursor_outline": bool(ccfg["outline"]),
+    }
+    return hellbox_options.write_live(get_carry_vehicle(), extra=extra)
 
 
 def get_room_name():
@@ -561,22 +601,22 @@ def safe_copy(src, dst, to_game=False):
         raise RuntimeError("游戏文件被占用（游戏可能正在启动），已停下。请关掉游戏再试。") from e
 
 
-def compile_lua(res, sources):
-    """把 sources 拼接成一个文件（去掉各自的 BOM）后编译成 bytecode。"""
+def compile_lua(res, sources, eight_capable=False):
+    """把 sources 拼接成一个文件（去掉各自的 BOM）后编译成 bytecode。
+    2026-11-30：所有用户设置改为游戏运行时热读取（options.txt / hop.txt / names.txt），
+    这里编译进静态安全默认值，使核心补丁与用户开关解耦。"""
     base = os.path.join(HERE, "out", res.rsplit("/", 1)[-1])
     text = "\n".join(source_text(s) for s in sources)
-    text = text.replace('"@ROOM_NAME@"', lua_quote(get_room_name()))
-    text = text.replace('"@SELF_NAME@"', lua_quote(get_self_name()))
+    text = text.replace('"@ROOM_NAME@"', lua_quote(""))
+    text = text.replace('"@SELF_NAME@"', lua_quote(""))
     for n in (2, 3, 4):
-        text = text.replace(f'"@P{n}_NAME@"', lua_quote(get_pn_name(n)))
-    text = text.replace('"@HELLBOX_8P@"', lua_quote("1" if eight_on() else ""))
-    text = text.replace('"@HELLBOX_8P_ONLY@"', lua_quote("1" if get_eight_only() else ""))
-    text = text.replace('"@HELLBOX_8P_HUD@"', lua_quote(eight_hud_text()))
-    text = text.replace('"@COMMEND_FRIENDS@"', lua_quote("1" if get_commend_friends() else ""))
-    text = text.replace('"@FRONT_UNLOCK@"',lua_quote("1" if get_front_unlock() else ""))
-    text = text.replace('"@FRONT_EVENT@"', lua_quote(front_event()))
-    g = get_genocide()
-    text = text.replace('"@GENOCIDE@"', lua_quote("" if g is None else str(g)))
+        text = text.replace(f'"@P{n}_NAME@"', lua_quote(""))
+    text = text.replace('"@HELLBOX_8P@"', lua_quote("1" if eight_capable else ""))
+    text = text.replace('"@HELLBOX_8P_ONLY@"', lua_quote("1" if eight_capable else ""))
+    text = text.replace('"@COMMEND_FRIENDS@"', lua_quote(""))
+    text = text.replace('"@FRONT_UNLOCK@"', lua_quote(""))
+    text = text.replace('"@FRONT_EVENT@"', lua_quote(""))
+    text = text.replace('"@GENOCIDE@"', lua_quote(""))
     if '"@HELLBOX_OPTIONS@"' in text:
         text = text.replace('"@HELLBOX_OPTIONS@"', hellbox_options.lua_options(lua_quote))
     if '"@HELLBOX_HOP@"' in text:
@@ -589,8 +629,7 @@ def compile_lua(res, sources):
             table = "nil"
         text = text.replace('"@HELLBOX_GLYPHS@"', table)
     if '"@CURSOR_COLOR@"' in text:
-        import cursor_mod  # 放这里避免互相 import
-        text = text.replace('"@CURSOR_COLOR@"', lua_quote(cursor_mod.lua_setting()))
+        text = text.replace('"@CURSOR_COLOR@"', lua_quote(""))
     with open(base + ".lua", "w", encoding="utf-8", newline="\n") as f:
         f.write(text)
     # luajit -b 需要在它自己的 src 目录下运行才能找到 jit/bcsave.lua
@@ -599,13 +638,15 @@ def compile_lua(res, sources):
     return read(base + ".ljbc")
 
 
-def rebuild(raw, replace):
-    """replace: {资源名哈希: 新 bytecode}。重新序列化所有资源，其余字节保持原样。"""
+def rebuild(raw, replace, raw_replace=None):
+    """replace: {lua 资源名哈希: 新 bytecode}；raw_replace: {(type, name): 新原始字节}。其余字节保持原样。"""
+    raw_replace = raw_replace or {}
     n = struct.unpack_from("<I", raw, 0)[0]
     head = 4 + 256 + 16 * n
     out = [raw[:head]]
     off = head
     done = set()
+    done_raw = set()
     for _ in range(n):
         t, name, nv, so = struct.unpack_from("<QQII", raw, off)
         vs = [struct.unpack_from("<III", raw, off + 24 + 12 * i) for i in range(nv)]
@@ -622,32 +663,51 @@ def rebuild(raw, replace):
             datas = [struct.pack("<I", len(bc)) + old[4:8] + bc]
             vs = [(vs[0][0], len(datas[0]), vs[0][2])]
             done.add(name)
+        elif (t, name) in raw_replace:
+            assert nv == 1, "raw_replace 资源只应有一个变体"
+            datas = [raw_replace[(t, name)]]
+            vs = [(vs[0][0], len(datas[0]), vs[0][2])]
+            done_raw.add((t, name))
         out.append(struct.pack("<QQII", t, name, nv, so))
         out += [struct.pack("<III", *v) for v in vs]
         out += datas
-    assert done == set(replace), "有资源没找到"
+    assert done == set(replace) and done_raw == set(raw_replace), "有资源没找到"
     assert raw[off:].strip(b"\0") == b"", "资源之后的填充不是全 0"
     return b"".join(out)
 
 
+EIGHT_CAPABLE_FILE = os.path.join(HERE, "out", "eight_capable.txt")
+
+
 def eight_on():
-    """8 人房间这次要不要装（录制器单独装的核心不带）。"""
+    """多人拓展用户开关当前是否打开（录制器核心不带）。"""
     return get_eight_players() and not is_recorder_core()
+
+
+def eight_capable_now():
+    """当前装好的核心是否包含 13 人字节码（若与 QoL / Dive Harder 冲突则自动降级跳过）。"""
+    if is_recorder_core():
+        return False
+    try:
+        return read_text(EIGHT_CAPABLE_FILE).strip() == "1"
+    except OSError:
+        return True
 
 
 EIGHT_FILES = [os.path.join(HERE, "eight_players.py"), os.path.join(HERE, "ljbc.py")]
 
 
 def eight_replacements(raw):
-    """开了 8 人房间时：原版几个脚本改成 8 人版（eight_players.py），{资源名哈希: bytecode}；没开返回空。"""
-    if not eight_on():
-        return {}
+    """2026-11-30：多人拓展改为热切换 —— 安装核心时默认尝试打入 13 人字节码（关闭开关时 hellbox_8p.lua 按原版 4 人运行）。
+    如果这几个原版脚本被别的 MOD（QoL / Dive Harder）改过，优雅降级跳过，不阻断核心安装。返回 (replace_dict, capable_bool)。"""
+    if is_recorder_core():
+        return {}, False
     import eight_players
     try:
-        return eight_players.replacements(raw)
+        return eight_players.replacements(raw), True
     except eight_players.NotVanilla as e:
-        raise RuntimeError(T("8 人房间要改的游戏脚本 {0} 被别的 MOD 改过（比如 QoL、Dive Harder），现在开不了。"
-                             "请到「多人」页关掉 8 人房间再装。", e.args[0])) from e
+        print(T("提示：13 人房间所需脚本 {0} 被其他 MOD 改过，已跳过多人拓展字节码（不影响核心其余功能）。", e.args[0]))
+        return {}, False
 
 
 def camera_enabled():
@@ -784,12 +844,196 @@ def dive_harder_on():
         return False
 
 
-def stack_camera(raw):
-    """把分屏模块叠进编好的脚本数据（解压后的整包，压缩之前）。2026-11-21 起用 camera_stack.py，不再调分屏 exe。"""
+def stack_camera(raw, extra_modules=None, include_camera=None):
+    """把分屏模块（及外部 BridgeCore 模块）叠进编好的脚本数据（解压后的整包，压缩之前）。
+    2026-11-21 起用 camera_stack.py，不再调分屏 exe；2026-11-30 起兼容 BridgeCore 叠加的模块。"""
+    if include_camera is None:
+        include_camera = camera_enabled()
     try:
-        return camera_stack.stack(raw)
+        return camera_stack.stack(raw, extra_modules=extra_modules, include_camera=include_camera)
     except camera_stack.CameraError as e:
         raise RuntimeError("分屏模块叠不进去：" + str(e))
+
+
+_CSM_KEY = (LUA, murmur64a(CSM_RES.encode()))
+_BOOT_KEY = (LUA, CAMERA_RES)
+_patch_inspect_cache = {}
+
+
+def _inspect_patch_file(path):
+    """检查单个 .patch_N 文件是不是 HellBox 核心补丁、以及它的 BOOT_ID 里叠了哪些 BridgeCore 模块。
+    按 (path, size, mtime_ns) 缓存，状态轮询零重复解压。"""
+    key = _stamp(path)
+    if key[1] is None:
+        return None
+    cached = _patch_inspect_cache.get(path)
+    if cached and cached[0] == key:
+        return cached[1]
+    import patch_files
+    info = {"has_hellbox": False, "has_boot": False, "boot_base": None, "boot_modules": None, "boot_meta": None}
+    try:
+        props, ents = patch_files.read_entries(path, want={_CSM_KEY, _BOOT_KEY})
+        info["props"] = props
+        csm = ents.get(_CSM_KEY)
+        if csm and csm[1] and b"HellBox" in csm[1][0][1]:
+            info["has_hellbox"] = True
+        boot_ent = ents.get(_BOOT_KEY)
+        if boot_ent and boot_ent[1]:
+            flags, variants = boot_ent
+            lang, blob, ss = variants[0]
+            if len(blob) > 8 and blob[8:11] == b"\x1bLJ":
+                info["has_boot"] = True
+                info["boot_meta"] = (flags, lang, blob[4:8], ss)
+                try:
+                    base_chunk, mods = camera_stack.split_embedded(blob[8:])
+                    info["boot_base"] = base_chunk
+                    info["boot_modules"] = mods
+                except camera_stack.CameraError:
+                    pass
+    except Exception:
+        pass
+    _patch_inspect_cache[path] = (key, info)
+    return info
+
+
+def _hellbox_core_slots(contents, bundle):
+    """返回游戏里属于 HellBox 核心补丁的所有槽位编号（升序）。
+    即使外部工具（如 BridgeCore / HD1桥接工坊）原地往 HellBox 的 patch_N 叠了启动模块、导致 sha256 变化，
+    也能凭补丁内的 HellBox 核心脚本精准识别，不再误判成别人补丁而一直新建 patch_N。"""
+    import patch_files
+    out = []
+    rec = patch_files.load_record()
+    r = rec.get(bundle)
+    if r and not r.get("empty") and r.get("what") == "core":
+        p = patch_files.path_of(contents, bundle, r["slot"])
+        try:
+            if os.path.getsize(p) == r["size"]:
+                out.append(r["slot"])
+        except OSError:
+            pass
+    for slot in patch_files.slots(contents, bundle):
+        if slot in out:
+            continue
+        info = _inspect_patch_file(patch_files.path_of(contents, bundle, slot))
+        if info and info["has_hellbox"]:
+            out.append(slot)
+    return sorted(out)
+
+
+def scan_external_bridge_modules(contents, bundle):
+    """按 BridgeCore layers.rs 规则扫描 bundle 本体及各 .patch_N，取出当前生效层上的外部 BridgeCore 模块
+    （例如 captain / recorder / enemy / optimization；若 HellBox 开着分屏则排除 camera，否则连外部 camera 也保留）。"""
+    import patch_files
+    exclude = {"camera"} if camera_enabled() else set()
+    # 收集从低到高所有含 BOOT_ID 的层：bundle 本体 + 各可达 .patch_N
+    layers = []
+    base_path = os.path.join(contents, bundle)
+    if os.path.isfile(base_path):
+        try:
+            raw, size = decompress(read(base_path))
+            boot_chunk = camera_stack.extract_boot_chunk(raw[:size])
+            if boot_chunk is not None:
+                base_c, mods = camera_stack.split_embedded(boot_chunk)
+                if hashlib.sha256(base_c).hexdigest() == camera_stack.VANILLA_SCRIPT_SHA:
+                    layers.append((base_path, mods))
+        except Exception:
+            pass
+    for slot in patch_files.slots(contents, bundle):
+        if not patch_files.reachable(contents, bundle, slot):
+            break
+        p = patch_files.path_of(contents, bundle, slot)
+        info = _inspect_patch_file(p)
+        if info and info["has_boot"] and info["boot_modules"] is not None and info["boot_base"] is not None:
+            if hashlib.sha256(info["boot_base"]).hexdigest() == camera_stack.VANILLA_SCRIPT_SHA:
+                layers.append((p, info["boot_modules"]))
+    if not layers:
+        return {}
+    # 最高含 BOOT_ID 的层为当前生效权威层（若用户在桥接工坊卸载了某模块，这里也会同步反映）
+    top_mods = layers[-1][1]
+    return {k: v for k, v in top_mods.items() if k not in exclude}
+
+
+def _apply_external_bridge_to_patch(patch_bytes, ext_mods):
+    """把外部 BridgeCore 模块（ext_mods）无损合并进 HellBox 的核心补丁 bytes（不改 OUT_PATCH 原件）。"""
+    if not ext_mods:
+        return patch_bytes
+    import patch_files
+    props, ents = patch_files.entries_of(patch_bytes)
+    boot_ent = ents.get(_BOOT_KEY)
+    if boot_ent and boot_ent[1]:
+        flags, variants = boot_ent
+        lang, blob, ss = variants[0]
+        base_chunk, own_mods = camera_stack.split_embedded(blob[8:])
+        header4 = blob[4:8]
+    else:
+        # HellBox 未启用分屏，OUT_PATCH 不含 BOOT_ID：从底包取出原版 BOOT_ID 作为载体
+        base_raw = _base_raw()
+        boot_blob = None
+        for t, name, variants in parse(base_raw):
+            if t == LUA and name == CAMERA_RES:
+                lang, off, sz = variants[0]
+                boot_blob = base_raw[off:off + sz]
+                flags, ss = 0, 0
+                break
+        if boot_blob is None:
+            return patch_bytes
+        base_chunk, own_mods = camera_stack.split_embedded(boot_blob[8:])
+        header4 = boot_blob[4:8]
+    merged = dict(ext_mods)
+    if camera_enabled():
+        merged["camera"] = camera_stack.load_module()
+    else:
+        for k, v in own_mods.items():
+            merged.setdefault(k, v)
+    new_chunk = camera_stack.compose_boot(base_chunk, merged)
+    new_blob = struct.pack("<I", len(new_chunk)) + header4 + new_chunk
+    ents[_BOOT_KEY] = (flags, [(lang, new_blob, ss)])
+    return patch_files.make_patch(props, ents)
+
+
+def _core_patch_matches(contents, bundle, slot):
+    """检查磁盘上 bundle.patch_{slot} 是否与当前 OUT_PATCH 等价：
+    完全一致返回 True；若仅 BOOT_ID 被 BridgeCore 叠加了外部模块（除 BOOT_ID 外资源全等且 camera 模块一致）也返回 True。"""
+    import patch_files
+    if not os.path.exists(OUT_PATCH):
+        return False
+    p = patch_files.path_of(contents, bundle, slot)
+    if not os.path.isfile(p):
+        return False
+    out_bytes = read(OUT_PATCH)
+    disk_bytes = read(p)
+    if disk_bytes == out_bytes:
+        return True
+    try:
+        _dp, disk_ents = patch_files.entries_of(disk_bytes)
+        _op, out_ents = patch_files.entries_of(out_bytes)
+    except Exception:
+        return False
+    disk_other = {k: v for k, v in disk_ents.items() if k != _BOOT_KEY}
+    out_other = {k: v for k, v in out_ents.items() if k != _BOOT_KEY}
+    if disk_other != out_other:
+        return False
+    # 核对 BOOT_ID：必须能用 BridgeCore 协议无损拆解，底层是原版，且包含 HellBox 要求的 camera 模块
+    disk_boot = disk_ents.get(_BOOT_KEY)
+    if not disk_boot or not disk_boot[1]:
+        return not camera_enabled()
+    blob = disk_boot[1][0][1]
+    if len(blob) <= 8 or blob[8:11] != b"\x1bLJ":
+        return False
+    try:
+        base_chunk, mods = camera_stack.split_embedded(blob[8:])
+    except camera_stack.CameraError:
+        return False
+    if hashlib.sha256(base_chunk).hexdigest() != camera_stack.VANILLA_SCRIPT_SHA:
+        return False
+    if camera_enabled():
+        try:
+            want_cam = camera_stack.load_module()
+        except camera_stack.CameraError:
+            return False
+        if mods.get("camera") != want_cam:
+            return False
+    return True
 
 
 def build():
@@ -803,9 +1047,15 @@ def build():
     raw, size = decompress(base)
     assert size <= len(raw)
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
-    replace = eight_replacements(raw[:size])
-    replace.update({murmur64a(res.encode()): compile_lua(res, srcs) for res, srcs in patches().items()})
-    new_raw = rebuild(raw[:size], replace)
+    replace, eight_ok = eight_replacements(raw[:size])
+    with open(EIGHT_CAPABLE_FILE, "w", encoding="ascii", newline="\n") as f:
+        f.write("1\n" if eight_ok else "0\n")
+    replace.update({murmur64a(res.encode()): compile_lua(res, srcs, eight_capable=eight_ok) for res, srcs in patches().items()})
+    raw_replace = {}
+    if not is_recorder_core():
+        import better_icons
+        raw_replace.update(better_icons.package_replacements(raw[:size]))
+    new_raw = rebuild(raw[:size], replace, raw_replace)
     if camera_enabled():
         new_raw = stack_camera(new_raw)
     data = compress(new_raw, len(new_raw))
@@ -896,15 +1146,29 @@ def status():
         return "unknown"
     contents = contents_dir()
     bundle = st["bundle"]
-    if not patch_files.installed(contents, bundle):
+    hb_slots = _hellbox_core_slots(contents, bundle)
+    if not hb_slots:
         # 我们的核心补丁在别的包上（装上 / 卸掉 Dive Harder 以后启动包换了）→ 旧版，关游戏后自动挪到现在的启动包上
-        if any(b != bundle and patch_files.installed(contents, b) for b in patch_files.ours("core")):
+        if any(b != bundle and _hellbox_core_slots(contents, b) for b in patch_files.ours("core")):
             return "old"
         return "off"
-    # 补丁不是最新编的 / 被 Obsidian 清除时下面留了洞、游戏读不到 / 底子换了（装上或卸掉 QoL）→ 旧版（关游戏后自动重装）
-    if (not os.path.exists(OUT_PATCH) or not patch_files.current(contents, bundle, data=read(OUT_PATCH))
-            or not base_matches()):
+    # 存在重复的 HellBox 核心槽位（历史冲突遗留）→ 旧版，关游戏后自动合并清理
+    if len(hb_slots) > 1:
         return "old"
+    slot = hb_slots[0]
+    if not patch_files.reachable(contents, bundle, slot):
+        return "old"
+    # 补丁不是最新编的 / 底子换了（装上或卸掉 QoL）→ 旧版（关游戏后自动重装）；
+    # 若仅 BOOT_ID 被 BridgeCore / 桥接工坊叠加了外部模块，_core_patch_matches() 仍判最新并同步记录，不重装不新建 patch_N
+    if not os.path.exists(OUT_PATCH) or not base_matches():
+        return "old"
+    if not patch_files.current(contents, bundle, data=read(OUT_PATCH)):
+        if not _core_patch_matches(contents, bundle, slot):
+            return "old"
+        try:
+            patch_files.adopt(contents, bundle, slot, "core")
+        except OSError:
+            pass
     # 2026-11-15：新版 HellBox 盖在旧文件夹上时，out 还是旧的那次编译，以前就报「已装好」不更新。
     # 源码比上次编译新 = 游戏里是旧版（关游戏后 HellBox 自动更新）
     # 只看代码（改名字、指针这类设置不算：那些游戏开着也能热改，不该说「旧版」）
@@ -912,7 +1176,13 @@ def status():
         return "old"
     # 2026-11-18 V0.98：鬼城配色没换好 / 被 Steam 验证改回去了，也当旧版（关游戏后自动重装）。只比文件大小，很快
     import ghost_maps
-    return "old" if ghost_maps.stale(contents) else "on"
+    if ghost_maps.stale(contents):
+        return "old"
+    if not is_recorder_core():
+        import better_icons
+        if better_icons.stale(contents):
+            return "old"
+    return "on"
 
 
 def code_is_stale():
@@ -921,6 +1191,8 @@ def code_is_stale():
         return False
     t = os.path.getmtime(OUT)
     srcs = [s for paths in patches().values() for s in source_files(paths)] + EIGHT_FILES
+    if not is_recorder_core():
+        srcs.append(os.path.join(HERE, "better_icons.py"))
     # 2026-11-19：分屏换了新的（作者新版 / 我们改镜头；2026-11-21 起看 runtime.luac 和 camera_stack.py）也算旧版，否则一直显示已装好、游戏里还是旧分屏
     if camera_enabled():
         srcs += [CAMERA_LUAC, camera_stack.__file__]
@@ -932,6 +1204,8 @@ def out_is_stale():
         return True
     t = os.path.getmtime(OUT)
     srcs = [s for paths in patches().values() for s in source_files(paths)] + [os.path.abspath(__file__)] + EIGHT_FILES
+    if not is_recorder_core():
+        srcs.append(os.path.join(HERE, "better_icons.py"))
     if camera_enabled():
         srcs += [CAMERA_LUAC, camera_stack.__file__]
     srcs += config_paths()
@@ -994,17 +1268,36 @@ def install():
     if out_is_stale():
         build()
     bundle = base_state()["bundle"]
-    patch_files.put(contents, bundle, read(OUT_PATCH), "core", still_ok=lambda: not game_running())
+    # 2026-11-30：兼容 BridgeCore / HD1桥接工坊 ——
+    #   1) 扫描并保留外部 BridgeCore 模块（captain / recorder / enemy / optimization 等），无损叠回 BOOT_ID；
+    #   2) 识别已有的 HellBox 核心槽位并原地更新（force_slot），绝不再新建递增的 patch_N；若历史冲突残留多个，顺手清理。
+    ext_mods = scan_external_bridge_modules(contents, bundle)
+    deploy_data = _apply_external_bridge_to_patch(read(OUT_PATCH), ext_mods)
+    existing = _hellbox_core_slots(contents, bundle)
+    reachable_existing = [s for s in existing if patch_files.reachable(contents, bundle, s)]
+    target_slot = reachable_existing[0] if reachable_existing else None
+    used_slot = patch_files.put(contents, bundle, deploy_data, "core",
+                                still_ok=lambda: not game_running(), force_slot=target_slot)
+    for extra_slot in reversed(existing):
+        if extra_slot != used_slot:
+            try:
+                patch_files.drop_slot(contents, bundle, extra_slot, still_ok=lambda: not game_running())
+            except OSError:
+                pass
     # 2026-11-21 HD1-038：启动包换过（装上 / 卸掉 Dive Harder）→ 留在旧启动包上的核心补丁拿掉（不碰别人的）
-    for old in patch_files.ours("core"):
+    for old in list(patch_files.ours("core")):
         if old != bundle:
             try:
-                patch_files.take_out(contents, old, still_ok=lambda: not game_running())
+                _remove_core_slots(contents, old, still_ok=lambda: not game_running())
             except OSError:
                 pass  # 旧启动包连同补丁被别人删了之类：不影响这次装
     # 2026-11-18 V0.98 鬼城：45 个地图包里的配色换成带 ghost_town 的（2026-11-20 起也是补丁，见 ghost_maps.py）
     import ghost_maps
     ghost_maps.install(contents, still_ok=lambda: not game_running(), progress=PROGRESS)
+    # 「更好的战略配备」自定义天赋/手雷图标补丁（3be0bb8b566a8fe0 / 21f858a58ab6cce7，仅约 41KB）
+    if not is_recorder_core():
+        import better_icons
+        better_icons.install_icons(contents, still_ok=lambda: not game_running())
     patch_files.tidy_all(contents)
     try:
         write_live_options()
@@ -1024,6 +1317,32 @@ def drop_room_status():
         pass
 
 
+def _remove_core_slots(contents, bundle, still_ok=lambda: True):
+    """移除 bundle 上所有 HellBox 核心补丁槽位；如果某个槽位被 BridgeCore 叠加了外部模块（如 captain），
+    剥离 HellBox 脚本与分屏，仅原地保留干净的外部 BridgeCore BOOT_ID 补丁，不破坏第三方桥接。"""
+    import patch_files
+    hb_slots = _hellbox_core_slots(contents, bundle)
+    if not hb_slots:
+        patch_files.take_out(contents, bundle, still_ok=still_ok)
+        return
+    for slot in reversed(hb_slots):
+        p = patch_files.path_of(contents, bundle, slot)
+        info = _inspect_patch_file(p)
+        ext_mods = {}
+        if info and info["has_boot"] and info["boot_modules"] and info["boot_base"]:
+            if hashlib.sha256(info["boot_base"]).hexdigest() == camera_stack.VANILLA_SCRIPT_SHA:
+                exclude = {"camera"} if camera_enabled() else set()
+                ext_mods = {k: v for k, v in info["boot_modules"].items() if k not in exclude}
+        if ext_mods and info.get("props") is not None and info.get("boot_meta") is not None:
+            flags, lang, header4, ss = info["boot_meta"]
+            new_chunk = camera_stack.compose_boot(info["boot_base"], ext_mods)
+            new_blob = struct.pack("<I", len(new_chunk)) + header4 + new_chunk
+            keep_patch = patch_files.make_patch(info["props"], {_BOOT_KEY: (flags, [(lang, new_blob, ss)])})
+            patch_files.replace_foreign(contents, bundle, slot, keep_patch, still_ok=still_ok)
+        else:
+            patch_files.drop_slot(contents, bundle, slot, still_ok=still_ok)
+
+
 def restore():
     if game_running():
         raise RuntimeError("游戏正在运行，请先关闭游戏。")
@@ -1031,9 +1350,10 @@ def restore():
     contents = contents_dir()
     # 2026-11-20 HD1-036：拿掉我们的补丁（上面还有别的工具的补丁就换成空补丁占位，不留洞）
     # 2026-11-21 HD1-038：核心补丁可能在 9e13 或 Dive Harder 的启动包上，记录里我们的都拿掉
-    for bundle in set(patch_files.ours("core")) | {BUNDLE_NAME}:
+    # 2026-11-30：兼容 BridgeCore 原地叠加的槽位，卸掉 HellBox 同时保留外部桥接模块
+    for bundle in set(patch_files.ours("core")) | {BUNDLE_NAME, core_bundle()}:
         try:
-            patch_files.take_out(contents, bundle, still_ok=lambda: not game_running())
+            _remove_core_slots(contents, bundle, still_ok=lambda: not game_running())
         except OSError:
             pass
     # 原文件不是原版时，只有「以前整份替换装的 HellBox」才照备份换回；装了 QoL（它换掉的 9e13）等别人的文件一个字节不动
@@ -1046,6 +1366,8 @@ def restore():
         safe_copy(BACKUP, game_bundle(), to_game=True)
     import ghost_maps  # 鬼城：拿掉配色补丁；以前整份换过的地图包照备份拷回去
     _n, left = ghost_maps.restore(contents)
+    import better_icons
+    better_icons.remove_icons(contents, still_ok=lambda: not game_running())
     patch_files.tidy_all(contents)
     drop_room_status()
     print("已还原原版文件。")

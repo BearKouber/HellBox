@@ -74,10 +74,10 @@ return function()
         end,
         watch=function(candidates,keys,blocked,now)
             local previous,next_key=false,false
-            for _,key in ipairs({'w','a','s','d'}) do
+            for _,key in ipairs({'w','a','s','d','lb','rb'}) do
                 local down=keys[key]==true
                 if down and not held[key] and not blocked then
-                    if key=='w' or key=='a' then previous=true else next_key=true end
+                    if key=='w' or key=='a' or key=='lb' then previous=true else next_key=true end
                 end
                 held[key]=down
             end

@@ -35,8 +35,9 @@ THANKS = [
     ("QoL Mod", "SomeDoggo"),
     ("Dive Harder", "Oct0pu5"),
     ("文本", "Oct0pu5"),
+    ("丢战备", "Lhgrzr"),
     ("总体规划与代码", "Claude"),
-    ("内测名单", "91、HalfSugar、吃大份、K-ON!、Kent、QiQi、Lhgrzr、Six、海之星"),
+    ("内测名单", "91、HalfSugar、吃大份、K-ON!、Kent、QiQi、Lhgrzr、Six、深海のひとつ星、鬼鬼、Oct0pu5、Chis303、三九 - 塔达林高阶领主、金蒲公英、跑起来！、feng-ye、zz_pleia、Hardmod高难插件生化人、Asyralle、BJ"),
 ]
 NOTICE = ("· HellBox 完全免费且开源，源码: https://www.github.com/BearKouber/HellBox。如果你是花钱买到的，请找卖家退款。\n"
           "· 可以自由修改、再发布，但请保留作者 07 的署名和授权说明（LICENSE），并注明原发布页。\n"
@@ -114,7 +115,17 @@ class AboutPage(Page):
 
         t = ui.Card(self.view, "THANKS", "鸣谢", fill=ui.TAN)
         for role, names in THANKS:
-            t.row(role, ui.Label(names, font=ui.f_zh(10, True)))
+            if len(names) > 20:
+                lbl = ui.Label(names, font=ui.f_zh(10, True), wrap=True)
+                lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                r = t.row(role, lbl)
+                # 去掉中间的弹性空白，把剩余宽度全交给可换行文本（右对齐自动折行）
+                stretch = r.lay.takeAt(r.lay.count() - 2)
+                del stretch
+                r.lay.insertSpacing(r.lay.count() - 1, 16)
+                r.lay.setStretchFactor(lbl, 1)
+            else:
+                t.row(role, ui.Label(names, font=ui.f_zh(10, True)))
         # 2026-11-27 用户：「不分先后」从标题挪到卡片右下角，灰色小字（放在卡片的弹性空白后面 = 贴底）
         order = ui.Label("不分先后", font=ui.f_zh(9), fg=ui.MUTED)
         order.setContentsMargins(2, 0, 16, 10)

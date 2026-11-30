@@ -143,10 +143,20 @@ check(rawget(Npc, "_hb8_npc") == true, "NPC 对话类已挂上")
 do
 	local t = setmetatable({}, { __index = Trophy })
 
-	t:set_players(players8())
-	check(#t.player_kill_infos == 8, "成就击杀表补到 8 格")
+	local function players13()
+		local ps = {}
 
-	for i = 1, 8 do
+		for i = 1, 13 do
+			ps[i] = { owned = true, avatar = "unit" .. i }
+		end
+
+		return ps
+	end
+
+	t:set_players(players13())
+	check(#t.player_kill_infos == 13, "成就击杀表补到 13 格")
+
+	for i = 1, 13 do
 		local ok, err = pcall(t.on_enemy_killed, t, "bug", "gun", "unit" .. i)
 
 		check(ok, i .. " 号击杀不报错 " .. tostring(err))
@@ -154,11 +164,11 @@ do
 	end
 
 	-- 挂上之前就建好的 4 格表：下一帧 update 补上
-	local old = setmetatable({ players = players8(), player_kill_infos = { {}, {}, {}, {} } }, { __index = Trophy })
+	local old = setmetatable({ players = players13(), player_kill_infos = { {}, {}, {}, {} } }, { __index = Trophy })
 
 	old:update(0.016)
-	check(#old.player_kill_infos == 8, "旧的 4 格表在 update 时补到 8 格")
-	check(pcall(old.on_enemy_killed, old, "bug", "gun", "unit7"), "补上后 7 号击杀不报错")
+	check(#old.player_kill_infos == 13, "旧的 4 格表在 update 时补到 13 格")
+	check(pcall(old.on_enemy_killed, old, "bug", "gun", "unit13"), "补上后 13 号击杀不报错")
 end
 
 do

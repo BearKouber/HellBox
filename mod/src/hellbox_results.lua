@@ -1,6 +1,6 @@
 -- Local personal results from the game's own mission summary.
 do
-    local N = 4096
+    local N = 16384 -- 13 人房间每人含战绩与 #L 装备串可达 3~4KB，扩容避免内存信箱截断
     local G = HellBoxResults or {rows = {}}
     HellBoxResults = G
     if not G.t then

@@ -102,7 +102,7 @@ do
 		SEEK_OBJ_BANNER_SUPPRESS_FRAMES = 1, -- 【暂定】Seek 落地当帧静默 MissionManager 完成横幅的帧数，防延迟读字段误弹
 		POLISH_J_REV = 1, -- 【暂定】任务 J 版本标记
 		VANILLA_MAX_PLAYERS = 4, -- 【源码】lua__states__state_game.lua:402
-		MP8_MAX_PLAYERS = 8, -- 【源码】mod/eight_players.py
+		MP8_MAX_PLAYERS = 13, -- 【源码】mod/eight_players.py（已拓展至 13 人）
 		HUD_MARGIN_Y = 54, -- 【源码】lua__settings__hud_settings_default.lua:8（加载界面名牌底边）
 		HUD_MINIMIZED_H = 35, -- 【源码】lua__settings__hud_settings_default.lua:146（加载界面名牌高度）
 		MP8_REPLAY_REV = 1, -- 【暂定】任务 I 5～8 人回放适配标记
@@ -1943,16 +1943,17 @@ do
 		return out
 	end
 
-	-- 加载界面名牌坐标（设计尺寸 1280×720 居中坐标）：1～4 号照原版，5～8 号放正上方第二排
+	-- 加载界面名牌坐标（设计尺寸 1280×720 居中坐标）：1～4 号照原版，5～8 号第二排，9～13 号继续往上叠排不越界
 	-- 【源码】lua__states__state_mission_start.lua:1343-1345 (96 + 280 * (idx - 1) - 640, 54)
 	function CoreUtil.mission_start_card_pos(idx)
 		local i = (raw_type(idx) == "number" and idx >= 1) and floor(idx) or 1
 		if i <= CFG.VANILLA_MAX_PLAYERS then
 			return 96 + 280 * (i - 1) - 640, CFG.HUD_MARGIN_Y
 		end
-		local col = i - CFG.VANILLA_MAX_PLAYERS
-		local row2_y = CFG.HUD_MARGIN_Y + CFG.HUD_MINIMIZED_H + 12 -- 【暂定】第二排加载名牌与第一排间距 12px
-		return 96 + 280 * (col - 1) - 640, row2_y
+		local row = floor((i - 1) / CFG.VANILLA_MAX_PLAYERS)
+		local col = ((i - 1) % CFG.VANILLA_MAX_PLAYERS) + 1
+		local row_y = CFG.HUD_MARGIN_Y + row * (CFG.HUD_MINIMIZED_H + 12)
+		return 96 + 280 * (col - 1) - 640, row_y
 	end
 
 	-- 收集当前可切换镜头的玩家槽位（按升序去重，合并局内活跃槽位与录像花名册）
@@ -3945,6 +3946,8 @@ do
 		light_on = false, -- 开灯状态（L 键 / 进度条按钮切换，仅改视口配色）
 		hud_hidden = false, -- Tab 隐藏/显示原版 HUD 与底部细黄条
 		hud_was_hidden_by_us = false, -- 标记上帧由回放隐藏了 HUD，切回时调一次 Hud:show()
+		hud_panel_rects = {}, -- [slot] = { slot, x, y, w, h } 当帧各玩家状态栏屏幕像素矩形（供回放点击切换视角）
+		cur_hud_slot = nil, -- draw_hud 期间临时记录当前绘制的玩家槽位号
 		logged_light_err = false, -- 开灯/恢复失败只记一次日志
 		chat_open = false, -- 回车/聊天键打开的消息记录框状态
 		logged_chat_seek_err = false, -- Seek 重建聊天记录失败只记一次日志
@@ -4766,6 +4769,8 @@ do
 		R.light_on = false
 		R.hud_hidden = false
 		R.hud_was_hidden_by_us = false
+		R.hud_panel_rects = {}
+		R.cur_hud_slot = nil
 		R.logged_light_err = false
 		R.chat_open = false
 		R.logged_chat_seek_err = false
@@ -6040,6 +6045,39 @@ do
 		local just_released = (not left_down) and ui.prev_left_down
 		ui.prev_left_down = left_down
 
+		-- 回放点击角色 HUD 面板切换视角（避开下方进度条，且未隐藏 HUD、未拖动进度条时生效）
+		local hovered_hud = nil
+		if has_mouse and not R.hud_hidden and not ui.dragging then
+			local on_bar = BarUI.point_in_rect(mx, my, lay.bar_x, lay.bar_y, lay.bar_w, lay.bar_h)
+			if not on_bar then
+				for _, rect in pairs(R.hud_panel_rects) do
+					if BarUI.point_in_rect(mx, my, rect.x, rect.y, rect.w, rect.h) then
+						hovered_hud = rect
+						break
+					end
+				end
+			end
+		end
+		if hovered_hud then
+			ui.last_mouse_move = now
+			if just_pressed then
+				local target_slot = hovered_hud.slot
+				if target_slot and target_slot >= 1 and target_slot <= CFG.MP8_MAX_PLAYERS then
+					R.cam_mode = target_slot
+					R.cam_follow_av = nil
+					R.cam_snap_pending = true
+					update_cam_label()
+					local has_av = (find_player_avatar_by_slot(target_slot) ~= nil)
+					if has_av then
+						BarUI.show_toast((ui.is_chinese and "视角: " or "Camera: ") .. R.cam_label, 1.8)
+					else
+						BarUI.show_toast((ui.is_chinese and "视角: " or "Camera: ") .. R.cam_label .. (ui.is_chinese and "（当前阵亡/待命）" or " (dead/waiting)"), 2.2)
+					end
+					log_msg("回放点击HUD切换视角 -> " .. R.cam_label .. " (slot=" .. tostring(target_slot) .. ")", "INFO")
+				end
+			end
+		end
+
 		-- 播到结尾自动停住的那一帧：点亮画面中央大图标并展开进度条
 		local is_ended = (p.ended == true)
 		if is_ended and not ui.prev_ended then
@@ -6411,6 +6449,19 @@ do
 					BarUI.draw_rect_px(gui, floor(mx) - 1, floor(my) - 7, 2, 14, layer + 6, y_col)
 					BarUI.draw_rect_px(gui, floor(mx) - 7, floor(my) - 1, 14, 2, layer + 6, y_col)
 				end
+			end
+
+			-- 悬停玩家 HUD 面板高亮框（提示可直接左键切换视角）
+			if hovered_hud and not R.hud_hidden then
+				local hx, hy, hw, hh = floor(hovered_hud.x), floor(hovered_hud.y), floor(hovered_hud.w), floor(hovered_hud.h)
+				local bcol = (R.cam_mode == hovered_hud.slot)
+					and Color(235, 255, 225, 90)
+					or Color(210, 255, 190, 17)
+				local bw = mmax(2, floor(2 * bs))
+				BarUI.draw_rect_px(gui, hx - bw, hy - bw, hw + bw * 2, bw, layer + 1, bcol)
+				BarUI.draw_rect_px(gui, hx - bw, hy + hh, hw + bw * 2, bw, layer + 1, bcol)
+				BarUI.draw_rect_px(gui, hx - bw, hy, bw, hh, layer + 1, bcol)
+				BarUI.draw_rect_px(gui, hx + hw, hy, bw, hh, layer + 1, bcol)
 			end
 
 			-- 中央播放/暂停大图标（进度条收起时平滑淡出，不与进度条重叠）
@@ -7599,7 +7650,8 @@ do
 		end
 
 		-- Hud：挂载 Hud.update（每帧仅执行一次，支持 Tab 隐藏/显示原版 HUD 且保留 hd_gui 进度条）
-		-- 【源码】lua__hud__hud.lua:587-593, 925-990, 1050-1054
+		-- 以及 Hud.draw_hud / Hud.draw_hud_background 记录每个玩家状态栏的真实屏幕像素矩形（供点击切视角）
+		-- 【源码】lua__hud__hud.lua:587-593, 785-805, 925-990, 1281-1435
 		local hud = rawget(_G, "Hud")
 		if raw_type(hud) == "table" and not R.hooked.Hud then
 			R.hooked.Hud = true
@@ -7607,6 +7659,8 @@ do
 			if raw_type(orig_hud_upd) == "function" then
 				hud.update = function(self, ...)
 					if R.active and R.in_game then
+						R.hud_panel_rects = {}
+						R.cur_hud_slot = nil
 						if R.hud_hidden then
 							self.hidden = true
 							R.hud_was_hidden_by_us = true
@@ -7625,6 +7679,53 @@ do
 						if not ok_b then bar_diag_once("hud_err", "Hud 路径出错: " .. tostring(err_b)) end
 					end
 					return r1, r2
+				end
+			end
+			local orig_draw_hud = hud.draw_hud
+			if raw_type(orig_draw_hud) == "function" then
+				hud.draw_hud = function(self, dt, unit, vp, slot_i, pos, health, inv, char, p, ...)
+					if not (R.active and R.in_game) then
+						return orig_draw_hud(self, dt, unit, vp, slot_i, pos, health, inv, char, p, ...)
+					end
+					local prev_slot = R.cur_hud_slot
+					local real_slot = slot_i
+					if raw_type(p) == "table" and p.player_go and raw_type(p.player_go.exists) == "function" then
+						local ok_e, ex = pcall(p.player_go.exists, p.player_go)
+						if ok_e and ex and raw_type(p.player_go.get) == "function" then
+							local ok_i, idx = pcall(p.player_go.get, p.player_go, "index")
+							if ok_i and raw_type(idx) == "number" and idx >= 1 then
+								real_slot = idx
+							end
+						end
+					end
+					R.cur_hud_slot = real_slot
+					local ok_d, r1, r2 = pcall(orig_draw_hud, self, dt, unit, vp, slot_i, pos, health, inv, char, p, ...)
+					R.cur_hud_slot = prev_slot
+					if not ok_d then error(r1, 0) end
+					return r1, r2
+				end
+			end
+			local orig_draw_bg = hud.draw_hud_background
+			if raw_type(orig_draw_bg) == "function" then
+				hud.draw_hud_background = function(self, info, is_main, unit, health, height, width, pos, layer, force, ...)
+					if R.active and R.in_game and not R.hud_hidden and R.cur_hud_slot then
+						local gui = self.hd_gui
+						if gui and pos and raw_type(width) == "number" and raw_type(height) == "number" then
+							local sc = gui.ui_scale or 1
+							local rx = (pos.x or 0) * sc + (gui.resolution_offset_x or 0)
+							local ry = (pos.y or 0) * sc + (gui.resolution_offset_y or 0)
+							local rw = width * sc
+							local rh = (height + 29) * sc
+							R.hud_panel_rects[R.cur_hud_slot] = {
+								slot = R.cur_hud_slot,
+								x = rx,
+								y = ry,
+								w = rw,
+								h = rh,
+							}
+						end
+					end
+					return orig_draw_bg(self, info, is_main, unit, health, height, width, pos, layer, force, ...)
 				end
 			end
 		end

@@ -1,14 +1,19 @@
 """
 战绩页：任务结算时由 mod/src/hellbox_results.lua 记一行，这里列出每局并可查看战绩卡片。
 """
+import copy
 import json
 import os
+import re
+import shutil
 import time
+import zipfile
 from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QTimer
 from PySide6.QtGui import QCursor, QGuiApplication, QPainter
+from PySide6.QtWidgets import QFileDialog
 
 import build
 import loadout_data
@@ -26,7 +31,11 @@ except ImportError:
 
 FOLDER = Path(os.getenv("LOCALAPPDATA") or Path.home()) / "HellBox"
 FILE = FOLDER / "results.json"
+DELETED_FILE = FOLDER / "deleted_results.json"
 FEED = Path(os.getenv("APPDATA") or Path.home()) / "Arrowhead" / "Helldivers" / "hellbox-results-feed.txt"
+SHARE_FORMAT = "hellbox-match"
+SHARE_VERSION = 1
+LIST_RIGHT_PAD = 74
 FIELDS = ("epoch", "seed", "race", "difficulty", "mode", "won", "extracted", "stars", "seconds",
           "done", "total", "kills", "deaths", "samples", "teamkills", "players")
 PFIELDS = ("kills", "deaths", "teamkills", "shots", "hits", "samples", "extracted", "me")
@@ -96,21 +105,66 @@ def parse_line(line):
     return parts[0], row
 
 
+def _write_json_atomic(path, obj):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(obj, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def load_deleted():
+    try:
+        raw = json.loads(DELETED_FILE.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError, OSError):
+        raw = {}
+    if not isinstance(raw, dict):
+        raw = {}
+    return {
+        "ids": set(str(x) for x in (raw.get("ids") or []) if x),
+        "recs": set(str(x) for x in (raw.get("recs") or []) if x),
+    }
+
+
+def save_deleted(deleted):
+    payload = {
+        "ids": sorted(deleted.get("ids") or ()),
+        "recs": sorted(deleted.get("recs") or ()),
+    }
+    _write_json_atomic(DELETED_FILE, payload)
+
+
+def _unmark_deleted(ident=None, rec_name=None):
+    deleted = load_deleted()
+    changed = False
+    if ident and ident in deleted["ids"]:
+        deleted["ids"].discard(ident)
+        changed = True
+    if rec_name and rec_name in deleted["recs"]:
+        deleted["recs"].discard(rec_name)
+        changed = True
+    if rec_name and (LOST_PREFIX + rec_name) in deleted["ids"]:
+        deleted["ids"].discard(LOST_PREFIX + rec_name)
+        changed = True
+    if changed:
+        save_deleted(deleted)
+
+
 def ingest(text):
     FOLDER.mkdir(parents=True, exist_ok=True)
+    deleted = load_deleted()
     try:
         saved = json.loads(FILE.read_text(encoding="utf-8"))
     except (FileNotFoundError, ValueError):
         saved = {}
-    current = dict(saved)
+    current = {k: v for k, v in saved.items() if k not in deleted["ids"]}
     for line in text.splitlines():
         ident, row = parse_line(line)
-        if ident and (ident not in current or len(row["list"]) >= len(current[ident].get("list") or [])):
+        if not ident or ident in deleted["ids"]:
+            continue
+        if ident not in current or len(row["list"]) >= len(current[ident].get("list") or []):
             current[ident] = row
     if current != saved:
-        tmp = FILE.with_suffix(".tmp")
-        tmp.write_text(json.dumps(current, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, FILE)
+        _write_json_atomic(FILE, current)
     for row in current.values():
         row.setdefault("list", [])
     return current
@@ -171,21 +225,29 @@ def rec_for(row, recs):
 def add_lost(rows, recs, now=None):
     """rows（read() 的结果）里加上闪退 / 中断的局；断了够久的写进 results.json。返回新的 dict。"""
     now = time.time() if now is None else now
-    real = {k: r for k, r in rows.items() if not r.get("lost")}
+    deleted = load_deleted()
+    real = {k: r for k, r in rows.items() if not r.get("lost") and k not in deleted["ids"]}
     used = set()
     for r in real.values():
-        m = netrec_index.match_recording(r, recs)
-        if m is not None:
-            used.add(m.filename)
+        if r.get("rec"):
+            used.add(r["rec"])
+        elif not r.get("shared"):
+            m = netrec_index.match_recording(r, recs)
+            if m is not None:
+                used.add(m.filename)
     out = dict(real)
     keep = {}
-    for k, r in rows.items():  # 以前记下的：后来正常战绩配上了同一个录像就不要了
+    for k, r in rows.items():  # 以前记下的：后来正常战绩配上了同一个录像、或已被用户删除就不要了
+        if k in deleted["ids"] or (r.get("rec") and r.get("rec") in deleted["recs"]):
+            continue
         if r.get("lost") and r.get("rec") not in used:
             out[k] = r
             keep[k] = r
     for rec in recs:
         key = LOST_PREFIX + rec.filename
-        if rec.filename in used or key in out:
+        if rec.filename in used or key in out or key in deleted["ids"] or rec.filename in deleted["recs"]:
+            continue
+        if rec.filename.lower().startswith("shared_"):
             continue
         row = lost_row(rec, now)
         if row is None:
@@ -199,13 +261,252 @@ def add_lost(rows, recs, now=None):
             saved = json.loads(FILE.read_text(encoding="utf-8"))
         except (FileNotFoundError, ValueError):
             saved = {}
-        saved = {k: r for k, r in saved.items() if not r.get("lost")}
+        saved = {k: r for k, r in saved.items() if not r.get("lost") and k not in deleted["ids"]}
         saved.update(keep)
-        FOLDER.mkdir(parents=True, exist_ok=True)
-        tmp = FILE.with_suffix(".tmp")
-        tmp.write_text(json.dumps(saved, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, FILE)
+        _write_json_atomic(FILE, saved)
     return out
+
+
+# ---------------------------------------------------------------- 删除、导出分享、导入他人回放
+def delete_result(ident, row, rec=None, *, delete_rec=False):
+    """删除一条战绩；记入 deleted_results.json 防止 feed / 内存信箱 / .nrec 重新导入。"""
+    deleted = load_deleted()
+    if ident:
+        deleted["ids"].add(str(ident))
+    rec_name = (rec.filename if rec is not None else None) or (row.get("rec") if isinstance(row, dict) else None)
+    if rec_name:
+        deleted["recs"].add(str(rec_name))
+        deleted["ids"].add(LOST_PREFIX + str(rec_name))
+    save_deleted(deleted)
+
+    try:
+        saved = json.loads(FILE.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError, OSError):
+        saved = {}
+    if ident in saved:
+        del saved[ident]
+        _write_json_atomic(FILE, saved)
+
+    removed_rec = False
+    if delete_rec and rec is not None and rec.path.is_file():
+        os.remove(rec.path)
+        removed_rec = True
+    return removed_rec
+
+
+def _safe_filename(text):
+    return re.sub(r'[\\/:*?"<>|\s]+', "_", str(text or "")).strip("_") or "match"
+
+
+def default_export_name(row):
+    race = RACES[row["race"]] if 0 <= int(row.get("race") or 0) < len(RACES) else "其他"
+    stamp = datetime.fromtimestamp(int(row.get("epoch") or time.time())).strftime("%Y%m%d_%H%M")
+    diff = int(row.get("difficulty") or 0)
+    return f"HellBox_{_safe_filename(race)}_N{diff}_{stamp}.hbmatch"
+
+
+def export_match(ident, row, rec, dst_path):
+    """把一条战绩与对应录像打包为单个 .hbmatch（ZIP）文件，方便直接发给别人。返回 (dst_path, has_rec)。"""
+    dst = Path(dst_path)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    clean_row = copy.deepcopy(row)
+    clean_row.setdefault("list", [])
+    has_rec = bool(rec is not None and rec.path.is_file())
+    rec_name = rec.filename if has_rec else ""
+    manifest = {
+        "format": SHARE_FORMAT,
+        "version": SHARE_VERSION,
+        "exported_at": int(time.time()),
+        "ident": str(ident or f"{clean_row.get('epoch', 0)}-{clean_row.get('seed', 0)}"),
+        "row": clean_row,
+        "has_rec": has_rec,
+        "rec_name": rec_name,
+    }
+    tmp = dst.with_suffix(dst.suffix + ".tmp")
+    try:
+        with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+            zf.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8"))
+            if has_rec:
+                zf.write(rec.path, arcname="recording.nrec")
+        os.replace(tmp, dst)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+    return dst, has_rec
+
+
+def _alloc_shared_nrec_path(netrec_dir, desired_name, expected_size=None):
+    """在录像目录分配一个以 shared_ 开头、受自动清理保护且不覆盖已有文件的路径。"""
+    netrec_dir = Path(netrec_dir)
+    netrec_dir.mkdir(parents=True, exist_ok=True)
+    base = Path(desired_name or "replay.nrec").name
+    if not base.lower().endswith(".nrec"):
+        base += ".nrec"
+    if not base.lower().startswith("shared_"):
+        base = "shared_" + base
+    stem = Path(base).stem
+    cand = netrec_dir / f"{stem}.nrec"
+    if cand.exists() and expected_size is not None:
+        try:
+            if cand.stat().st_size == expected_size:
+                return cand, True
+        except OSError:
+            pass
+    idx = 2
+    while cand.exists():
+        cand = netrec_dir / f"{stem}_{idx}.nrec"
+        idx += 1
+    return cand, False
+
+
+def _save_imported_row(ident, row):
+    FOLDER.mkdir(parents=True, exist_ok=True)
+    _unmark_deleted(ident=ident, rec_name=row.get("rec"))
+    try:
+        saved = json.loads(FILE.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError, OSError):
+        saved = {}
+    saved[ident] = row
+    _write_json_atomic(FILE, saved)
+    return ident, row
+
+
+def _row_from_shared_nrec(meta):
+    roster = list(meta.roster) or [(i + 1, "", n) for i, n in enumerate(meta.players)]
+    seed = int(meta.mission_seed)
+    players = [{
+        "name": name or "?",
+        "kills": 0, "deaths": 0, "teamkills": 0, "shots": 0, "hits": 0, "samples": 0,
+        "extracted": 0, "me": 0,
+        "sharer": 1 if (peer and peer == meta.local_peer_id) else 0,
+        "lost": 1,
+    } for _slot, peer, name in roster]
+    return {
+        "epoch": int(meta.end_time),
+        "seed": seed,
+        "race": seed // 100 % 10 % 3,
+        "difficulty": max(1, min(15, seed % 100 % 20)),
+        "mode": 0, "won": 0, "extracted": 0, "stars": 0,
+        "seconds": max(0, int(round(meta.duration_sec))),
+        "done": 0, "total": 0, "kills": 0, "deaths": 0, "samples": 0, "teamkills": 0,
+        "players": len(players),
+        "list": players,
+        "shared": True,
+        "rec_only": True,
+        "rec": meta.filename,
+    }
+
+
+def _normalize_imported_row(raw_row):
+    if not isinstance(raw_row, dict):
+        raise ValueError("战绩包里的战绩数据无效。")
+    row = copy.deepcopy(raw_row)
+    for k in FIELDS:
+        row[k] = int(row.get(k) or 0)
+    plist = []
+    for pl in (row.get("list") or []):
+        if not isinstance(pl, dict):
+            continue
+        item = {
+            "name": str(pl.get("name") or "?"),
+            **{k: int(pl.get(k) or 0) for k in PFIELDS},
+        }
+        if item["me"]:
+            item["me"] = 0
+            item["sharer"] = 1
+        elif pl.get("sharer"):
+            item["sharer"] = 1
+        if pl.get("lost"):
+            item["lost"] = 1
+        if isinstance(pl.get("loadout"), dict):
+            item["loadout"] = pl["loadout"]
+        plist.append(item)
+    row["list"] = plist
+    if row["players"] <= 0:
+        row["players"] = len(plist) or 1
+    row["shared"] = True
+    row.pop("lost", None)  # 独立作为已导入战绩保留，不走 add_lost 临时清理逻辑
+    return row
+
+
+def import_match_file(src_path, *, netrec_dir=None):
+    """导入别人发来的 .hbmatch / .zip 战绩包或裸 .nrec 录像文件。返回 (ident, row, has_rec)。"""
+    src = Path(src_path)
+    if not src.is_file():
+        raise FileNotFoundError(str(src))
+    dest_dir = Path(netrec_dir) if netrec_dir is not None else netrec_index.default_netrec_dir()
+
+    # 1. 裸 .nrec 文件（检查文件头魔数 NREC）
+    with open(src, "rb") as fh:
+        head = fh.read(4)
+    if head == netrec_index.MAGIC_HEADER:
+        meta_in = netrec_index.read_nrec_meta(src)
+        if meta_in is None:
+            raise ValueError("这个录像文件已损坏或格式不支持。")
+        same_dir = False
+        try:
+            same_dir = os.path.normcase(os.path.abspath(src.parent)) == os.path.normcase(os.path.abspath(dest_dir))
+        except OSError:
+            same_dir = False
+        if same_dir:
+            target = src
+        else:
+            target, reused = _alloc_shared_nrec_path(dest_dir, src.name, expected_size=meta_in.size)
+            if not reused:
+                shutil.copyfile(src, target)
+            os.utime(target, None)
+        meta = netrec_index.read_nrec_meta(target)
+        if meta is None:
+            raise ValueError("复制后的录像无法读取。")
+        row = _row_from_shared_nrec(meta)
+        ident = "imp-nrec-" + target.stem
+        _save_imported_row(ident, row)
+        return ident, row, True
+
+    # 2. .hbmatch / .zip 战绩分享包
+    if not zipfile.is_zipfile(src):
+        raise ValueError("不支持的文件格式，请选择 .hbmatch、.zip 或 .nrec 文件。")
+    with zipfile.ZipFile(src, "r") as zf:
+        try:
+            manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+        except (KeyError, ValueError, UnicodeDecodeError) as e:
+            raise ValueError("这不是有效的 HellBox 战绩分享包。") from e
+        if not isinstance(manifest, dict) or manifest.get("format") != SHARE_FORMAT:
+            raise ValueError("这不是有效的 HellBox 战绩分享包。")
+        row = _normalize_imported_row(manifest.get("row"))
+        has_rec = False
+        if "recording.nrec" in zf.namelist():
+            info = zf.getinfo("recording.nrec")
+            rec_name = manifest.get("rec_name") or f"{row['epoch']}_{row['seed']}.nrec"
+            target, reused = _alloc_shared_nrec_path(dest_dir, rec_name, expected_size=info.file_size)
+            if not reused:
+                tmp = target.with_suffix(".nrec.tmp")
+                try:
+                    with zf.open(info, "r") as zin, open(tmp, "wb") as zout:
+                        shutil.copyfileobj(zin, zout)
+                    if netrec_index.read_nrec_meta(tmp) is None:
+                        raise ValueError("分享包里的录像文件已损坏。")
+                    os.replace(tmp, target)
+                finally:
+                    if tmp.exists():
+                        try:
+                            tmp.unlink()
+                        except OSError:
+                            pass
+            os.utime(target, None)
+            row["rec"] = target.name
+            has_rec = True
+        else:
+            row.pop("rec", None)
+        if manifest.get("row", {}).get("lost") in ("crash", "cut"):
+            row["rec_only"] = True
+        orig_id = str(manifest.get("ident") or f"{row['epoch']}-{row['seed']}")
+        ident = orig_id if orig_id.startswith("imp-") else ("imp-" + orig_id)
+        _save_imported_row(ident, row)
+        return ident, row, has_rec
 
 
 # ---------------------------------------------------------------- 这局改了什么
@@ -307,6 +608,8 @@ def time_text(seconds):
 
 
 def outcome(row):
+    if row.get("rec_only"):
+        return "他人回放", ui.GOOD
     if row.get("lost") == "crash":
         return "闪退", ui.WARN
     if row.get("lost"):
@@ -437,7 +740,7 @@ def _make_strat_row(slot_num, strat_id, font_size=9):
     return w
 
 
-def _build_title_row(name, is_me, is_host, font_size=10, right_note=""):
+def _build_title_row(name, is_me, is_host, font_size=10, right_note="", is_sharer=False):
     w, hl = ui.hbox(spacing=6)
     vc = Qt.AlignmentFlag.AlignVCenter
     nm = ui.Label("", font=ui.f_zh(font_size, True), fg=ui.INK)
@@ -446,6 +749,8 @@ def _build_title_row(name, is_me, is_host, font_size=10, right_note=""):
     hl.addWidget(nm, 0, vc)
     if is_me:
         hl.addWidget(_MiniTag("我", fill=ui.YELLOW), 0, vc)
+    elif is_sharer:
+        hl.addWidget(_MiniTag("分享者", fill=ui.TAN), 0, vc)
     if is_host:
         hl.addWidget(_MiniTag("房主", fill=ui.SKY), 0, vc)
     hl.addStretch(1)
@@ -489,8 +794,9 @@ class LoadoutPopup(ui.QWidget):
     def set_content(self, player, loadout, *, loading=False, has_rec=False):
         ui.clear_layout(self._lay)
         is_me = bool(player.get("me"))
+        is_sharer = bool(player.get("sharer"))
         is_host = bool(loadout and loadout.get("is_host"))
-        self._lay.addWidget(_build_title_row(player.get("name") or "?", is_me, is_host, font_size=10))
+        self._lay.addWidget(_build_title_row(player.get("name") or "?", is_me, is_host, font_size=10, is_sharer=is_sharer))
         self._lay.addSpacing(5)
         self._lay.addWidget(ui.ink_line(1))
 
@@ -608,6 +914,7 @@ class PlayerDetailPanel(ui.QWidget):
     def update_content(self, player, loadout, *, loading=False, has_rec=False):
         ui.clear_layout(self._lay)
         is_me = bool(player.get("me"))
+        is_sharer = bool(player.get("sharer"))
         is_host = bool(loadout and loadout.get("is_host"))
         src = loadout.get("source") if loadout else None
         src_note = ""
@@ -616,7 +923,7 @@ class PlayerDetailPanel(ui.QWidget):
                 src_note = "装备来自本局录像"
             elif src == "feed":
                 src_note = "装备来自战绩记录"
-        self._lay.addWidget(_build_title_row(player.get("name") or "?", is_me, is_host, font_size=11, right_note=src_note))
+        self._lay.addWidget(_build_title_row(player.get("name") or "?", is_me, is_host, font_size=11, right_note=src_note, is_sharer=is_sharer))
 
         # 1. 详细数据（击杀、死亡、误杀、开枪、命中和命中率、样本、是否撤离）
         shots = int(player.get("shots") or 0)
@@ -757,21 +1064,40 @@ class HeaderRow(ui.QWidget):
 
 class ResultRow(ui.Clickable):
 
-    def __init__(self, row, stripe, command, rec=None):
+    def __init__(self, ident, row, stripe, command, on_delete=None, rec=None):
         super().__init__()
-        self.row, self.stripe, self.command, self.rec = row, stripe, command, rec
+        self.ident, self.row, self.stripe, self.command, self.rec = ident, row, stripe, command, rec
         self.texts = cells(row)
         self.setFixedHeight(32)
+        self.trash_btn = None
+        if on_delete is not None:
+            self.trash_btn = ui.TrashButton(
+                self,
+                lambda: on_delete(self.ident, self.row, self.rec),
+                size=24,
+                compact=True,
+                tip="删除这条战绩",
+            )
+            self._place_trash()
+
+    def _place_trash(self):
+        if self.trash_btn is not None:
+            w, h = self.trash_btn.width(), self.trash_btn.height()
+            self.trash_btn.move(max(0, self.width() - 26 - w), (self.height() - h) // 2)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._place_trash()
 
     def paintEvent(self, _e):
         p = QPainter(self)
         bg = ui.MINT_HOVER if self.hovered else (ui.INSET if self.stripe else ui.CARD)
         p.fillRect(self.rect(), ui.qc(bg))
         p.fillRect(0, self.height() - 1, self.width(), 1, ui.qc(ui.DOT))
-        _paint_cols(p, self.rect(), self.texts, ui.f_zh(10, True), [w for _c, w in COLS])
+        _paint_cols(p, self.rect(), self.texts, ui.f_zh(10, True), [w for _c, w in COLS], right_pad=LIST_RIGHT_PAD)
         if self.rec is not None:
             tri_color = ui.GOOD
-            tx = self.width() - 34
+            tx = self.width() - 66
             cy = self.height() // 2
             for i in range(6):
                 h = 11 - 2 * i
@@ -782,7 +1108,9 @@ class ResultRow(ui.Clickable):
 
     def mouseReleaseEvent(self, e):
         if e.button() == Qt.MouseButton.LeftButton and self.rect().contains(e.position().toPoint()):
-            self.command(self.row)
+            if self.trash_btn is not None and self.trash_btn.geometry().contains(e.position().toPoint()):
+                return
+            self.command(self.ident, self.row)
 
 
 class Stat(ui.QWidget):
@@ -816,6 +1144,7 @@ class ResultsPage(Page):
         self.rec_index = netrec_index.NetrecIndex()
         self.reading = False
         self.opened = None
+        self.opened_ident = None
         self.opened_rec = None
         self.replay_triggered = False
         self._opened_players = []
@@ -833,10 +1162,17 @@ class ResultsPage(Page):
         self.list_card = ui.Card(self.view, "RESULTS", "最近的战斗", fill=ui.MINT)
         self.filter = ui.Var(-1)
         self.seg = ui.Segmented(None, FILTERS, self.filter, command=lambda _v: self.refresh(), padx=9, pady=4, shadow=3)
-        self.list_card.add(self.seg, align=ui.LEFT)
+        self.btn_import = ui.Button(None, "导入战绩 / 回放", self._import_files, kind="accent", font=ui.f_zh(9, True), padx=10, pady=3, shadow=3)
+        ui.hover_help(self.btn_import, "导入别人的战绩或回放", "支持导入别人发来的 HellBox 战绩包（.hbmatch / .zip）或录像文件（.nrec），导入后可在列表里直接回放。")
+        bar_w, bar_lay = ui.hbox()
+        vc = Qt.AlignmentFlag.AlignVCenter
+        bar_lay.addWidget(self.seg, 0, vc)
+        bar_lay.addStretch(1)
+        bar_lay.addWidget(self.btn_import, 0, vc)
+        self.list_card.add(bar_w)
         self.summary = self.list_card.add(ui.text(self.list_card.body, "", bold=True, size=10), top=8)
         frame = ui.Box(fill=ui.CARD, border=2, shadow=4)
-        frame.lay.addWidget(HeaderRow(COLS))
+        frame.lay.addWidget(HeaderRow(COLS, right_pad=LIST_RIGHT_PAD))
         self.list_box, self.list_lay = ui.vbox()
         frame.lay.addWidget(self.list_box)
         self.empty = ui.text(None, "还没有记录。打完一局（结算画面出来）就会自动记下来。", muted=True, size=10)
@@ -848,15 +1184,22 @@ class ResultsPage(Page):
         # ---- 战绩卡片
         self.card = ui.Card(self.view, "REPORT", "战绩卡片", fill=ui.YELLOW)
         top_bar, top_lay = ui.hbox()
-        vc = Qt.AlignmentFlag.AlignVCenter
         self.btn_back = ui.Button(None, "‹ 返回列表", self.close_detail, padx=10, pady=3)
         self.btn_replay = ui.Button(None, tr("回放"), self._start_replay, kind="primary", padx=12, pady=3)
+        self.btn_share = ui.Button(None, "发给别人", self._export_opened, kind="accent", padx=10, pady=3)
+        ui.hover_help(self.btn_share, "发给别人", "把这局的战绩和回放录像打包成一个 .hbmatch 文件，发给好友导入即可查看战绩并播放回放。")
+        self.btn_delete = ui.TrashButton(None, self._delete_opened, size=26, compact=False, tip="删除这条战绩")
+        ui.hover_help(self.btn_delete, "删除战绩", "删除当前这条战绩记录（如有录像，可选择是否连同录像一起删除）。")
         self.replay_note = ui.text(None, "", muted=True, size=9)
         top_lay.addWidget(self.btn_back, 0, vc)
-        top_lay.addSpacing(12)
+        top_lay.addSpacing(10)
         top_lay.addWidget(self.btn_replay, 0, vc)
+        top_lay.addSpacing(8)
+        top_lay.addWidget(self.btn_share, 0, vc)
         top_lay.addSpacing(10)
         top_lay.addWidget(self.replay_note, 1, vc)
+        top_lay.addSpacing(8)
+        top_lay.addWidget(self.btn_delete, 0, vc)
         self.card.add(top_bar)
         self.head = self.card.add(ui.Label("", font=ui.f_zh(15, True)), top=12)
         self.sub = self.card.add(ui.text(self.card.body, "", muted=True, size=10), top=2)
@@ -920,16 +1263,139 @@ class ResultsPage(Page):
     # ------------------------------------------------------------ 列表
     def refresh(self):
         f = self.filter.get()
-        shown = sorted((r for r in self.rows.values() if in_filter(r, f)),
-                       key=lambda r: r["epoch"], reverse=True)
+        shown = sorted(((k, r) for k, r in self.rows.items() if in_filter(r, f)),
+                       key=lambda kv: kv[1]["epoch"], reverse=True)
         ui.clear_layout(self.list_lay)
-        for i, row in enumerate(shown[:SHOW_MAX]):
+        for i, (ident, row) in enumerate(shown[:SHOW_MAX]):
             rec = rec_for(row, self.recs)
-            self.list_lay.addWidget(ResultRow(row, i % 2, self.open_detail, rec=rec))
+            self.list_lay.addWidget(ResultRow(ident, row, i % 2, self.open_detail, on_delete=self._delete_row, rec=rec))
         self.empty.setVisible(not shown)
-        recent = shown[:20]
+        recent = [r for _k, r in shown[:20]]
         wins = sum(r["won"] for r in recent)
         self.summary.config(text=T('共 {0} 局 · 最近 {1} 局通关 {2} 局', len(shown), len(recent), wins) if recent else "")
+
+    # ------------------------------------------------------------ 删除、分享导出与导入
+    def _delete_opened(self):
+        if self.opened is None:
+            return
+        self._delete_row(self.opened_ident, self.opened, self.opened_rec)
+
+    def _delete_row(self, ident, row, rec):
+        if not ident:
+            return
+        has_rec = bool(rec is not None and rec.path.is_file())
+        delete_rec = False
+        if has_rec:
+            choice = ui.choose(
+                self.app,
+                tr("删除这条战绩？\n\n这局还带有回放录像，要一起删掉吗？"),
+                tr("连同录像一起删"),
+                tr("只删战绩，留着录像"),
+                cancel=tr("取消"),
+                kind="warn",
+            )
+            if choice is None:
+                return
+            delete_rec = (choice == "first")
+        else:
+            if not self.app.ask(tr("删除这条战绩？（删掉后不会再出现）")):
+                return
+        try:
+            removed_rec = delete_result(ident, row, rec, delete_rec=delete_rec)
+        except OSError as e:
+            self.app.say(T("没删掉：{0}", e), "err")
+            return
+        if removed_rec:
+            self.rec_index.clear_cache()
+            self.recs = [r for r in self.recs if r.filename != rec.filename]
+        self.rows.pop(ident, None)
+        if self.opened_ident == ident:
+            self.close_detail()
+        self.refresh()
+        msg = tr("已删除战绩与回放录像。") if removed_rec else tr("已删除这条战绩。")
+        self.app.say(msg, "ok")
+
+    def _export_opened(self):
+        if self.opened is None:
+            return
+        row = self.opened
+        ident = self.opened_ident
+        rec = self.opened_rec
+        default_dir = str(Path.home() / "Desktop") if (Path.home() / "Desktop").is_dir() else str(Path.home())
+        default_path = os.path.join(default_dir, default_export_name(row))
+        chosen, _flt = QFileDialog.getSaveFileName(
+            self.view,
+            tr("导出战绩发给别人"),
+            default_path,
+            tr("HellBox 战绩包 (*.hbmatch);;ZIP 压缩包 (*.zip)"),
+        )
+        if not chosen:
+            return
+        self.app.say(tr("正在打包战绩…"), "info")
+
+        def done(ok, res):
+            if not ok:
+                self.app.say(T("导出失败：{0}", res), "err")
+                return
+            dst, has_rec = res
+            note = tr("已导出（含战绩和回放录像），可直接把文件发给别人。") if has_rec else tr("已导出战绩卡片（这局没有回放录像），可直接把文件发给别人。")
+            self.app.say(note, "ok")
+            if self.app.ask(T("{0}\n\n文件位置：{1}\n\n要打开所在文件夹方便发送吗？", note, dst)):
+                try:
+                    import subprocess
+                    subprocess.Popen(["explorer", "/select,", os.path.normpath(str(dst))])
+                except OSError:
+                    try:
+                        os.startfile(str(Path(dst).parent))
+                    except OSError:
+                        pass
+
+        self.app.bg(lambda: export_match(ident, row, rec, chosen), done)
+
+    def _import_files(self):
+        paths, _flt = QFileDialog.getOpenFileNames(
+            self.view,
+            tr("选择别人发来的战绩包或回放录像"),
+            str(Path.home() / "Desktop") if (Path.home() / "Desktop").is_dir() else str(Path.home()),
+            tr("HellBox 战绩与录像 (*.hbmatch *.zip *.nrec);;全部文件 (*.*)"),
+        )
+        if not paths:
+            return
+        self.app.say(tr("正在导入…"), "info")
+
+        def work():
+            imported = []
+            errors = []
+            for p in paths:
+                try:
+                    imported.append(import_match_file(p))
+                except Exception as e:  # noqa: BLE001
+                    errors.append(f"{Path(p).name}: {e}")
+            self.rec_index.clear_cache()
+            recs = self.rec_index.scan()
+            rows = add_lost(read(), recs)
+            return imported, errors, rows, recs
+
+        def done(ok, res):
+            if not ok:
+                self.app.say(T("导入失败：{0}", res), "err")
+                return
+            imported, errors, rows, recs = res
+            self.rows, self.recs = rows, recs
+            self.refresh()
+            if imported:
+                n_rec = sum(1 for _id, _r, hr in imported if hr)
+                if len(imported) == 1:
+                    ident, row, hr = imported[0]
+                    msg = tr("已导入战绩和回放录像，点击「回放」即可观看。") if hr else tr("已导入战绩卡片（不含录像）。")
+                    self.app.say(msg, "ok")
+                    self.open_detail(ident, self.rows.get(ident, row))
+                else:
+                    self.app.say(T("已导入 {0} 条战绩（其中 {1} 条带回放录像）。", len(imported), n_rec), "ok")
+            if errors:
+                self.app.warn(T("有 {0} 个文件导入失败：\n", len(errors)) + "\n".join(errors))
+
+        self.app.bg(work, done)
 
     # ------------------------------------------------------------ 回放
     def _replay_capacity_check(self, rec, row, *, refresh_status=False):
@@ -950,10 +1416,8 @@ class ResultsPage(Page):
                     out_stale = True
                 else:
                     out_t = os.path.getmtime(build.OUT)
-                    for cfg_p in (build.EIGHT_PLAYERS_FILE, build.EIGHT_HUD_FILE):
-                        if os.path.isfile(cfg_p) and os.path.getmtime(cfg_p) > out_t:
-                            out_stale = True
-                            break
+                    if os.path.isfile(build.EIGHT_PLAYERS_FILE) and os.path.getmtime(build.EIGHT_PLAYERS_FILE) > out_t:
+                        out_stale = True
         except OSError:
             out_stale = False
         running = bool(self.app.state.get("running"))
@@ -1133,10 +1597,11 @@ class ResultsPage(Page):
         self._refresh_player_loadout_views()
 
     # ------------------------------------------------------------ 战绩卡片
-    def open_detail(self, row):
+    def open_detail(self, ident, row):
         self._cancel_hover()
         self._detail_panel = None
         self._expanded_idx = None
+        self.opened_ident = ident
         self.opened = row
         self.replay_triggered = False
         self._update_replay_bar(keep_feedback=False)
@@ -1147,7 +1612,10 @@ class ResultsPage(Page):
         kind = tr(KIND_NAMES.get(mission_kind(row), "其他"))
         if is_custom(row):
             kind = T("{0}（自定义）", kind)
-        self.sub.config(text=T('{0}  ·  {1}  ·  地图 {2}  ·  {3} 人', when, kind, row['seed'], row['players']))
+        sub_text = T('{0}  ·  {1}  ·  地图 {2}  ·  {3} 人', when, kind, row['seed'], row['players'])
+        if row.get("shared"):
+            sub_text += "  ·  " + tr("来自他人分享")
+        self.sub.config(text=sub_text)
         mods = mods_text(row.get("mods"))
         mods_line = (tr("这局改了：") + tr("、").join(mods) if mods else
                      (tr("这局是旧版 MOD 记的，没记下改了什么。") if row["mode"] in (2, 3) else ""))
@@ -1155,8 +1623,13 @@ class ResultsPage(Page):
         self.mods.setVisible(bool(mods_line))
         ui.clear_layout(self.stats_lay)
         stars = "★" * row["stars"] + "☆" * (3 - row["stars"]) if row["stars"] else "—"
-        lost = bool(row.get("lost"))
-        fill = ui.YELLOW if lost else (ui.MINT if row["won"] else ui.SALMON)
+        lost = bool(row.get("lost") or row.get("rec_only"))
+        if row.get("rec_only"):
+            fill = ui.SKY
+        elif row.get("lost"):
+            fill = ui.YELLOW
+        else:
+            fill = ui.MINT if row["won"] else ui.SALMON
         for title, value, f in (("结果", word, fill), ("星级", stars, ui.WHITE), ("用时", time_text(row["seconds"]), ui.WHITE),
                                 ("目标", "—" if lost else f"{row['done']}/{row['total']}", ui.WHITE),
                                 ("全队杀敌", "—" if lost else str(sum(p["kills"] for p in row["list"]) or row["kills"]), ui.WHITE)):
@@ -1170,7 +1643,12 @@ class ResultsPage(Page):
         self._player_rows = []
         for i, pl in enumerate(players):
             acc = f"{pl['hits'] / pl['shots']:.0%}" if pl["shots"] else "—"
-            disp_name = pl["name"] + (tr("（我）") if pl["me"] else "")
+            if pl.get("me"):
+                disp_name = pl["name"] + tr("（我）")
+            elif pl.get("sharer"):
+                disp_name = pl["name"] + tr("（分享者）")
+            else:
+                disp_name = pl["name"]
             if pl.get("lost"):
                 texts = [(disp_name, ui.INK)] + [("—", ui.MUTED)] * 6
             else:
@@ -1179,7 +1657,7 @@ class ResultsPage(Page):
                          (str(pl["teamkills"]), ui.BAD if pl["teamkills"] else ui.INK), (acc, ui.INK),
                          (str(pl["samples"]), ui.INK), (tr("是" if pl["extracted"] else "否"), ui.GOOD if pl["extracted"] else ui.MUTED)]
             prow = PlayerRow(
-                texts, i % 2, bool(pl["me"]), self.PCOLS,
+                texts, i % 2, bool(pl.get("me")), self.PCOLS,
                 on_click=lambda idx=i: self._on_player_click(idx),
                 on_enter=lambda pos, idx=i: self._on_player_enter(idx, pos),
                 on_move=lambda pos, idx=i: self._on_player_move(idx, pos),
@@ -1187,7 +1665,9 @@ class ResultsPage(Page):
             )
             self._player_rows.append(prow)
             self.players_lay.addWidget(prow)
-        if row.get("lost") == "crash":
+        if row.get("rec_only"):
+            note = tr("这是导入的他人回放录像：点击上方「回放」观看，点击玩家行可查看装备。")
+        elif row.get("lost") == "crash":
             note = tr("这局中途闪退，只留下了闪退前的录像：能回放、能看装备，杀敌这些数据没记下。")
         elif row.get("lost"):
             note = tr("这局没有正常结算（掉线、房间散了，或旧版 HellBox 漏记），只留下了录像：能回放、能看装备，杀敌这些数据没记下。")
@@ -1205,6 +1685,7 @@ class ResultsPage(Page):
         self._rec_load_token += 1
         self._collapse_detail_panel()
         self.opened = None
+        self.opened_ident = None
         self.opened_rec = None
         self.replay_triggered = False
         self._opened_players = []

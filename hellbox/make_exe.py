@@ -19,7 +19,7 @@ WORK = os.path.join(ROOT, ".work", "hellbox-build")
 DIST = os.path.join(ROOT, "bin")
 
 # mod 代码在磁盘上，不打进 exe
-FROM_DISK = ["build", "bundle", "cursor_mod", "cursor_patch", "texture", "room_name_live", "hellbox_options", "hellbox_hop", "bridge", "drill_spec", "ghost_maps", "patch_files", "obsidian_compat", "camera_stack", "safe_write", "eight_players", "glyphs", "ljbc", "mech_feed", "blackbox", "recorder", "rec_score"]
+FROM_DISK = ["build", "bundle", "cursor_mod", "cursor_patch", "texture", "room_name_live", "hellbox_options", "hellbox_hop", "bridge", "drill_spec", "ghost_maps", "patch_files", "obsidian_compat", "camera_stack", "safe_write", "eight_players", "glyphs", "ljbc", "better_icons", "mech_feed", "blackbox", "recorder", "rec_score"]
 
 # mod 代码用到、界面本身没用到的模块
 HIDDEN = ["hashlib", "functools", "copy", "random", "re", "shutil", "struct", "subprocess", "zlib", "winreg", "json", "time", "math", "base64", "bisect",
@@ -46,7 +46,7 @@ PUBLIC_MOD_FILES = ("build.py", "bundle.py", "cursor_mod.py", "cursor_patch.py",
                     "ghost_maps.py", "ghost_shading.bin",
                     "patch_files.py", "obsidian_compat.py", "safe_write.py",
                     "camera_stack.py", "eight_players.py", "ljbc.py",
-                    "glyphs.py")  # 2026-11-26 名字不乱码：build.py 装 MOD 时 import glyphs，公开包漏了会装不上
+                    "glyphs.py", "better_icons.py")  # better_icons.py + assets/icons/*.dds：「更好的战略配备」自定义图标补丁
 PUBLIC_DATA = ("drill_spec.py", "drill_monsters.json", "loadout_items.json", "room_words.json", "enemy_settings.json", "enemy_fields.json", "weapon_fields.json", "strat_fields.json", "spawn_tables.json",
                "bridge.py", "mech_feed.py", "blackbox.py", "recorder.py", "rec_score.py")  # 录制页（pages/record.py）
 
@@ -72,6 +72,13 @@ def copy_public_support(target, compiler, app=None):
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         shutil.copy2(os.path.join(ROOT, "mod", file), dst)
     shutil.copytree(os.path.join(ROOT, "mod", "camera"), os.path.join(mod, "camera"), dirs_exist_ok=True)
+    icons_src = os.path.join(ROOT, "mod", "assets", "icons")
+    if os.path.isdir(icons_src):
+        icons_dst = os.path.join(mod, "assets", "icons")
+        os.makedirs(icons_dst, exist_ok=True)
+        for fn in os.listdir(icons_src):
+            if fn.endswith(".dds"):
+                shutil.copy2(os.path.join(icons_src, fn), os.path.join(icons_dst, fn))
     data = os.path.join(app, "ai")
     os.makedirs(data, exist_ok=True)
     for name in PUBLIC_DATA:

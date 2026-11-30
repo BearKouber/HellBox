@@ -183,6 +183,11 @@ do
 		if not d then
 			return false
 		end
+		-- 2026-11-30：关闭 HellBox 后停止录像功能
+		local alive = rawget(_G, "HellBoxAlive")
+		if raw_type(alive) == "table" and raw_type(alive.off) == "function" and alive.off() then
+			return false
+		end
 		-- 2026-11-27：HellBox 默认开录制后，回放局本身不能再录一遍
 		local np = rawget(_G, "HellBoxNetPlayState")
 		if raw_type(np) == "table" and rawget(np, "active") then
@@ -2652,6 +2657,11 @@ do
 		if raw_type(orig_pre) == "function" then
 			sg.pre_update = function(self, dt, ...)
 				if active and S and S.state_game == self then
+					local alive = rawget(_G, "HellBoxAlive")
+					if raw_type(alive) == "table" and raw_type(alive.off) == "function" and alive.off() then
+						pcall(finish_session, "hellbox_closed")
+						return orig_pre(self, dt, ...)
+					end
 					local t0 = now_sec()
 					local ok, err = pcall(function()
 						local d = raw_type(dt) == "number" and dt or 0

@@ -560,7 +560,29 @@ do
 
 	-- 等级不够的难度也能打：2026-11-28 用户要求挪到经验冻结（profile_tool.lua 的 level_unlock），这里不再管。
 
+	local function sync_from_options()
+		local opts = rawget(_G, "HellBoxOptions")
+
+		if type(opts) ~= "table" then
+			return
+		end
+
+		local fm = opts.front_mode
+
+		if type(fm) == "string" then
+			G.on = fm ~= ""
+			G.event = (fm == "1") and "" or fm
+		end
+
+		local gs = opts.genocide
+
+		if type(gs) == "string" then
+			G.gen = count(gs)
+		end
+	end
+
 	local function tick()
+		sync_from_options()
 		poll_mailbox()
 		genocide()
 		hook_events()

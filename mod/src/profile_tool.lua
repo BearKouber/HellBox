@@ -138,12 +138,12 @@ do
 
 		if type(can_use) == "function" and not rawget(ps, "_hb_orig_can_use") then
 			ps._hb_orig_can_use = can_use
-			ps.can_use = function(...)
+			ps.can_use = function(name, kind, xp)
 				if xp_frozen() then
-					return true
+					return can_use(name, kind, math.huge)
 				end
 
-				return can_use(...)
+				return can_use(name, kind, xp)
 			end
 		end
 	end
@@ -266,7 +266,7 @@ do
 	}
 	local TUTORIAL = "cus_cape_tutorial"
 
-	local function item_status(name, kind, xp, ents, unlocks)
+	local function item_status(name, kind, xp, ents, unlocks, respect_freeze)
 		if name == TUTORIAL then
 			return "tut", ""
 		end
@@ -285,8 +285,9 @@ do
 			return FREE_ENT[ent] and "free" or "dlc", ent
 		end
 
-		-- 经验冻结开着时 can_use 被包成一律放行；「潜兵」页要看真实的等级解锁情况，用原版的
-		local can_use = rawget(ProgressionSettings, "_hb_orig_can_use") or ProgressionSettings.can_use
+		-- 「潜兵」页看真实等级（respect_freeze=false/nil）；玩法页配装、随机掉落、房主锁格在开启经验冻结时放行等级限制
+		local can_use = (respect_freeze and xp_frozen()) and ProgressionSettings.can_use
+			or rawget(ProgressionSettings, "_hb_orig_can_use") or ProgressionSettings.can_use
 
 		if can_use(name, kind, xp) then
 			return "on", item_rank(name, kind) == 1 and "default" or "lv"
@@ -333,12 +334,12 @@ do
 		return out
 	end
 
-	local function strat_status(name, xp, ents, unlocks)
+	local function strat_status(name, xp, ents, unlocks, respect_freeze)
 		if in_list(LoadoutSettings.static_stratagems or {}, name) then
 			return "on", "default"
 		end
 
-		return item_status(name, "stratagems", xp, ents, unlocks)
+		return item_status(name, "stratagems", xp, ents, unlocks, respect_freeze)
 	end
 
 	local function standing()
@@ -513,7 +514,7 @@ do
 
 		local xp, ents, unlocks = statuses_now()
 
-		return (strat_status(name, xp, ents, unlocks)) == "on"
+		return (strat_status(name, xp, ents, unlocks, true)) == "on"
 	end
 
 	-- 同一天 用户定：「武装配置」固定格也只能定自己解锁了的（天赋 / 主武器 / 战备），host_loadout.lua 读房主自己的
@@ -529,7 +530,7 @@ do
 
 		local xp, ents, unlocks = statuses_now()
 
-		return (item_status(name, kind, xp, ents, unlocks)) == "on"
+		return (item_status(name, kind, xp, ents, unlocks, true)) == "on"
 	end
 
 	-- 同一份名单写给 HellBox（游戏关着时 HellBox 也能按上次看到的灰掉）：hellbox/strat-unlocks.txt
@@ -572,7 +573,7 @@ do
 		for _, item in ipairs(strats()) do
 			local name = item[2].name
 
-			if (strat_status(name, xp, ents, unlocks)) == "on" then
+			if (strat_status(name, xp, ents, unlocks, true)) == "on" then
 				on[#on + 1] = name
 			end
 		end
@@ -580,14 +581,14 @@ do
 		for _, item in ipairs(weapons()) do
 			local name = item[2].name
 
-			if (item_status(name, "primary_weapon", xp, ents, unlocks)) == "on" then
+			if (item_status(name, "primary_weapon", xp, ents, unlocks, true)) == "on" then
 				on[#on + 1] = name
 			end
 		end
 
 		for _, p in ipairs(LoadoutSettings.perks or {}) do
 			if not p.hide_in_armory then
-				local ok, status = pcall(item_status, p.name, "perks", xp, ents, unlocks)
+				local ok, status = pcall(item_status, p.name, "perks", xp, ents, unlocks, true)
 
 				if ok and status == "on" then
 					on[#on + 1] = p.name
@@ -888,7 +889,12 @@ do
 		local orig = cls.is_friend
 
 		G.is_friend = function(self, ...)
-			if G.commend_friends then
+			local a = rawget(_G, "HellBoxAlive")
+			local off = type(a) == "table" and type(a.off) == "function" and a.off() or false
+			local opts = rawget(_G, "HellBoxOptions")
+			local on = not off and (G.commend_friends or (type(opts) == "table" and opts.commend_friends == true))
+
+			if on then
 				return false
 			end
 
@@ -1031,6 +1037,12 @@ do
 		local orig = cls.trigger_commend_dialog
 
 		G.commend_hook = function(self, info, ...)
+			local a = rawget(_G, "HellBoxAlive")
+
+			if type(a) == "table" and type(a.off) == "function" and a.off() then
+				return orig(self, info, ...)
+			end
+
 			local okk, key = pcall(commend_key, info)
 
 			if not okk or not key then

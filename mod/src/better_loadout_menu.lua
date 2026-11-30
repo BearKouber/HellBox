@@ -1,0 +1,2163 @@
+-- [better loadout menu] 「更好的战略配备」核心注册、选装备界面重做、副武器/手雷分离与出生发装。
+-- 由 build.py 追加到 character_state_machine 末尾，位于 host_loadout_menu.lua 之后、better_perks.lua 之前。
+--
+-- 设计原则：
+--   1. 只在「更好的战略配备」（HellBoxPlay.is_better_loadout / is_better_loadout_live）开启且非试炼场时接管；
+--      关闭后 100% 恢复原版界面与原版装备，不污染原版存档。
+--   2. 严格遵循原版 DLC 与解锁检测（DlcSettings.can_use + 游戏原生 available_items.perks），
+--      未拥有 DLC 或未解锁的副武器/手雷不可选用。
+--   3. 不改原版 m.loadout_menu 的 7 项结构，新增的副武器 / 手雷焦点与子菜单独立挂在 m.hb_bl，
+--      并排画在主武器与战略配备之间；支持键鼠、手柄、预设 1/2/3、随机配装、以及房主定配装锁定。
+--   4. 选中的 2 个新天赋（装填大师 / 机动车驾驶证）存在本地 hellbox/better-loadout.txt，
+--      原版存档格暂用合法原版天赋占位，出生时屏蔽占位天赋并启用真实新天赋，关 Mod 绝不崩档。
+--   5. 通过 SteamLobby.set_member_data("hb_perk", ...) 向房主与队友同步本机玩家真实天赋。
+do
+	local BL = BetterLoadout or {}
+
+	BetterLoadout = BL
+
+	local function log(msg)
+		if rawget(_G, "HellBoxLog") then
+			pcall(HellBoxLog, "better_loadout", tostring(msg))
+		end
+	end
+
+	local function hb_dir()
+		local appdata = os.getenv and os.getenv("APPDATA")
+
+		return appdata and (appdata .. "/Arrowhead/Helldivers/hellbox/")
+	end
+
+	function BL.is_active_live()
+		local hp = rawget(_G, "HellBoxPlay")
+
+		return type(hp) == "table" and type(hp.is_better_loadout_live) == "function" and hp.is_better_loadout_live() == true
+	end
+
+	function BL.is_active_game()
+		local hp = rawget(_G, "HellBoxPlay")
+
+		return type(hp) == "table" and type(hp.is_better_loadout) == "function" and hp.is_better_loadout() == true
+	end
+
+	--------------------------------------------------------------------------
+	-- 数据定义：剥离的 6 个原版天赋、3 个新天赋、5 个副武器、4 个手雷
+	--------------------------------------------------------------------------
+	BL.SPLIT_PERKS = {
+		perk_revolver_sidearm = true,
+		perk_flamepistol_sidearm = true,
+		perk_plasmapistol_sidearm = true,
+		perk_grenade_incendiary = true,
+		perk_grenade_stun = true,
+		perk_grenade_smoke = true,
+	}
+
+	BL.EXTRA_PERKS = {
+		{
+			name = "perk_reload_master",
+			icon = "perk_reload_master_01",
+			zh = "装填大师",
+			desc = "出生与呼叫战备武器落地直接满备弹；背负补给包时，可为载具/机甲的机枪、机炮、HAV主炮与重步者喷火器按换弹消耗1格补给装满。",
+		},
+		{
+			name = "perk_driver_license",
+			icon = "perk_driver_license_01",
+			zh = "机动车驾驶证",
+			desc = "驾驶载具与机甲时，启动与停止加速度+100%，所有载具移动速度+50%。",
+		},
+	}
+
+	BL.EXTRA_PERK_MAP = {}
+
+	for _, p in ipairs(BL.EXTRA_PERKS) do
+		BL.EXTRA_PERK_MAP[p.name] = p
+	end
+
+	-- 增强后的 4 个原版天赋在「更好的战略配备」开启时的说明文本
+	BL.ENHANCED_PERK_DESC = {
+		perk_lasersight = "激光瞄准线；激光瞄准单位绿色战备优先攻击；仅直射武器生效：战备武器暴击+75%、主/副武器暴击+25%、射程+50%。",
+		perk_heavy_armor = "重型护甲防护；移除移速惩罚，免疫击倒效果，受到伤害减免50%。",
+		perk_strong_arm = "远投强化；近战伤害+50，受击判定增至2个目标（最多一次打两个）。",
+		perk_precision_call_in = "呼叫时间降低50%；有冷却的蓝色战备选1个局内给2个，各自独立计算冷却。",
+	}
+
+	BL.SIDEARMS = {
+		{
+			id = "weapon_pistol",
+			zh = "P2和平制造者",
+			icon = "wepicon_pistol_01",
+			unit_path = "equipment/wep_pistol_01",
+			req_perk = nil,
+			desc = "标准配发半自动手枪（保留军械库升级）。",
+		},
+		{
+			id = "perk_revolver_sidearm",
+			zh = "P6神枪手",
+			icon = "perk_pistol_revolver",
+			unit_path = "equipment/wep_revolver_01",
+			req_perk = "perk_revolver_sidearm",
+			desc = "大口径左轮手枪，高威穿甲（需对应手枪DLC）。",
+		},
+		{
+			id = "perk_flamepistol_sidearm",
+			zh = "FLAM24烈焰",
+			icon = "perk_pistol_flamer",
+			unit_path = "equipment/wep_flamepistol_01",
+			req_perk = "perk_flamepistol_sidearm",
+			desc = "便携式火焰喷射副武器（需对应手枪DLC）。",
+		},
+		{
+			id = "perk_plasmapistol_sidearm",
+			zh = "PLAS3焦痕",
+			icon = "perk_pistol_plasma",
+			unit_path = "equipment/wep_plasmapistol_01",
+			req_perk = "perk_plasmapistol_sidearm",
+			desc = "等离子爆炸手枪，范围杀伤（需对应手枪DLC）。",
+		},
+		{
+			id = "weapon_saber",
+			zh = "军刀",
+			icon = "wepicon_saber_01",
+			unit_path = "equipment/wep_saber_01",
+			req_perk = nil,
+			desc = "试炼场礼仪军刀，强力近战副武器。",
+		},
+	}
+
+	BL.SIDEARM_MAP = {}
+
+	for _, s in ipairs(BL.SIDEARMS) do
+		BL.SIDEARM_MAP[s.id] = s
+	end
+
+	BL.GRENADES = {
+		{
+			id = "grenade_frag",
+			zh = "破片手雷",
+			icon = "perk_grenade_frag_01",
+			unit_path = "equipment/equipment_grenade_01",
+			req_perk = nil,
+			desc = "标准高爆破片手雷，兼具反步兵与拆巢能力。",
+		},
+		{
+			id = "perk_grenade_incendiary",
+			zh = "燃烧弹",
+			icon = "perk_grenade_incendiary_01",
+			unit_path = "equipment/equipment_grenade_incendiary",
+			req_perk = "perk_grenade_incendiary",
+			desc = "爆炸后留下一片持续火墙封锁路线。",
+		},
+		{
+			id = "perk_grenade_stun",
+			zh = "晕眩弹",
+			icon = "perk_grenade_stun_01",
+			unit_path = "equipment/equipment_grenade_stun",
+			req_perk = "perk_grenade_stun",
+			desc = "大范围震荡致晕敌人，便于脱身或集火。",
+		},
+		{
+			id = "perk_grenade_smoke",
+			zh = "烟雾弹",
+			icon = "perk_grenade_smoke_01",
+			unit_path = "equipment/equipment_grenade_smoke",
+			req_perk = "perk_grenade_smoke",
+			desc = "制造隐身烟幕，处于烟雾范围内敌人将无法侦测与索敌。",
+		},
+	}
+
+	BL.GRENADE_MAP = {}
+
+	for _, g in ipairs(BL.GRENADES) do
+		BL.GRENADE_MAP[g.id] = g
+	end
+
+	-- 安全兜底的原版合法天赋名（原版存档绝不能写入新天赋名，否则关 Mod 崩档）
+	local SAFE_VANILLA_PERK = "perk_lasersight"
+
+	--------------------------------------------------------------------------
+	-- 本地预设存取：%APPDATA%/Arrowhead/Helldivers/hellbox/better-loadout.txt
+	-- 格式：key = "<pad>_<fav>" -> { perk = ..., sidearm = ..., grenade = ... }
+	--------------------------------------------------------------------------
+	BL.prefs = BL.prefs or {}       -- ["pad_fav"] = { perk=..., sidearm=..., grenade=... }
+	BL.active_sel = BL.active_sel or {} -- [pad_number] = { perk=..., sidearm=..., grenade=... }（本局实际生效）
+	BL.drawn_extra = BL.drawn_extra or {} -- [pad_number] = { sidearm=..., grenade=... }（房主随机抽取结果）
+	BL.prefs_loaded = BL.prefs_loaded or false
+
+	local function pref_key(pad, fav)
+		return tostring(pad or 1) .. "_" .. tostring(fav or 1)
+	end
+
+	local function load_prefs()
+		if BL.prefs_loaded then
+			return
+		end
+
+		BL.prefs_loaded = true
+
+		local d = hb_dir()
+		local f = d and io.open(d .. "better-loadout.txt", "rb")
+
+		if not f then
+			return
+		end
+
+		local text = f:read("*a") or ""
+
+		f:close()
+
+		if not text:match("^HBBL1") then
+			return
+		end
+
+		for line in text:gmatch("[^\r\n]+") do
+			local pk, perk, side, gren = line:match("^([%d_]+)=([^|]*)|([^|]*)|([^|]*)$")
+
+			if pk then
+				local saved_perk = (perk ~= "" and perk ~= "perk_mysterious") and perk or nil
+
+				BL.prefs[pk] = {
+					perk = saved_perk,
+					sidearm = BL.SIDEARM_MAP[side] and side or "weapon_pistol",
+					grenade = BL.GRENADE_MAP[gren] and gren or "grenade_frag",
+				}
+			end
+		end
+	end
+
+	local function save_prefs()
+		local d = hb_dir()
+
+		if not d then
+			return
+		end
+
+		local lines = { "HBBL1" }
+		local keys = {}
+
+		for k in pairs(BL.prefs) do
+			keys[#keys + 1] = k
+		end
+
+		table.sort(keys)
+
+		for _, k in ipairs(keys) do
+			local v = BL.prefs[k]
+
+			if type(v) == "table" then
+				lines[#lines + 1] = string.format("%s=%s|%s|%s", k, v.perk or "", v.sidearm or "weapon_pistol", v.grenade or "grenade_frag")
+			end
+		end
+
+		local tmp = d .. "better-loadout.txt.tmp"
+		local dst = d .. "better-loadout.txt"
+		local f = io.open(tmp, "wb")
+
+		if not f then
+			return
+		end
+
+		f:write(table.concat(lines, "\n") .. "\n")
+		f:close()
+
+		if not os.rename(tmp, dst) then
+			os.remove(dst)
+			os.rename(tmp, dst)
+		end
+	end
+
+	local function get_pref(pad, fav)
+		load_prefs()
+
+		local k = pref_key(pad, fav)
+		local v = BL.prefs[k]
+
+		if not v then
+			v = { perk = nil, sidearm = "weapon_pistol", grenade = "grenade_frag" }
+			BL.prefs[k] = v
+		end
+
+		return v
+	end
+
+	--------------------------------------------------------------------------
+	-- 严格 DLC & 解锁检测（兼容「经验冻结」放行按等级解锁的非 DLC 物品，绝不绕过付费 DLC）
+	--------------------------------------------------------------------------
+	local function xp_freeze_on()
+		local cfg = rawget(_G, "HellBoxOptions")
+
+		return type(cfg) == "table" and cfg.xp_freeze == true
+	end
+
+	local function has_perk_unlocked(pad, req_perk, orig_unlocked_set)
+		if not req_perk then
+			return true
+		end
+
+		-- 0) 游戏原生 available_items.perks 已经由官方引擎做过完整 DLC + 等级校验，在名单内直接放行
+		if type(orig_unlocked_set) == "table" and orig_unlocked_set[req_perk] == true then
+			return true
+		end
+
+		-- 1) 付费 DLC 严格校验（真实签名：UserManager:get_user_id(pad) — PC 键鼠 pad=0，不可减 1！）
+		local dlc = rawget(_G, "DlcSettings")
+		local is_dlc = false
+
+		if type(dlc) == "table" and type(dlc.is_item_dlc) == "function" then
+			local ok_d, flag = pcall(dlc.is_item_dlc, req_perk)
+
+			if ok_d and flag then
+				is_dlc = true
+
+				local um = rawget(_G, "UserManager")
+				local ok_u, uid = pcall(function()
+					if type(um) ~= "table" then
+						return nil
+					end
+
+					local id = pad ~= nil and um:get_user_id(pad) or nil
+
+					if id == nil then
+						id = um:get_user_id()
+					end
+
+					if id == nil then
+						id = um:get_user_id(0)
+					end
+
+					return id
+				end)
+				local ok_e, ents = pcall(function()
+					return ok_u and uid ~= nil and dlc.get_combined_entitlements(uid) or nil
+				end)
+
+				if ok_e and ents ~= nil and type(dlc.can_use) == "function" then
+					local ok_c, can = pcall(dlc.can_use, req_perk, ents)
+
+					if ok_c then
+						return can == true
+					end
+				end
+
+				-- 兜底走 ProfileToolMod.item_on（同样先查 DLC）
+				local pt = rawget(_G, "ProfileToolMod")
+
+				if type(pt) == "table" and type(pt.item_on) == "function" then
+					local ok_p, yes = pcall(pt.item_on, "perks", req_perk)
+
+					if ok_p and yes ~= nil then
+						return yes == true
+					end
+				end
+
+				return false
+			end
+		end
+
+		-- 2) 非 DLC 的按等级解锁物品：开启「经验冻结」时直接放行
+		if not is_dlc and xp_freeze_on() then
+			return true
+		end
+
+		-- 3) 兜底查 ProfileToolMod.item_on
+		local pt = rawget(_G, "ProfileToolMod")
+
+		if type(pt) == "table" and type(pt.item_on) == "function" then
+			local ok, yes = pcall(pt.item_on, "perks", req_perk)
+
+			if ok and yes ~= nil then
+				return yes == true
+			end
+		end
+
+		return false
+	end
+
+	BL.has_perk_unlocked = has_perk_unlocked
+
+	--------------------------------------------------------------------------
+	-- 本地化字符串 Hook（支持缺字安全回退）
+	--------------------------------------------------------------------------
+	local LOC_TEXT = {
+		loadout_sidearm_title = "副武器",
+		loadout_grenade_title = "手雷",
+		grenade_frag = "破片手雷",
+		grenade_frag_d = "标准高爆破片手雷，兼具反步兵与拆巢能力。",
+		weapon_saber = "军刀",
+		weapon_saber_d = "试炼场礼仪军刀，强力近战副武器。",
+	}
+
+	for _, p in ipairs(BL.EXTRA_PERKS) do
+		LOC_TEXT[p.name] = p.zh
+		LOC_TEXT[p.name .. "_d"] = p.desc
+	end
+
+	for _, s in ipairs(BL.SIDEARMS) do
+		LOC_TEXT["hb_bl_name_" .. s.id] = s.zh
+		LOC_TEXT["hb_bl_desc_" .. s.id] = s.desc
+		LOC_TEXT["hb_bl_desc_locked_" .. s.id] = s.desc .. "\n（需解锁或拥有对应 DLC）"
+	end
+
+	for _, g in ipairs(BL.GRENADES) do
+		LOC_TEXT["hb_bl_name_" .. g.id] = g.zh
+		LOC_TEXT["hb_bl_desc_" .. g.id] = g.desc
+		LOC_TEXT["hb_bl_desc_locked_" .. g.id] = g.desc .. "\n（需解锁或拥有对应 DLC）"
+	end
+
+	local function hook_localization()
+		local lm = rawget(_G, "LocalizationManager")
+
+		if type(lm) ~= "table" or type(lm.string) ~= "function" or rawget(lm, "_hb_bl_loc") then
+			return
+		end
+
+		local orig = lm.string
+
+		lm.string = function(self, key, ...)
+			if type(key) == "string" then
+				local bl_on = BL.is_active_live() or BL.is_active_game()
+
+				if LOC_TEXT[key] and (bl_on or (key ~= "weapon_saber" and key ~= "weapon_saber_d")) then
+					return LOC_TEXT[key]
+				end
+
+				if bl_on then
+					local base = key:match("^(.+)_d$")
+
+					if base and BL.ENHANCED_PERK_DESC[base] then
+						return BL.ENHANCED_PERK_DESC[base]
+					end
+				end
+			end
+
+			return orig(self, key, ...)
+		end
+		lm._hb_bl_loc = true
+	end
+
+	-- 画中文时防原版精简字体缺字：直接借用 chat 字体（含完整 38915 汉字）画自定义短词
+	local function draw_zh_text(gui, text, pos, color, font_fallback)
+		if type(gui) ~= "table" or type(text) ~= "string" then
+			return
+		end
+
+		-- 若包含非 ASCII 且 chat 字体存在，使用 chat 字体避免方块乱码
+		local has_zh = text:find("[\128-\255]") ~= nil
+		local prev_font = gui.current_font
+
+		if has_zh and type(gui.fonts) == "table" and gui.fonts.chat then
+			gui:set_current_font("chat")
+		elseif font_fallback then
+			gui:set_current_font(font_fallback)
+		end
+
+		pcall(gui.text, gui, text, pos, color)
+
+		if prev_font and gui.current_font ~= prev_font then
+			pcall(gui.set_current_font, gui, prev_font)
+		end
+	end
+
+	--------------------------------------------------------------------------
+	-- 房主配装联动辅助
+	--------------------------------------------------------------------------
+	local function host_rule_val(kind, id)
+		local hl = rawget(_G, "HellBoxHostLoadout")
+
+		if type(hl) == "table" and type(hl.slot_value) == "function" then
+			return hl.slot_value(kind, id)
+		end
+
+		return nil
+	end
+
+	local function slot_is_random(m, kind, id)
+		local v = host_rule_val(kind, id)
+
+		if v == "?" then
+			return true
+		elseif v ~= nil then
+			return false
+		end
+
+		return m and m.random_loadout == true
+	end
+
+	local function slot_is_locked(kind, id)
+		local v = host_rule_val(kind, id)
+
+		return v ~= nil and v ~= "?"
+	end
+
+	--------------------------------------------------------------------------
+	-- 选装备界面状态初始化与天赋池过滤
+	--------------------------------------------------------------------------
+	local function make_extra_perk_item(def)
+		return {
+			name = def.name,
+			icon = def.icon,
+			description = def.name .. "_d",
+			_hb_extra = true,
+		}
+	end
+
+	local function ensure_menu_state(self, m, pad)
+		if type(m) ~= "table" then
+			return nil
+		end
+
+		local st = m.hb_bl
+
+		if not st then
+			st = {
+				pad = pad or 1,
+				orig_unlocked = {},
+				focus = nil,       -- nil | "sidearm" | "grenade"
+				hover = nil,       -- nil | "sidearm" | "grenade"
+				sub = nil,         -- nil | "sidearm" | "grenade"
+				sub_idx = 1,
+				sub_hover = nil,
+				custom_perk = nil,
+				sidearm = "weapon_pistol",
+				grenade = "grenade_frag",
+				last_fav = nil,
+			}
+
+			-- 趁原生 available_items 还未被过滤，先完整记录游戏判定的已解锁原版天赋清单（含 DLC 校验结果）
+			local avp = m.available_items and m.available_items.perks
+
+			if type(avp) == "table" and type(avp.groups) == "table" then
+				for _, g in ipairs(avp.groups) do
+					for _, it in ipairs(type(g) == "table" and g.items or {}) do
+						if type(it) == "table" and it.name then
+							st.orig_unlocked[it.name] = true
+						end
+					end
+				end
+
+				-- 备份原版天赋分组，关闭修正参数时还原
+				st.orig_perk_groups = avp.groups
+			end
+
+			m.hb_bl = st
+		end
+
+		st.pad = pad or st.pad or 1
+
+		-- 切换预设 1/2/3 时加载对应的本地偏好
+		local fav = m.loadout_index or 1
+
+		if st.last_fav ~= fav then
+			st.last_fav = fav
+
+			local pref = get_pref(st.pad, fav)
+
+			st.sidearm = BL.SIDEARM_MAP[pref.sidearm] and pref.sidearm or "weapon_pistol"
+			st.grenade = BL.GRENADE_MAP[pref.grenade] and pref.grenade or "grenade_frag"
+			st.custom_perk = pref.perk and BL.EXTRA_PERK_MAP[pref.perk] and pref.perk or nil
+
+			-- 若原版预设中原本装着被剥离的手枪/手雷天赋，自动迁移到副武器/手雷槽，天赋切回安全默认值
+			local cur_perk_item = m.loadout_menu and m.loadout_menu[1] and m.loadout_menu[1].item
+			local cur_perk_name = type(cur_perk_item) == "table" and cur_perk_item.name or nil
+
+			if cur_perk_name and BL.SPLIT_PERKS[cur_perk_name] then
+				if BL.SIDEARM_MAP[cur_perk_name] and pref.sidearm == "weapon_pistol" then
+					st.sidearm = cur_perk_name
+				elseif BL.GRENADE_MAP[cur_perk_name] and pref.grenade == "grenade_frag" then
+					st.grenade = cur_perk_name
+				end
+
+				local ok, fallback = pcall(LoadoutSettings.get_item, "perks", SAFE_VANILLA_PERK)
+
+				if ok and type(fallback) == "table" then
+					m.loadout_menu[1].item = table.clone(fallback)
+				end
+			end
+
+			-- 如果该预设记录了新天赋，回显到天赋格
+			if st.custom_perk and m.loadout_menu and m.loadout_menu[1] then
+				m.loadout_menu[1].item = make_extra_perk_item(BL.EXTRA_PERK_MAP[st.custom_perk])
+			end
+		end
+
+		-- DLC / 解锁二次复核（防止改存档或退订 DLC 后残留）
+		local sdef = BL.SIDEARM_MAP[st.sidearm]
+
+		if not sdef or not has_perk_unlocked(st.pad, sdef.req_perk, st.orig_unlocked) then
+			st.sidearm = "weapon_pistol"
+		end
+
+		local gdef = BL.GRENADE_MAP[st.grenade]
+
+		if not gdef or not has_perk_unlocked(st.pad, gdef.req_perk, st.orig_unlocked) then
+			st.grenade = "grenade_frag"
+		end
+
+		-- 应用房主定配装锁定（副武器 / 手雷 / 新天赋）
+		local lock_s = host_rule_val("sidearm")
+
+		if lock_s and lock_s ~= "?" and BL.SIDEARM_MAP[lock_s] then
+			st.shown_sidearm = lock_s
+		else
+			st.shown_sidearm = st.sidearm
+		end
+
+		local lock_g = host_rule_val("grenade")
+
+		if lock_g and lock_g ~= "?" and BL.GRENADE_MAP[lock_g] then
+			st.shown_grenade = lock_g
+		else
+			st.shown_grenade = st.grenade
+		end
+
+		local lock_p = host_rule_val("perks")
+
+		if lock_p and BL.EXTRA_PERK_MAP[lock_p] and m.loadout_menu and m.loadout_menu[1] then
+			m.loadout_menu[1].item = make_extra_perk_item(BL.EXTRA_PERK_MAP[lock_p])
+			st.shown_extra_perk = lock_p
+		else
+			st.shown_extra_perk = nil
+		end
+
+		return st
+	end
+
+	-- 过滤天赋子菜单：移除 6 个手枪/手雷天赋，追加 3 个新天赋
+	local function apply_perk_filter(m, st, active)
+		local avp = type(m) == "table" and m.available_items and m.available_items.perks
+
+		if type(avp) ~= "table" or not st or not st.orig_perk_groups then
+			return
+		end
+
+		if not active then
+			avp.groups = st.orig_perk_groups
+
+			return
+		end
+
+		if not st.filtered_perk_groups then
+			local out_groups = {}
+
+			for _, g in ipairs(st.orig_perk_groups) do
+				if type(g) == "table" and type(g.items) == "table" then
+					local kept = {}
+
+					for _, it in ipairs(g.items) do
+						if type(it) == "table" and not BL.SPLIT_PERKS[it.name] then
+							kept[#kept + 1] = it
+						end
+					end
+
+					if #kept > 0 then
+						local ng = {}
+
+						for k, v in pairs(g) do
+							ng[k] = v
+						end
+
+						ng.items = kept
+						out_groups[#out_groups + 1] = ng
+					end
+				end
+			end
+
+			-- 原版 draw_perks 每行读取 groups[i].items[1]，所以 3 个新天赋必须各自作为独立 group 追加
+			for _, def in ipairs(BL.EXTRA_PERKS) do
+				out_groups[#out_groups + 1] = {
+					item_index = 1,
+					name = def.name,
+					items = {
+						make_extra_perk_item(def),
+					},
+				}
+			end
+
+			st.filtered_perk_groups = out_groups
+		end
+
+		avp.groups = st.filtered_perk_groups
+	end
+
+	-- 切预设或离开选装备界面前：把真实选择记入本地偏好，并确保原版格子里不留新天赋对象（防原版存盘崩）
+	local function snapshot_and_sanitize_menu(m)
+		local st = type(m) == "table" and m.hb_bl
+
+		if not st then
+			return
+		end
+
+		local item1 = m.loadout_menu and m.loadout_menu[1] and m.loadout_menu[1].item
+		local pname = type(item1) == "table" and item1.name or nil
+
+		if pname and BL.EXTRA_PERK_MAP[pname] then
+			st.custom_perk = pname
+		elseif pname and not BL.SPLIT_PERKS[pname] then
+			st.custom_perk = nil
+		end
+
+		local fav = m.loadout_index or st.last_fav or 1
+
+		if fav >= 1 and fav <= 3 then
+			local pref = get_pref(st.pad, fav)
+
+			pref.perk = st.custom_perk
+			pref.sidearm = st.sidearm
+			pref.grenade = st.grenade
+			save_prefs()
+		end
+
+		-- 记录本机手柄的实际选择（供出生发装 & better_perks 使用）
+		local final_perk = st.shown_extra_perk or st.custom_perk or pname or SAFE_VANILLA_PERK
+
+		BL.active_sel[st.pad] = {
+			perk = final_perk,
+			sidearm = st.shown_sidearm or st.sidearm or "weapon_pistol",
+			grenade = st.shown_grenade or st.grenade or "grenade_frag",
+		}
+
+		-- 净化原版格子：若为新天赋则暂替为合法原版天赋，保证 SaveManager 写档 100% 安全
+		if pname and BL.EXTRA_PERK_MAP[pname] and m.loadout_menu and m.loadout_menu[1] then
+			local ok, fallback = pcall(LoadoutSettings.get_item, "perks", SAFE_VANILLA_PERK)
+
+			if ok and type(fallback) == "table" then
+				m.loadout_menu[1].item = table.clone(fallback)
+			end
+		end
+	end
+
+	-- 随机抽取副武器 / 手雷（遵循 DLC 解锁限制）
+	local function draw_random_extras(self)
+		if not BL.is_active_live() or self.is_proving_ground_trial or type(self.option_menus) ~= "table" then
+			return
+		end
+
+		local players = self.parent and self.parent.players
+
+		for i, m in ipairs(self.option_menus) do
+			local pl = type(players) == "table" and players[i]
+			local pad = type(pl) == "table" and pl.pad_number
+
+			if pad and pl.player_go and pl.player_go:owned() and type(m) == "table" and m.hb_bl then
+				local st = m.hb_bl
+				local drawn = {}
+
+				if slot_is_random(m, "sidearm") then
+					local pool = {}
+
+					for _, s in ipairs(BL.SIDEARMS) do
+						if has_perk_unlocked(pad, s.req_perk, st.orig_unlocked) then
+							pool[#pool + 1] = s.id
+						end
+					end
+
+					if #pool > 0 then
+						drawn.sidearm = pool[math.random(#pool)]
+					end
+				end
+
+				if slot_is_random(m, "grenade") then
+					local pool = {}
+
+					for _, g in ipairs(BL.GRENADES) do
+						if has_perk_unlocked(pad, g.req_perk, st.orig_unlocked) then
+							pool[#pool + 1] = g.id
+						end
+					end
+
+					if #pool > 0 then
+						drawn.grenade = pool[math.random(#pool)]
+					end
+				end
+
+				-- 整套随机或房主随机天赋时，也可从全部 12 天赋（9 原版 + 3 新天赋）中随机抽
+				if slot_is_random(m, "perks") then
+					local pool = {}
+
+					for _, g in ipairs(st.filtered_perk_groups or {}) do
+						for _, it in ipairs(g.items or {}) do
+							if it.name then
+								pool[#pool + 1] = it.name
+							end
+						end
+					end
+
+					if #pool > 0 then
+						drawn.perk = pool[math.random(#pool)]
+					end
+				end
+
+				BL.drawn_extra[pad] = drawn
+			end
+		end
+	end
+
+	--------------------------------------------------------------------------
+	-- 绘制自定义子菜单（副武器 / 手雷列表，复刻原版选择天赋 draw_perks 画面）
+	--------------------------------------------------------------------------
+	local function draw_fit_icon(self, gui, icon, box_x, box_y, box_w, box_h, z, tint)
+		if type(icon) ~= "string" then
+			return
+		end
+
+		local is_wep = icon:sub(1, 8) == "wepicon_"
+		local ref = is_wep and self.primary_weapon_icon_size or self.perk_icon_size
+		local rw = (type(ref) == "table" and tonumber(ref[1])) or (is_wep and 180 or 240)
+		local rh = (type(ref) == "table" and tonumber(ref[2])) or 60
+		local scale = math.min((box_w - 8) / rw, (box_h - 8) / rh)
+
+		if scale > 1 then
+			scale = 1
+		end
+
+		local iw = rw * scale
+		local ih = rh * scale
+		local ix = box_x + (box_w - iw) * 0.5
+		local iy = box_y + (box_h - ih) * 0.5
+
+		pcall(gui.image, gui, icon, Vector3(ix, iy, z), Vector2(iw, ih), tint)
+	end
+
+	local function draw_custom_submenu(self, dt, gui, hd_gui_s, w, h, z, m, pad)
+		local st = m.hb_bl
+		local is_side = st.sub == "sidearm"
+		local list = is_side and BL.SIDEARMS or BL.GRENADES
+		local title = is_side and LocalizationManager:string("loadout_sidearm_title") or LocalizationManager:string("loadout_grenade_title")
+		local cur_id = is_side and st.sidearm or st.grenade
+		local n = #list
+		local max_scroll = math.max(1, n - 2)
+
+		local list_pos = Vector2(0, 200)
+		local list_sz = Vector2(w, 220)
+
+		gui:set_clip_region({ list_pos.x, list_pos.y, list_sz.x, list_sz.y })
+
+		local perk_sz = Vector2(unpack(self.perk_icon_size))
+
+		gui:set_current_font("body_large")
+		gui:text(title, Vector3(10, h - 34, z), Color(255, 200, 200, 200))
+
+		local step = perk_sz.y + 10
+		local scroll_idx = st.sub_idx - 1
+
+		if pad == _G.KEYBOARD_MOUSE_PAD_NUMBER then
+			if m.y_scroll_input_mouse and (self.force_scroll_items or MenuScreenBase.is_box_selected_by_cursor(self, gui, list_pos, list_sz, pad)) then
+				st.sub_scroll = math.clamp((st.sub_scroll or 1) + m.y_scroll_input_mouse, 1, max_scroll)
+				m.y_scroll_input_mouse = nil
+			end
+
+			scroll_idx = st.sub_scroll or 1
+		end
+
+		local vis_start = math.clamp(scroll_idx, 1, max_scroll)
+		local cur_y = h - 160 + math.max(step * math.min(vis_start, n), step)
+
+		st.sub_hover = nil
+
+		local active_item = list[st.sub_idx] or list[1]
+		local hover_item = nil
+		local blink = self.parent and self.parent.selection_blink or 0
+
+		for idx, item in ipairs(list) do
+			local visible = (vis_start <= idx and idx <= vis_start + 2)
+			local is_sel = (idx == st.sub_idx)
+
+			if is_sel then
+				active_item = item
+			end
+
+			if visible then
+				local box_x = 10
+				local box_y = cur_y - perk_sz.y * 0.5
+				local box_pos = Vector3(box_x, box_y, z)
+				local box_sz = Vector2(w - 20, 60)
+				local unlocked = has_perk_unlocked(pad, item.req_perk, st.orig_unlocked)
+				local is_eq = (item.id == cur_id)
+				local tint = unlocked and Color(255, 255, 255, 255) or Color(90, 140, 140, 140)
+
+				if item.icon:sub(1, 8) == "wepicon_" then
+					draw_fit_icon(self, gui, item.icon, box_x, box_y, box_sz.x, box_sz.y, z, tint)
+				else
+					pcall(gui.image, gui, item.icon, Vector3(6, box_y, z), perk_sz, tint)
+				end
+
+				if not unlocked then
+					gui:image("icon_lock_small", Vector3(w - 30, box_y + box_sz.y - 22, z + 2), Vector2(18, 18), Color(235, 255, 255, 255))
+				elseif is_eq then
+					gui:rect(Vector3(box_x + 2, box_y + 4, z + 2), Vector2(3, box_sz.y - 8), Color(220, 245, 200, 75))
+				end
+
+				if is_sel then
+					gui:image("selectionbox_01", box_pos, box_sz, Color(200 - 80 * blink, 255, 255, 255))
+					gui:rect(box_pos + Vector3(0, 0, 100), box_sz, Color(200 * (m.confirm_selection_blink or 0), 200, 200, 200))
+				end
+
+				if m.is_owned and m.enabled and MenuScreenBase.is_box_selected_by_cursor(self, gui, box_pos, box_sz, pad) then
+					hover_item = item
+					st.sub_hover = idx
+
+					if self.cursor_moved and st.sub_idx ~= idx then
+						st.sub_idx = idx
+						self:reset_description_scroll(m)
+						pcall(self.play_sound_scroll, self, nil, pad)
+					end
+
+					if not is_sel then
+						gui:image("selectionbox_mouseover_01", box_pos, box_sz, Color(100 - 40 * blink, 255, 255, 255))
+					end
+				end
+
+				gui:image("listbox_01", Vector3(box_x, box_y, z - 1), box_sz, Color(120, 255, 255, 255))
+			end
+
+			cur_y = cur_y - step
+		end
+
+		local desc_item = hover_item or active_item
+
+		if desc_item then
+			local unlocked = has_perk_unlocked(pad, desc_item.req_perk, st.orig_unlocked)
+			local name_key = "hb_bl_name_" .. desc_item.id
+			local desc_key = (unlocked and "hb_bl_desc_" or "hb_bl_desc_locked_") .. desc_item.id
+
+			pcall(self.draw_description, self, dt, gui, hd_gui_s, w, h, z, name_key, desc_key, nil, nil, nil, nil, m, nil, pad)
+		end
+
+		local can_scroll = n > 3
+
+		pcall(self.draw_arrows, self, gui, w, h, z, can_scroll and vis_start > 1, can_scroll and vis_start < max_scroll, -4, pad, st.sub_hover ~= nil)
+	end
+
+	--------------------------------------------------------------------------
+	-- Steam 成员数据实时同步（选装备界面 + 局内：同步真实天赋 / 副武器 / 手雷给队友）
+	--------------------------------------------------------------------------
+	local last_pub_perk
+	local last_pub_bl
+
+	local function sync_member_perk(perk_name)
+		local ng = rawget(_G, "NetworkGlobal")
+		local lobby = type(ng) == "table" and ng.lobby
+
+		if type(lobby) ~= "table" or not lobby.lobby or lobby.backend_type ~= "STEAM" then
+			return
+		end
+
+		local sl = rawget(_G, "SteamLobby")
+
+		if type(sl) ~= "table" or type(sl.set_member_data) ~= "function" then
+			return
+		end
+
+		local val = ((BL.is_active_game() or BL.is_active_live()) and perk_name) or ""
+
+		if val ~= last_pub_perk then
+			pcall(sl.set_member_data, lobby.lobby, "hb_perk", val)
+			last_pub_perk = val
+		end
+	end
+
+	local function sync_member_bl(val)
+		local ng = rawget(_G, "NetworkGlobal")
+		local lobby = type(ng) == "table" and ng.lobby
+
+		if type(lobby) ~= "table" or not lobby.lobby or lobby.backend_type ~= "STEAM" then
+			return
+		end
+
+		local sl = rawget(_G, "SteamLobby")
+
+		if type(sl) ~= "table" or type(sl.set_member_data) ~= "function" then
+			return
+		end
+
+		local out = ((BL.is_active_live() or BL.is_active_game()) and type(val) == "string") and val or ""
+
+		if out ~= last_pub_bl then
+			pcall(sl.set_member_data, lobby.lobby, "hb_bl", out)
+			last_pub_bl = out
+		end
+	end
+
+	local function broadcast_loadout_screen(self)
+		if not BL.is_active_live() or self.is_proving_ground_trial then
+			sync_member_bl("")
+
+			return
+		end
+
+		local players = self.parent and self.parent.players
+		local menus = self.option_menus
+
+		if type(players) ~= "table" or type(menus) ~= "table" then
+			return
+		end
+
+		local parts = {}
+		local first_perk = nil
+
+		for idx, pl in ipairs(players) do
+			local go = type(pl) == "table" and pl.player_go
+			local m = menus[idx]
+
+			if go and go:exists() and go:owned() and type(m) == "table" and type(m.hb_bl) == "table" then
+				local st = m.hb_bl
+				local lm = m.loadout_menu
+				local pk = st.custom_perk or (lm and lm[1] and type(lm[1].item) == "table" and lm[1].item.name) or ""
+				local side = st.shown_sidearm or st.sidearm or "weapon_pistol"
+				local gren = st.shown_grenade or st.grenade or "grenade_frag"
+
+				parts[#parts + 1] = string.format("%d:%s|%s|%s", idx, pk, side, gren)
+
+				if not first_perk and pk ~= "" then
+					first_perk = pk
+				end
+			end
+		end
+
+		if #parts > 0 then
+			sync_member_bl(table.concat(parts, ","))
+
+			if first_perk then
+				sync_member_perk(first_perk)
+			end
+		end
+	end
+
+	-- 读取任意玩家（含远端队友）在「更好的战略配备」下同步的 (perk, sidearm, grenade)
+	function BL.get_peer_selection(player_go)
+		local lock_p = host_rule_val("perks")
+		local lock_s = host_rule_val("sidearm")
+		local lock_g = host_rule_val("grenade")
+		local perk, sidearm, grenade = nil, "weapon_pistol", "grenade_frag"
+
+		if type(player_go) == "table" and player_go.exists and player_go:exists() then
+			-- 1) 读 Steam 成员数据 hb_bl（实时同步，兼容同机分屏多槽位）
+			local ng = rawget(_G, "NetworkGlobal")
+			local lobby = type(ng) == "table" and ng.lobby
+			local sl = rawget(_G, "SteamLobby")
+
+			if type(lobby) == "table" and lobby.lobby and lobby.backend_type == "STEAM"
+					and type(sl) == "table" and type(sl.member_data) == "function" then
+				local ok_o, peer = pcall(player_go.owner, player_go)
+				local ok_i, slot_idx = pcall(player_go.get, player_go, "index")
+
+				if ok_o and peer then
+					local ok_m, raw = pcall(sl.member_data, lobby.lobby, peer, "hb_bl")
+
+					if ok_m and type(raw) == "string" and raw ~= "" then
+						local matched_pk, matched_s, matched_g
+						local first_pk, first_s, first_g
+
+						for entry in raw:gmatch("[^,]+") do
+							local s_idx, pk, sd, gr = entry:match("^(%d+):([^|]*)|([^|]*)|([^|]*)$")
+
+							if s_idx then
+								if not first_s then
+									first_pk, first_s, first_g = pk, sd, gr
+								end
+
+								if tonumber(s_idx) == slot_idx then
+									matched_pk, matched_s, matched_g = pk, sd, gr
+
+									break
+								end
+							end
+						end
+
+						local use_pk = matched_pk or first_pk
+						local use_s = matched_s or first_s
+						local use_g = matched_g or first_g
+
+						if type(use_pk) == "string" and use_pk ~= "" then
+							perk = use_pk
+						end
+
+						if BL.SIDEARM_MAP[use_s] then
+							sidearm = use_s
+						end
+
+						if BL.GRENADE_MAP[use_g] then
+							grenade = use_g
+						end
+					else
+						local ok_pk, pk_only = pcall(sl.member_data, lobby.lobby, peer, "hb_perk")
+
+						if ok_pk and type(pk_only) == "string" and pk_only ~= "" then
+							perk = pk_only
+						end
+					end
+				end
+			end
+
+			-- 2) 兜底：若对方尚未广播 hb_bl，尝试从原版 perk_index 推断原版副武器/手雷天赋
+			if not perk then
+				local ok_pi, pi = pcall(player_go.get, player_go, "perk_index")
+				local pdef = ok_pi and type(pi) == "number" and pi > 0 and LoadoutSettings and LoadoutSettings.perks and LoadoutSettings.perks[pi]
+
+				if type(pdef) == "table" and type(pdef.name) == "string" then
+					if BL.SIDEARM_MAP[pdef.name] then
+						sidearm = pdef.name
+					elseif BL.GRENADE_MAP[pdef.name] then
+						grenade = pdef.name
+					else
+						perk = pdef.name
+					end
+				end
+			end
+		end
+
+		if lock_p and lock_p ~= "?" then
+			perk = lock_p
+		end
+
+		if lock_s and lock_s ~= "?" and BL.SIDEARM_MAP[lock_s] then
+			sidearm = lock_s
+		end
+
+		if lock_g and lock_g ~= "?" and BL.GRENADE_MAP[lock_g] then
+			grenade = lock_g
+		end
+
+		return perk, sidearm, grenade
+	end
+
+	--------------------------------------------------------------------------
+	-- 绘制扩展主菜单（去掉分区小标题，天赋/主武器恢复原版尺寸，中间并排副武器+手雷图标）
+	-- 同时支持本机（可交互）与远端队友（只读展示，同步显示其副武器/手雷/新天赋）
+	--------------------------------------------------------------------------
+	local function draw_better_menu(self, dt, gui, hd_gui_s, hd_gui, w, h, z, m, profile, player_go, is_mine)
+		-- 将自定义图标材质登记进 HdGui.clippable_materials，使原版 draw_perks / 子菜单的 set_clip_region
+		-- 正常同步 clip_pos / clip_size，上下滚动时严格裁切、绝不突出到标题上方或描述下方
+		if type(gui) == "table" and type(gui.clippable_materials) == "table" then
+			gui.clippable_materials.perk_grenade_frag_01 = true
+			gui.clippable_materials.perk_reload_master_01 = true
+			gui.clippable_materials.perk_driver_license_01 = true
+		end
+
+		hd_gui:set_clip_region({ 10, 100, w - 20, 2000 })
+		hd_gui:set_current_font("body_large")
+
+		local pidx = player_go:get("index")
+		local pad = self.parent.players[pidx] and self.parent.players[pidx].pad_number
+		local ui_scale = hd_gui.ui_scale
+		local st
+		local remote_perk_override
+
+		if is_mine then
+			st = ensure_menu_state(self, m, pad)
+			apply_perk_filter(m, st, true)
+			pcall(broadcast_loadout_screen, self)
+
+			-- 若处于自定义的副武器/手雷子菜单
+			if st.sub == "sidearm" or st.sub == "grenade" then
+				draw_custom_submenu(self, dt, gui, hd_gui_s, w, h, z, m, pad)
+				self:validate_scroll()
+
+				return
+			end
+
+			-- 原版子菜单（天赋 / 主武器 / 战略配备）照常复用原版绘制
+			if m.submenu == "perks" then
+				self:draw_perks(dt, gui, hd_gui_s, w, h, z, m, pad)
+				self:validate_scroll()
+
+				return
+			elseif m.submenu == "primary_weapon" then
+				self:draw_primary_weapon(dt, gui, hd_gui_s, w, h, z, m, pad)
+				self:validate_scroll()
+
+				return
+			elseif m.submenu == "stratagems" then
+				self:draw_stratagems(dt, gui, hd_gui_s, w, h, z, m, pad)
+				self:validate_scroll()
+
+				return
+			end
+		else
+			local r_perk, r_side, r_gren = BL.get_peer_selection(player_go)
+
+			st = {
+				shown_sidearm = r_side,
+				shown_grenade = r_gren,
+				focus = nil,
+				sub = nil,
+				hover = nil,
+			}
+
+			if r_perk and BL.EXTRA_PERK_MAP[r_perk] then
+				remote_perk_override = {
+					name = r_perk,
+					icon = BL.EXTRA_PERK_MAP[r_perk].icon,
+				}
+			elseif r_perk and type(LoadoutSettings) == "table" and type(LoadoutSettings.perks) == "table" then
+				local p_id = LoadoutSettings.get_item_id_by_name and LoadoutSettings.get_item_id_by_name("perks", r_perk)
+
+				if p_id and LoadoutSettings.perks[p_id] then
+					remote_perk_override = LoadoutSettings.perks[p_id]
+				end
+			end
+		end
+
+		-- ---- 主面板绘制（无分区标题，天赋/主武器原版 90px 尺寸，副武器+手雷并排纯图标） ----
+		st.hover = nil
+
+		gui:set_clip_region()
+		gui:set_current_font("body_large")
+		gui:set_ignore_size_scale(true)
+
+		local lvl_w, lvl_h = gui:get_text_extents(tostring(profile.level))
+
+		gui:set_ignore_size_scale(false)
+		gui:text(tostring(profile.level), Vector3(2, h - lvl_h - 6, z + 100), Color(255, 240, 175, 80))
+
+		local title_str = LocalizationManager:string(profile.title)
+
+		gui:set_ignore_size_scale(true)
+
+		local title_lines = gui:get_text_box_strings(title_str, 210)
+
+		gui:set_ignore_size_scale(false)
+
+		local ty = 0
+
+		for _, line in ipairs(title_lines) do
+			gui:text(line, Vector3(2 + lvl_w, h - lvl_h - 6 + ty, z + 100))
+			ty = ty - 16
+		end
+
+		gui:image("loadout_skull_01", Vector3(0, h - 140, z - 1), Vector2(232, 120), nil, Vector2(0, 0), Vector2(-1, 1))
+
+		local lm = m.loadout_menu
+		local sel_pos, sel_sz, sel_box_img, sel_col
+		local fav_hover_pos, fav_sel_pos
+		local fav_sz = Vector2(45, 40)
+		local y_fav_box = h - 90
+		local y_fav = y_fav_box + 4
+		local fx0 = w - 235
+
+		gui:image("listbox_01", Vector3(5, y_fav_box, z), Vector2(w - 10, 48), Color(160, 255, 255, 255))
+
+		local fav_icons = {
+			{ "loadout_fav_closed_01", "loadout_fav_open_01" },
+			{ "loadout_fav_closed_02", "loadout_fav_open_02" },
+			{ "loadout_fav_closed_03", "loadout_fav_open_03" },
+			{ "loadout_random_unselected", "loadout_random_selected" },
+		}
+
+		for fi = 1, 4 do
+			local fp = Vector3(fx0 + (fi - 1) * 60, y_fav, z + 10 + fi)
+
+			if m.is_owned and m.enabled and MenuScreenBase.is_box_selected_by_cursor(self, gui, fp, fav_sz, pad) then
+				m.loadout_hover_index_cursor = fi
+				fav_hover_pos = fp
+				st.hover = nil
+			end
+
+			local ic = fav_icons[fi][1]
+
+			if m.loadout_index == fi then
+				fav_sel_pos = fp
+				ic = fav_icons[fi][2]
+			end
+
+			gui:image(ic, fp, fav_sz, Color(255, 255, 255, 255))
+		end
+
+		local blink = self.parent.selection_blink
+		local oblink = self.parent.selection_outline_blink
+
+		-- 1) 天赋框（恢复原版 90px 高度 + 原版 perk_icon_size）
+		local perk_item = remote_perk_override or lm[1].item
+		local y_perk = y_fav_box - 96
+		local perk_pos = Vector3(5, y_perk, z)
+		local perk_sz = Vector2(w - 10, 90)
+		local is_remote_rand = (not is_mine) and (player_go:get("using_random_loadout") == true)
+		local perk_rand = is_remote_rand or slot_is_random(m, "perks")
+		local perk_lock = slot_is_locked("perks")
+
+		gui:image("listbox_01", perk_pos, perk_sz, Color(120, 255, 255, 255))
+
+		if perk_rand then
+			gui:image("loadout_random_primary", Vector3(w / 2 - 80, y_perk + 10, z + 1), Vector2(160, 56))
+			self:draw_selection_scroll_hd_gui(hd_gui, z + 2, Vector3(10, y_perk + 70, 0), LocalizationManager:string("random_loadout"), (w - 30) * ui_scale, st.focus == nil and m.current_selection_index == 1, dt)
+		elseif perk_item then
+			local pi_sz = Vector2(unpack(self.perk_icon_size))
+
+			pcall(gui.image, gui, perk_item.icon, Vector3(w / 2 - 120, y_perk + 5, z + 1), pi_sz)
+
+			local pname = BL.EXTRA_PERK_MAP[perk_item.name] and BL.EXTRA_PERK_MAP[perk_item.name].zh
+				or LocalizationManager:string(perk_item.name)
+
+			self:draw_selection_scroll_hd_gui(hd_gui, z + 2, Vector3(10, y_perk + 70, 0), pname, (w - 30) * ui_scale, st.focus == nil and m.current_selection_index == 1, dt)
+		end
+
+		if perk_lock then
+			gui:image("icon_lock_big", Vector3(215, y_perk + 65, z + 11), Vector2(30, 30), Color(255, 255, 255, 255))
+			gui:image("listbox_01", Vector3(5, y_perk, z + 10), perk_sz, Color(120, 255, 255, 255))
+		end
+
+		if is_mine and st.focus == nil and m.current_selection_index == 1 then
+			sel_pos, sel_sz, sel_box_img, sel_col = perk_pos, perk_sz, "selectionbox_01", Color(200 - 80 * blink, 255, 255, 255)
+		end
+
+		if is_mine and m.is_owned and m.enabled and MenuScreenBase.is_box_selected_by_cursor(self, gui, perk_pos, perk_sz, pad) then
+			m.current_selection_index_cursor = 1
+			st.hover = nil
+
+			if self.cursor_moved then
+				st.focus = nil
+			end
+		end
+
+		-- 2) 主武器框（恢复原版 90px 高度 + 原版 primary_weapon_icon_size）
+		local prim_item = lm[2].item
+		local y_prim = y_perk - 96
+		local prim_pos = Vector3(5, y_prim, z)
+		local prim_sz = Vector2(w - 10, 90)
+		local prim_rand = is_remote_rand or slot_is_random(m, "primary_weapon")
+		local prim_lock = slot_is_locked("primary_weapon")
+
+		gui:image("listbox_01", prim_pos, prim_sz, Color(120, 255, 255, 255))
+
+		if prim_rand then
+			gui:image("loadout_random_primary", Vector3(w / 2 - 80, y_prim + 5, z + 1), Vector2(160, 56))
+			self:draw_selection_scroll_hd_gui(hd_gui, z + 2, Vector3(10, y_prim + 70, 0), LocalizationManager:string("random_loadout"), (w - 30) * ui_scale, st.focus == nil and m.current_selection_index == 2, dt)
+		else
+			local upv = prim_item and (m.item_upgrades[prim_item.name] or lm[2].upgrade_value or 0) or 0
+			local wname = prim_item and LocalizationManager:string(prim_item.name) or LocalizationManager:string("no_primary")
+			local usz = Vector2(unpack(self.upgrade_icon_size))
+
+			if prim_item and prim_item.icon then
+				local pw = Vector2(unpack(self.primary_weapon_icon_size))
+
+				gui:image(prim_item.icon, Vector3(w / 2 - pw.x / 2 - usz.x, y_prim + 5, z + 1), pw)
+			end
+
+			if prim_item and prim_item.upgrades then
+				for ui, up in ipairs(prim_item.upgrades) do
+					local uic = BitAux.is_bit_set(upv, ui) and up.upgrade_icon or "weapon_upgrade_empty_slot"
+
+					gui:image(uic, Vector3(w - usz.x - 10 - (ui - 1) * (usz.x + 2), y_prim + 5, z + 1), usz)
+				end
+			end
+
+			self:draw_selection_scroll_hd_gui(hd_gui, z + 2, Vector3(10, y_prim + 70, 0), wname, (w - 30) * ui_scale, st.focus == nil and m.current_selection_index == 2, dt)
+		end
+
+		if prim_lock then
+			gui:image("icon_lock_big", Vector3(215, y_prim + 65, z + 11), Vector2(30, 30), Color(255, 255, 255, 255))
+			gui:image("listbox_01", Vector3(5, y_prim, z + 10), prim_sz, Color(120, 255, 255, 255))
+		end
+
+		if is_mine and st.focus == nil and m.current_selection_index == 2 then
+			sel_pos, sel_sz, sel_box_img, sel_col = prim_pos, prim_sz, "selectionbox_01", Color(200 - 80 * blink, 255, 255, 255)
+		end
+
+		if is_mine and m.is_owned and m.enabled and MenuScreenBase.is_box_selected_by_cursor(self, gui, prim_pos, prim_sz, pad) then
+			m.current_selection_index_cursor = 2
+			st.hover = nil
+
+			if self.cursor_moved then
+				st.focus = nil
+			end
+		end
+
+		-- 3) 并排两格：左侧副武器 + 右侧手雷（无外层分类字，保留装备名且与主武器同字库同字号）
+		local half_w = math.floor((w - 14) / 2)
+		local ex_h = 64
+		local y_ex = y_prim - ex_h - 6
+		local left_pos = Vector3(5, y_ex, z)
+		local right_pos = Vector3(5 + half_w + 4, y_ex, z)
+		local ex_sz = Vector2(half_w, ex_h)
+		local ex_name_y = y_ex + ex_h - 19
+		local ex_icon_h = ex_h - 22
+
+		-- 左格：副武器
+		local s_def = BL.SIDEARM_MAP[st.shown_sidearm] or BL.SIDEARMS[1]
+		local s_rand = is_remote_rand or slot_is_random(m, "sidearm")
+		local s_lock = slot_is_locked("sidearm")
+
+		gui:image("listbox_01", left_pos, ex_sz, Color(120, 255, 255, 255))
+
+		if s_rand then
+			gui:image("loadout_random", Vector3(left_pos.x + (half_w - 36) * 0.5, left_pos.y + 3, z + 2), Vector2(36, 36))
+			self:draw_selection_scroll_hd_gui(hd_gui, z + 2, Vector3(left_pos.x + 5, ex_name_y, 0), LocalizationManager:string("random_loadout"), (half_w - 10) * ui_scale, false, dt)
+		else
+			draw_fit_icon(self, gui, s_def.icon, left_pos.x, left_pos.y + 2, half_w, ex_icon_h, z + 2)
+			self:draw_selection_scroll_hd_gui(hd_gui, z + 2, Vector3(left_pos.x + 5, ex_name_y, 0), s_def.zh, (half_w - 10) * ui_scale, false, dt)
+		end
+
+		if s_lock then
+			gui:image("icon_lock_small", Vector3(left_pos.x + half_w - 22, left_pos.y + ex_h - 22, z + 13), Vector2(18, 18), Color(255, 255, 255, 255))
+			gui:image("listbox_01", Vector3(left_pos.x, left_pos.y, z + 10), ex_sz, Color(115, 255, 255, 255))
+		end
+
+		if st.focus == "sidearm" then
+			sel_pos, sel_sz, sel_box_img, sel_col = left_pos, ex_sz, "selectionbox_01", Color(200 - 80 * blink, 255, 255, 255)
+		end
+
+		if m.is_owned and m.enabled and MenuScreenBase.is_box_selected_by_cursor(self, gui, left_pos, ex_sz, pad) then
+			st.hover = "sidearm"
+			m.current_selection_index_cursor = nil
+			m.loadout_hover_index_cursor = nil
+
+			if self.cursor_moved and st.focus ~= "sidearm" then
+				st.focus = "sidearm"
+				pcall(self.play_sound_scroll, self, nil, pad)
+			end
+		end
+
+		-- 右格：手雷
+		local g_def = BL.GRENADE_MAP[st.shown_grenade] or BL.GRENADES[1]
+		local g_rand = is_remote_rand or slot_is_random(m, "grenade")
+		local g_lock = slot_is_locked("grenade")
+
+		gui:image("listbox_01", right_pos, ex_sz, Color(120, 255, 255, 255))
+
+		if g_rand then
+			gui:image("loadout_random", Vector3(right_pos.x + (half_w - 36) * 0.5, right_pos.y + 3, z + 2), Vector2(36, 36))
+			self:draw_selection_scroll_hd_gui(hd_gui, z + 2, Vector3(right_pos.x + 5, ex_name_y, 0), LocalizationManager:string("random_loadout"), (half_w - 10) * ui_scale, false, dt)
+		else
+			draw_fit_icon(self, gui, g_def.icon, right_pos.x, right_pos.y + 2, half_w, ex_icon_h, z + 2)
+			self:draw_selection_scroll_hd_gui(hd_gui, z + 2, Vector3(right_pos.x + 5, ex_name_y, 0), g_def.zh, (half_w - 10) * ui_scale, false, dt)
+		end
+
+		if g_lock then
+			gui:image("icon_lock_small", Vector3(right_pos.x + half_w - 22, right_pos.y + ex_h - 22, z + 13), Vector2(18, 18), Color(255, 255, 255, 255))
+			gui:image("listbox_01", Vector3(right_pos.x, right_pos.y, z + 10), ex_sz, Color(115, 255, 255, 255))
+		end
+
+		if st.focus == "grenade" then
+			sel_pos, sel_sz, sel_box_img, sel_col = right_pos, ex_sz, "selectionbox_01", Color(200 - 80 * blink, 255, 255, 255)
+		end
+
+		if m.is_owned and m.enabled and MenuScreenBase.is_box_selected_by_cursor(self, gui, right_pos, ex_sz, pad) then
+			st.hover = "grenade"
+			m.current_selection_index_cursor = nil
+			m.loadout_hover_index_cursor = nil
+
+			if self.cursor_moved and st.focus ~= "grenade" then
+				st.focus = "grenade"
+				pcall(self.play_sound_scroll, self, nil, pad)
+			end
+		end
+
+		-- 4) 战略配备 4 格（恢复原版 60px 高度，无标题文字）
+		local y_st_box = y_ex - 66
+		local sx = 10
+
+		for idx, entry in ipairs(lm) do
+			if entry.type == "stratagems" then
+				local s_item = entry.item
+				local sup = s_item and (m.item_upgrades[s_item.name] or entry.upgrade_value or 0) or 0
+				local isz = Vector2(unpack(self.stratagem_icon_size))
+
+				if is_remote_rand or slot_is_random(m, "stratagems", entry.id) then
+					gui:image("loadout_random", Vector3(sx, y_st_box + 5, z + 10), isz)
+				elseif s_item then
+					MenuScreenBase:draw_stratagem_icon(nil, gui, s_item, sup, Vector3(sx, y_st_box + 5, z + 10), isz)
+				end
+
+				if slot_is_locked("stratagems", entry.id) then
+					gui:image("listbox_01", Vector3(sx, y_st_box + 5, z + 11), isz, Color(125, 255, 255, 255))
+					gui:image("icon_lock_small", Vector3(sx + 31, y_st_box + 36, z + 12), Vector2(20, 20), Color(255, 255, 255, 255))
+				end
+
+				local bp = Vector3(sx - 4, y_st_box + 1, z)
+				local bsz = Vector2(58, 58)
+
+				if is_mine and st.focus == nil and m.current_selection_index == idx then
+					sel_pos, sel_sz, sel_box_img, sel_col = bp, bsz, "selectionbox_outline_01", Color(255 - 120 * oblink, 255, 255, 255)
+				end
+
+				if is_mine and m.is_owned and m.enabled and MenuScreenBase.is_box_selected_by_cursor(self, gui, bp, bsz, pad) then
+					m.current_selection_index_cursor = idx
+					st.hover = nil
+
+					if self.cursor_moved then
+						st.focus = nil
+					end
+				end
+
+				sx = sx + isz.x + 10
+			end
+		end
+
+		gui:image("listbox_01", Vector3(5, y_st_box, z), Vector2(w - 10, 60), Color(120, 255, 255, 255))
+
+		-- 5) 确认按钮（原版 30px 高度）
+		gui:set_current_font("body_large")
+
+		local btn_txt
+
+		if m.enabled then
+			btn_txt = player_go:owned() and LocalizationManager:string("loadout_confirm_loadout")
+				or LocalizationManager:string("loadout_client_loadout_in_progress")
+		else
+			btn_txt = player_go:owned() and LocalizationManager:string("loadout_change_loadout")
+				or LocalizationManager:string("loadout_client_loadout_done")
+		end
+
+		local y_btn = y_st_box - 36
+		local tw = gui:get_text_extents(btn_txt, nil, nil, true)
+
+		gui:text(btn_txt, Vector3(w / 2 - tw / 2, y_btn + 8, z + 100))
+
+		if not m.enabled then
+			gui:rect(Vector3(0, 0, z + 100), Vector2(w, h + 30), Color(150, 0, 0, 0))
+		end
+
+		local btn_pos = Vector3(5, y_btn, z)
+		local btn_sz = Vector2(w - 10, 30)
+
+		gui:image("listbox_01", btn_pos, btn_sz, Color(120, 255, 255, 255))
+		gui:rect(Vector3(0, 0, z + 91), Vector2(w, h + 20), Color(100 * m.confirm_loadout_blink, 200, 200, 200))
+
+		if is_mine and st.focus == nil and m.current_selection_index == #lm then
+			sel_pos, sel_sz, sel_box_img, sel_col = btn_pos, btn_sz, "selectionbox_01", Color(200 - 80 * blink, 255, 255, 255)
+		end
+
+		if is_mine and m.is_owned and MenuScreenBase.is_box_selected_by_cursor(self, gui, btn_pos, btn_sz, pad) then
+			m.current_selection_index_cursor = #lm
+			st.hover = nil
+
+			if self.cursor_moved then
+				st.focus = nil
+			end
+		end
+
+		-- 高亮选框 & 预设选框
+		if sel_pos and sel_sz and sel_box_img then
+			gui:image(sel_box_img, sel_pos, sel_sz, sel_col)
+			gui:rect(sel_pos + Vector3(0, 0, 100), sel_sz, Color(200 * m.confirm_selection_blink, 200, 200, 200))
+		end
+
+		if fav_sel_pos then
+			local fp = fav_sel_pos - Vector2(6, 4, 2)
+			local fsz = fav_sz + Vector2(11, 9)
+
+			gui:image("selectionbox_outline_01", fp, fsz, Color(255 - 120 * oblink, 255, 255, 255))
+			gui:rect(fp + Vector3(0, 0, 100), fsz, Color(50, 200, 200, 200))
+		end
+
+		if m.loadout_hover_index_cursor and fav_hover_pos then
+			local fp = fav_hover_pos + Vector3(0, 0, 100)
+
+			gui:image("selectionbox_outline_01", fp, fav_sz, Color(255 - 120 * oblink, 255, 255, 255))
+			gui:rect(fp, fav_sz, Color(50, 200, 200, 200))
+		end
+
+		self:validate_scroll()
+	end
+
+	--------------------------------------------------------------------------
+	-- 输入拦截：匹配原版 MenuScreenLoadout.handle_input(self, dt) 真实签名
+	--------------------------------------------------------------------------
+	local function open_custom_submenu(self, m, st, kind, pad)
+		if slot_is_locked(kind) or slot_is_random(m, kind) then
+			pcall(self.play_sound_back, self, nil, pad)
+
+			return
+		end
+
+		local list = kind == "sidearm" and BL.SIDEARMS or BL.GRENADES
+		local cur = kind == "sidearm" and st.sidearm or st.grenade
+
+		st.sub = kind
+		st.focus = kind
+		st.sub_idx = 1
+
+		for idx, it in ipairs(list) do
+			if it.id == cur then
+				st.sub_idx = idx
+
+				break
+			end
+		end
+
+		st.sub_scroll = math.clamp(st.sub_idx - 1, 1, math.max(1, #list - 2))
+		st.sub_hover = nil
+		m.y_scroll_input_mouse = nil
+		pcall(self.reset_description_scroll, self, m)
+		pcall(self.play_sound_accept, self, nil, pad)
+	end
+
+	local function handle_player_custom_input(self, dt, m, pad, inp)
+		local st = ensure_menu_state(self, m, pad)
+
+		apply_perk_filter(m, st, true)
+
+		if not m.enabled or type(inp) ~= "table" or not inp.is_active then
+			return false
+		end
+
+		-- A) 正在副武器 / 手雷子菜单中（复刻原版 draw_perks 的输入响应）
+		if st.sub == "sidearm" or st.sub == "grenade" then
+			pcall(MenuScreenBase.handle_input_cursor, self, inp, true)
+
+			m.y_scroll_input = 0
+
+			local clicked_scroll
+
+			if pad == _G.KEYBOARD_MOUSE_PAD_NUMBER then
+				clicked_scroll = MenuScreenBase.get_clicked_scroll_button(self, inp)
+				self.force_scroll_items = nil
+				self.force_scroll_description = nil
+			end
+
+			local list = st.sub == "sidearm" and BL.SIDEARMS or BL.GRENADES
+			local n = #list
+			local max_scroll = math.max(1, n - 2)
+			local back_clicked = pad == _G.KEYBOARD_MOUSE_PAD_NUMBER and MenuScreenBase.was_text_button_clicked(self, inp, "back")
+
+			if inp.back or back_clicked then
+				st.sub = nil
+				st.sub_hover = nil
+				pcall(self.play_sound_back, self, nil, pad)
+			elseif inp.select or (inp.select_mouse and st.sub_hover ~= nil) then
+				local chosen = list[st.sub_hover or st.sub_idx]
+
+				if chosen and has_perk_unlocked(pad, chosen.req_perk, st.orig_unlocked) then
+					if st.sub == "sidearm" then
+						st.sidearm = chosen.id
+					else
+						st.grenade = chosen.id
+					end
+
+					local pref = get_pref(pad, m.loadout_index or 1)
+
+					pref.sidearm, pref.grenade = st.sidearm, st.grenade
+					save_prefs()
+					m.confirm_selection_blink = 1
+					st.sub = nil
+					st.sub_hover = nil
+					pcall(self.play_sound_accept, self, nil, pad)
+				else
+					pcall(self.play_sound_back, self, nil, pad)
+				end
+			elseif inp.up then
+				st.sub_idx = st.sub_idx > 1 and (st.sub_idx - 1) or n
+				st.sub_scroll = math.clamp(st.sub_idx - 1, 1, max_scroll)
+				pcall(self.reset_description_scroll, self, m)
+				pcall(self.play_sound_scroll, self, nil, pad)
+			elseif inp.down then
+				st.sub_idx = st.sub_idx < n and (st.sub_idx + 1) or 1
+				st.sub_scroll = math.clamp(st.sub_idx - 1, 1, max_scroll)
+				pcall(self.reset_description_scroll, self, m)
+				pcall(self.play_sound_scroll, self, nil, pad)
+			elseif inp.look and Vector3.length(inp.look) > 0.1 then
+				m.y_scroll_input = inp.look.y
+			elseif inp.scroll_up == 1 or inp.scroll_down == 1 or clicked_scroll then
+				if inp.scroll_up == 1 or clicked_scroll == "scroll_up_items" or clicked_scroll == "scroll_up_description" then
+					m.y_scroll_input_mouse = -1
+				elseif inp.scroll_down == 1 or clicked_scroll == "scroll_down_items" or clicked_scroll == "scroll_down_description" then
+					m.y_scroll_input_mouse = 1
+				end
+
+				if clicked_scroll == "scroll_up_items" or clicked_scroll == "scroll_down_items" then
+					self.force_scroll_items = true
+				elseif clicked_scroll == "scroll_up_description" or clicked_scroll == "scroll_down_description" then
+					self.force_scroll_description = true
+				end
+			end
+
+			return true
+		end
+
+		-- B) 主菜单（无原版 submenu）
+		if not m.submenu then
+			-- 鼠标左键直接点中副武器/手雷格 → 打开选择子菜单
+			if inp.select_mouse and st.hover then
+				open_custom_submenu(self, m, st, st.hover, pad)
+
+				return true
+			end
+
+			-- 焦点当前在副武器 / 手雷格上的键盘与手柄导航
+			if st.focus == "sidearm" or st.focus == "grenade" then
+				if inp.left then
+					st.focus = "sidearm"
+					pcall(self.play_sound_scroll, self, nil, pad)
+
+					return true
+				elseif inp.right then
+					st.focus = "grenade"
+					pcall(self.play_sound_scroll, self, nil, pad)
+
+					return true
+				elseif inp.up then
+					st.focus = nil
+					m.current_selection_index = 2
+					pcall(self.play_sound_scroll, self, nil, pad)
+
+					return true
+				elseif inp.down then
+					local target = st.focus == "grenade" and 5 or 3
+
+					st.focus = nil
+					m.current_selection_index = target
+					pcall(self.play_sound_scroll, self, nil, pad)
+
+					return true
+				elseif inp.select then
+					open_custom_submenu(self, m, st, st.focus, pad)
+
+					return true
+				elseif inp.select_mouse and not st.hover then
+					-- 鼠标点了其他原版格子或预设栏，交还原版处理
+					st.focus = nil
+
+					return false
+				end
+			else
+				-- 从原版主武器按「下」→ 进入副武器格
+				if m.current_selection_index == 2 and inp.down then
+					st.focus = "sidearm"
+					pcall(self.play_sound_scroll, self, nil, pad)
+
+					return true
+				end
+
+				-- 从原版战备格（3..6）按「上」→ 进入副武器/手雷格
+				if m.current_selection_index >= 3 and m.current_selection_index <= 6 and inp.up then
+					st.focus = (m.current_selection_index >= 5) and "grenade" or "sidearm"
+					pcall(self.play_sound_scroll, self, nil, pad)
+
+					return true
+				end
+			end
+		end
+
+		return false
+	end
+
+	local function handle_custom_input(self, orig_handle_input, dt, ...)
+		if not BL.is_active_live() or self.is_proving_ground_trial or type(self.option_menus) ~= "table" then
+			return orig_handle_input(self, dt, ...)
+		end
+
+		local consumed_pads = {}
+		local any_consumed = false
+		local players = self.parent and self.parent.players or {}
+
+		for i, m in ipairs(self.option_menus) do
+			local pl = players[i]
+			local go = pl and pl.player_go
+
+			if type(m) == "table" and go and go:exists() and go:owned() then
+				local pad = pl.pad_number
+
+				if pad ~= nil then
+					local ok_in, inp = pcall(MenuScreenBase.get_user_inputs, self, dt, pad)
+
+					if ok_in and type(inp) == "table" and handle_player_custom_input(self, dt, m, pad, inp) then
+						consumed_pads[pad] = true
+						any_consumed = true
+					end
+				end
+			end
+		end
+
+		local res
+
+		if any_consumed then
+			local orig_get = MenuScreenBase.get_user_inputs
+			local dummy_in = { is_active = false, back = false, select = false, select_mouse = false }
+
+			MenuScreenBase.get_user_inputs = function(scr, d, p, ...)
+				if scr == self and consumed_pads[p] then
+					return dummy_in
+				end
+
+				return orig_get(scr, d, p, ...)
+			end
+
+			local ret = { pcall(orig_handle_input, self, dt, ...) }
+
+			MenuScreenBase.get_user_inputs = orig_get
+
+			if ret[1] then
+				res = { unpack(ret, 2) }
+			else
+				log("handle_input err: " .. tostring(ret[2]))
+			end
+		else
+			res = { orig_handle_input(self, dt, ...) }
+		end
+
+		-- 玩家刚从原版天赋子菜单选中了一个天赋时，同步记录是否选了新天赋
+		for _, m in ipairs(self.option_menus) do
+			if type(m) == "table" and m.hb_bl and m.loadout_menu and m.loadout_menu[1] and type(m.loadout_menu[1].item) == "table" then
+				local pn = m.loadout_menu[1].item.name
+
+				if BL.EXTRA_PERK_MAP[pn] then
+					m.hb_bl.custom_perk = pn
+				elseif not BL.SPLIT_PERKS[pn] then
+					m.hb_bl.custom_perk = nil
+				end
+			end
+		end
+
+		if res then
+			return unpack(res)
+		end
+	end
+
+	--------------------------------------------------------------------------
+	-- 挂钩 MenuScreenLoadout
+	--------------------------------------------------------------------------
+	local function hook_menu()
+		local cls = rawget(_G, "MenuScreenLoadout")
+
+		if type(cls) ~= "table" or rawget(cls, "_hb_better_loadout") then
+			return
+		end
+
+		local o_draw = cls.draw_menu
+		local o_input = cls.handle_input
+		local o_view = cls.update_loadout_view
+		local o_exit = cls.on_exit
+
+		if type(o_draw) ~= "function" or type(o_input) ~= "function" then
+			return
+		end
+
+		cls.draw_menu = function(self, dt, gui, hd_gui_s, hd_gui, w, h, z, m, profile, player_go, ...)
+			local mine = true
+
+			if type(player_go) == "table" and type(player_go.owned) == "function" then
+				local ok, yes = pcall(player_go.owned, player_go)
+
+				mine = not ok or yes == true
+			end
+
+			if BL.is_active_live() and not self.is_proving_ground_trial then
+				return draw_better_menu(self, dt, gui, hd_gui_s, hd_gui, w, h, z, m, profile, player_go, mine)
+			end
+
+			-- 没开「更好的战略配备」时确保恢复原版天赋池并清空同步数据
+			if mine and type(m) == "table" and m.hb_bl then
+				apply_perk_filter(m, m.hb_bl, false)
+			end
+
+			if mine then
+				sync_member_bl("")
+			end
+
+			return o_draw(self, dt, gui, hd_gui_s, hd_gui, w, h, z, m, profile, player_go, ...)
+		end
+
+		cls.handle_input = function(self, input, m, ...)
+			return handle_custom_input(self, o_input, input, m, ...)
+		end
+
+		if type(o_view) == "function" then
+			cls.update_loadout_view = function(self, m, ...)
+				if BL.is_active_live() and type(m) == "table" and m.hb_bl then
+					pcall(snapshot_and_sanitize_menu, m)
+					m.hb_bl.last_fav = nil
+				end
+
+				return o_view(self, m, ...)
+			end
+		end
+
+		if type(o_exit) == "function" then
+			cls.on_exit = function(self, ...)
+				if BL.is_active_live() and type(self.option_menus) == "table" then
+					pcall(draw_random_extras, self)
+
+					for _, m in ipairs(self.option_menus) do
+						pcall(snapshot_and_sanitize_menu, m)
+					end
+				end
+
+				return o_exit(self, ...)
+			end
+		end
+
+		cls._hb_better_loadout = true
+	end
+
+	--------------------------------------------------------------------------
+	-- 出生发装（副武器、手雷、真实天赋绑定）+ 房间成员天赋同步
+	--------------------------------------------------------------------------
+	local function resolve_player_selection(pad)
+		pad = pad or 1
+
+		local drawn = BL.drawn_extra[pad] or {}
+		local sel = BL.active_sel[pad]
+
+		if not sel then
+			local pref = get_pref(pad, 1)
+
+			sel = {
+				perk = pref.perk,
+				sidearm = pref.sidearm or "weapon_pistol",
+				grenade = pref.grenade or "grenade_frag",
+			}
+		end
+
+		local lock_p = host_rule_val("perks")
+		local lock_s = host_rule_val("sidearm")
+		local lock_g = host_rule_val("grenade")
+
+		local perk = (lock_p and lock_p ~= "?" and lock_p) or drawn.perk or sel.perk
+		local sidearm = (lock_s and lock_s ~= "?" and lock_s) or drawn.sidearm or sel.sidearm or "weapon_pistol"
+		local grenade = (lock_g and lock_g ~= "?" and lock_g) or drawn.grenade or sel.grenade or "grenade_frag"
+
+		return perk, sidearm, grenade
+	end
+
+	BL.resolve_player_selection = resolve_player_selection
+
+	-- 查询指定潜兵单位的真实天赋名（本机直接读状态，远端队友读 Steam member_data）
+	function BL.get_unit_perk(unit, state)
+		if not unit or not Unit.alive(unit) then
+			return nil
+		end
+
+		if EntityAux.has_component(unit, "character") then
+			local st = EntityAux.state_master(unit, "character")
+
+			if type(st) == "table" and st.hb_better_perk then
+				return st.hb_better_perk
+			end
+		end
+
+		-- 查远端客机成员数据（优先读 hb_bl，兜底 hb_perk）
+		local ng = rawget(_G, "NetworkGlobal")
+		local lobby = type(ng) == "table" and ng.lobby
+		local sl = rawget(_G, "SteamLobby")
+
+		if type(state) == "table" and type(lobby) == "table" and lobby.lobby and lobby.backend_type == "STEAM"
+				and type(sl) == "table" and type(sl.member_data) == "function" then
+			for _, p in pairs(state.players or {}) do
+				local go = p.player_go
+				local ok, av = pcall(function()
+					return go and go:exists() and go:get("avatar_unit")
+				end)
+
+				if ok and av == unit then
+					local pk = BL.get_peer_selection(go)
+
+					if type(pk) == "string" and pk ~= "" then
+						return pk
+					end
+				end
+			end
+		end
+
+		return nil
+	end
+
+	-- 每帧检查刚出生的本机潜兵：套用副武器、手雷与真实天赋标记
+	local function apply_spawned_loadouts(state)
+		if not BL.is_active_game() or state.provinggrounds_seed then
+			sync_member_perk("")
+			sync_member_bl("")
+
+			return
+		end
+
+		local parts = {}
+
+		for idx, p in pairs(state.players or {}) do
+			local go = p.player_go
+			local ok, unit = pcall(function()
+				return go and go:exists() and go:owned() and go:get("avatar_unit")
+			end)
+
+			if ok and unit and Unit.alive(unit) and EntityAux.has_component(unit, "character")
+					and EntityAux.has_component(unit, "inventory") then
+				local cst = EntityAux.state_master(unit, "character")
+				local inv = EntityAux.state_master(unit, "inventory")
+
+				if cst and inv and not cst.hb_bl_applied and inv.sidearm_weapon and Unit.alive(inv.sidearm_weapon) then
+					cst.hb_bl_applied = true
+
+					local pad = p.pad_number or 1
+					local perk, sidearm, grenade = resolve_player_selection(pad)
+
+					-- 确定最终生效天赋（如果是 9 原版保留天赋，保留 inv.perk）
+					local final_perk = perk or (type(inv.perk) == "table" and inv.perk.name)
+						or (type(inv.perk) == "number" and inv.perk > 0 and LoadoutSettings and LoadoutSettings.perks and LoadoutSettings.perks[inv.perk] and LoadoutSettings.perks[inv.perk].name)
+						or inv.perk
+
+					if type(final_perk) == "string" and BL.SPLIT_PERKS[final_perk] then
+						final_perk = SAFE_VANILLA_PERK
+					end
+
+					cst.hb_better_perk = final_perk
+					sync_member_perk(final_perk)
+
+					-- 若选了新天赋，确保清掉占位原版天赋（inv.perk = 0），彻底杜绝白嫖原版激光红线
+					if type(final_perk) == "string" and BL.EXTRA_PERK_MAP[final_perk] then
+						if type(inv.perk) == "number" and inv.perk > 0 then
+							local old_name = LoadoutSettings and LoadoutSettings.perks and LoadoutSettings.perks[inv.perk] and LoadoutSettings.perks[inv.perk].name
+							local ps = old_name and type(PerkSettings) == "table" and PerkSettings[old_name]
+							local em = state.entity_manager
+							local inv_comp = em and em.components and em.components.inventory
+
+							if type(ps) == "table" and type(ps.remove_master) == "function" and inv_comp then
+								pcall(ps.remove_master, unit, inv_comp, inv.perk_context)
+							end
+
+							local s_inv = EntityAux.state(unit, "inventory")
+
+							if type(ps) == "table" and type(ps.remove_slave) == "function" and inv_comp and type(s_inv) == "table" and s_inv.has_initialized_perk then
+								pcall(ps.remove_slave, unit, inv_comp, s_inv.perk_context)
+								s_inv.has_initialized_perk = false
+							end
+
+							inv.perk = 0
+							inv.dirty = true
+
+							if type(s_inv) == "table" then
+								s_inv.perk = 0
+							end
+						end
+					end
+
+					-- 1) 替换副武器（除非军刀独立修正参数已强制换军刀且玩家选的不是军刀；这里副武器槽直接优先）
+					local sdef = BL.SIDEARM_MAP[sidearm]
+
+					if sdef and sdef.id ~= "weapon_pistol" then
+						-- 尊重用户选择：如果「军刀」独立修正参数同时开着，不要覆盖玩家自选的副武器
+						cst.hellbox_saber = true
+						EntityAux.queue_command_master(unit, "inventory", "set_weapon", {
+							weapon_slot = "sidearm_weapon",
+							weapon_path = sdef.unit_path,
+							upgrade_value = 0,
+							ignore_set_ammo = false,
+							ignore_auto_weapon_switch = inv.current_weapon ~= inv.sidearm_weapon,
+						})
+					end
+
+					-- 2) 替换手雷路径
+					local gdef = BL.GRENADE_MAP[grenade]
+
+					if gdef and gdef.unit_path then
+						EntityAux.queue_command_master(unit, "inventory", "set_grenade_path", gdef.unit_path)
+					end
+
+					-- 3) 通知 better_perks 执行出生级天赋初始化（如装填大师满备弹、精准呼叫蓝战备双份）
+					local bp = rawget(_G, "BetterPerks")
+
+					if type(bp) == "table" and type(bp.on_unit_spawned) == "function" then
+						pcall(bp.on_unit_spawned, unit, final_perk, state, p)
+					end
+
+					log(string.format("spawn pad=%d perk=%s side=%s gren=%s", pad, tostring(final_perk), tostring(sidearm), tostring(grenade)))
+				end
+
+				if cst and cst.hb_better_perk then
+					local pad = p.pad_number or 1
+					local _, sd, gr = resolve_player_selection(pad)
+
+					parts[#parts + 1] = string.format("%d:%s|%s|%s", idx, tostring(cst.hb_better_perk), tostring(sd), tostring(gr))
+				end
+			end
+		end
+
+		if #parts > 0 then
+			sync_member_bl(table.concat(parts, ","))
+		end
+	end
+
+	-- 拦截 InventoryComponent.set_loadout：若玩家实际选了新天赋，立即屏蔽占位原版天赋（inv.perk = 0），防止 setup_slave 生成激光红线
+	local function hook_inventory_perk()
+		local ic = rawget(_G, "InventoryComponent")
+
+		if type(ic) ~= "table" or type(ic.set_loadout) ~= "function" or rawget(ic, "_hb_bl_perk") then
+			return
+		end
+
+		local orig = ic.set_loadout
+
+		ic.set_loadout = function(self, unit, ctx, loadout_data, loadout_override, ...)
+			local res = { orig(self, unit, ctx, loadout_data, loadout_override, ...) }
+
+			if BL.is_active_game() and unit and Unit.alive(unit) and EntityAux.owned(unit)
+					and type(ctx) == "table" and type(ctx.state) == "table" then
+				local boot = rawget(_G, "Boot")
+				local st = boot and boot.state_machine and boot.state_machine:get_current_state()
+
+				if not (type(st) == "table" and st.provinggrounds_seed) then
+					local pad = type(loadout_data) == "table" and loadout_data.pad_number
+
+					if pad == nil and type(st) == "table" and type(st.players) == "table" then
+						for _, p in pairs(st.players) do
+							local go = p.player_go
+							local ok, av = pcall(function()
+								return go and go:exists() and go:owned() and go:get("avatar_unit")
+							end)
+
+							if ok and av == unit then
+								pad = p.pad_number or 1
+
+								break
+							end
+						end
+					end
+
+					if pad ~= nil then
+						local want_perk = resolve_player_selection(pad)
+
+						if want_perk and BL.EXTRA_PERK_MAP[want_perk] then
+							local inv = ctx.state
+
+							if type(inv.perk) == "number" and inv.perk > 0 then
+								local old_name = LoadoutSettings and LoadoutSettings.perks and LoadoutSettings.perks[inv.perk] and LoadoutSettings.perks[inv.perk].name
+								local ps = old_name and type(PerkSettings) == "table" and PerkSettings[old_name]
+
+								if type(ps) == "table" and type(ps.remove_master) == "function" then
+									pcall(ps.remove_master, unit, self, inv.perk_context)
+								end
+							end
+
+							inv.perk = 0
+							inv.dirty = true
+						end
+					end
+				end
+			end
+
+			return unpack(res)
+		end
+		ic._hb_bl_perk = true
+	end
+
+	local function tick()
+		hook_localization()
+		hook_menu()
+		hook_inventory_perk()
+
+		local boot = rawget(_G, "Boot")
+		local sm = type(boot) == "table" and boot.state_machine
+
+		if sm and sm:get_current_state_name() == "game" then
+			local st = sm:get_current_state()
+
+			if type(st) == "table" then
+				apply_spawned_loadouts(st)
+			end
+		end
+	end
+
+	local wm = rawget(_G, "WorldManager")
+
+	if type(wm) == "table" and type(wm.update) == "function" and not rawget(wm, "_hb_better_loadout") then
+		local orig = wm.update
+
+		wm.update = function(self, dt, ...)
+			local ok, err = pcall(tick)
+
+			if not ok then
+				log("tick err: " .. tostring(err))
+			end
+
+			return orig(self, dt, ...)
+		end
+		wm._hb_better_loadout = true
+	end
+end

@@ -1,21 +1,22 @@
--- [hellbox 8p] 8 人房间（HD1-039，2026-11-26 用户定）。由 build.py 追加到 character_state_machine 末尾。
--- 只有「多人」页开关打开时才生效（编译时填 "@HELLBOX_8P@"）；那时 eight_players.py 也把原版脚本里玩家数的 4 改成了 8。
+-- [hellbox 8p] 13 人房间（原 HD1-039 8 人拓展升级至 13 人）。由 build.py 追加到 character_state_machine 末尾。
+-- 只有「多人」页开关打开时才生效（编译时填 "@HELLBOX_8P@"）；那时 eight_players.py 也把原版脚本里玩家数的 4 改成了 13。
 --
 -- 规则（用户定）：
--- ① 房间里有原版玩家（没开 8 人模式的）就按 4 人房：总人数到 4 就满；全是开了 8 人模式的才能进到 8 人。
---    原版游戏只有 4 个位置，房间里一出现第 5 号玩家，原版玩家的游戏就会闪退；所以原版玩家进门还要求 5～8 号位置都空着。
---    如果「多人」页开了「只让 HellBox 玩家进」（@HELLBOX_8P_ONLY@），不带 |hb8 的玩家一律拦下；飞船出发舱 2 号座位有人时也拦下原版玩家。
---    怎么认：开了 8 人模式的玩家申请加入时，在 engine_hash（原版房主只写日志、不检查）后面带暗号 |hb8。
---    房主收到申请（rpc_on_join_request）、本地手柄加入（rpc_add_local_player_request，房主自己的手柄也走这个）时按上面规则拦，
---    拦下的照原版回「房间已满」。认不出的玩家一律当原版。
--- ② 救援一次最多复活 4 个人（用户：人多了相当于加一点难度）：救援消息 rpc_on_respawn 的名单只有 4 格，
---    先救死得早的，多出来的人等下一次救援（下一次会重新收集死人）。
--- ③ 出发舱（2026-11-29 用户定）：飞船里 4 个舱，全是开了 8 人模式的房间里每舱最多进 2 人（4 × 2 = 8），
---    所有人都进去后触发原版倒计时 3 秒出发；房里有原版玩家时回到每舱 1 人（防止原版电脑读 2 号座位报错）。
--- ③ 第 5～8 人：补 4 种颜色和 4 个默认名字；面板两种摆法（「多人」页选）：两排（5～8 号在 1～4 号正上方，1～4 号开地图时上面那排让到地图上方）/ 小一号一排（按在场人数居中）；另有「省略显示」开关（平时只留名字条，按呼叫支援/开地图照常展开）；本机玩家那一栏名字更亮。
--- ④ 装备界面只有 4 栏：有人在 5～8 号时，每台电脑先画自己的栏（本机 2P 也算），再按顺序补满 4 栏。
---    原版装备界面只给画出来的栏同步选择，不这么排的话第 5～8 号玩家选的装备发不出去。
--- 这些规则和 HellBox 开没开着无关（不看 hellbox_alive）：原版脚本已经改成 8 人，规则不在就会闪退。
+-- ① 三级版本自动兼容：房间里有原版玩家就按 4 人房；没有原版但有老版 8 人玩家就按 8 人房；全员新版 13 人才能进到 13 人。
+--    原版游戏只有 4 个位置，老版 8 人只有 8 个位置，出现超出对方数组上限的槽位会导致对方闪退；所以低版本玩家进门要求高位全空。
+--    开启多人拓展后默认启用「只让 HellBox 玩家进」（@HELLBOX_8P_ONLY@ 恒为 "1"），不带 |hb8 的原版无 MOD 玩家一律拦下；飞船出发舱额外座位有人时也按对方上限拦下低版本玩家。
+--    怎么认：新版客户端在 engine_hash 后同时带 |hb8|hb13（这样进老版 8 人房主也能被认出），老版只带 |hb8，原版不带。
+-- ② 救援一次最多复活 4 个人：救援消息 rpc_on_respawn 的名单只有 4 格，先救死得早的，多出来的人等下一次救援。
+-- ③ 出发舱自适应：飞船里 4 个舱，底层网络协议支持每舱最多 4 座（4 × 4 = 16，满足 13 人）。
+--    按房内当前人数自适应每舱上限 ceil(人数 / 4)（1～4 人每舱 1 人、5～8 人每舱 2 人、9～12 人每舱 3 人、13 人每舱 4 人），
+--    同时受房间最低客户端版本保护（含原版限每舱 1 人、含老版 8 人限每舱 2 人），全员进舱后触发原版倒计时 3 秒出发。
+-- ④ 第 5～13 人（并预留至 15）：补颜色、默认名字与原版规律递增的遭遇战难度倍率（每人 +0.25）；
+--    面板支持多排（1～4 原版、5～8 原尺寸两排、9～13 缩小版两排居中）与小号模式（1～8 单排、9～13 小号两排），均支持开地图避让、省略显示与本机高亮；
+--    加载画面与结算画面 5～8 人单排居中、9～13 人自动两排居中。
+-- ⑤ 装备界面只有 4 栏：有人在 5～13 号时，每台电脑先画自己的栏（本机 2P 也算），其余队友画成小卡片。
+-- ⑥ 关闭 HellBox 时（HellBoxAlive.off()）多人拓展不生效：建房 / 入房 / 本地加人 / 房间列表 / 好友列表 / engine_hash / 房间数据
+--    均退回原版 4 人规则（<=4 人且无额外出发舱座位时也不再拦无 MOD 玩家）；防闪退保护（成就 / NPC / 结算 / 难度表 / HUD / 已有高槽位）
+--    继续保留，确保 5～13 人局中途关闭 HellBox 或观看多人回放时不闪退。
 do
 	local G = HellBox8P or {}
 
@@ -24,24 +25,40 @@ do
 
 	if G.on then
 		local SIG = "|hb8"
+		local SIG13 = "|hb13"
 		local HB_ONLY = "@HELLBOX_8P_ONLY@" == "1" -- 【用户 2026-11-29】「只让 HellBox 玩家进」开关，编译时由 build.py 替换
 		local OLD_MAX = 4 -- 原版游戏的位置数
-		local ROW_GAP = 16 -- 【暂定】两排面板之间的空隙（设计尺寸 1280×720 下的像素），等实机截图再调
+		local V8_MAX = 8 -- 老版 8 人 MOD 的位置数
+		local MAX = 13 -- 新版上限（底层 uint4 协议支持至 15）
+		local ROW_GAP = 16 -- 两排面板之间的空隙（设计尺寸 1280×720 下的像素）
 		local pod_extra_busy -- 前置声明，实现在下方「出发舱」段
 
-		-- 【用户 2026-11-26 认可】第 5～8 人：红、白、青、粉（饱和度照原版 4 色压低）
+		-- 第 5～15 人颜色（5～8 沿用红、白、青、粉；9～13 紫、莱姆绿、琥珀、靛蓝、珊瑚；14～15 薄荷、银蓝兜底）
 		local COLORS = {
 			{ 255, 196, 72, 60 },
 			{ 255, 214, 214, 214 },
 			{ 255, 64, 172, 190 },
-			{ 255, 212, 112, 156 }
+			{ 255, 212, 112, 156 },
+			{ 255, 156, 108, 208 },
+			{ 255, 154, 202, 72 },
+			{ 255, 208, 156, 86 },
+			{ 255, 92, 126, 208 },
+			{ 255, 214, 134, 116 },
+			{ 255, 98, 196, 152 },
+			{ 255, 146, 170, 186 }
 		}
-		local NAMES = { "E. Eriksson", "F. Moreau", "G. Tanaka", "H. Novak" }
+		local NAMES = {
+			"E. Eriksson", "F. Moreau", "G. Tanaka", "H. Novak",
+			"I. Kowalski", "J. Rossi", "K. Patel", "L. Silva", "M. Lind",
+			"N. Sato", "O. Weber"
+		}
 
-		G.peers = G.peers or {} -- 房主记：peer_id -> true（开了 8 人模式）/ false（原版）
-		-- 房间数据 hb8p 里出现过的 peer_id 末 6 位（2026-11-28：刚进房时 Steam 成员表没同步全，只按成员表记会漏人，
-		-- 房主一掉、接手的人不认得房里的人，房间又按 4 人挡）。先记末 6 位，用到时再对人。
+		G.max_players = MAX
+		G.peers = G.peers or {} -- 兼容旧字段：peer_id -> true（>=8p）/ false（原版 4p）
+		G.peer_cap = G.peer_cap or {} -- 房主/客机精确记录：peer_id -> 13 / 8 / 4
+		-- 房间数据 hb8p / hb13p 里出现过的 peer_id 末 6 位（房主迁移后仍能精确区分 13p / 8p / 原版）
 		G.tails = G.tails or {}
+		G.tails13 = G.tails13 or {}
 
 		local PEER_TAIL = 6
 
@@ -49,17 +66,36 @@ do
 			return type(p) == "string" and p:sub(-PEER_TAIL) or nil
 		end
 
-		-- 这个人开了 8 人模式吗：他自己申请加入时说的为准（true / false），没说过就看名单里有没有他
-		local function known_8p(p)
+		-- 返回该玩家的精确容量上限（13 / 8 / 4）：本人申请时声明的为准，没声明过再看房间数据末 6 位名单
+		local function peer_cap(p)
+			local cap = G.peer_cap[p]
+
+			if type(cap) == "number" then
+				return cap
+			end
+
 			local v = G.peers[p]
 
-			if v ~= nil then
-				return v == true
+			if v == false then
+				return OLD_MAX
 			end
 
 			local tl = peer_tail(p)
 
-			return tl ~= nil and G.tails[tl] == true
+			if tl ~= nil and G.tails13[tl] == true then
+				return MAX
+			end
+
+			if v == true or (tl ~= nil and G.tails[tl] == true) then
+				return V8_MAX
+			end
+
+			return OLD_MAX
+		end
+
+		-- 这个人至少开了 8 人模式吗（兼容旧调用）
+		local function known_8p(p)
+			return peer_cap(p) >= V8_MAX
 		end
 
 		local function log(msg)
@@ -73,11 +109,58 @@ do
 			rawset(_G, "favorite_loadout_index", { 1, 2, 3, 4 })
 		end
 
+		local function hb_alive()
+			local a = rawget(_G, "HellBoxAlive")
+
+			if type(a) == "table" and type(a.on) == "function" and a.on() ~= true then
+				return false
+			end
+
+			-- 2026-11-30：多人拓展改为热切换，读取 HellBoxOptions.eight_players（关着时按原版 4 人运行）
+			local opts = rawget(_G, "HellBoxOptions")
+
+			if type(opts) == "table" and opts.eight_players ~= true then
+				return false
+			end
+
+			return true
+		end
+
+		local function strip_engine_sig(eh)
+			if type(eh) ~= "string" then
+				return eh
+			end
+
+			local s = eh
+
+			while true do
+				if s:sub(-#SIG13) == SIG13 then
+					s = s:sub(1, -#SIG13 - 1)
+				elseif s:sub(-#SIG) == SIG then
+					s = s:sub(1, -#SIG - 1)
+				else
+					break
+				end
+			end
+
+			return s
+		end
+
 		local function mark_engine_hash()
 			local eh = rawget(_G, "BUILD_ENGINE_HASH")
 
-			if type(eh) == "string" and not eh:find(SIG, 1, true) then
-				rawset(_G, "BUILD_ENGINE_HASH", eh .. SIG)
+			if type(eh) ~= "string" then
+				return
+			end
+
+			if G.base_engine_hash == nil then
+				G.base_engine_hash = strip_engine_sig(eh)
+			end
+
+			local want = hb_alive() and (G.base_engine_hash .. SIG .. SIG13) or G.base_engine_hash
+
+			if eh ~= want then
+				rawset(_G, "BUILD_ENGINE_HASH", want)
 			end
 		end
 
@@ -101,11 +184,21 @@ do
 			return ok and host
 		end
 
+		local function safe_pod_cap_for(min_cap)
+			if min_cap <= OLD_MAX then
+				return 1
+			elseif min_cap <= V8_MAX then
+				return 2
+			end
+
+			return 4
+		end
+
 		-- 数房间里的位置。skip_peer：这个人自己预留的空位不算（他正要把本地玩家放进去）
-		-- 返回：占了几个位置、5～8 号有没有人、有没有原版玩家
+		-- 返回：占了几个位置、最高被占槽位号、房内非本机玩家的最低容量上限（4 / 8 / 13）
 		local function scan(self, skip_peer)
 			local me = my_peer()
-			local used, high, old = 0, false, false
+			local used, max_slot, min_cap = 0, 0, MAX
 
 			for i, pl in ipairs(self.players or {}) do
 				local go = pl.player_go
@@ -121,17 +214,37 @@ do
 				if busy then
 					used = used + 1
 
-					if i > OLD_MAX then
-						high = true
+					if i > max_slot then
+						max_slot = i
 					end
 				end
 
-				if peer ~= nil and peer ~= me and not known_8p(peer) then
-					old = true
+				if peer ~= nil and peer ~= me then
+					local c = peer_cap(peer)
+
+					if c < min_cap then
+						min_cap = c
+					end
 				end
 			end
 
-			return used, high, old
+			return used, max_slot, min_cap
+		end
+
+		local function parse_join_cap(engine_hash)
+			if type(engine_hash) ~= "string" then
+				return OLD_MAX
+			end
+
+			if engine_hash:find(SIG13, 1, true) ~= nil then
+				return MAX
+			end
+
+			if engine_hash:find(SIG, 1, true) ~= nil then
+				return V8_MAX
+			end
+
+			return OLD_MAX
 		end
 
 		local function wrap_join(cls, tag)
@@ -143,30 +256,63 @@ do
 
 			cls.rpc_on_join_request = function(self, peer, game_hash, engine_hash, np_id, num_local, ...)
 				if is_host() then
-					local modded = type(engine_hash) == "string" and engine_hash:find(SIG, 1, true) ~= nil
+					local alive = hb_alive()
+					local pcap = parse_join_cap(engine_hash)
 					local ok, deny_reason = pcall(function()
-						G.peers[peer] = modded
+						G.peer_cap[peer] = pcap
+						G.peers[peer] = pcap >= V8_MAX
 
-						local used, high, old = scan(self)
+						local used, max_slot, min_cap = scan(self)
 						local n = used + (tonumber(num_local) or 1)
 
-						if not modded then
+						if not alive then
+							-- HellBox 已关闭：多人拓展不生效，按原版 4 人运行
+							if n > OLD_MAX then
+								return "hb_off_full"
+							end
+
+							if pod_extra_busy and pod_extra_busy(1) then
+								return "pod_busy"
+							end
+
+							if max_slot > OLD_MAX then
+								return "hb_off_high_slot"
+							end
+
+							return nil
+						end
+
+						if pcap <= OLD_MAX then
 							if HB_ONLY then
 								return "hb_only"
 							end
 
-							if pod_extra_busy and pod_extra_busy() then
+							if pod_extra_busy and pod_extra_busy(1) then
 								return "pod_busy"
 							end
 
-							if high or n > OLD_MAX then
+							if max_slot > OLD_MAX or n > OLD_MAX then
 								return "full"
 							end
 
 							return nil
 						end
 
-						if old and n > OLD_MAX then
+						if pcap < MAX then
+							local pod_limit = safe_pod_cap_for(pcap)
+
+							if pod_extra_busy and pod_extra_busy(pod_limit) then
+								return "pod_busy"
+							end
+
+							if max_slot > pcap then
+								return "full"
+							end
+						end
+
+						local eff_cap = math.min(min_cap, pcap, MAX)
+
+						if n > eff_cap then
 							return "full"
 						end
 
@@ -178,7 +324,7 @@ do
 					end
 
 					if not ok or deny_reason then
-						log(string.format("%s deny %s (8p=%s, reason=%s)", tag, tostring(peer), tostring(modded), ok and deny_reason or "error"))
+						log(string.format("%s deny %s (cap=%d, reason=%s)", tag, tostring(peer), pcap, ok and deny_reason or "error"))
 						pcall(self.network_router.transmit_to, self.network_router, peer, "rpc_on_join_denied", "network_join_denied_game_full")
 
 						return
@@ -199,14 +345,16 @@ do
 
 			cls.rpc_add_local_player_request = function(self, peer, pad, index, ...)
 				if is_host() then
+					local alive = hb_alive()
 					local ok, block = pcall(function()
-						local used, _high, old = scan(self, peer)
+						local used, _max_slot, min_cap = scan(self, peer)
+						local eff_cap = alive and min_cap or math.min(min_cap, OLD_MAX)
 
-						if peer ~= my_peer() and not known_8p(peer) then
-							old = true
+						if peer ~= my_peer() then
+							eff_cap = math.min(eff_cap, peer_cap(peer))
 						end
 
-						return old and used >= OLD_MAX
+						return used >= eff_cap
 					end)
 
 					if not ok then
@@ -333,17 +481,16 @@ do
 			sg._hb8_respawn = true
 		end
 
-		-- 出发舱（2026-11-29 用户定）：飞船里有 4 个出发舱，开了 8 人房间就每舱最多坐 2 人（4 × 2 = 8）；
-		-- 8 个人全进后自然触发原版「所有人都进去了 → 倒计时压到 3 秒」（lua__states__state_menu.lua:1723-1725）。
-		-- 没装 mod 的电脑只有 1 号座位的设置（unknown_891d973a13126b76.lua），看到有人坐 2 号座位会报错，
-		-- 所以房里有原版玩家时回到每舱 1 人（并把 2～4 号座位的人请出去），有人坐 2 号座位时也拒原版玩家进房。
+		-- 出发舱自适应：飞船里有 4 个出发舱，底层网络字段 seated_units (unit_array_4) + seat_index (2-bit, 1..4) 原生支持每舱最多 4 人。
+		-- 按当前房内人数自适应每舱上限 ceil(人数 / 4)：1～4 人每舱 1 人，5～8 人每舱 2 人，9～12 人每舱 3 人，13 人每舱 4 人；
+		-- 同时受房内最低客户端版本保护（含原版限每舱 1 人、含老版 8 人限每舱 2 人；超出安全上限的座位会被请出）。
 		local POD_UNIT = "gameobjects/gameobject_hellpod_menu" -- 【源码】lua__generated__unit_path_to_network_object.lua:1074
-		local POD_CAP = 2 -- 【用户 2026-11-29】每舱最多坐 2 人
-		local POD_STALE = 1 -- 【暂定】秒，规则过期时间（不在飞船 / 未更新则回原版每舱 1 人）
-		local POD_KICK_GAP = 1 -- 【暂定】秒，有原版玩家时请出 2～4 号座位玩家的重发间隔
+		local POD_MAX_CAP = 4 -- 底层网络协议最大座位数（unit_array_4 / seat_index 1..4）
+		local POD_STALE = 1 -- 秒，规则过期时间（不在飞船 / 未更新则回原版每舱 1 人）
+		local POD_KICK_GAP = 1 -- 秒，有低版本玩家时请出超限座位玩家的重发间隔
 		local POD_EMPTY = {} -- draw_ui 临时替换 seated_units 用的空表
 
-		G.pod = G.pod or { cap = 1, close_all = false, extra_busy = false, t = -math.huge, kick_t = -math.huge }
+		G.pod = G.pod or { cap = 1, safe_cap = 1, close_all = false, extra_busy = false, max_seat_busy = 0, t = -math.huge, kick_t = -math.huge }
 
 		-- 设置表可能套了一层保护（loadout_settings.lua:4420 / strat_params.lua:90-104），写的时候写里面那份
 		local function inner(t)
@@ -368,7 +515,7 @@ do
 			return t
 		end
 
-		-- 识别出发舱的 seat_info 并幂等补齐第 2 个座位（浅拷贝 1 号座位的全部字段，含 can_interact 函数）
+		-- 识别出发舱的 seat_info 并幂等补齐到 POD_MAX_CAP（4）个座位（浅拷贝 1 号座位的全部字段，含 can_interact 函数）
 		local function pod_seats(list)
 			list = inner(list)
 
@@ -382,14 +529,14 @@ do
 				return nil
 			end
 
-			if #list == 1 then
+			for k = #list + 1, POD_MAX_CAP do
 				local copy = {}
 
-				for k, v in pairs(first) do
-					copy[k] = v
+				for fk, fv in pairs(first) do
+					copy[fk] = fv
 				end
 
-				list[2] = copy
+				list[k] = copy
 			end
 
 			return list
@@ -470,15 +617,25 @@ do
 		end
 
 		local function pod_cap()
-			if G.pod.cap == POD_CAP and pod_fresh() then
-				return POD_CAP
+			if pod_fresh() then
+				local c = tonumber(G.pod.cap) or 1
+
+				if c >= 1 and c <= POD_MAX_CAP then
+					return c
+				end
 			end
 
 			return 1
 		end
 
-		pod_extra_busy = function()
-			return G.pod.extra_busy and pod_fresh()
+		pod_extra_busy = function(limit)
+			if not pod_fresh() then
+				return false
+			end
+
+			local max_allowed = tonumber(limit) or 1
+
+			return (tonumber(G.pod.max_seat_busy) or 0) > max_allowed
 		end
 
 		local function pod_free_seat(st, seats)
@@ -530,9 +687,8 @@ do
 		end
 
 		local function update_pod_rules(self)
-			local _u, _h, old = scan(self)
-
-			G.pod.cap = old and 1 or POD_CAP
+			local _u, _m, min_cap = scan(self)
+			local safe_cap = safe_pod_cap_for(min_cap)
 
 			local active = 0
 
@@ -543,6 +699,17 @@ do
 					active = active + 1
 				end
 			end
+
+			-- 自适应每舱人数：1～4 人每舱 1 人，5～8 人每舱 2 人，9～12 人每舱 3 人，13+ 人每舱 4 人，不超过安全上限
+			-- 关闭 HellBox 且人数 <= 4 时按原版每舱 1 人
+			if not hb_alive() and active <= OLD_MAX then
+				safe_cap = 1
+			end
+
+			local want_cap = math.max(1, math.min(POD_MAX_CAP, math.ceil(math.max(1, active) / OLD_MAX)))
+
+			G.pod.safe_cap = safe_cap
+			G.pod.cap = math.min(safe_cap, want_cap)
 
 			local occupied = 0
 
@@ -560,7 +727,7 @@ do
 			G.pod.close_all = late or (active > 0 and occupied >= active)
 
 			local now = Application.time_since_launch()
-			local extra_busy = false
+			local max_seat_busy = 0
 			local em = self.entity_manager
 
 			if type(em) == "table" and type(em.get_master_entities) == "function" then
@@ -568,7 +735,7 @@ do
 
 				if ok and type(pods) == "table" then
 					local kicked = 0
-					local can_kick = G.pod.cap == 1 and (now - G.pod.kick_t >= POD_KICK_GAP)
+					local can_kick = safe_cap < POD_MAX_CAP and (now - G.pod.kick_t >= POD_KICK_GAP)
 
 					for pod_unit in pairs(pods) do
 						if EntityAux.has_component_master(pod_unit, "seat") then
@@ -576,13 +743,15 @@ do
 							local su = type(seat) == "table" and seat.seated_units
 
 							if type(su) == "table" then
-								for k = 2, OLD_MAX do
+								for k = 1, POD_MAX_CAP do
 									local u = su[k]
 
 									if u ~= nil and Unit.alive(u) then
-										extra_busy = true
+										if k > max_seat_busy then
+											max_seat_busy = k
+										end
 
-										if can_kick and self.network_router then
+										if k > safe_cap and can_kick and self.network_router then
 											local owner = EntityAux.owner(pod_unit)
 
 											if owner ~= nil then
@@ -598,12 +767,13 @@ do
 
 					if kicked > 0 then
 						G.pod.kick_t = now
-						log("pod cap=1: asked " .. kicked .. " player(s) in extra pod seats to exit")
+						log("pod safe_cap=" .. safe_cap .. ": asked " .. kicked .. " player(s) in extra pod seats to exit")
 					end
 				end
 			end
 
-			G.pod.extra_busy = extra_busy
+			G.pod.max_seat_busy = max_seat_busy
+			G.pod.extra_busy = max_seat_busy > 1
 			G.pod.t = now
 		end
 
@@ -628,7 +798,7 @@ do
 			cls._hb8_pod = true
 		end
 
-		-- 舱什么时候关：照原版 lua__components__drop_pod_component.lua:26-65，只在 2 人规则生效时把「有人就关」改成
+		-- 舱什么时候关：照原版 lua__components__drop_pod_component.lua:26-65，只在多人规则（每舱 > 1 人）生效时把「有人就关」改成
 		-- 「满员（n >= cap）或全员进舱 / 进入简报后（G.pod.close_all）才关」，空舱保持开着
 		local function wrap_drop_pod(cls)
 			if type(cls) ~= "table" or rawget(cls, "_hb8_pod") or type(cls.update_masters) ~= "function" then
@@ -638,7 +808,9 @@ do
 			local orig = cls.update_masters
 
 			cls.update_masters = function(self, entities, dt, ...)
-				if pod_cap() ~= POD_CAP then
+				local cur_cap = pod_cap()
+
+				if cur_cap <= 1 then
 					return orig(self, entities, dt, ...)
 				end
 
@@ -649,10 +821,10 @@ do
 					if not state.is_dropped and not state.is_disabled then
 						local seat = EntityAux.state_master(unit, "seat")
 						local seats = type(seat) == "table" and pod_seats(seat.seat_info)
-						local cap = seats and math.min(POD_CAP, #seats) or 1
+						local cap = seats and math.min(cur_cap, #seats) or 1
 						local n = 0
 
-						for k = 1, OLD_MAX do
+						for k = 1, POD_MAX_CAP do
 							if seat.seated_units[k] ~= nil and Unit.alive(seat.seated_units[k]) then
 								n = n + 1
 							end
@@ -781,29 +953,32 @@ do
 			end
 		end
 
-		-- 状态栏（面板）：HellBox「多人」页选（用户 2026-11-26 / 2026-11-29 要的），编译时填 "@HELLBOX_8P_HUD@"，如 "small" / "rows+compact" / "small+compact"
-		--   摆法二选一（老设置里的 "sides" 自然落回 "rows"）：
-		--     rows  = 两排（默认）：1～4 号照原版，5～8 号在原来那排正上方第二排；1～4 号开地图时第二排一步让到地图上方
-		--     small = 小一号一排：按在场人数缩小排成一排并在屏幕下方居中，不留空位
-		--   compact = 省略显示（开关，两种摆法都能配）：借原版 always_minimized，平时只留 35 高的名字条，按呼叫支援/开地图照常展开
-		--   本机玩家高亮（常开）：本机玩家（player_go:owned()）的名字字改成纯白、名字条底色调亮，一眼认出自己
-		-- 缩小是借原版的界面缩放：HdGui 画东西时位置、大小、字号都乘 ui_scale，画某一栏时临时把它乘上 SMALL。
-		local HUD_CFG = "@HELLBOX_8P_HUD@"
-		local HUD_MODE = HUD_CFG:find("small", 1, true) and "small" or "rows"
-		local COMPACT = HUD_CFG:find("compact", 1, true) ~= nil -- 【用户 2026-11-29】省略显示开关
-		local MAX = 8
-		local SMALL = 0.58 -- 【暂定】8 × 248 × 0.58 + 7 × 10 ≈ 1221，正好放进 1280 宽，等实机截图再调
-		local SMALL_GAP = 10 -- 【暂定】小一号一排横向间距（设计像素）
+		-- 默认多人 HUD（合自 3374a08d，适配 13 人上限与 16 格 4×4 板型，同时保留 V1.18 本机玩家名字栏高亮）：
+		--   1) 16 格板型（4×4，每排 4 个往上叠）：第 1 排与原版完全同位（y=54），向上每排间隔 36（容得下头顶 30 高冷却战备）。
+		--   2) 始终把本机玩家排在最前面（单本机时永远在左下第 1 格），其余在线队友紧跟在后，适配无 MOD 原版 4 人房（本机坐 2～4 号位也排第 1 格）。
+		--   3) 任务里平时只显示本机面板、隐藏其他队友；按 Tab 时地图透明居中显示（面板保持 normal 高度不展开，不顶起上排），同时展开全部队友的完整 HUD。
+		--      飞船大厅与录像回放时显示全部玩家面板。
+		local HUD_COLS = 4
+		local HUD_MAX_SLOTS = 16 -- 4×4 板型，预留到 16 格（目前上限 13）
+		local HUD_ROW_GAP = 36 -- 面板本体 76 + 净间距 36 = 112 排距（容得下头顶 30 高冷却战备与 25 高背包框）
 		local DESIGN_W = 1280 -- 【源码】lua__gui__hd_gui.lua:16-19（design_resolution.width）
+		local DESIGN_H = 720 -- 【源码】lua__gui__hd_gui.lua:16-19（design_resolution.height）
 		local PANEL_DEFAULT_W = 248 -- 【源码】lua__settings__hud_settings_default.lua:17（players.default.width）
-		local POS_EPS = 0.01 -- 【用户 2026-11-29】换位判定阈值（设计像素），差超过此值就清缓存并重建保留型对象
-		local MAP_SETTLE_EPS = 1 -- 【用户 2026-11-29】关闭地图后等面板缩到离目标高度 < 1 像素再让第二排落回
+		local DEAD_RIGHT_MARGIN = 64 -- 死亡队友右上角排列距右边距（设计像素）
+		local DEAD_TOP_MARGIN = 48 -- 死亡队友右上角排列距顶边距（设计像素）
+		local DEAD_GAP = 8 -- 死亡队友右上角排列纵向间距
+		local DEAD_MIN_Y = 160 -- 死亡队友纵列触底后向左换新列的下限 Y
+		local MAP_CENTER_X = 640 -- 透明中置地图中心 X（1280 正中）
+		local MAP_CENTER_Y = 440 -- 透明中置地图中心 Y
+		local MAP_SIZE = 320 -- 透明中置地图边长（设计像素）
+		local MAP_BG_ALPHA = 95 -- 地图半透明暗底不透明度（0..255）
+		local MAP_TERRAIN_ALPHA = 0.58 -- 地图地形层透明度比例
+		local MAP_GRID_ALPHA = 0.55 -- 地图网格线透明度比例
 		local VANILLA_NAME_A = 255 -- 【源码】lua__hud__hud.lua:2011（draw_rank_and_title 写死的浅灰名字色 alpha）
 		local VANILLA_NAME_RGB = 178 -- 【源码】lua__hud__hud.lua:2011（draw_rank_and_title 写死的浅灰名字色 R/G/B）
-		local SELF_NAME_COLOR = { 255, 255, 255, 255 } -- 【暂定】【用户 2026-11-29】本机玩家名字字色（纯白），等实机截图再调
-		local SELF_NAME_BAR_COLOR = { 200, 80, 80, 80 } -- 【暂定】【用户 2026-11-29】本机玩家名字条底色（原版 lua__settings__hud_settings_default.lua:158 为 180,35,35,35），等实机截图再调
+		local SELF_NAME_COLOR = { 255, 255, 255, 255 } -- 本机玩家名字字色（纯白）
+		local SELF_NAME_BAR_COLOR = { 200, 80, 80, 80 } -- 本机玩家名字条底色
 
-		local scaled = false -- 正在缩小画：这时 get_player_hud_pos 给缩放后的坐标（hd_gui:move 会再乘回去）
 		local self_bar_box -- 本机玩家名字条底色的 boxed Quaternion（按需构造一次）
 		local orig_color_fn -- 临时替换全局 Color 时保存真正的 Color，供代理表转发
 		local self_color_proxy = setmetatable({}, {
@@ -819,177 +994,16 @@ do
 			end
 		})
 
-		local function hud_scale(i)
-			return HUD_MODE == "small" and SMALL or 1
+		local function is_replay_active()
+			local np = rawget(_G, "HellBoxNetPlayState")
+
+			return type(np) == "table" and np.active == true
 		end
 
 		local function panel_width(self, j)
 			local info = self.hud_info and self.hud_info[j]
 
 			return info and info.width or PANEL_DEFAULT_W
-		end
-
-		-- 同一帧预判本栏状态（优先级照原版 lua__hud__hud.lua:1301-1307），用于 compact 决定 always_minimized：
-		-- 必须在调原版 draw_hud 之前判断，否则进入 map 当帧会走 minimized 分支却把 last_state 记成 "map"（1378-1379 行），
-		-- 下一帧跳过 init_map（1361-1365 行）导致地图异常。
-		local function predict_hud_state(self, info, unit)
-			if info.respawn_countdown then
-				return "countdown"
-			end
-
-			if self.state_name == "menu" or self.minimize_huds then
-				return "dead"
-			end
-
-			local cc = rawget(_G, "CharacterComponent")
-
-			if type(cc) == "table" and type(cc.get_hud_state) == "function" then
-				local ok, st = pcall(cc.get_hud_state, unit)
-
-				if ok and st ~= nil then
-					return st
-				end
-			end
-
-			return "normal"
-		end
-
-		-- 小一号一排：按在场槽位（player_go:exists()）排前、空槽位排后，保证在场玩家连续且居中
-		local function update_small_order(self, players)
-			local order, empty, seen = {}, {}, {}
-
-			if type(players) == "table" then
-				for j, pl in ipairs(players) do
-					local go = type(pl) == "table" and pl.player_go
-
-					if go and go:exists() then
-						order[#order + 1] = j
-					else
-						empty[#empty + 1] = j
-					end
-
-					seen[j] = true
-				end
-			end
-
-			local active = #order
-
-			for _, j in ipairs(empty) do
-				order[#order + 1] = j
-			end
-
-			for j = 1, MAX do
-				if not seen[j] then
-					order[#order + 1] = j
-				end
-			end
-
-			local idx_of = {}
-
-			for k, slot in ipairs(order) do
-				idx_of[slot] = k
-			end
-
-			self._hb8_order = order
-			self._hb8_idx = idx_of
-			self._hb8_active_n = active
-		end
-
-		-- 两排模式：第一排（1～4 号）在场且展开地图（含正在收起）的栏里最大的目标高度；没有返回 0（同帧幂等）
-		local function row2_lift(self)
-			local h = 0
-			local infos = self.hud_info
-
-			if type(infos) ~= "table" then
-				return 0
-			end
-
-			for j = 1, OLD_MAX do
-				local info = infos[j]
-
-				if type(info) == "table" and info.was_active and type(info._hb8_map_h) == "number" and info._hb8_map_h > h then
-					h = info._hb8_map_h
-				end
-			end
-
-			return h
-		end
-
-		-- 第 i 栏左下角在设计尺寸（1280×720）里的位置
-		local function design_pos(self, orig, i)
-			local s = HudSettings.settings.player_hud
-			local m = Vector3Aux.unbox(self.state_name == "menu" and s.margin_menu or s.margin)
-
-			if HUD_MODE == "small" then
-				local order = self._hb8_order
-				local n = order and math.max(1, self._hb8_active_n or 0) or MAX
-				local pos_idx = self._hb8_idx and self._hb8_idx[i] or i
-				local total = -SMALL_GAP
-
-				for k = 1, n do
-					local slot = order and order[k] or k
-
-					total = total + panel_width(self, slot) * SMALL + SMALL_GAP
-				end
-
-				local x = (DESIGN_W - total) / 2
-
-				for k = 1, pos_idx - 1 do
-					local slot = order and order[k] or k
-
-					x = x + panel_width(self, slot) * SMALL + SMALL_GAP
-				end
-
-				return Vector3(x, m.y, 0)
-			end
-
-			if i <= OLD_MAX then
-				return orig(self, i)
-			end
-
-			local x = 0
-
-			for j = OLD_MAX + 1, i - 1 do
-				x = x + panel_width(self, j) + s.spacing
-			end
-
-			local hh = s.hud_heights
-			local rest_h = (COMPACT or self.state_name == "menu" or self.minimize_huds) and hh.minimized or hh.normal
-			local lift_h = row2_lift(self)
-			local base_h = lift_h > rest_h and lift_h or rest_h
-
-			return Vector3(m.x + x, m.y + base_h + hh.name_bar + hh.color_bar + ROW_GAP, 0)
-		end
-
-		-- 用缩小的比例跑 fn（k = 1 时直接跑）；hd_gui 和这一栏的地图 gui 一起缩，跑完（出错也）还原
-		local function with_scale(self, k, map_gui, fn, ...)
-			if k == 1 or type(self.hd_gui) ~= "table" then
-				return fn(...)
-			end
-
-			local guis = { self.hd_gui, type(map_gui) == "table" and map_gui or nil }
-			local olds = {}
-
-			for n, g in ipairs(guis) do
-				olds[n] = g.ui_scale
-				g.ui_scale = g.ui_scale * k
-			end
-
-			scaled = true
-
-			local res = { pcall(fn, ...) }
-
-			scaled = false
-
-			for n, g in ipairs(guis) do
-				g.ui_scale = olds[n]
-			end
-
-			if not res[1] then
-				error(res[2], 0)
-			end
-
-			return unpack(res, 2)
 		end
 
 		local function is_local_player(player)
@@ -1004,47 +1018,484 @@ do
 			return ok and own == true
 		end
 
+		local function player_hud_state_is_map(self, idx, p)
+			local info = self.hud_info and self.hud_info[idx]
+			local cc = rawget(_G, "CharacterComponent")
+			local go = type(p) == "table" and p.player_go
+
+			if type(cc) == "table" and type(cc.get_hud_state) == "function" and go and go:exists() and go:has("avatar_unit") then
+				local unit = go:get("avatar_unit")
+
+				if unit ~= nil then
+					local u = rawget(_G, "Unit")
+					local alive = true
+
+					if type(u) == "table" and type(u.alive) == "function" then
+						local ok_a, a = pcall(u.alive, unit)
+
+						alive = ok_a and a
+					end
+
+					if alive then
+						local ok_s, st = pcall(cc.get_hud_state, unit)
+
+						if ok_s and type(st) == "string" then
+							return st == "map"
+						end
+					end
+				end
+			end
+
+			return info ~= nil and info.state == "map"
+		end
+
+		-- 计算视觉槽位（1..16）：本机玩家永远最前（自己始终在第 1 格），其次其他在线队友，最后空位
+		local function compute_slots(self, players)
+			local list = players or self.players
+
+			if type(list) ~= "table" then
+				return nil, nil, 0
+			end
+
+			local own, remote, empty = {}, {}, {}
+
+			for idx, pl in ipairs(list) do
+				local go = type(pl) == "table" and pl.player_go
+
+				if go and go:exists() then
+					if go:owned() then
+						own[#own + 1] = idx
+					else
+						remote[#remote + 1] = idx
+					end
+				else
+					empty[#empty + 1] = idx
+				end
+			end
+
+			local slots, own_rank = {}, {}
+			local s = 0
+
+			for k, idx in ipairs(own) do
+				s = s + 1
+				slots[idx] = s
+				own_rank[idx] = k
+			end
+
+			for _, idx in ipairs(remote) do
+				s = s + 1
+				slots[idx] = s
+			end
+
+			for _, idx in ipairs(empty) do
+				s = s + 1
+				slots[idx] = s
+			end
+
+			return slots, own_rank, #own
+		end
+
+		local function visual_slot(self, i)
+			local slots = self._hb8_slots
+
+			if type(slots) ~= "table" or slots[i] == nil then
+				slots = compute_slots(self)
+			end
+
+			local slot = type(slots) == "table" and slots[i] or i
+
+			if slot < 1 then
+				slot = 1
+			elseif slot > HUD_MAX_SLOTS then
+				slot = HUD_MAX_SLOTS
+			end
+
+			return slot
+		end
+
+		-- 按 4×4（16 格板型）计算视觉第 slot 格左下角在设计分辨率（1280×720）里的坐标
+		local function slot_design_pos(self, slot)
+			local s = HudSettings.settings.player_hud
+			local m = Vector3Aux.unbox(self.state_name == "menu" and s.margin_menu or s.margin)
+			local hh = s.hud_heights
+			local row = math.floor((slot - 1) / HUD_COLS)
+			local col = (slot - 1) % HUD_COLS
+			local x = m.x + col * (PANEL_DEFAULT_W + s.spacing)
+			local y = m.y + row * (hh.normal + HUD_ROW_GAP)
+
+			return Vector3(x, y, 0)
+		end
+
+		-- 判断远端队友在任务中是否处于死亡/待复活状态（供右上角排列使用）
+		local function is_player_dead_or_respawning(self, idx, pl)
+			local go = type(pl) == "table" and pl.player_go
+
+			if not go or not go:exists() then
+				return false, false
+			end
+
+			local ok_ex, extracted = pcall(function()
+				return go:has("has_extracted") and go:get("has_extracted")
+			end)
+
+			if ok_ex and extracted then
+				return false, false
+			end
+
+			local info = self.hud_info and self.hud_info[idx]
+			local is_countdown = (info and (info.respawn_countdown ~= nil or info.state == "countdown"))
+				or (not pl.is_first_spawn and type(pl.spawn_timer) == "number" and pl.spawn_timer > 0)
+
+			if is_countdown then
+				return true, true
+			end
+
+			local ok_u, unit = pcall(function()
+				return go:has("avatar_unit") and go:get("avatar_unit")
+			end)
+			local u = rawget(_G, "Unit")
+
+			if ok_u and unit and type(u) == "table" and type(u.alive) == "function" then
+				local ok_a, alive = pcall(u.alive, unit)
+
+				if ok_a and alive then
+					local ea = rawget(_G, "EntityAux")
+
+					if type(ea) == "table" and type(ea.has_component) == "function" and type(ea.state) == "function" then
+						local ok_h, hst = pcall(function()
+							return ea.has_component(unit, "health") and ea.state(unit, "health")
+						end)
+
+						if ok_h and type(hst) == "table" and hst.is_dead then
+							return true, false
+						end
+					end
+
+					if info and info.state == "dead" then
+						return true, false
+					end
+
+					return false, false
+				end
+			end
+
+			-- 单位已消失且非首次降落：视为死亡
+			if not pl.is_first_spawn and (not info or info.state ~= "wait_for_spawn") then
+				return true, false
+			end
+
+			return false, false
+		end
+
+		-- 任务中未按 Tab 时，将所有死亡/复活倒计时的队友按死亡顺序在右上角从上往下排列
+		local function compute_dead_positions(self, players)
+			if self.state_name == "menu" or is_replay_active() or type(players) ~= "table" then
+				self._hb8_dead_at = nil
+
+				return nil
+			end
+
+			local dead_at = self._hb8_dead_at or {}
+
+			self._hb8_dead_at = dead_at
+
+			local now = Application.time_since_launch()
+			local dead_list = {}
+
+			for idx, pl in ipairs(players) do
+				local go = type(pl) == "table" and pl.player_go
+
+				if go and go:exists() and not go:owned() then
+					local dead, is_cd = is_player_dead_or_respawning(self, idx, pl)
+
+					if dead then
+						if not dead_at[idx] then
+							dead_at[idx] = now + idx * 0.0001
+						end
+
+						dead_list[#dead_list + 1] = {
+							idx = idx,
+							t = dead_at[idx],
+							countdown = is_cd,
+						}
+					else
+						dead_at[idx] = nil
+					end
+				else
+					dead_at[idx] = nil
+				end
+			end
+
+			if #dead_list == 0 then
+				return nil
+			end
+
+			table.sort(dead_list, function(a, b)
+				return a.t < b.t
+			end)
+
+			local hh = HudSettings.settings.player_hud.hud_heights
+			local base_x = DESIGN_W - DEAD_RIGHT_MARGIN - PANEL_DEFAULT_W
+			local top_y = DESIGN_H - DEAD_TOP_MARGIN
+			local col = 0
+			local cur_y = top_y
+			local pos_map = {}
+
+			for _, item in ipairs(dead_list) do
+				local panel_h = item.countdown and hh.normal or hh.minimized
+
+				if cur_y - panel_h < DEAD_MIN_Y then
+					col = col + 1
+					cur_y = top_y
+				end
+
+				local y = cur_y - panel_h
+				local x = base_x - col * (PANEL_DEFAULT_W + 16)
+
+				pos_map[item.idx] = Vector3(x, y, 0)
+				cur_y = y - DEAD_GAP
+			end
+
+			return pos_map
+		end
+
+		local function any_local_map(self)
+			if self._hb8_frame_scanned then
+				return self._hb8_any_map == true
+			end
+
+			if type(self.players) == "table" then
+				for idx, pl in ipairs(self.players) do
+					local go = type(pl) == "table" and pl.player_go
+
+					if go and go:exists() and go:owned() and player_hud_state_is_map(self, idx, pl) then
+						return true
+					end
+				end
+			end
+
+			for _, open in pairs(self._hb8_map or {}) do
+				if open then
+					return true
+				end
+			end
+
+			return false
+		end
+
+		local function design_pos(self, i)
+			if not any_local_map(self) and type(self._hb8_dead_pos) == "table" and self._hb8_dead_pos[i] then
+				return self._hb8_dead_pos[i]
+			end
+
+			return slot_design_pos(self, visual_slot(self, i))
+		end
+
+		-- 任务里平时只显示本机面板 + 右上角死亡队友；按 Tab 开地图时底部 4×4 显示全部队友；飞船大厅与回放时全部显示
+		local function hide_panel(self, p, i)
+			if self.state_name == "menu" or is_replay_active() then
+				return false
+			end
+
+			local go = type(p) == "table" and p.player_go
+
+			if not go or go:owned() then
+				return false
+			end
+
+			if any_local_map(self) then
+				return false
+			end
+
+			if type(self._hb8_dead_pos) == "table" and self._hb8_dead_pos[i] ~= nil then
+				return false
+			end
+
+			return true
+		end
+
+		-- 透明中置地图：挂载 custom_map（minimize_huds=false → 面板保持 normal 高度 76 不展开，不顶起上排）
+		local function map_center_for(self, i)
+			local rank = type(self._hb8_own_rank) == "table" and self._hb8_own_rank[i] or 1
+			local total = type(self._hb8_own_total) == "number" and self._hb8_own_total or 1
+			local cx = MAP_CENTER_X
+
+			if total > 1 then
+				cx = MAP_CENTER_X + (rank - (total + 1) * 0.5) * (MAP_SIZE + 24)
+			end
+
+			return cx, MAP_CENTER_Y
+		end
+
+		local function ensure_center_map(self, info, i)
+			if info.custom_map and not info.custom_map._hb8_center then
+				return false
+			end
+
+			local cx, cy = map_center_for(self, i)
+
+			if not info.custom_map then
+				info.custom_map = {
+					_hb8_center = true,
+					position = Vector3Aux.box({}, Vector3(cx, cy, 0)),
+					size = { MAP_SIZE, MAP_SIZE },
+					minimize_huds = false,
+					default_zoom = 1
+				}
+			else
+				Vector3Aux.box(info.custom_map.position, Vector3(cx, cy, 0))
+				info.custom_map.size[1] = MAP_SIZE
+				info.custom_map.size[2] = MAP_SIZE
+				info.custom_map.minimize_huds = false
+			end
+
+			return true, cx, cy
+		end
+
+		-- 绘制透明中置地图期间临时给 map_hd_gui 叠加透明度，并修正中心准星坐标（跑完立即还原）
+		local function call_with_transparent_map(map_gui, info, cx, cy, fn, ...)
+			if type(map_gui) ~= "table" or type(map_gui.image) ~= "function" or type(map_gui.rotated_image) ~= "function" then
+				return fn(...)
+			end
+
+			local own_img = rawget(map_gui, "image")
+			local own_rot = rawget(map_gui, "rotated_image")
+			local orig_img = map_gui.image
+			local orig_rot = map_gui.rotated_image
+			local mk_color = rawget(_G, "Color")
+
+			map_gui.image = function(g, mat, pos, size, color, ...)
+				if mat == "map_background_01" then
+					if type(mk_color) == "function" then
+						color = mk_color(MAP_BG_ALPHA, 16, 22, 26)
+					end
+				elseif mat == "icon_map_dropzone_selection_01" then
+					pos = Vector3(cx - 16, cy - 16, 20)
+				elseif mat == "hud_map_dottedlines_01" then
+					if type(mk_color) == "function" then
+						color = mk_color(math.floor(150 * (info.fade or 1) * MAP_GRID_ALPHA), 255, 255, 255)
+					end
+				end
+
+				return orig_img(g, mat, pos, size, color, ...)
+			end
+
+			map_gui.rotated_image = function(g, mat, pos, size, angle, color, ...)
+				if (mat == "map" or mat == "custom_map") and type(mk_color) == "function" then
+					color = mk_color(math.floor(255 * (info.fade or 1) * MAP_TERRAIN_ALPHA), 255, 255, 255)
+				end
+
+				return orig_rot(g, mat, pos, size, angle, color, ...)
+			end
+
+			local res = { pcall(fn, ...) }
+
+			rawset(map_gui, "image", own_img)
+			rawset(map_gui, "rotated_image", own_rot)
+
+			if not res[1] then
+				error(res[2], 0)
+			end
+
+			return unpack(res, 2)
+		end
+
+		G.compute_slots = compute_slots
+		G.slot_design_pos = slot_design_pos
+		G.HUD_COLS = HUD_COLS
+		G.HUD_MAX_SLOTS = HUD_MAX_SLOTS
+		G.HUD_ROW_GAP = HUD_ROW_GAP
+		G.MAP_CENTER_X = MAP_CENTER_X
+		G.MAP_CENTER_Y = MAP_CENTER_Y
+		G.MAP_SIZE = MAP_SIZE
+
 		local function wrap_hud(h)
 			if type(h) ~= "table" or rawget(h, "_hb8_pos") or type(h.get_player_hud_pos) ~= "function" then
 				return
 			end
 
+			-- 每帧开头扫描一次视觉槽位与本机开图状态：按 Tab 同帧展开/收起，零帧延迟
+			if type(h.update) == "function" and not rawget(h, "_hb8_upd") then
+				local orig_upd = h.update
+
+				h.update = function(self, dt, players, ...)
+					local ok, slots, own_rank, own_total = pcall(compute_slots, self, players)
+
+					if ok and type(slots) == "table" then
+						self._hb8_slots = slots
+						self._hb8_own_rank = own_rank
+						self._hb8_own_total = own_total
+					end
+
+					local open = false
+
+					if type(players) == "table" then
+						for idx, pl in ipairs(players) do
+							local go = type(pl) == "table" and pl.player_go
+
+							if go and go:exists() and go:owned() and player_hud_state_is_map(self, idx, pl) then
+								open = true
+
+								break
+							end
+						end
+					end
+
+					self._hb8_any_map = open
+					self._hb8_frame_scanned = true
+
+					if not open then
+						local ok_d, dpos = pcall(compute_dead_positions, self, players)
+
+						self._hb8_dead_pos = ok_d and dpos or nil
+					else
+						self._hb8_dead_pos = nil
+					end
+
+					local res = { pcall(orig_upd, self, dt, players, ...) }
+
+					self._hb8_frame_scanned = false
+
+					if not res[1] then
+						error(res[2], 0)
+					end
+
+					return unpack(res, 2)
+				end
+				h._hb8_upd = true
+			end
+
 			local orig = h.get_player_hud_pos
 
 			h.get_player_hud_pos = function(self, i, ...)
-				if type(i) ~= "number" or (HUD_MODE == "rows" and i <= OLD_MAX) then
+				if type(i) ~= "number" then
 					return orig(self, i, ...)
 				end
 
-				local pos = design_pos(self, orig, i)
-
-				if scaled then
-					local k = hud_scale(i)
-
-					pos = Vector3(pos.x / k, pos.y / k, 0)
-				end
-
-				return pos
+				return design_pos(self, i)
 			end
 			h._hb8_pos = true
 
-			-- 小一号一排：每帧画之前先按在场名单排好序号
-			if HUD_MODE == "small" and type(h.update) == "function" then
-				local orig_update = h.update
+			-- 修复按 Tab 透明中置地图后枪械/背包错位到左下角 (0, 0)：
+			-- 原版 Hud.draw_map 末尾会调 self.hd_gui:move(const_vector_zero)，导致紧随其后（minimize_huds=false）
+			-- 的 draw_inventory 以 (0, 0) 为原点画在屏幕左下角；此处在 draw_map 返回后立即恢复 player_hud_pos。
+			if type(h.draw_map) == "function" and not rawget(h, "_hb8_draw_map") then
+				local orig_map = h.draw_map
 
-				h.update = function(self, dt, players, ...)
-					local ok, err = pcall(update_small_order, self, players)
+				h.draw_map = function(self, dt, unit, info, map_gui, i, ...)
+					local res = { orig_map(self, dt, unit, info, map_gui, i, ...) }
 
-					if not ok and not G.order_err then
-						G.order_err = true
-						log("small order error: " .. tostring(err))
+					if type(info) == "table" and info.custom_map and not info.custom_map.minimize_huds
+							and info.player_hud_pos and self.hd_gui and type(self.hd_gui.move) == "function" then
+						self.hd_gui:move(Vector3Aux.unbox(info.player_hud_pos))
 					end
 
-					return orig_update(self, dt, players, ...)
+					return unpack(res)
 				end
+				h._hb8_draw_map = true
 			end
 
-			-- 面板本体：省略显示、位置变动清缓存重建、缩小画、记录第一排地图展开高度
+			-- 面板本体：始终本机排第 1 格；平时隐藏存活队友、死亡队友右上角排列、按 Tab 显示全部；本机地图透明中置且面板不展开
 			if type(h.draw_hud) == "function" then
 				local orig_draw = h.draw_hud
 
@@ -1055,45 +1506,67 @@ do
 						return orig_draw(self, dt, unit, vp, i, pos, health, inv, char, p, ...)
 					end
 
-					if COMPACT then
-						local st = predict_hud_state(self, info, unit)
+					if hide_panel(self, p, i) then
+						if not info._hb8_hidden then
+							info._hb8_hidden = true
+							info.player_hud_pos = nil
+							info._hb8_x, info._hb8_y = nil, nil
+							self:destroy_gui_objects(info)
+							info.previous_state = nil
+							info.last_state = nil
+						end
 
-						info.always_minimized = st ~= "map" and st ~= "stratagems"
+						return
 					end
 
-					local k = hud_scale(i)
+					info._hb8_hidden = nil
 
-					if (HUD_MODE == "small" or i > OLD_MAX) and info.player_hud_pos then
-						local want = design_pos(self, orig, i)
-						local wx, wy = want.x / k, want.y / k
-						local cur = info.player_hud_pos
+					local want = design_pos(self, i)
 
-						if math.abs((cur.x or 0) - wx) > POS_EPS or math.abs((cur.y or 0) - wy) > POS_EPS then
-							info.player_hud_pos = nil
+					if info._hb8_x ~= want.x or info._hb8_y ~= want.y then
+						info.player_hud_pos = nil
+
+						if info._hb8_x ~= nil then
 							self:destroy_gui_objects(info)
+							info.previous_state = nil
+							info.last_state = nil
 						end
+
+						info._hb8_x, info._hb8_y = want.x, want.y
+					end
+
+					local go = type(p) == "table" and p.player_go
+					local is_own = go ~= nil and go:owned()
+					local own_center, cx, cy = false, MAP_CENTER_X, MAP_CENTER_Y
+
+					if is_own and self.state_name ~= "menu" then
+						own_center, cx, cy = ensure_center_map(self, info, i)
+
+						if own_center then
+							info.clip_region_set = false
+
+							if info.state == "map" or player_hud_state_is_map(self, i, p) then
+								info.fade = 1
+							end
+						end
+					elseif info.custom_map and info.custom_map._hb8_center then
+						info.custom_map = nil
 					end
 
 					local maps = self.map_hd_gui and self.map_hd_gui[i]
 
-					with_scale(self, k, maps, orig_draw, self, dt, unit, vp, i, pos, health, inv, char, p, ...)
-
-					if HUD_MODE == "rows" and i <= OLD_MAX then
-						if info.state == "map" then
-							info._hb8_map_h = info.target_height
-						elseif info._hb8_map_h then
-							local ch, th = info.current_height, info.target_height
-
-							if type(ch) ~= "number" or type(th) ~= "number" or math.abs(ch - th) < MAP_SETTLE_EPS then
-								info._hb8_map_h = nil
-							end
-						end
+					if own_center then
+						call_with_transparent_map(maps, info, cx, cy, orig_draw, self, dt, unit, vp, i, pos, health, inv, char, p, ...)
+					else
+						orig_draw(self, dt, unit, vp, i, pos, health, inv, char, p, ...)
 					end
+
+					self._hb8_map = self._hb8_map or {}
+					self._hb8_map[i] = (is_own and info.state == "map") or nil
 				end
 			end
 
-			-- 本机玩家（键盘 / 手柄都算）名字栏更亮：名字字改成纯白、名字条底色调亮；非本机零开销直接调原版
-			-- 参数照原版 lua__hud__hud.lua:1938（调用处 1465 行）：self, info, width, height, player, name, unit, health, force, color_slot
+			-- 本机玩家名字栏高亮（保留 V1.18 体验：本机玩家名字纯白、底色调亮）
 			if type(h.draw_rank_and_title) == "function" then
 				local orig_rank = h.draw_rank_and_title
 
@@ -1137,23 +1610,7 @@ do
 				end
 			end
 
-			-- 死了以后骷髅从人身上飞进面板：缩小时目标是缩小的面板，起点（设计坐标）先除回去
-			if HUD_MODE == "small" and type(h.draw_kia_transition) == "function" then
-				local orig_kia = h.draw_kia_transition
-
-				h.draw_kia_transition = function(self, dt, info, i, at, ...)
-					local k = hud_scale(i)
-
-					if at then
-						at.x, at.y = at.x / k, at.y / k
-					end
-
-					return with_scale(self, k, nil, orig_kia, self, dt, info, i, at, ...)
-				end
-			end
-
-			-- 空位上的「按 A 加入」：原版不走 get_player_hud_pos，自己按 margin.x + (栏宽 + 间距) × (号 - 1) 算，
-			-- 第 5 号起画到屏幕外（用户 2026-11-26 实测）。画这些空位时临时换 margin（缩小时连字一起缩），让字落在这一栏的位置。
+			-- 空位上的「按 A 加入」：按视觉槽位临时换 margin，落在对应 4×4 格内
 			if type(h.pre_update_and_draw_hud) ~= "function" then
 				return
 			end
@@ -1165,23 +1622,16 @@ do
 					return orig_pre(self, dt, pads, vp, i, p, ...)
 				end
 
-				local info = self.hud_info and self.hud_info[i]
-
-				if type(info) == "table" then
-					info._hb8_map_h = nil -- 人走了，不再算他开着地图
-				end
-
-				if HUD_MODE == "rows" and i <= OLD_MAX then
-					return orig_pre(self, dt, pads, vp, i, p, ...)
+				if self._hb8_map then
+					self._hb8_map[i] = nil
 				end
 
 				local s = HudSettings.settings.player_hud
 				local old_m, old_mm = s.margin, s.margin_menu
-				local k = hud_scale(i)
 				local ok, err = pcall(function()
-					local pos = design_pos(self, orig, i)
-					local x = pos.x / k - (panel_width(self, i) + s.spacing) * (i - 1)
-					local m = Vector3Aux.box({}, Vector3(x, pos.y / k, 0))
+					local pos = design_pos(self, i)
+					local x = pos.x - (panel_width(self, i) + s.spacing) * (i - 1)
+					local m = Vector3Aux.box({}, Vector3(x, pos.y, 0))
 
 					s.margin, s.margin_menu = m, m
 				end)
@@ -1191,7 +1641,7 @@ do
 					log("join text pos failed: " .. tostring(err))
 				end
 
-				local res = { pcall(with_scale, self, k, nil, orig_pre, self, dt, pads, vp, i, p, ...) }
+				local res = { pcall(orig_pre, self, dt, pads, vp, i, p, ...) }
 
 				s.margin, s.margin_menu = old_m, old_mm
 
@@ -1214,14 +1664,14 @@ do
 				return
 			end
 
-			for k = 1, 4 do
+			for k = 1, #COLORS do
 				if cols[OLD_MAX + k] == nil then
 					local c = COLORS[k]
 
 					cols[OLD_MAX + k] = QuaternionAux.box_elements({}, c[1], c[2], c[3], c[4])
 				end
 
-				if names[OLD_MAX + k] == nil then
+				if names[OLD_MAX + k] == nil and NAMES[k] ~= nil then
 					names[OLD_MAX + k] = NAMES[k]
 				end
 			end
@@ -1229,13 +1679,24 @@ do
 			gs._hb8 = true
 		end
 
-		-- 房间列表：开了 8 人房间的房主显示「n/8」，其他房间「n/4」（用户 2026-11-26：原来全显示 n/8，
-		-- 原版房间 4 人时进不去、隐藏满员也藏不掉）。
-		--   房主在房间数据末尾多写一格 hb8 = 1。房间数据是按位置用 | 隔开的一串，原版只认前 21 格，多的一格原版不看。
-		--   列表里每个房间记一个上限 room["#MAX_PLAYERS"]（8 / 4）；房间列表「x/4」那条指令（eight_players.py ROOM_MAX）读它，
-		--   进房前「本机几个人 > 4 - 房间人数」的检查、「隐藏满员房间」也按它算。
+		-- 房间列表：新版 13 人房显示「n/13」，老版 8 人房显示「n/8」，原版房显示「n/4」。
+		--   房主在房间数据末尾依次写 hb8=1、hb8p=所有>=8p玩家末6位、hb13=1、hb13p=所有>=13p玩家末6位；
+		--   原版只认前 21 格，老版 8 人认到 hb8 / hb8p，新版认到 hb13 / hb13p，三代版本互不干扰。
 		local function room_max(room)
-			return type(room) == "table" and room["#MAX_PLAYERS"] or OLD_MAX
+			if not hb_alive() then
+				return OLD_MAX
+			end
+
+			return type(room) == "table" and (room._hb8_cap or room["#MAX_PLAYERS"]) or OLD_MAX
+		end
+
+		local function append_room_field(tbl, key)
+			if type(tbl) == "table" and tbl[key] == nil then
+				local n = #tbl
+
+				tbl[n + 1] = key
+				tbl[key] = n + 1
+			end
 		end
 
 		local function extend_rooms(gs)
@@ -1249,32 +1710,16 @@ do
 				return
 			end
 
-			if rv.hb8 == nil then
-				local n = #rv
+			append_room_field(rv, "hb8")
+			append_room_field(rv, "hb8p")
+			append_room_field(rv, "hb13")
+			append_room_field(rv, "hb13p")
 
-				rv[n + 1] = "hb8"
-				rv.hb8 = n + 1
-			end
-
-			-- 再多一格 hb8p：房里谁开了 8 人模式（见 mark_room）。只加在房间数据里，不加进好友状态
-			if rv.hb8p == nil then
-				local n = #rv
-
-				rv[n + 1] = "hb8p"
-				rv.hb8p = n + 1
-			end
-
-			-- 好友列表里的房间不读房间数据，读的是房里每个人的 Steam 好友状态（friends_data_values 这几格，
-			-- 由 rpc_on_lobby_data_changed 从房间数据里抄）。这里也加一格 hb8，房间数据里的 hb8 就会跟着抄进去，
-			-- 好友列表才认得出 8 人房间（2026-11-26 实测：好友视角 8 人房间显示 4/4、进不来）。原版只认自己那几格，多的不看。
+			-- 好友列表读 Steam 好友状态（friends_data_values）：补 hb8 和 hb13，兼容老版 8 人和新版 13 人好友视角
 			local fv = gs.friends_data_values
 
-			if type(fv) == "table" and fv.hb8 == nil then
-				local n = #fv
-
-				fv[n + 1] = "hb8"
-				fv.hb8 = n + 1
-			end
+			append_room_field(fv, "hb8")
+			append_room_field(fv, "hb13")
 
 			for _, f in ipairs(filters) do
 				if f.name == "filter_hide_full_games" then
@@ -1287,23 +1732,21 @@ do
 			gs._hb8_rooms = true
 		end
 
-		-- 房里谁开了 8 人模式，大家都要知道（2026-11-28 实机：房主闪退、房主换成别人以后，新房主只在「加入申请」时认人，
-		-- 房里原来的人一个都不认得，一律当原版、按 4 人算，第 5 个人再也进不来，提示房间满了）。
-		-- 房主把认得的人写进房间数据 hb8p（peer_id 末 6 位，逗号隔开，8 个人约 56 个字，房间数据是走网络发的，越短越稳），
-		-- 房里每个人收到「房间数据变了」时记下来；以后谁接手当房主都认得。只记「开了」，不会把人记成原版。
-		-- （PEER_TAIL / peer_tail / known_8p 在文件开头）
+		-- 房主迁移名单：分别把 >=8p 玩家写入 hb8p，把 >=13p 玩家写入 hb13p，房里所有人收到房间数据变化时记下来，
+		-- 以后谁接手当房主都能精确分辨 13 人版 / 老版 8 人版 / 原版，不会错放越界槽位导致闪退。
 		local function lobby_members(lobby)
 			local ok, members = pcall(lobby.members, lobby)
 
 			return ok and type(members) == "table" and members or {}
 		end
 
-		local function modded_tails(lobby)
+		local function modded_tails(lobby, min_cap)
+			local req = tonumber(min_cap) or V8_MAX
 			local me = my_peer()
 			local list = {}
 
 			for _, p in ipairs(lobby_members(lobby)) do
-				if p == me or known_8p(p) then
+				if p == me or peer_cap(p) >= req then
 					list[#list + 1] = peer_tail(p)
 				end
 			end
@@ -1313,27 +1756,44 @@ do
 			return table.concat(list, ",")
 		end
 
-		local function learn_tails(str, lobby)
+		local function learn_tails(str, lobby, cap_level)
 			if type(str) ~= "string" or type(lobby) ~= "table" then
 				return 0
 			end
 
+			local cap = tonumber(cap_level) or V8_MAX
 			local want, n = {}, 0
 
 			for tl in str:gmatch("[^,%s]+") do
 				want[tl] = true
 
-				-- 2026-11-28：成员表里暂时还没有的人也先记下末 6 位（刚进房时成员表常常没同步全）
-				if #tl == PEER_TAIL and not G.tails[tl] then
-					G.tails[tl] = true
-					n = n + 1
+				if #tl == PEER_TAIL then
+					if cap >= MAX then
+						if not G.tails13[tl] then
+							G.tails13[tl] = true
+							n = n + 1
+						end
+						G.tails[tl] = true
+					else
+						if not G.tails[tl] then
+							G.tails[tl] = true
+							n = n + 1
+						end
+					end
 				end
 			end
 
 			for _, p in ipairs(lobby_members(lobby)) do
-				-- 他自己申请时说过是原版（false）就不改
-				if want[peer_tail(p)] and G.peers[p] == nil then
-					G.peers[p] = true
+				if want[peer_tail(p)] and G.peers[p] ~= false then
+					local cur = G.peer_cap[p]
+
+					if cur == nil or cur < cap then
+						G.peer_cap[p] = cap
+					end
+
+					if G.peers[p] == nil then
+						G.peers[p] = true
+					end
 				end
 			end
 
@@ -1342,7 +1802,7 @@ do
 
 		G.modded_tails, G.learn_tails = modded_tails, learn_tails
 
-		-- 收到房主发来的房间数据（rpc_on_lobby_data_changed，四个状态各有一个）：记下 hb8p
+		-- 收到房主发来的房间数据（rpc_on_lobby_data_changed，四个状态各有一个）：记下 hb8p 和 hb13p
 		local function learn_room_string(str)
 			local ng, gs = rawget(_G, "NetworkGlobal"), rawget(_G, "GameSettings")
 
@@ -1351,10 +1811,11 @@ do
 			end
 
 			local data = ng.data_string_to_table(str, gs.room_data_values)
-			local n = learn_tails(data.hb8p, ng.lobby)
+			local n8 = learn_tails(data.hb8p, ng.lobby, V8_MAX)
+			local n13 = learn_tails(data.hb13p, ng.lobby, MAX)
 
-			if n > 0 then
-				log("learned " .. n .. " 8p peers from room data")
+			if n8 + n13 > 0 then
+				log("learned " .. (n8 + n13) .. " mp peers from room data")
 			end
 		end
 
@@ -1373,7 +1834,8 @@ do
 			cls._hb8_roomdata = true
 		end
 
-		-- 自己当房主：房间数据写上 hb8 = 1、hb8p = 房里开了 8 人模式的人（每 0.5 秒看一次；换房、房主迁移后也会补上）
+		-- 自己当房主：HellBox 开着时在房间数据写上 hb8=1、hb8p、hb13=1、hb13p（每 0.5 秒看一次；换房、房主迁移后也会补上）；
+		-- HellBox 关着时清空这四项，对外表现和原版 4 人房间一致。
 		local function mark_room()
 			local ng = rawget(_G, "NetworkGlobal")
 			local lobby = type(ng) == "table" and ng.lobby
@@ -1389,17 +1851,34 @@ do
 			end
 
 			local changed = false
+			local alive = hb_alive()
+
+			if not alive then
+				for _, k in ipairs({ "hb8", "hb8p", "hb13", "hb13p" }) do
+					local idx = lobby.data_table[k]
+
+					if idx ~= nil and lobby.data[idx] ~= nil and lobby.data[idx] ~= " " and lobby.data[idx] ~= "" then
+						lobby:set_data(k, " ")
+						changed = true
+					end
+				end
+
+				if changed then
+					pcall(lobby.update_room_values, lobby)
+				end
+
+				return
+			end
 
 			if lobby.data[slot] ~= "1" then
 				lobby:set_data("hb8", "1")
 				changed = true
 			end
 
-			-- hb8p 排在 hb8 后面：房间数据是按顺序拼的（遇到空格子就停），hb8 必须先有
 			local pslot = lobby.data_table.hb8p
 
 			if pslot ~= nil then
-				local list = modded_tails(lobby)
+				local list = modded_tails(lobby, V8_MAX)
 
 				if list == "" then
 					list = " "
@@ -1411,15 +1890,36 @@ do
 				end
 			end
 
+			local slot13 = lobby.data_table.hb13
+
+			if slot13 ~= nil and lobby.data[slot13] ~= "1" then
+				lobby:set_data("hb13", "1")
+				changed = true
+			end
+
+			local pslot13 = lobby.data_table.hb13p
+
+			if pslot13 ~= nil then
+				local list13 = modded_tails(lobby, MAX)
+
+				if list13 == "" then
+					list13 = " "
+				end
+
+				if lobby.data[pslot13] ~= list13 then
+					lobby:set_data("hb13p", list13)
+					changed = true
+				end
+			end
+
 			if changed then
-				-- 马上通知一次「房间数据变了」：房里每个人据此更新 Steam 好友状态（带上 hb8）、记下 hb8p。不叫的话要等原版 10 分钟一次的刷新
+				-- 马上通知一次「房间数据变了」：房里每个人据此更新 Steam 好友状态、记下名单。不叫的话要等原版 10 分钟一次的刷新
 				pcall(lobby.update_room_values, lobby)
 			end
 		end
 
-		-- 开游戏进主菜单时原版自动建的房间（state_main_menu），Steam 房间上限写死 4 台电脑，这一处没在 eight_players.py 改成 8
-		-- （从多人菜单建房的两处改了）。第 5 台电脑连 Steam 房间都进不来，房主收不到申请（2026-11-26 实测）。
-		-- 开了 8 人房间时，建房要 4 台的一律改成 8 台；谁能进还是照上面的规则管（有原版玩家就按 4 人）。
+		-- 开游戏进主菜单时原版自动建的房间（state_main_menu），Steam 房间上限写死 4 台电脑。
+		-- 开了 13 人房间且 HellBox 开着时，建房要 4 台的一律改成 13 台；HellBox 关着时保持原版 4 台。
 		local function wrap_create(cls)
 			if type(cls) ~= "table" or rawget(cls, "_hb8_create") or type(cls.create) ~= "function" then
 				return
@@ -1428,13 +1928,29 @@ do
 			local orig = cls.create
 
 			cls.create = function(self, n, ...)
-				if n == OLD_MAX then
-					n = 8
+				if n == OLD_MAX and hb_alive() then
+					n = MAX
 				end
 
 				return orig(self, n, ...)
 			end
 			cls._hb8_create = true
+		end
+
+		local function room_cap_from_table(t)
+			if type(t) ~= "table" then
+				return OLD_MAX
+			end
+
+			if t.hb13 == "1" then
+				return MAX
+			end
+
+			if t.hb8 == "1" then
+				return V8_MAX
+			end
+
+			return OLD_MAX
 		end
 
 		local function wrap_rooms(cls)
@@ -1454,30 +1970,40 @@ do
 
 				if type(room) == "table" then
 					local ok, t = pcall(NetworkGlobal.data_string_to_table, data, GameSettings.room_data_values)
+					local cap = ok and room_cap_from_table(t) or OLD_MAX
 
-					room["#MAX_PLAYERS"] = ok and type(t) == "table" and t.hb8 == "1" and 8 or OLD_MAX
+					room._hb8_cap = cap
+					room["#MAX_PLAYERS"] = hb_alive() and cap or OLD_MAX
 				end
 
 				return room
 			end
 
-			-- 好友列表：第 3 个参数是好友状态解开的表，开了 8 人房间的人状态里带 hb8（见 extend_rooms）；没带的按 4
+			-- 好友列表：第 3 个参数是好友状态解开的表，带 hb13 按 13，带 hb8 按 8，没带的按 4（HellBox 关闭时按 4）
 			cls.extract_friend_room_info = function(self, name, info, ...)
 				local room = f_friend(self, name, info, ...)
 
 				if type(room) == "table" then
-					room["#MAX_PLAYERS"] = type(info) == "table" and info.hb8 == "1" and 8 or OLD_MAX
+					local cap = room_cap_from_table(info)
+
+					room._hb8_cap = cap
+					room["#MAX_PLAYERS"] = hb_alive() and cap or OLD_MAX
 				end
 
 				return room
 			end
 
-			-- 画之前补齐：每个房间都要有上限（那条指令直接读它，缺了会显示空）
+			-- 画之前补齐：每个房间都要有上限（那条指令直接读它，缺了会显示空）；同时随 HellBox 开关切换 4 / 8 / 13
 			cls.draw_rooms_info = function(self, ...)
+				local alive = hb_alive()
+
 				if type(self.displayable_rooms) == "table" then
 					for _, room in ipairs(self.displayable_rooms) do
-						if type(room) == "table" and room["#MAX_PLAYERS"] == nil then
-							room["#MAX_PLAYERS"] = OLD_MAX
+						if type(room) == "table" then
+							local cap = room._hb8_cap or room["#MAX_PLAYERS"] or OLD_MAX
+
+							room._hb8_cap = cap
+							room["#MAX_PLAYERS"] = alive and cap or OLD_MAX
 						end
 					end
 				end
@@ -1485,16 +2011,19 @@ do
 				return f_draw(self, ...)
 			end
 
-			-- 原版：本机人数 > 4 - 房间人数 就说满了。8 人房间临时把人数减 4，等于按 8 - 房间人数算
+			-- 原版：本机人数 > 4 - 房间人数 就说满了。多人房间临时把人数减去多出的上限（HellBox 关闭时按原版 4 算）
 			cls.trigger_join_dialog = function(self, ...)
+				pcall(mark_engine_hash)
+
 				local room = type(self.displayable_rooms) == "table" and self.displayable_rooms[self.selected_room]
 				local n = type(room) == "table" and room.num_players
+				local cap = room_max(room)
 
-				if type(n) ~= "number" or room_max(room) == OLD_MAX then
+				if type(n) ~= "number" or cap == OLD_MAX then
 					return f_join(self, ...)
 				end
 
-				room.num_players = n - (room_max(room) - OLD_MAX)
+				room.num_players = n - (cap - OLD_MAX)
 
 				local res = { pcall(f_join, self, ...) }
 
@@ -1615,7 +2144,8 @@ do
 				size = size - 1
 			end
 
-			local name_y = h - bar - 26
+			local compact_card = h < 92
+			local name_y = h - bar - (compact_card and 21 or 26)
 			local full = h >= CARD_FULL
 			local name_color = Color(255, 178, 178, 178)
 
@@ -1623,23 +2153,28 @@ do
 				name_color = Color(255, 150, 230, 150) -- 放不下状态行时，选好了的名字变绿
 			end
 
+			local rank_sz = compact_card and 18 or 24
+
 			if rank and rank.icon then
-				gui:image(rank.icon, Vector3(4, name_y - 2, layer + 10), Vector2(24, 24))
+				gui:image(rank.icon, Vector3(4, name_y - 2, layer + 10), Vector2(rank_sz, rank_sz))
 			end
 
-			gui:text(name, Vector3(32, name_y, layer + 10), name_color, nil, size)
+			gui:text(name, Vector3(rank_sz + 8, name_y, layer + 10), name_color, nil, size)
 
-			-- 主武器 + 战略配备图标
-			local icon_y = name_y - 46
+			-- 主武器 + 战略配备图标（13 人 + 本机 2P 时卡片较矮，适当缩小图标避免压到底边）
+			local icon_sz = compact_card and 28 or 36
+			local icon_step = compact_card and 32 or 38
+			local pri_w = compact_card and 66 or 82
+			local icon_y = name_y - (compact_card and 34 or 46)
 
 			if go:get("using_random_loadout") then
-				gui:image("loadout_random", Vector3(8, icon_y, layer + 10), Vector2(40, 40))
+				gui:image("loadout_random", Vector3(8, icon_y, layer + 10), Vector2(icon_sz + 4, icon_sz + 4))
 			else
 				local wi = go:get("primary_weapon_index") or 0
 				local w = wi > 0 and LoadoutSettings.primary_weapon[wi]
 
 				if w and w.icon then
-					gui:image(w.icon, Vector3(6, icon_y + 2, layer + 10), Vector2(82, 36))
+					gui:image(w.icon, Vector3(6, icon_y + 2, layer + 10), Vector2(pri_w, icon_sz))
 				end
 
 				local slot = 0
@@ -1650,7 +2185,7 @@ do
 
 					if s then
 						MenuScreenBase:draw_stratagem_icon(nil, gui, s, go:get("stratagem" .. tostring(id) .. "_upgrade") or 0,
-							Vector3(96 + slot * 38, icon_y + 2, layer + 10), Vector2(36, 36))
+							Vector3(pri_w + 14 + slot * icon_step, icon_y + 2, layer + 10), Vector2(icon_sz, icon_sz))
 					end
 
 					slot = slot + 1
@@ -1662,6 +2197,65 @@ do
 
 				gui:text(text, Vector3(8, icon_y - 22, layer + 10), done and Color(255, 150, 230, 150) or Color(255, 178, 178, 178), nil,
 					FontSettings.fonts.body.font_size - 2)
+			end
+
+			-- 开启「更好的战略配备」时，在 3×4 队友小卡片底部右侧补充显示副武器与手雷图标（以及同步到的真实天赋图标）
+			local bl = rawget(_G, "BetterLoadout")
+
+			if type(bl) == "table" and type(bl.is_active_live) == "function" and bl.is_active_live()
+					and not self.is_proving_ground_trial and not go:get("using_random_loadout")
+					and type(bl.get_peer_selection) == "function" then
+				local ok_sel, pk_id, s_id, g_id = pcall(bl.get_peer_selection, go)
+
+				if ok_sel then
+					local s_def = bl.SIDEARM_MAP and bl.SIDEARM_MAP[s_id]
+					local g_def = bl.GRENADE_MAP and bl.GRENADE_MAP[g_id]
+					local ex_h = full and 22 or 16
+					local ex_y = full and (icon_y - 27) or 3
+					local rx = CARD_W - 6
+
+					local function draw_card_mini_icon(icon_name, max_w, max_h)
+						if type(icon_name) ~= "string" then
+							return
+						end
+
+						local is_wep = icon_name:sub(1, 8) == "wepicon_"
+						local rw = is_wep and 180 or 240
+						local rh = 60
+						local sc = math.min(max_w / rw, max_h / rh)
+						local iw = math.max(12, math.floor(rw * sc))
+						local ih = math.max(10, math.floor(rh * sc))
+
+						rx = rx - iw
+
+						local iy = ex_y + math.floor((max_h - ih) * 0.5)
+
+						pcall(gui.image, gui, icon_name, Vector3(rx, iy, layer + 10), Vector2(iw, ih))
+						rx = rx - 4
+					end
+
+					if g_def and g_def.icon then
+						draw_card_mini_icon(g_def.icon, full and 48 or 34, ex_h)
+					end
+
+					if s_def and s_def.icon then
+						draw_card_mini_icon(s_def.icon, full and 52 or 38, ex_h)
+					end
+
+					if full and type(pk_id) == "string" and pk_id ~= "" then
+						local pk_icon = bl.EXTRA_PERK_MAP and bl.EXTRA_PERK_MAP[pk_id] and bl.EXTRA_PERK_MAP[pk_id].icon
+
+						if not pk_icon and type(LoadoutSettings) == "table" and type(LoadoutSettings.perks) == "table" then
+							local p_idx = LoadoutSettings.get_item_id_by_name and LoadoutSettings.get_item_id_by_name("perks", pk_id)
+
+							pk_icon = p_idx and LoadoutSettings.perks[p_idx] and LoadoutSettings.perks[p_idx].icon
+						end
+
+						if pk_icon then
+							draw_card_mini_icon(pk_icon, 48, ex_h)
+						end
+					end
+				end
 			end
 
 			gui:move(Vector3.zero())
@@ -1876,17 +2470,19 @@ do
 			cls._hb8_npc = true
 		end
 
-		-- 结算界面 5～8 人（2026-11-28 用户定：「五个人居中，如果多人就变窄挤一块，不多人就正常，跟普通没开 mod 的玩家也正常能玩」）。
-		-- 原版 StateMissionEnd.draw_player_stats（state_mission_end 1424 行）第 n 栏放在 x = 96 + 280×(n−1)、底边离下 92，栏宽 248；
-		-- 4 栏左右各留 96 正好居中，第 5 栏起跑到屏幕右边外面。
-		-- 4 人及以下一律不动（和原版一模一样）。5 人起：每栏按同一个比例缩小，缩到正好放进 RESULT_W 宽（放得下就不缩），整排居中，底边和原版对齐。
-		-- 缩放用原版 GuiManager 自带的 begin_scale（foundation/lua/gui/gui_manager：位置、大小、字号一起乘），
-		-- 挪位置用 begin_group（加在缩放前的坐标上）。推导：GuiManager.calculate_pos 里横向相对屏幕中心 = 缩放 ×（坐标 + 偏移），
-		-- 和 ui_scale_user 无关；纵向从下往上算，缩放以屏幕中心为准，要补回 dy 才能让底边不往上飘。
+		-- 结算界面 5～13 人：
+		--   1～4 人一律不动（和原版一模一样）。
+		--   5～8 人：单排按同一比例缩小进 RESULT_W 宽居中，底边和原版对齐。
+		--   9～13 人：自动折成上下两排居中（上排 ceil(n/2) 栏、下排 n - ceil(n/2) 栏），避免单排缩到 0.35 倍看不清数字；
+		--             结算面板高 400（state_mission_end.lua:1444），两排限制在 y=44..506 之间，不压顶部任务标题/星级。
 		local RESULT_PITCH = 280 -- 原版每栏间距
 		local RESULT_PANEL = 248 -- 原版栏宽
-		local RESULT_BOTTOM = 92 -- 原版底边离下
-		local RESULT_W = 1200 -- 【暂定】5 人起整排最多占多宽（设计宽 1280，两边各留 40），等实机截图再调
+		local RESULT_BOTTOM = 92 -- 原版结算底边离下
+		local RESULT_W = 1200 -- 整排最多占多宽（设计宽 1280，两边各留 40）
+		local RESULT_PANEL_H = 400 -- 【源码】lua__states__state_mission_end.lua:1444（PC 结算面板目标高度）
+		local RESULT_2ROW_BOTTOM = 44 -- 9～13 人结算两排时下排底边离下
+		local RESULT_2ROW_GAP = 14 -- 9～13 人结算两排之间的竖向空隙
+		local RESULT_2ROW_MAX_SCALE = 0.56 -- 2 × 400 × 0.56 + 14 = 462，顶边 44 + 462 = 506，不压顶部标题
 
 		local function results_slot(self, idx)
 			local n, slot = 0, nil
@@ -1906,20 +2502,51 @@ do
 
 		G.results_slot = results_slot
 
-		-- 第 slot 栏（共 n 栏）：返回 缩放、横向偏移、纵向偏移（都是缩放前的设计坐标）。col = 原版拿来算位置的栏号，bottom 默认用结算界面底边
-		local function results_place(n, slot, col, user, bottom)
-			local k = math.min(1, RESULT_W / ((n - 1) * RESULT_PITCH + RESULT_PANEL))
-			-- 原版这一栏左边（相对屏幕中心）= 280×(col−1) − 544；要的位置：第 slot 栏中心 = (slot − (n+1)/2) × 280 × k（缩放后），
-			-- 换回缩放前坐标再减去栏的半宽 124
-			local dx = RESULT_PITCH * (slot - col) + RESULT_PITCH / 2 * (OLD_MAX - n)
+		-- 第 slot 栏（共 n 栏）：返回 缩放、横向偏移、纵向偏移（都是缩放前的设计坐标）。
+		-- col = 原版拿来算位置的栏号，orig_bottom = 原版写死的底边离下；
+		-- 可选 opts（9～13 人两排参数）：{ panel_h, bottom2, row_gap, max_scale }
+		local function results_place(n, slot, col, user, orig_bottom, opts)
 			local u = (type(user) == "number" and user > 0) and user or 1
-			local b = type(bottom) == "number" and bottom or RESULT_BOTTOM
-			local dy = (b - 360 * (1 - k) / u) / k - b
+			local orig_b = type(orig_bottom) == "number" and orig_bottom or RESULT_BOTTOM
+
+			if n <= V8_MAX then
+				local k = math.min(1, RESULT_W / ((n - 1) * RESULT_PITCH + RESULT_PANEL))
+				local dx = RESULT_PITCH * (slot - col) + RESULT_PITCH / 2 * (OLD_MAX - n)
+				local dy = (orig_b - 360 * (1 - k) / u) / k - orig_b
+
+				return k, dx, dy
+			end
+
+			local n_top = math.ceil(n / 2)
+			local n_bot = n - n_top
+			local k = math.min(1, RESULT_W / ((n_top - 1) * RESULT_PITCH + RESULT_PANEL))
+			local panel_h = (type(opts) == "table" and opts.panel_h) or RESULT_PANEL_H
+			local bot_y = (type(opts) == "table" and opts.bottom2) or RESULT_2ROW_BOTTOM
+			local row_gap = (type(opts) == "table" and opts.row_gap) or RESULT_2ROW_GAP
+			local max_k = type(opts) == "table" and opts.max_scale
+
+			if type(max_k) == "number" and k > max_k then
+				k = max_k
+			end
+
+			local is_top = slot <= n_top
+			local row_n = is_top and n_top or n_bot
+			local row_slot = is_top and slot or (slot - n_top)
+			local target_b = is_top and (bot_y + panel_h * k + row_gap) or bot_y
+			local dx = RESULT_PITCH * (row_slot - col) + RESULT_PITCH / 2 * (OLD_MAX - row_n)
+			local dy = (target_b - 360 * (1 - k) / u) / k - orig_b
 
 			return k, dx, dy
 		end
 
 		G.results_place = results_place
+
+		local RESULT_2ROW_OPTS = {
+			panel_h = RESULT_PANEL_H,
+			bottom2 = RESULT_2ROW_BOTTOM,
+			row_gap = RESULT_2ROW_GAP,
+			max_scale = RESULT_2ROW_MAX_SCALE
+		}
 
 		local function wrap_results(cls)
 			if type(cls) ~= "table" or rawget(cls, "_hb8_results") or type(cls.draw_player_stats) ~= "function" then
@@ -1937,7 +2564,7 @@ do
 					return orig(self, idx, player, a, b, c, col, ...)
 				end
 
-				local k, dx, dy = results_place(n, slot, col, gm.ui_scale_user)
+				local k, dx, dy = results_place(n, slot, col, gm.ui_scale_user, RESULT_BOTTOM, RESULT_2ROW_OPTS)
 				local old_h, old_v = gm.scale_horizontal, gm.scale_vertical
 
 				gm:begin_scale(k, k)
@@ -1957,11 +2584,45 @@ do
 			cls._hb8_results = true
 		end
 
-		-- 加载界面 5～8 人（【用户 2026-11-29】：「落地前的加载界面人多时显示不全、被挤到后面。改成和结算画面一样的排法，自适应居中。」）。
+		-- 原版结算界面会把 mission_stats（含 players = total_players）写入 SaveManager 并上报官方服务器
+		-- （lua__states__state_mission_end.lua:872, 972）。超过 4 人时把写进官方上报的 players 封顶为 4，
+		-- 防止官方后端异常；不影响 HellBox 本地战绩（hellbox_results.lua）记录真实 13 人数据。
+		local function wrap_stats_upload(sm)
+			if type(sm) ~= "table" or rawget(sm, "_hb8_stats") or type(sm.set) ~= "function" then
+				return
+			end
+
+			local orig = sm.set
+
+			sm.set = function(self, key, val, ...)
+				if key == "mission_stats" and type(val) == "table" and type(val.players) == "number" and val.players > OLD_MAX then
+					local copy = {}
+
+					for k, v in pairs(val) do
+						copy[k] = v
+					end
+
+					copy.players = OLD_MAX
+
+					return orig(self, key, copy, ...)
+				end
+
+				return orig(self, key, val, ...)
+			end
+			sm._hb8_stats = true
+		end
+
+		-- 加载界面 5～13 人：
 		-- 原版 StateMissionStart.draw_player_hud（lua__states__state_mission_start.lua:1341-1422）同样按 x = 96 + 280×(col−1) − 640、
-		-- "center"/"bottom"、名牌宽 248 摆每一栏，底边离下 54（1343 行）；4 人及以下不动，5～8 人和结算界面共用 RESULT_W 缩小居中。
-		-- 回放（netplay.lua，HellBoxNetPlayState.active 为真）自己挂了第二排，回放期间这里不动。
+		-- "center"/"bottom"、名牌宽 248 摆每一栏，底边离下 54（1343 行）；
+		-- 1～4 人不动，5～8 人单排居中，9～13 人两排自适应居中（名牌高约 68，两排总高 < 110px，不挡中间飞船/空投舱画面）。
+		-- 回放（netplay.lua，HellBoxNetPlayState.active 为真）由 netplay 自行排版，回放期间这里不动。
 		local LOADING_BOTTOM = 54 -- 【源码】lua__states__state_mission_start.lua:1343（原版加载界面名牌底边离下）
+		local LOADING_2ROW_OPTS = {
+			panel_h = 68, -- minimized(35) + name_bar(24) + color_bar(8) ≈ 67
+			bottom2 = LOADING_BOTTOM,
+			row_gap = 12
+		}
 
 		local function loading_count(self)
 			local list = type(self) == "table" and self.active_players
@@ -2003,7 +2664,7 @@ do
 					return orig(self, col, info, ...)
 				end
 
-				local k, dx, dy = results_place(n, col, col, gm.ui_scale_user, LOADING_BOTTOM)
+				local k, dx, dy = results_place(n, col, col, gm.ui_scale_user, LOADING_BOTTOM, LOADING_2ROW_OPTS)
 				local old_h, old_v = gm.scale_horizontal, gm.scale_vertical
 
 				gm:begin_scale(k, k)
@@ -2023,10 +2684,10 @@ do
 			cls._hb8_loading = true
 		end
 
-		-- 原版 DifficultySettings.difficulty_points_scale 只有 1～4 人（1, 1.5, 1.75, 2），遭遇战按房里人数取倍数
-		-- （encounter_manager 310 行 → difficulty_settings 178 行）；5 人起取到 nil，算术报错闪退（2026-11-28 房主实机闪退）。
-		-- 【暂定】5～8 人照最后一档的涨法每多一人 +0.25：2.25 / 2.5 / 2.75 / 3，等用户实测定
-		local DIFF_SCALE_EXTRA = { 2.25, 2.5, 2.75, 3 }
+		-- 原版 DifficultySettings.difficulty_points_scale 只有 1～4 人（1, 1.5, 1.75, 2），遭遇战按人数取倍数
+		-- （encounter_manager 310 行 → difficulty_settings 178 行）；5 人起取到 nil 会算术报错闪退。
+		-- 用户确认：按原版规律每多一人 +0.25，补齐第 5～15 人（2.25 ～ 4.75），同时兼容分屏按组人数取倍率。
+		local DIFF_SCALE_EXTRA = { 2.25, 2.5, 2.75, 3.0, 3.25, 3.5, 3.75, 4.0, 4.25, 4.5, 4.75 }
 
 		local function extend_difficulty(ds)
 			local scale = type(ds) == "table" and rawget(ds, "difficulty_points_scale")
@@ -2035,7 +2696,7 @@ do
 				return
 			end
 
-			for k = 1, 4 do
+			for k = 1, #DIFF_SCALE_EXTRA do
 				if scale[OLD_MAX + k] == nil then
 					scale[OLD_MAX + k] = DIFF_SCALE_EXTRA[k]
 				end
@@ -2043,10 +2704,11 @@ do
 		end
 
 		local function hook_all()
-			-- 这两个防闪退的放最前、各自 pcall：后面哪一步出错也不能让它们挂不上
+			-- 防闪退的放最前、各自 pcall：后面哪一步出错也不能让它们挂不上
 			pcall(wrap_trophy, rawget(_G, "TrophyManager"))
 			pcall(wrap_npc, rawget(_G, "InteractableNpcDialogueComponent"))
 			pcall(wrap_results, rawget(_G, "StateMissionEnd"))
+			pcall(wrap_stats_upload, rawget(_G, "SaveManager"))
 			pcall(wrap_mission_start, rawget(_G, "StateMissionStart"))
 			pcall(extend_difficulty, rawget(_G, "DifficultySettings"))
 
@@ -2111,6 +2773,6 @@ do
 			wm.update = G.tick
 		end
 
-		log("8 players on, hud " .. HUD_MODE .. (COMPACT and " + compact" or "") .. (HB_ONLY and ", hellbox only" or ""))
+		log(MAX .. " players on, hud " .. HUD_COLS .. "x" .. math.floor(HUD_MAX_SLOTS / HUD_COLS) .. (HB_ONLY and ", hellbox only" or ""))
 	end
 end

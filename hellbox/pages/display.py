@@ -1,11 +1,11 @@
 """
-显示页：只调整自己画面的显示（军械库 / 百科数值、状态提示、名字），功能来自 HalfSugar 的 HelldiversOptimization，全部热生效。
+显示页：只调整自己画面的显示（名字、自己、任务画面），全部热生效。
 """
 import build
 import hellbox_options as options
 import ui
 from pages.base import Page
-from pages.hop_rows import HALFSUGAR, HopRows, numbers
+from pages.hop_rows import HopRows, numbers
 from pages.options_widgets import apply
 try:
     from i18n import tr
@@ -40,8 +40,7 @@ class DisplayPage(Page):
         names = ui.Card(self.view, "NAMES", "名字", fill=ui.SKY)
         # 2026-11-26 用户：「名字加深色底」删了；「长名字不乱码」改成「名字不乱码」，同一个开关加上字体缺字改用聊天字体（src/hellbox_name_font.lua）
         h.toggle(names, "long_text", "名字不乱码", "游戏字体只有游戏自己用到的字，名字里有别的字（比如「龙」「喵」、韩文）在头顶、状态栏、消息、"
-                 "加载页、结算页、ESC 菜单里会变成乱码或问号。开着时这段名字改用聊天框的字体画，原版能显示的字不变；名字太长被截短时也按整个字截。",
-                 credit=HALFSUGAR)
+                 "加载页、结算页、ESC 菜单里会变成乱码或问号。开着时这段名字改用聊天框的字体画，原版能显示的字不变；名字太长被截短时也按整个字截。")
         self.view.row(names)
 
         # ---- 自己（2026-11-26 用户要：本机潜兵更亮；拖动条；热修改。盔甲着色器没有底色亮度，用户选「边缘反光加强」）
@@ -70,6 +69,8 @@ class DisplayPage(Page):
         self.ping_note.setVisible(False)
         hud.row("HUD 显示延迟", self.seg_ping, 6, self.ping_toggle, help="在队友的状态卡片下标注延迟，右边选取最近几次的平均。",
                 sub=self.ping_note, credit=OCT)
+        h.toggle(hud, "net_conflict_show", "网络冲突显示",
+                 "网络不稳定掉出房间或进房冲突时，将「失去连接」提示直接显示为与哪位玩家断开连接，方便排查冲突对象。")
         self.view.row(hud)
 
     def _flag(self, key, var):

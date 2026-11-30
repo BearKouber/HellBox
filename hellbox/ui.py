@@ -401,6 +401,78 @@ class Button(Clickable):
         self.update()
 
 
+class TrashButton(Clickable):
+    """复古像素风回收站 / 垃圾箱删除按钮。
+
+    compact=True 用于列表行内（无阴影、悬停高亮警示红）；
+    compact=False 用于卡片工具栏（带黑边与硬阴影，和 Button 同高对齐）。
+    """
+
+    def __init__(self, parent, command, *, size=24, compact=True, tip="删除", shadow=3):
+        super().__init__(parent)
+        self.command = command
+        self.compact = bool(compact)
+        self.shadow = 0 if self.compact else shadow
+        self._down = False
+        if self.compact:
+            self.setFixedSize(size, size)
+        else:
+            self.setFixedSize(size + 6 + self.shadow, size + self.shadow)
+        if tip:
+            self.setToolTip(_tr(tip))
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        if self.compact:
+            if not self.enabled:
+                fg = MUTED
+                r = self.rect()
+            elif self.hovered or self._down:
+                r = paint_box(p, self.width(), self.height(), SALMON_HOVER if self._down else SALMON, 1, 0)
+                fg = INK
+            else:
+                r = self.rect()
+                fg = MUTED
+            ox = 1 if self._down else 0
+            oy = 1 if self._down else 0
+        else:
+            color = (SALMON_HOVER if self.hovered else WHITE) if self.enabled else DISABLED
+            r = paint_box(p, self.width(), self.height(), color, 2, self.shadow, pressed=self._down)
+            fg = INK if self.enabled else MUTED
+            ox = oy = 0
+
+        # 居中画 12×13 像素垃圾箱：提手 + 箱盖 + 桶身 + 两条竖纹
+        cx = r.left() + (r.width() - 12) // 2 + ox
+        cy = r.top() + (r.height() - 13) // 2 + oy
+        col = qc(fg)
+        p.fillRect(cx + 4, cy, 4, 2, col)        # 盖顶提手
+        p.fillRect(cx, cy + 2, 12, 2, col)       # 箱盖
+        p.fillRect(cx + 1, cy + 5, 2, 8, col)    # 左壁
+        p.fillRect(cx + 9, cy + 5, 2, 8, col)    # 右壁
+        p.fillRect(cx + 1, cy + 11, 10, 2, col)  # 底壁
+        p.fillRect(cx + 4, cy + 6, 1, 4, col)    # 左竖纹
+        p.fillRect(cx + 7, cy + 6, 1, 4, col)    # 右竖纹
+
+    def leaveEvent(self, e):
+        self._down = False
+        super().leaveEvent(e)
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton and self.enabled:
+            self._down = True
+            self.update()
+            e.accept()
+
+    def mouseReleaseEvent(self, e):
+        if e.button() != Qt.MouseButton.LeftButton or not self._down:
+            return
+        self._down = False
+        self.update()
+        e.accept()
+        if self.rect().contains(e.position().toPoint()) and self.enabled and self.command:
+            self.command()
+
+
 # ---------------------------------------------------------------- 开关
 class Toggle(Clickable):
 

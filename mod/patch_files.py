@@ -194,13 +194,26 @@ def _write(path, data):
     safe_write.write_bytes(path, data)
 
 
-def put(contents, bundle, data, what, still_ok=lambda: True, extra=None):
+def put(contents, bundle, data, what, still_ok=lambda: True, extra=None, force_slot=None):
     """把补丁 data 放进游戏。已经是一样的就不写。返回编号。
-    放在哪：我们原来那个编号（还是我们的、游戏读得到）→ 原地换；否则放最小的空编号（填洞，和 Obsidian 一样）。"""
+    放在哪：force_slot 指定了且可达 → 原地换（用于识别被 BridgeCore 原地叠过的 HellBox 核心补丁，不再新建 patch_N）；
+    否则我们原来那个编号（还是我们的、游戏读得到）→ 原地换；否则放最小的空编号（填洞，和 Obsidian 一样）。"""
     rec = load_record()
     r = _ours(contents, bundle, rec)
     sha = _sha(data)
-    if r and reachable(contents, bundle, r["slot"]):
+    if force_slot is not None and reachable(contents, bundle, force_slot):
+        slot = force_slot
+        p = path_of(contents, bundle, slot)
+        try:
+            same = os.path.getsize(p) == len(data) and _file_sha(p) == sha
+        except OSError:
+            same = False
+        if same:
+            rec[bundle] = {"slot": slot, "sha256": sha, "size": len(data), "empty": False, "what": what, **(extra or {})}
+            _save_record(rec)
+            _tidy(contents, bundle)
+            return slot
+    elif r and reachable(contents, bundle, r["slot"]):
         slot = r["slot"]
         if r["sha256"] == sha and not r.get("empty"):
             if extra and any(r.get(k) != v for k, v in extra.items()):
@@ -226,6 +239,46 @@ def put(contents, bundle, data, what, still_ok=lambda: True, extra=None):
     _save_record(rec)
     _tidy(contents, bundle)
     return slot
+
+
+def adopt(contents, bundle, slot, what, extra=None):
+    """认领一个磁盘上实际属于我们的补丁槽位（例如被 BridgeCore 原地叠过模块后刷新记录），不写游戏文件。"""
+    p = path_of(contents, bundle, slot)
+    data_size = os.path.getsize(p)
+    sha = _file_sha(p)
+    rec = load_record()
+    rec[bundle] = {"slot": slot, "sha256": sha, "size": data_size, "empty": False, "what": what, **(extra or {})}
+    _save_record(rec)
+
+
+def drop_slot(contents, bundle, slot, still_ok=lambda: True):
+    """删掉指定槽位（上面还有别人的就换成空补丁占位）；若正是 patches.json 记录的槽位则同步更新记录。"""
+    if not still_ok():
+        raise RuntimeError("游戏被打开了，已停下。请关掉游戏再试。")
+    rec = load_record()
+    p = path_of(contents, bundle, slot)
+    if os.path.exists(p):
+        _drop_file(contents, bundle, slot)
+    r = rec.get(bundle)
+    if r and r.get("slot") == slot:
+        if os.path.exists(p):
+            rec[bundle] = {"slot": slot, "sha256": _file_sha(p), "size": os.path.getsize(p),
+                           "empty": True, "what": r.get("what", "")}
+        else:
+            rec.pop(bundle, None)
+        _save_record(rec)
+
+
+def replace_foreign(contents, bundle, slot, data, still_ok=lambda: True):
+    """把 slot 原地换成第三方补丁内容（例如卸载 HellBox 核心但保留 BridgeCore 模块），并移除 HellBox 记录。"""
+    if not still_ok():
+        raise RuntimeError("游戏被打开了，已停下。请关掉游戏再试。")
+    _write(path_of(contents, bundle, slot), data)
+    rec = load_record()
+    r = rec.get(bundle)
+    if r and r.get("slot") == slot:
+        rec.pop(bundle, None)
+        _save_record(rec)
 
 
 def _drop_file(contents, bundle, slot):

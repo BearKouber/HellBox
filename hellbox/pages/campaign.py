@@ -53,23 +53,15 @@ class CampaignPage(Page):
         self.view.row(front, gen)
         self.view.row(planets)
 
-    def _push_live(self):
-        if not build.game_running():
-            return False
-        import room_name_live
-        room_name_live.live_set(build.front_mail(), magic=room_name_live.MAGIC_FRONT)
-        self.app.pending_install = True
-        return True
-
     def apply_unlock(self):
         on = self.unlock.get()
 
         def action():
             build.set_front_unlock(on)
+            build.write_live_options()
             word = tr("已开启") if on else tr("已关闭")
-            if self._push_live():
-                return T('{0}，退出战役地图再进一次生效。关游戏时 HellBox 别关，会自动记住。', word)
-            build.install()
+            if build.game_running():
+                return T('{0}，退出战役地图再进一次生效。', word)
             return T('{0}，下次开游戏生效。', word)
 
         self.app.run(action)
@@ -77,10 +69,10 @@ class CampaignPage(Page):
     def apply_genocide(self, value):
         def action():
             build.set_genocide(int(value) if value else None)
+            build.write_live_options()
             label = dict(GENOCIDE_OPTIONS)[value]
-            if self._push_live():
-                return T('报复打击概率改成 {0}，之后新出的星球生效。关游戏时 HellBox 别关，会自动记住。', label)
-            build.install()
+            if build.game_running():
+                return T('报复打击概率改成 {0}，之后新出的星球生效。', label)
             return T('报复打击概率改成 {0}，下次开游戏生效。', label)
 
         self.app.run(action)

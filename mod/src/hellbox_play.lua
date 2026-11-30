@@ -497,9 +497,15 @@ do
 	local KEY = "hellbox_play"
 	local GHOST = "ghost_town"
 	local KNOWN_EVENTS = { drop = true, emp = true, marksman = true, super_boots = true, what_goes_around = true,
-		get_ammo_from_hits_double_reload_time = true, sidearm_saber = true }
+		get_ammo_from_hits_double_reload_time = true, sidearm_saber = true, boss_invasion = true, better_loadout = true }
 	local NOTHING = { custom = false, cond = "", events = {}, env = "", drop_list = {} }
 	local REPLAY_GHOST = { custom = true, cond = "", events = {}, env = GHOST, drop_list = {} }
+
+	local function multi_on()
+		local p8 = rawget(_G, "HellBox8P")
+
+		return type(p8) == "table" and p8.on == true and not G.off
+	end
 
 	-- 回放期间（netplay.lua 置 HellBoxNetPlayState.active = true）不套本地玩法 / 鬼城：
 	-- 按录像那局本身是不是 HellBox 鬼城来显示（旧录像无标记 = 不套鬼城；原版试炼场鬼城由 provinggrounds_seed 自己生效）。
@@ -640,7 +646,7 @@ do
 		local names = {}
 
 		for name in pairs(c.events or {}) do
-			if KNOWN_EVENTS[name] then
+			if KNOWN_EVENTS[name] and (name ~= "boss_invasion" or multi_on()) then
 				names[#names + 1] = name
 			end
 		end
@@ -995,8 +1001,820 @@ do
 		G.last_drop = name
 	end
 
+	-- ------------------------------------------------------------ Boss 入侵（难度 ≥ N12 每击杀 200 敌人出现阵营 Boss；需开多人）
+	local BOSS_MIN_DIFF = 12
+	local BOSS_KILL_STEP = 200
+	local BOSS_INFO = {
+		bugs = { unit = "characters/bug_boss/bug_boss", pkg = "resource_packages/race_bugs_boss",
+			enemy_type = "bug_boss", label = "HIVE LORD" },
+		cyborgs = { unit = "characters/cyborg_boss/cyborg_boss", pkg = "resource_packages/race_cyborgs_boss",
+			enemy_type = "cyborg_boss", label = "SIEGE MECH" },
+		illuminates = { unit = "characters/illuminate_boss/illuminate_boss", pkg = "resource_packages/race_illuminates_boss",
+			enemy_type = "illuminate_boss", label = "GREAT EYE" }
+	}
+	local BOSS_TYPES = { bug_boss = true, cyborg_boss = true, illuminate_boss = true }
+
+	local function boss_invasion_pkg(gl)
+		if G.off or is_replaying() or type(gl) ~= "table" then
+			return nil
+		end
+
+		local c = live()
+
+		if not (c.custom == true and type(c.events) == "table" and c.events.boss_invasion == true) then
+			return nil
+		end
+
+		-- 房主 / 单人必须开了多人拓展；客机跟随房主广播加载资源，避免房主刷怪时客机缺包
+		if G.role ~= "guest" and not multi_on() then
+			return nil
+		end
+
+		local mtype = gl.mission_type_name
+
+		if mtype == "boss" or mtype == "tutorial" then
+			return nil
+		end
+
+		local diff = tonumber(gl.difficulty) or 0
+
+		if diff < BOSS_MIN_DIFF then
+			return nil
+		end
+
+		local info = BOSS_INFO[gl.enemy]
+
+		if not info or info.pkg == gl.enemy_package_name then
+			return nil
+		end
+
+		return info.pkg
+	end
+
+	local function unload_boss_pkg(gl)
+		if type(gl) ~= "table" then
+			return
+		end
+
+		local pkg = rawget(gl, "_hb_boss_pkg")
+
+		if not pkg then
+			return
+		end
+
+		rawset(gl, "_hb_boss_pkg", nil)
+		rawset(gl, "_hb_boss_invasion", nil)
+
+		local pm = rawget(_G, "Boot") and Boot.package_manager
+
+		if type(pm) == "table" and type(pm.unload_package) == "function" then
+			pcall(pm.unload_package, pm, pkg)
+		end
+
+		log("boss_invasion: unload " .. tostring(pkg))
+	end
+
+	local function wrap_boss_level(cls)
+		if type(cls) ~= "table" or rawget(cls, "_hb_play_boss_level") then
+			return
+		end
+
+		local orig_load = rawget(cls, "load_resources")
+
+		if type(orig_load) == "function" then
+			cls.load_resources = function(self, sync, ...)
+				local r = { orig_load(self, sync, ...) }
+
+				pcall(function()
+					pcall(G.refresh_role)
+
+					local pkg = boss_invasion_pkg(self)
+					local pm = rawget(_G, "Boot") and Boot.package_manager
+
+					if pkg and type(pm) == "table" and type(pm.load_package) == "function" then
+						pm:load_package(pkg, sync)
+						rawset(self, "_hb_boss_pkg", pkg)
+						rawset(self, "_hb_boss_invasion", true)
+						log(string.format("boss_invasion: load %s (N%s, %s)", pkg, tostring(self.difficulty), tostring(G.role or "?")))
+					end
+				end)
+
+				return unpack(r)
+			end
+		end
+
+		local orig_has = rawget(cls, "has_loaded_resources")
+
+		if type(orig_has) == "function" then
+			cls.has_loaded_resources = function(self, ...)
+				local loaded = orig_has(self, ...)
+
+				if not loaded then
+					return false
+				end
+
+				local pkg = rawget(self, "_hb_boss_pkg")
+
+				if pkg then
+					local pm = rawget(_G, "Boot") and Boot.package_manager
+
+					if type(pm) == "table" and type(pm.is_package_online) == "function" then
+						return pm:is_package_online(pkg)
+					end
+				end
+
+				return true
+			end
+		end
+
+		local orig_size = rawget(cls, "get_package_size_in_bytes")
+
+		if type(orig_size) == "function" then
+			cls.get_package_size_in_bytes = function(self, ...)
+				local total = orig_size(self, ...)
+				local pkg = rawget(self, "_hb_boss_pkg")
+
+				if pkg and type(total) == "number" then
+					local pm = rawget(_G, "Boot") and Boot.package_manager
+
+					if type(pm) == "table" and type(pm.get_size_in_bytes) == "function" then
+						local ok, extra = pcall(pm.get_size_in_bytes, pm, pkg)
+
+						if ok and type(extra) == "number" then
+							total = total + extra
+						end
+					end
+				end
+
+				return total
+			end
+		end
+
+		local orig_loaded = rawget(cls, "get_package_loaded_bytes")
+
+		if type(orig_loaded) == "function" then
+			cls.get_package_loaded_bytes = function(self, ...)
+				local total = orig_loaded(self, ...)
+				local pkg = rawget(self, "_hb_boss_pkg")
+
+				if pkg and type(total) == "number" then
+					local pm = rawget(_G, "Boot") and Boot.package_manager
+
+					if type(pm) == "table" and type(pm.get_loaded_bytes) == "function" then
+						local ok, extra = pcall(pm.get_loaded_bytes, pm, pkg)
+
+						if ok and type(extra) == "number" then
+							total = total + extra
+						end
+					end
+				end
+
+				return total
+			end
+		end
+
+		local orig_rel = rawget(cls, "release_enemy_package")
+
+		if type(orig_rel) == "function" then
+			cls.release_enemy_package = function(self, ...)
+				pcall(unload_boss_pkg, self)
+
+				return orig_rel(self, ...)
+			end
+		end
+
+		local orig_unload = rawget(cls, "unload_resources")
+
+		if type(orig_unload) == "function" then
+			cls.unload_resources = function(self, ...)
+				pcall(unload_boss_pkg, self)
+
+				return orig_unload(self, ...)
+			end
+		end
+
+		cls._hb_play_boss_level = true
+	end
+
+	local function boss_reset()
+		local bs = G.boss
+
+		if type(bs) == "table" and bs.hud_id and type(bs.hud_ref) == "table"
+			and type(bs.hud_ref.unregister_plugin) == "function" then
+			pcall(bs.hud_ref.unregister_plugin, bs.hud_ref, bs.hud_id)
+		end
+
+		G.boss = nil
+	end
+
+	local function boss_record_kill(bs, unit)
+		if type(bs) ~= "table" or unit == nil or bs.counted[unit] then
+			return false
+		end
+
+		bs.counted[unit] = true
+		bs.kills = bs.kills + 1
+
+		while bs.kills >= bs.next_kill do
+			bs.pending = bs.pending + 1
+			bs.next_kill = bs.next_kill + BOSS_KILL_STEP
+		end
+
+		return true
+	end
+
+	local function boss_on_killed_event(unit)
+		local bs = G.boss
+
+		if type(bs) ~= "table" or not bs.active_host or G.off then
+			return
+		end
+
+		if EntityAux.has_component(unit, "enemy") then
+			boss_record_kill(bs, unit)
+		end
+	end
+
+	local function wrap_boss_kills(hc)
+		local orig = type(hc) == "table" and hc.trigger_event
+
+		if type(orig) ~= "function" or rawget(hc, "_hb_play_boss_kills") then
+			return
+		end
+
+		hc.trigger_event = function(self, ev, unit, ...)
+			if ev == "on_killed" and unit ~= nil then
+				pcall(boss_on_killed_event, unit)
+			end
+
+			return orig(self, ev, unit, ...)
+		end
+		hc._hb_play_boss_kills = true
+	end
+
+	local function boss_pick_spawn_pos(state, ppos)
+		local world = state.world_proxy and state.world_proxy:get_world()
+		local pw = world and World.physics_world(world) or nil
+
+		for _, ring in ipairs({ { 15, 25, 12 }, { 10, 32, 16 } }) do
+			local ok, pts = pcall(SpatialSpawnUtlity.generate_points_in_donut, ppos, ring[1], ring[2], 360,
+				Quaternion.identity(), ring[3], 1, world)
+
+			if ok and type(pts) == "table" then
+				for _, p in ipairs(pts) do
+					local z = drop_ground(pw, p)
+
+					if z then
+						return Vector3(p.x, p.y, z)
+					end
+				end
+			end
+		end
+
+		-- 兜底：若物理射线不可用（或极特殊地形），直接取环上第一个点
+		local ok, pts = pcall(SpatialSpawnUtlity.generate_points_in_donut, ppos, 14, 22, 360, Quaternion.identity(), 4, 1, world)
+
+		if ok and type(pts) == "table" and pts[1] then
+			return pts[1]
+		end
+
+		return nil
+	end
+
+	local function spawn_invaded_boss(state, bs)
+		local info = BOSS_INFO[bs.enemy]
+
+		if not info or not state.entity_spawner or type(state.entity_spawner.spawn_entity) ~= "function" then
+			return false
+		end
+
+		local pm = rawget(_G, "Boot") and Boot.package_manager
+
+		if type(pm) == "table" and type(pm.is_package_online) == "function" and bs.pkg then
+			local ok_on, online = pcall(pm.is_package_online, pm, bs.pkg)
+
+			if not (ok_on and online) then
+				return false
+			end
+		end
+
+		local units = players_avatars(state)
+
+		if #units == 0 then
+			return false
+		end
+
+		local ppos = Unit.world_position(units[math.random(#units)], 0)
+		local pos = boss_pick_spawn_pos(state, ppos)
+
+		if not pos then
+			return false
+		end
+
+		local dir_v = ppos - pos
+
+		dir_v.z = 0
+
+		local rot = (Vector3.length(dir_v) > 0.01) and Quaternion.look(Vector3.normalize(dir_v), Vector3.up())
+			or Quaternion.identity()
+		local bset = rawget(_G, "BossSettings")
+		local binfo = type(bset) == "table" and type(bset.boss_spawn_info) == "table" and bset.boss_spawn_info[bs.enemy]
+		local unit_path = (type(binfo) == "table" and binfo.unit_path) or info.unit
+
+		-- 不调用 encounter_manager:add_migrated_enemy：普通高难关常满怪，原版 add_migrated_enemy 超上限时会直接秒杀新怪
+		local boss = state.entity_spawner:spawn_entity(unit_path, pos, rot)
+
+		if not boss then
+			return false
+		end
+
+		bs.spawned = bs.spawned + 1
+		log(string.format("boss_invasion: spawned #%d %s (%s) at kills=%d", bs.spawned, bs.enemy, unit_path, bs.kills))
+
+		return true
+	end
+
+	-- Boss 入侵专属 AI / 体积计算 / 索敌与脱卡优化（仅对开了 Boss 入侵的普通关卡生效，原版 Boss 战完全不动；虫族 Boss 自带钻地瞬移不改）
+	local function shallow_copy(t)
+		if type(t) ~= "table" then
+			return t
+		end
+
+		local out = {}
+
+		for k, v in pairs(t) do
+			out[k] = v
+		end
+
+		return out
+	end
+
+	local function tune_invaded_boss(unit, ctx, et)
+		if type(ctx) ~= "table" or type(ctx.settings) ~= "table" or ctx._hb_inv_tuned then
+			return
+		end
+
+		local s = shallow_copy(ctx.settings)
+		local ei = shallow_copy(s.enemy_info)
+		local si = shallow_copy(s.steering_info)
+		local fi = shallow_copy(s.flocking_info)
+
+		s.enemy_info = ei
+		s.steering_info = si
+		s.flocking_info = fi
+
+		if et == "cyborg_boss" then
+			-- 逻辑避障/碰撞计算半径减半，提高机动/转向/冲锋意愿，屏蔽掉血乱跑
+			s.unit_radius = 2
+			if si then
+				si.feeler_length = 4.5
+				si.avoidance_factor = 1.2
+			end
+			if fi then
+				fi.separation_radius = 3
+				fi.separation_factor = 3
+			end
+			if ei then
+				ei.movement_speed = 6.5
+				ei.rush_movement_speed = 10.5
+				ei.turn_speed = 2.4
+				ei.acceleration = 5.0
+				ei.turret_turn_speed = 0.5
+				ei.aggro_range = 200
+				ei.rush_stop_obstacle_distance = 3.5
+				ei.rush_distance_requirement = { 0, 22 }
+				ei.rush_angle_requirement = 70
+				ei.rush_cooldown = 2
+				ei.avoid_hp_diff = 99999999
+			end
+			if type(s.boss_info) == "table" then
+				local bi = shallow_copy(s.boss_info)
+				bi.activation_range = 200
+				bi.activation_time = 1.5
+				s.boss_info = bi
+			end
+			if type(ctx.state) == "table" then
+				ctx.state.full_feeler_length = false
+			end
+		elseif et == "illuminate_boss" then
+			-- 降低避障斥力与触须长度，大幅提升漂浮追击与转向速度，减少高频掉血逃跑
+			s.unit_radius = 1.2
+			if si then
+				si.feeler_length = 4.5
+				si.avoidance_factor = 1.8
+			end
+			if fi then
+				fi.separation_radius = 2.5
+			end
+			if ei then
+				ei.movement_speed = 6.0
+				ei.movement_speed_close_to_target = 2.2
+				ei.laser_move_speed = 2.8
+				ei.turn_speed = 0.8
+				ei.laser_turn_speed = 1.3
+				ei.acceleration = 14
+				ei.aggro_range = 200
+				ei.wanted_distance_to_target = 14
+				ei.avoid_hp_diff = 4000
+				ei.idle_wait_time_min = 0.3
+				ei.idle_wait_time_max = 0.6
+			end
+		else
+			ctx._hb_inv_tuned = true
+			return
+		end
+
+		ctx.settings = s
+		ctx._hb_inv_tuned = true
+		log(string.format("boss_invasion: tuned %s AI for normal map", tostring(et)))
+	end
+
+	local function boss_ai_tick(state, bs, dt)
+		local em = state and state.entity_manager
+		local groups = em and em.component_name_to_contexts
+		local masters = groups and groups.enemy and groups.enemy.master
+
+		if type(masters) ~= "table" then
+			return
+		end
+
+		local avatars = players_avatars(state)
+
+		if #avatars == 0 then
+			return
+		end
+
+		bs.track = bs.track or setmetatable({}, { __mode = "k" })
+
+		local now = Application.time_since_launch()
+
+		for u, ctx in pairs(masters) do
+			local et = type(ctx) == "table" and type(ctx.settings) == "table"
+				and type(ctx.settings.enemy_info) == "table" and ctx.settings.enemy_info.enemy_type
+
+			if (et == "cyborg_boss" or et == "illuminate_boss") and Unit.alive(u) then
+				local st = ctx.state
+				local hs = st and st.health_state
+
+				if hs and not hs.is_dead and not hs.is_downed then
+					if not ctx._hb_inv_tuned then
+						tune_invaded_boss(u, ctx, et)
+					end
+
+					local bpos = Unit.world_position(u, 0)
+					local nearest_u, nearest_p, nearest_d
+
+					for _, av in ipairs(avatars) do
+						local ap = Unit.world_position(av, 0)
+						local d = Vector3.distance(bpos, ap)
+
+						if not nearest_d or d < nearest_d then
+							nearest_u, nearest_p, nearest_d = av, ap, d
+						end
+					end
+
+					if nearest_u then
+						-- 丢仇恨或目标太远时主动锁定最近存活玩家
+						if not st.target_unit or not Unit.alive(st.target_unit) then
+							st.target_unit = nearest_u
+						end
+
+						local cur_name = type(st.current_state) == "table" and st.current_state.name or ""
+						local busy = (cur_name == "CyborgBossStateSpawning" or cur_name == "CyborgBossStateLocked"
+							or cur_name == "CyborgBossStateDead" or cur_name == "CyborgBossStateConstitution"
+							or cur_name == "IlluminateBossStateSpawning" or cur_name == "IlluminateBossStateDead")
+
+						local tr = bs.track[u]
+
+						if not tr then
+							tr = { x = bpos.x, y = bpos.y, t = now, cd = 0 }
+							bs.track[u] = tr
+						end
+
+						if not busy then
+							local dx, dy = bpos.x - tr.x, bpos.y - tr.y
+							local moved_sq = dx * dx + dy * dy
+
+							if moved_sq >= 3.24 then
+								tr.x, tr.y, tr.t = bpos.x, bpos.y, now
+							end
+
+							local stuck = (nearest_d > 15 and (now - tr.t) >= 4.5)
+							local too_far = (nearest_d > 58)
+
+							if (stuck or too_far) and now >= (tr.cd or 0) then
+								local new_pos = boss_pick_spawn_pos(state, nearest_p)
+
+								if new_pos then
+									local dir_v = nearest_p - new_pos
+									dir_v.z = 0
+									local rot = (Vector3.length(dir_v) > 0.01)
+										and Quaternion.look(Vector3.normalize(dir_v), Vector3.up())
+										or Quaternion.identity()
+
+									pcall(Unit.teleport_local_position, u, 0, new_pos)
+									pcall(Unit.teleport_local_rotation, u, 0, rot)
+
+									local nm = groups.navmesh_mover and groups.navmesh_mover.master and groups.navmesh_mover.master[u]
+									if nm and nm.state then
+										nm.state.position_x = new_pos.x
+										nm.state.position_y = new_pos.y
+										nm.state.position_z = new_pos.z
+										if type(nm.state.position) == "table" then
+											nm.state.position.x = new_pos.x
+											nm.state.position.y = new_pos.y
+											nm.state.position.z = new_pos.z
+										end
+										nm.state.force_move = true
+									end
+
+									st.target_unit = nearest_u
+									tr.x, tr.y, tr.t = new_pos.x, new_pos.y, now
+									tr.cd = now + 8
+									log(string.format("boss_invasion: reposition %s (%s, dist=%.1f)", tostring(et), too_far and "too_far" or "stuck", nearest_d))
+								end
+							end
+						else
+							tr.x, tr.y, tr.t = bpos.x, bpos.y, now
+						end
+					end
+				end
+			end
+		end
+	end
+
+	local function boss_draw_hud(state, bs, hd_gui, dt)
+		if G.off or not state or not state.entity_manager or not state.hud then
+			return
+		end
+
+		local enemies = state.entity_manager:get_slave_entities("enemy")
+
+		if type(enemies) ~= "table" then
+			return
+		end
+
+		local bosses = {}
+
+		for u, data in pairs(enemies) do
+			local et = type(data) == "table" and type(data.settings) == "table"
+				and type(data.settings.enemy_info) == "table" and data.settings.enemy_info.enemy_type
+
+			if et and BOSS_TYPES[et] and Unit.alive(u) then
+				local hs = EntityAux.state(u, "health")
+
+				if hs and not hs.is_dead then
+					bosses[#bosses + 1] = { u = u, hs = hs, et = et }
+				end
+			end
+		end
+
+		if #bosses == 0 then
+			return
+		end
+
+		local info = BOSS_INFO[bs.enemy]
+		local base_name = bs.boss_name or (info and info.label) or "BOSS"
+		local scale_user = hd_gui.ui_scale_user or 1
+		local w = hd_gui.design_resolution and hd_gui.design_resolution.width or 1280
+		local h = hd_gui.design_resolution and hd_gui.design_resolution.height or 720
+		local max_bars = math.min(#bosses, 3)
+
+		hd_gui:move(Vector3.zero())
+		hd_gui:set_ignore_position_scale(false)
+		hd_gui:set_current_font("body")
+
+		for i = 1, max_bars do
+			local item = bosses[i]
+			local ui_st = bs.ui_states[item.u]
+
+			if not ui_st then
+				ui_st = {}
+				bs.ui_states[item.u] = ui_st
+			end
+
+			local y = (h - 60 - (i - 1) * 44) / scale_user
+			local pos = Vector2(w * 0.5, y)
+			local label = #bosses > 1 and string.format("%s #%d", base_name, i) or base_name
+
+			if i == max_bars and #bosses > max_bars then
+				label = string.format("%s (+%d)", label, #bosses - max_bars)
+			end
+
+			hd_gui:text(label, Vector3(w * 0.5 - 110, y - 16, 1), Color(255, 255, 220, 120))
+			state.hud:draw_health_bar(dt or 0, hd_gui, ui_st, item.hs, pos, 1, "boss", true, nil, true)
+		end
+	end
+
+	-- 小地图 Boss 图标（原版 icon_map_objective_boss_01，主客机可见；纯绘制不进 mission_manager，不影响任务目标和星级）
+	local BOSS_MAP_ICON = "icon_map_objective_boss_01"
+	local BOSS_MAP_FALLBACK = "icon_map_enemy_01"
+	G.boss_map_clipped = G.boss_map_clipped or setmetatable({}, { __mode = "k" })
+
+	local function boss_draw_map(hud, hud_info, map_hd_gui)
+		if G.off or type(hud) ~= "table" or type(map_hd_gui) ~= "table" then
+			return
+		end
+
+		local gl = hud.generated_level
+
+		if type(gl) ~= "table" or not rawget(gl, "_hb_boss_invasion") then
+			return
+		end
+
+		local em = hud.entity_manager
+
+		if type(em) ~= "table" or type(em.get_slave_entities) ~= "function" then
+			return
+		end
+
+		local enemies = em:get_slave_entities("enemy")
+
+		if type(enemies) ~= "table" then
+			return
+		end
+
+		local fade = (type(hud_info) == "table" and tonumber(hud_info.fade)) or 1
+
+		if fade <= 0.01 then
+			return
+		end
+
+		local zoom = (type(hud_info) == "table" and tonumber(hud_info.map_zoom)) or 1
+		local ms = gl.map_size
+
+		if not ms or not gl.width or not gl.height then
+			return
+		end
+
+		local map_w = (ms.x or 1) * 48
+		local map_h = (ms.y or 1) * 48
+
+		if map_w <= 0 or map_h <= 0 then
+			return
+		end
+
+		if not G.boss_map_clipped[map_hd_gui] and type(map_hd_gui.add_clippable_materials) == "function" then
+			G.boss_map_clipped[map_hd_gui] = true
+			pcall(map_hd_gui.add_clippable_materials, map_hd_gui, BOSS_MAP_ICON)
+		end
+
+		local scale = math.min(350 / map_w, 350 / map_h) * zoom
+		local rot = Quaternion(Vector3(0, 0, -1), math.rad(-45))
+		local base_sz = (rawget(_G, "IS_PSVITA") and not rawget(_G, "IS_PSTV")) and 64 or 34
+		local t = Application.time_since_launch()
+		local pulse = 0.5 + 0.5 * math.sin(t * 5)
+		local ring_sz = base_sz * (1.15 + 0.35 * pulse)
+
+		for u, data in pairs(enemies) do
+			local et = type(data) == "table" and type(data.settings) == "table"
+				and type(data.settings.enemy_info) == "table" and data.settings.enemy_info.enemy_type
+
+			if et and BOSS_TYPES[et] and Unit.alive(u) then
+				local hs = EntityAux.state(u, "health")
+
+				if hs and not hs.is_dead then
+					local wp = Unit.world_position(u, 0)
+					local rel = Vector3(wp.x - gl.width * 0.5 * 24, wp.y - gl.height * 0.5 * 24, 0)
+					local mp = Quaternion.rotate(rot, rel)
+					local px, py = mp.x * scale * 2, mp.y * scale * 2
+
+					pcall(map_hd_gui.image, map_hd_gui, "map_marker_ping",
+						Vector3(px - ring_sz * 0.5, py - ring_sz * 0.5, 8.5),
+						Vector2(ring_sz, ring_sz), Color(math.floor(170 * fade * (1 - 0.4 * pulse)), 255, 65, 50))
+
+					local ok_ic = pcall(map_hd_gui.image, map_hd_gui, BOSS_MAP_ICON,
+						Vector3(px - base_sz * 0.5, py - base_sz * 0.5, 9),
+						Vector2(base_sz, base_sz), Color(math.floor(255 * fade), 255, 75, 55))
+
+					if not ok_ic then
+						pcall(map_hd_gui.image, map_hd_gui, BOSS_MAP_FALLBACK,
+							Vector3(px - base_sz * 0.4, py - base_sz * 0.4, 9),
+							Vector2(base_sz * 0.8, base_sz * 0.8), Color(math.floor(255 * fade), 255, 55, 45))
+					end
+				end
+			end
+		end
+	end
+
+	local function wrap_boss_map(hud_cls)
+		local orig = type(hud_cls) == "table" and rawget(hud_cls, "draw_map")
+
+		if type(orig) ~= "function" or rawget(hud_cls, "_hb_play_boss_map") then
+			return
+		end
+
+		hud_cls.draw_map = function(self, dt, avatar_unit, hud_info, map_hd_gui, player_idx, ...)
+			local r = { orig(self, dt, avatar_unit, hud_info, map_hd_gui, player_idx, ...) }
+
+			pcall(boss_draw_map, self, hud_info, map_hd_gui)
+
+			return unpack(r)
+		end
+		hud_cls._hb_play_boss_map = true
+	end
+
+	local function boss_update(state, dt)
+		local gl = type(state) == "table" and state.generated_level or nil
+
+		if G.off or type(gl) ~= "table" or not rawget(gl, "_hb_boss_invasion") then
+			if G.boss then
+				boss_reset()
+			end
+
+			return
+		end
+
+		local bs = G.boss
+
+		if type(bs) ~= "table" or bs.gl ~= gl then
+			boss_reset()
+
+			local bname = nil
+			local bu = rawget(_G, "BossUtility")
+
+			if type(bu) == "table" and type(bu.get_boss_name) == "function" and gl.seed then
+				local ok_n, nm = pcall(bu.get_boss_name, gl.seed)
+
+				if ok_n and type(nm) == "string" and nm ~= "" then
+					bname = nm
+				end
+			end
+
+			bs = {
+				gl = gl,
+				enemy = gl.enemy,
+				pkg = rawget(gl, "_hb_boss_pkg"),
+				boss_name = bname,
+				kills = 0,
+				next_kill = BOSS_KILL_STEP,
+				pending = 0,
+				spawned = 0,
+				retry = 0,
+				active_host = false,
+				counted = setmetatable({}, { __mode = "k" }),
+				ui_states = setmetatable({}, { __mode = "k" }),
+				hud_id = nil,
+				hud_ref = nil
+			}
+			G.boss = bs
+		end
+
+		if not bs.hud_id and type(state.hud) == "table" and type(state.hud.register_plugin) == "function" then
+			local ok_reg, hid = pcall(state.hud.register_plugin, state.hud, function(hd_gui, hdt)
+				pcall(boss_draw_hud, state, bs, hd_gui, hdt)
+			end)
+
+			if ok_reg and hid then
+				bs.hud_id = hid
+				bs.hud_ref = state.hud
+			end
+		end
+
+		local is_host = state.is_server == true and multi_on()
+
+		bs.active_host = is_host
+
+		if not is_host then
+			return
+		end
+
+		-- 补扫已死敌人（兜底覆盖客机击杀、坠崖死等未触发本机 on_killed 的情况，与 counted 共享去重表）
+		if type(state.entity_manager) == "table" and type(state.entity_manager.get_slave_entities) == "function" then
+			local enemies = state.entity_manager:get_slave_entities("enemy")
+
+			if type(enemies) == "table" then
+				for u in pairs(enemies) do
+					if not bs.counted[u] then
+						local hs = EntityAux.state(u, "health")
+
+						if hs and (hs.is_dead or (type(hs.hitpoints) == "number" and hs.hitpoints <= (hs.constitution or 0))) then
+							boss_record_kill(bs, u)
+						end
+					end
+				end
+			end
+		end
+
+		if bs.retry > 0 then
+			bs.retry = bs.retry - (dt or 0)
+		end
+
+		if bs.pending > 0 and bs.retry <= 0 then
+			if spawn_invaded_boss(state, bs) then
+				bs.pending = bs.pending - 1
+				bs.retry = 2.0
+			else
+				bs.retry = 1.5
+			end
+		end
+
+		pcall(boss_ai_tick, state, bs, dt)
+	end
+
 	local function events_update(state, dt)
 		drop_update(state, dt)
+		pcall(boss_update, state, dt)
 
 		local ev = event_wanted(state)
 
@@ -1061,7 +1879,7 @@ do
 
 	-- ------------------------------------------------------------ 装了才有的事件（临时给 provinggrounds_params）
 	local SELF_EVENTS = { marksman = true, super_boots = true, what_goes_around = true,
-		get_ammo_from_hits_double_reload_time = true, sidearm_saber = true }
+		get_ammo_from_hits_double_reload_time = true, sidearm_saber = true, better_loadout = true }
 	local FAKE = {}
 
 	for name in pairs(SELF_EVENTS) do
@@ -1072,6 +1890,19 @@ do
 		local c = eff()
 
 		return c.custom and c.events and c.events[name] or false
+	end
+
+	-- 供外部模块（better_loadout_menu / better_perks / better_gear）查询「更好的战略配备」是否开启
+	function G.is_better_loadout()
+		local c = eff()
+
+		return c.custom == true and type(c.events) == "table" and c.events.better_loadout == true
+	end
+
+	function G.is_better_loadout_live()
+		local c = live()
+
+		return c.custom == true and type(c.events) == "table" and c.events.better_loadout == true
 	end
 
 	local function with_fake(gl, name, fn, ...)
@@ -1323,6 +2154,173 @@ do
 		hc._hb_play_boots = true
 	end
 
+	-- 换弹惊喜（填弹惊喜）提箱子修复（合自 3374a08d）：原版 CharacterStateCarry 换弹不走 CharacterStateReload，
+	-- 导致提箱子时副武器和单手主武器换弹完成都不会触发 reload_surprise 换枪。
+	local function wrap_carry_surprise(csc)
+		if type(csc) ~= "table" or rawget(csc, "_hb_play_carry_surprise") or type(csc.update) ~= "function" then
+			return
+		end
+
+		local FILTER = {
+			melee = "melee",
+			support = "support",
+			laserrifle = "laserrifle",
+			arcrifle = "arcrifle"
+		}
+
+		local function pick_primary(upgrades, cur_path)
+			local ls = rawget(_G, "LoadoutSettings")
+			local lsm = rawget(_G, "LuaSettingsManager")
+
+			if type(ls) == "table" and type(ls.primary_weapon) == "table"
+				and type(ls.get_upgraded_primary_weapon) == "function"
+				and type(lsm) == "table" and type(lsm.get_modified_settings) == "function" then
+				local pool = {}
+
+				for _, item in ipairs(ls.primary_weapon) do
+					if not FILTER[item.group] and item.unit_path ~= cur_path then
+						local upg = upgrades and upgrades[item.name] or 0
+						local ok_u, upgraded = pcall(ls.get_upgraded_primary_weapon, item.name, upg)
+
+						if ok_u and type(upgraded) == "table" and upgraded.unit_path then
+							local ok_m, mod = pcall(lsm.get_modified_settings, lsm, upgraded.unit_path, upg)
+							local attrs = ok_m and type(mod) == "table" and mod.weapon_info and mod.weapon_info.attributes
+
+							if attrs and attrs.sidearm then
+								pool[#pool + 1] = { w = upgraded, upg = upg, mod = mod }
+							end
+						end
+					end
+				end
+
+				if #pool > 0 then
+					local pick = pool[math.random(#pool)]
+
+					return pick.w, pick.upg, pick.mod, true
+				end
+			end
+
+			local pgc = rawget(_G, "ProvinggroundsConditions")
+			local w, upg = pgc.get_random_upgraded_primary_weapon_by_filter(FILTER, upgrades, cur_path)
+			local mod = lsm:get_modified_settings(w.unit_path, upg)
+			local one_hand = type(mod) == "table" and mod.weapon_info and mod.weapon_info.attributes and mod.weapon_info.attributes.sidearm or false
+
+			return w, upg, mod, one_hand
+		end
+
+		local function trigger_swap(unit, st, weapon)
+			local lsm = rawget(_G, "LuaSettingsManager")
+			local pgc = rawget(_G, "ProvinggroundsConditions")
+
+			if type(lsm) ~= "table" or type(pgc) ~= "table" then
+				return
+			end
+
+			local cfg = lsm:get_settings_by_unit(weapon)
+
+			if type(cfg) ~= "table" or cfg.pickup_info then
+				return
+			end
+
+			local cur_path = Unit.get_data(weapon, "settings_path")
+			local w_st = EntityAux.state_master_interface(weapon, "weapon")
+			local inv = EntityAux.has_component(unit, "inventory") and EntityAux.state(unit, "inventory") or nil
+			local slot = "primary_weapon"
+
+			if inv and inv.sidearm_weapon == weapon then
+				slot = "sidearm_weapon"
+			elseif inv and inv.primary_weapon == weapon then
+				slot = "primary_weapon"
+			elseif w_st and w_st.weapon_info
+				and ((w_st.attributes and w_st.attributes.sidearm) or (w_st.weapon_info.attributes and w_st.weapon_info.attributes.sidearm))
+				and not (w_st.hud_info and w_st.hud_info.mag_icon and (string.find(w_st.hud_info.mag_icon, "machinegun") or string.find(w_st.hud_info.mag_icon, "shotgun"))) then
+				slot = "sidearm_weapon"
+			end
+
+			local upgrades = st.item_upgrades
+
+			if not upgrades and rawget(_G, "SaveManager") and rawget(_G, "UserManager") then
+				local ok_u, u = pcall(function()
+					return SaveManager:user_get("item_upgrades", UserManager:get_user_id(0))
+				end)
+
+				if ok_u then
+					upgrades = u
+					st.item_upgrades = u
+				end
+			end
+
+			local picked, upg, mod, one_hand
+
+			if slot == "primary_weapon" then
+				picked, upg, mod, one_hand = pick_primary(upgrades, cur_path)
+			else
+				picked, upg = pgc.get_random_upgraded_sidearm_weapon(upgrades, cur_path)
+				mod = lsm:get_modified_settings(picked.unit_path, upg)
+				one_hand = true
+			end
+
+			if type(picked) ~= "table" or not picked.unit_path or type(mod) ~= "table" or not mod.weapon_info then
+				return
+			end
+
+			local cmd = {
+				infinite_mags = false,
+				ignore_set_ammo = false,
+				num_mags = 1,
+				weapon_slot = slot,
+				weapon_path = picked.unit_path,
+				num_rounds = mod.weapon_info.magazine_capacity,
+				upgrade_value = upg
+			}
+
+			if slot == "primary_weapon" and not one_hand then
+				cmd.ignore_auto_weapon_switch = true
+			end
+
+			EntityAux.queue_command_master(unit, "inventory", "set_weapon", cmd)
+
+			if cmd.ignore_auto_weapon_switch and inv and inv.sidearm_weapon and Unit.alive(inv.sidearm_weapon) then
+				EntityAux.queue_command_master(unit, "inventory", "wield", { weapon = "sidearm_weapon" })
+			end
+
+			st.carry_is_switching_weapon = true
+			st.carry_was_firing = false
+			st.carry_was_aiming = false
+		end
+
+		local orig = csc.update
+
+		csc.update = function(unit, ctx, dt, ext, ...)
+			local st = type(ctx) == "table" and ctx.state or nil
+			local weapon = st and st.current_weapon or nil
+			local finishing = false
+
+			if st and st.reload_surprise and st.carry_is_reloading and not st.is_dropping and not st.carry_is_map
+				and weapon ~= nil and Unit.alive(weapon) then
+				local ok_w, w_st = pcall(EntityAux.state_master_interface, weapon, "weapon")
+
+				if ok_w and type(w_st) == "table" and not w_st.is_reloading then
+					finishing = true
+				end
+			end
+
+			local res = { orig(unit, ctx, dt, ext, ...) }
+
+			if finishing and st and st.reload_surprise and st.carry_is_reloading == false
+				and not st.carry_is_switching_weapon and st.current_weapon == weapon and Unit.alive(weapon) then
+				local ok_s, err_s = pcall(trigger_swap, unit, st, weapon)
+
+				if not ok_s then
+					log("carry reload surprise error: " .. tostring(err_s))
+				end
+			end
+
+			return unpack(res, 1, table.maxn(res))
+		end
+		csc._hb_play_carry_surprise = true
+	end
+
 	local function install_self_events()
 		local fa, fl, bw = rawget(_G, "FirearmComponent"), rawget(_G, "FlameweaponComponent"), rawget(_G, "BeamweaponComponent")
 		local ch, hc = rawget(_G, "CharacterComponent"), rawget(_G, "HealthComponent")
@@ -1336,6 +2334,7 @@ do
 		wrap_boots_damage(hc)
 		wrap_ammo_init(fa)
 		wrap_ammo_init(fl)
+		wrap_carry_surprise(rawget(_G, "CharacterStateCarry"))
 	end
 
 	-- ------------------------------------------------------------ 环境：鬼城（V0.97 第 ③ 步）
@@ -1642,6 +2641,9 @@ do
 	-- ------------------------------------------------------------ 挂钩
 	local function install()
 		install_self_events()
+		wrap_boss_kills(rawget(_G, "HealthComponent"))
+		wrap_boss_level(rawget(_G, "GeneratedLevel"))
+		wrap_boss_map(rawget(_G, "Hud"))
 		wrap_spawn_levels(rawget(_G, "GeneratedLevel"))
 		local game = rawget(_G, "StateGame")
 
@@ -1722,8 +2724,14 @@ do
 			return
 		end
 
-		if name ~= "game" and G.mgr then
-			stop_events()
+		if name ~= "game" then
+			if G.mgr then
+				stop_events()
+			end
+
+			if G.boss then
+				boss_reset()
+			end
 		end
 
 		-- 这一关结束了（当前 state 里的关卡不是定下设置的那个）：下一关再按最新设置定
@@ -1756,6 +2764,10 @@ do
 				running[#running + 1] = GHOST
 			end
 
+			if type(state.generated_level) == "table" and rawget(state.generated_level, "_hb_boss_invasion") and not G.off then
+				running[#running + 1] = "boss_invasion"
+			end
+
 			for ev in pairs(SELF_EVENTS) do
 				if self_on(ev) and not state.provinggrounds_seed then
 					running[#running + 1] = ev
@@ -1782,6 +2794,13 @@ do
 	G.will_ghost = will_ghost
 	G.parse_play = parse_play
 	G.play_string = play_string
+	G.boss_pkg = boss_invasion_pkg
+	G.boss_update = boss_update
+	G.boss_record_kill = boss_record_kill
+	G.boss_reset = boss_reset
+	G.wrap_boss_level = wrap_boss_level
+	G.wrap_boss_kills = wrap_boss_kills
+	G.wrap_boss_map = wrap_boss_map
 
 	local wm = rawget(_G, "WorldManager")
 

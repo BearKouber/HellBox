@@ -34,7 +34,19 @@ do
 	HellBoxHostLoadout = G
 
 	local KEY = "hellbox_lo"
-	local SLOTS = { "perk", "primary", "s5", "s6", "s7", "s8" }
+	local SLOTS = { "perk", "primary", "sidearm", "grenade", "s5", "s6", "s7", "s8" }
+	local EXTRA_PERKS = { perk_reload_master = true, perk_driver_license = true }
+	local VALID_SIDEARMS = {
+		weapon_pistol = true, perk_revolver_sidearm = true, perk_flamepistol_sidearm = true,
+		perk_plasmapistol_sidearm = true, weapon_saber = true,
+	}
+	local VALID_GRENADES = {
+		grenade_frag = true, perk_grenade_incendiary = true, perk_grenade_stun = true, perk_grenade_smoke = true,
+	}
+	local FREE_ITEMS = {
+		weapon_pistol = true, weapon_saber = true, grenade_frag = true,
+		perk_reload_master = true, perk_driver_license = true,
+	}
 
 	local function hb_dir()
 		local appdata = os.getenv and os.getenv("APPDATA")
@@ -58,14 +70,28 @@ do
 			return RANDOM
 		end
 
+		if kind == "perks" and EXTRA_PERKS[name] then
+			return name
+		elseif kind == "sidearm" then
+			return VALID_SIDEARMS[name] and name or nil
+		elseif kind == "grenade" then
+			return VALID_GRENADES[name] and name or nil
+		end
+
 		local ok, item = pcall(LoadoutSettings.get_item, kind, name)
 
 		return ok and type(item) == "table" and name or nil
 	end
 
-	local function from_parts(perk, primary, s5, s6, s7, s8)
-		local r = { perk = valid("perks", perk), primary = valid("primary_weapon", primary), s = {} }
-		local any = r.perk ~= nil or r.primary ~= nil
+	local function from_parts(perk, primary, s5, s6, s7, s8, sidearm, grenade)
+		local r = {
+			perk = valid("perks", perk),
+			primary = valid("primary_weapon", primary),
+			sidearm = valid("sidearm", sidearm),
+			grenade = valid("grenade", grenade),
+			s = {}
+		}
+		local any = r.perk ~= nil or r.primary ~= nil or r.sidearm ~= nil or r.grenade ~= nil
 
 		local ss = { s5, s6, s7, s8 }
 
@@ -82,7 +108,14 @@ do
 			return " "
 		end
 
-		return table.concat({ "1", r.perk or "", r.primary or "", r.s[5] or "", r.s[6] or "", r.s[7] or "", r.s[8] or "" }, "|")
+		local parts = { "1", r.perk or "", r.primary or "", r.s[5] or "", r.s[6] or "", r.s[7] or "", r.s[8] or "" }
+
+		if r.sidearm or r.grenade then
+			parts[8] = r.sidearm or ""
+			parts[9] = r.grenade or ""
+		end
+
+		return table.concat(parts, "|")
 	end
 
 	local function from_string(text)
@@ -96,7 +129,7 @@ do
 			p[#p + 1] = part
 		end
 
-		return from_parts(p[2], p[3], p[4], p[5], p[6], p[7])
+		return from_parts(p[2], p[3], p[4], p[5], p[6], p[7], p[8], p[9])
 	end
 
 	-- 房主自己的规则文件（内容变了才重读）
@@ -114,11 +147,18 @@ do
 
 		f:close()
 
-		if text == G.file_text then
+		local opts = rawget(_G, "HellBoxOptions")
+		local xf = type(opts) == "table" and opts.xp_freeze == true
+		local hp = rawget(_G, "HellBoxPlay")
+		local bl_on = type(hp) == "table" and type(hp.is_better_loadout_live) == "function" and hp.is_better_loadout_live() == true
+
+		if text == G.file_text and xf == G.file_xf and bl_on == G.file_bl then
 			return
 		end
 
 		G.file_text = text
+		G.file_xf = xf
+		G.file_bl = bl_on
 
 		local kv = {}
 
@@ -130,7 +170,16 @@ do
 			end
 		end
 
-		local rule = text:match("^HBLO1") and kv.on == "1" and from_parts(kv.perk, kv.primary, kv.s5, kv.s6, kv.s7, kv.s8) or nil
+		local kv_perk = kv.perk
+		local kv_sidearm = bl_on and kv.sidearm or nil
+		local kv_grenade = bl_on and kv.grenade or nil
+
+		if not bl_on and kv_perk and EXTRA_PERKS[kv_perk] then
+			kv_perk = nil
+		end
+
+		local rule = text:match("^HBLO1") and kv.on == "1"
+			and from_parts(kv_perk, kv.primary, kv.s5, kv.s6, kv.s7, kv.s8, kv_sidearm, kv_grenade) or nil
 
 		-- 2026-11-19 发行抢先版 用户定：固定格只能定房主自己解锁了的（HellBox 下拉框里没解锁的选不了）；以前存下的没解锁的那格
 		--   当「自由」（profile_tool.lua 的 item_on）。只管房主自己的文件，客机收到房主的规则照用（那是房主解锁了的）。
@@ -142,11 +191,12 @@ do
 			local unsure = false
 
 			local function keep(kind, v)
-				if v == nil or v == RANDOM then
+				if v == nil or v == RANDOM or FREE_ITEMS[v] then
 					return v
 				end
 
-				local ok, yes = pcall(item_on, kind, v)
+				local check_kind = (kind == "sidearm" or kind == "grenade") and "perks" or kind
+				local ok, yes = pcall(item_on, check_kind, v)
 
 				if not ok or yes == nil then
 					unsure = true
@@ -163,8 +213,10 @@ do
 
 			rule.perk = keep("perks", rule.perk)
 			rule.primary = keep("primary_weapon", rule.primary)
+			rule.sidearm = keep("sidearm", rule.sidearm)
+			rule.grenade = keep("grenade", rule.grenade)
 
-			local any = rule.perk ~= nil or rule.primary ~= nil
+			local any = rule.perk ~= nil or rule.primary ~= nil or rule.sidearm ~= nil or rule.grenade ~= nil
 
 			for i = 5, 8 do
 				rule.s[i] = keep("stratagems", rule.s[i])
@@ -406,6 +458,10 @@ do
 			return r.perk
 		elseif kind == "primary_weapon" then
 			return r.primary
+		elseif kind == "sidearm" then
+			return r.sidearm
+		elseif kind == "grenade" then
+			return r.grenade
 		elseif kind == "stratagems" then
 			return r.s[id]
 		end
@@ -423,6 +479,10 @@ do
 	local function is_random(kind, id)
 		return slot_value(kind, id) == RANDOM
 	end
+
+	G.slot_value = slot_value
+	G.locked = locked
+	G.is_random = is_random
 
 	-- 选装备界面的一格（loadout_menu 里的 {type=, id=}）：nil / "fixed" / "random"
 	function G.slot_mode(e)
