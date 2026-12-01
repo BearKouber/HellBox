@@ -35,6 +35,8 @@ SPEC = [
     ("self_bright_percent", "number", 30, (5, 200, 5)),  # 2026-11-27 上限 200%
     # ── 显示：网络冲突显示（src/hellbox_net_conflict.lua 读；2026-11-29 用户要：掉出房间时直接显示与哪位玩家断开连接）──
     ("net_conflict_show", "toggle", True, None),
+    # ── 显示：简化 HUD（src/hellbox_8p.lua 读；2026-12-01 用户要：默认关闭即常驻显示所有人完整 HUD，开启后仅显示自己与右上角阵亡队友、按 Tab 展开全部）──
+    ("simple_hud", "toggle", False, None),
 ]
 KIND = {key: kind for key, kind, _, _ in SPEC}
 DEFAULT = {key: default for key, _, default, _ in SPEC}

@@ -341,18 +341,41 @@ do
 			save_and_set(t, "weapon_info.shots_per_round", 16)
 		end)
 
-		-- 3) SMG-45 防卫者：基础伤害 +20（60->80），暴击伤害 +20（70->90）
+		-- 3) SMG-45 防卫者：射程 13->18m，伤害 60/70 -> 80/90，射速 500->550，高机动快换弹（1.2s / 0.7s，换弹移速 1.5x）
 		for_unit_tables("equipment/wep_submachinegun_01", function(t)
-			add_val(t, "weapon_info.power", 20)
-			add_val(t, "weapon_info.power_crit", 20)
+			save_and_set(t, "weapon_info.power", 80)
+			save_and_set(t, "weapon_info.power_crit", 90)
+			save_and_set(t, "weapon_info.firerate", 550)
+			save_and_set(t, "weapon_info.range", 18)
+			save_and_set(t, "weapon_info.reload_duration", 1.2)
+			save_and_set(t, "weapon_info.reload_duration_fast", 0.7)
+			save_and_set(t, "weapon_info.move_speed_reload", 1.5)
 		end)
 
-		-- 4) SMG-34 忍者：穿甲弹升级位改为不可阻挡（unstoppable）
+		-- 3B) MP-98 骑士：射程 13->18m，伤害 60/70 -> 70/85，备弹 6/12 -> 8/16，高机动快换弹（1.2s / 0.7s，换弹移速 1.5x）
+		for_unit_tables("equipment/wep_submachinegun_02", function(t)
+			save_and_set(t, "weapon_info.power", 70)
+			save_and_set(t, "weapon_info.power_crit", 85)
+			save_and_set(t, "weapon_info.magazines", 8)
+			save_and_set(t, "weapon_info.magazines_max", 16)
+			save_and_set(t, "weapon_info.range", 18)
+			save_and_set(t, "weapon_info.reload_duration", 1.2)
+			save_and_set(t, "weapon_info.reload_duration_fast", 0.7)
+			save_and_set(t, "weapon_info.move_speed_reload", 1.5)
+		end)
+
+		-- 4) SMG-34 忍者：射程 13->20m，伤害 70/80 -> 80/95，穿甲升级位保留穿甲同时获得穿透（unstoppable），高机动快换弹
 		for_unit_tables("equipment/wep_submachinegun_03", function(t)
+			save_and_set(t, "weapon_info.power", 80)
+			save_and_set(t, "weapon_info.power_crit", 95)
+			save_and_set(t, "weapon_info.range", 20)
+			save_and_set(t, "weapon_info.reload_duration", 1.2)
+			save_and_set(t, "weapon_info.reload_duration_fast", 0.7)
+			save_and_set(t, "weapon_info.move_speed_reload", 1.5)
+
 			local orig_ap = get_orig(t, "weapon_info.attributes.armorpiercing")
 
 			if orig_ap == true then
-				save_and_set(t, "weapon_info.attributes.armorpiercing", false)
 				save_and_set(t, "weapon_info.attributes.unstoppable", true)
 			end
 		end)
@@ -622,10 +645,12 @@ do
 			end
 		end)
 
-		-- 31) 外层空间轨道激光炮攻击：外围和内部伤害都 x10
+		-- 31) 外层空间轨道激光炮攻击：外围和内部伤害都 x10，无视护甲（稳定摧毁防空炮/光能信标），并解锁锁定生化战车与虫族重甲巨兽
 		for_unit_tables("gameobjects/orbital_strike", function(t)
 			mul_val(t, "explosive_info.center_power", 10.0)
 			mul_val(t, "explosive_info.blast_power", 10.0)
+			save_and_set(t, "explosive_info.ignore_armor", true)
+			save_and_set(t, "homing_info.untargetable_units", {})
 		end)
 
 		-- 32) “大锤”精准火炮：冷却时间 120 -> 90s（外围伤害 650 -> 2000 在 ExplosionManager Hook 里实现）
@@ -1014,7 +1039,7 @@ do
 
 	-- 5) ExplosionManager.do_explosion Hook（正确 7 参数签名：self, src_unit, pos_box, expl_info, attacker_unit, owner_unit, col_filter）
 	--    - 大锤精准火炮（gameobject_precision_artillery）：外围伤害 650 -> 2000
-	--    - EAT-17 / 践踏者导弹：保底无视护甲
+	--    - EAT-17 / 践踏者导弹 / 轨道激光炮：保底无视护甲
 	local function hook_explosions()
 		local em = rawget(_G, "ExplosionManager")
 
@@ -1033,7 +1058,7 @@ do
 				if combined:find("precision_artillery") then
 					expl_info = shallow_copy(expl_info)
 					expl_info.blast_power = 2000
-				elseif combined:find("wep_law_01") or combined:find("homing_missile_mech") or combined:find("homing_missile_anti_tank") then
+				elseif combined:find("wep_law_01") or combined:find("homing_missile_mech") or combined:find("homing_missile_anti_tank") or combined:find("orbital_strike") then
 					expl_info = shallow_copy(expl_info)
 					expl_info.ignore_armor = true
 				end
@@ -1287,24 +1312,35 @@ do
 		hc._hb_bg_orbital_obj = true
 	end
 
-	-- 10) 冲锋枪单手持 + 左手副武器共存（左键冲锋枪，近战键左手副武器，R 键左右手独立且优先换弹匣百分比更少的一把）
+	-- 10) 冲锋枪单手快拔：
+	--     - 副武器为军刀时，手持冲锋枪按近战键无 CD 瞬切军刀并挥砍，动作结束自动无 CD 切回冲锋枪
+	--     - 冲锋枪与任意副武器互切享受极速切枪（0.04s）
 	do
-		local ALLOWED_DUAL_STATES = {
-			CharacterStateIdle = true,
-			CharacterStateWalk = true,
-			CharacterStateSprint = true,
-			CharacterStateAim = true,
-			CharacterStateAimWalk = true,
+		local FIRE_STATES = {
 			CharacterStateFire = true,
 			CharacterStateWalkFire = true,
 			CharacterStateAimFire = true,
 			CharacterStateAimWalkFire = true,
-			CharacterStateReload = true,
 		}
 
-		local dual_linked = setmetatable({}, { __mode = "k" }) -- char_unit -> sidearm_unit
-		local offhand_saber_cd = setmetatable({}, { __mode = "k" }) -- char_unit -> sec
-		local offhand_was_firing = setmetatable({}, { __mode = "k" }) -- sidearm_unit -> true
+		local NO_RETURN_STATES = {
+			CharacterStateDead = true,
+			CharacterStateSwitchWeapon = true,
+			CharacterStateDownedIdle = true,
+			CharacterStateDownedAim = true,
+			CharacterStateDownedAimFire = true,
+			CharacterStateDownedCrawl = true,
+			CharacterStateDownedReload = true,
+			CharacterStateDownedGetUp = true,
+			CharacterStateDownedKnockedDown = true,
+			CharacterStateDownedThrow = true,
+			CharacterStateDownedStratagems = true,
+			CharacterStateDownedStratagemsThrow = true,
+			CharacterStateDownedMelee = true,
+			CharacterStateDownedSwitchWeapon = true,
+		}
+
+		local quick_saber_return = setmetatable({}, { __mode = "k" }) -- char_unit -> { weapon = smg_u }
 
 		local function is_smg_unit(wunit)
 			return wunit ~= nil and Unit.alive(wunit) and unit_path_of(wunit):find("wep_submachinegun_") ~= nil
@@ -1314,253 +1350,145 @@ do
 			return wunit ~= nil and Unit.alive(wunit) and unit_path_of(wunit):find("wep_saber") ~= nil
 		end
 
-		local function sidearm_label(wunit)
-			local p = unit_path_of(wunit)
-
-			if p:find("wep_saber") then
-				return "军刀"
-			elseif p:find("wep_revolver") then
-				return "神枪手"
-			elseif p:find("wep_flamepistol") then
-				return "烈焰"
-			elseif p:find("wep_plasmapistol") then
-				return "焦痕"
-			elseif p:find("wep_pistol") then
-				return "P2"
+		local function is_char_alive_standing(unit, cst, inv)
+			if not unit or not Unit.alive(unit) or type(cst) ~= "table" or type(inv) ~= "table" then
+				return false
 			end
 
-			return "副武器"
+			if cst.is_seated or cst.current_seat_unit or inv.held_grenade then
+				return false
+			end
+
+			if cst.current_carry_unit and Unit.alive(cst.current_carry_unit) then
+				return false
+			end
+
+			local hst = EntityAux.has_component(unit, "health") and EntityAux.state(unit, "health") or nil
+
+			if type(hst) == "table" and (hst.is_dead or hst.is_downed) then
+				return false
+			end
+
+			return true
 		end
 
-		local function get_dual_wield_pair(char_unit, cst)
-			if not active() or not char_unit or not Unit.alive(char_unit) then
-				return nil
+		local function instant_equip_weapon(char_unit, inv, new_wep)
+			if not char_unit or not Unit.alive(char_unit) or type(inv) ~= "table" or not new_wep or not Unit.alive(new_wep) then
+				return false
 			end
 
-			if type(cst) ~= "table" or cst.is_seated or cst.current_seat_unit then
-				return nil
+			local old_wep = inv.current_weapon
+
+			if old_wep == new_wep then
+				return true
 			end
 
-			local cur_st = cst.current_state
-			local st_name = type(cur_st) == "table" and cur_st.name or nil
+			if old_wep and Unit.alive(old_wep) then
+				if EntityAux.has_interface(old_wep, "weapon") then
+					pcall(EntityAux.queue_command_master_interface, old_wep, "weapon", "firing_auto", false)
+				end
 
-			if not st_name or not ALLOWED_DUAL_STATES[st_name] then
-				return nil
-			end
-
-			if EntityAux.has_component(char_unit, "health") then
-				local hst = EntityAux.state(char_unit, "health")
-
-				if type(hst) == "table" and (hst.is_dead or hst.is_downed) then
-					return nil
+				if EntityAux.has_component(old_wep, "equipment") then
+					pcall(EntityAux.queue_command_master, old_wep, "equipment", "holster")
 				end
 			end
 
-			if not EntityAux.has_component(char_unit, "inventory") then
-				return nil
+			if EntityAux.has_component(new_wep, "equipment") then
+				pcall(EntityAux.queue_command_master, new_wep, "equipment", "wielder", char_unit)
+				pcall(EntityAux.queue_command_master, new_wep, "equipment", "wield")
 			end
 
-			local inv = EntityAux.state_master(char_unit, "inventory") or EntityAux.state(char_unit, "inventory")
-
-			if type(inv) ~= "table" or inv.held_grenade then
-				return nil
+			if EntityAux.has_component(new_wep, "melee") then
+				pcall(EntityAux.queue_command_slave, new_wep, "melee", "wielder", char_unit)
 			end
 
-			local primary = cst.current_weapon or inv.current_weapon
-			local sidearm = inv.sidearm_weapon
+			inv.current_weapon = new_wep
+			inv.last_weapon = new_wep
+			inv.switch_weapon_time = -1
+			inv.dirty = true
 
-			if not is_smg_unit(primary) or not sidearm or not Unit.alive(sidearm) or sidearm == primary then
-				return nil
-			end
-
-			return primary, sidearm, inv
+			return true
 		end
 
-		local function is_device_key_held(dev_type, key_name, pad_num)
-			if type(key_name) ~= "string" or key_name == "" then
-				return false
-			end
+		local function restore_smg_after_saber(unit, cst, inv, next_state)
+			local ret = quick_saber_return[unit]
 
-			local ok, down = pcall(function()
-				if dev_type == "mouse" then
-					local m = rawget(_G, "Mouse")
-					local idx = m and m.button_index and m.button_index(key_name)
-
-					return idx and m.button and (m.button(idx) > 0) or false
-				elseif dev_type == "pad" then
-					local pads = rawget(_G, "Pads")
-					local p = (type(pads) == "table" and pads[pad_num]) or rawget(_G, "Pad" .. tostring(pad_num))
-					local idx = p and p.button_index and p.button_index(key_name)
-
-					return idx and p.button and (p.button(idx) > 0) or false
-				else
-					local kb = rawget(_G, "Keyboard")
-					local idx = kb and kb.button_index and kb.button_index(key_name)
-
-					return idx and kb.button and (kb.button(idx) > 0) or false
-				end
-			end)
-
-			return ok and down == true
-		end
-
-		local function is_melee_button_held(char_unit)
-			if not char_unit or not Unit.alive(char_unit) or not EntityAux.has_component(char_unit, "input") then
-				return false
-			end
-
-			local ist = EntityAux.state_master(char_unit, "input")
-			local pad_num = type(ist) == "table" and ist.pad_number or nil
-
-			if pad_num == nil then
-				return false
-			end
-
-			local is_kbm = (pad_num == _G.KEYBOARD_MOUSE_PAD_NUMBER or pad_num == 0)
-			local ir = rawget(_G, "InputRebinder")
-			local ctrl_key = is_kbm and "keyboard_mouse" or ("pad" .. tostring(pad_num))
-			local entry = nil
-
-			if type(ir) == "table" and type(ir.keybindings) == "table" and type(ir.output_lookup) == "table" then
-				local lkp = ir.output_lookup[ctrl_key]
-				local kbs = ir.keybindings[ctrl_key]
-				local idx = type(lkp) == "table" and lkp.melee or nil
-
-				if idx and type(kbs) == "table" then
-					entry = kbs[idx]
-				end
-			end
-
-			if type(entry) == "table" then
-				local dt = entry.controller_type or (is_kbm and "keyboard" or "pad")
-
-				if is_device_key_held(dt, entry.key, pad_num) or is_device_key_held(dt, entry.alt_key, pad_num) then
-					return true
-				end
-
-				return false
-			end
-
-			if is_kbm then
-				return is_device_key_held("keyboard", "q", pad_num)
-			end
-
-			return is_device_key_held("pad", "b", pad_num)
-		end
-
-		local function link_sidearm_left_hand(world, char_unit, sidearm)
-			if not world or not Unit.alive(char_unit) or not Unit.alive(sidearm) then
-				return false
-			end
-
-			if not Unit.has_node(char_unit, "l_hand_attach") then
-				return false
-			end
-
-			local ok = pcall(function()
-				local lnode = Unit.node(char_unit, "l_hand_attach")
-
-				World.unlink_unit(world, sidearm)
-				World.link_unit(world, sidearm, 0, char_unit, lnode)
-				Unit.set_local_position(sidearm, 0, Vector3.zero())
-				Unit.set_local_rotation(sidearm, 0, Quaternion.identity())
-			end)
-
-			return ok
-		end
-
-		local function relink_sidearm_holster(world, char_unit, sidearm)
-			if not world or not Unit.alive(char_unit) or not Unit.alive(sidearm) then
+			if not ret then
 				return
 			end
 
-			pcall(function()
-				local s = LuaSettingsManager:get_settings_by_unit(sidearm)
-				local ei = type(s) == "table" and s.equipment_info or nil
+			quick_saber_return[unit] = nil
 
-				if type(ei) ~= "table" or not ei.holster_node or not Unit.has_node(char_unit, ei.holster_node) then
-					return
-				end
+			local next_name = type(next_state) == "table" and next_state.name or nil
 
-				local hnode = Unit.node(char_unit, ei.holster_node)
-				local pos = ei.holster_offset and Vector3(ei.holster_offset[1], ei.holster_offset[2], ei.holster_offset[3]) or Vector3.zero()
-				local rot = Quaternion.identity()
-
-				if ei.holster_rotation then
-					rot = Quaternion.from_yaw_pitch_roll(math.rad(ei.holster_rotation[1]), math.rad(ei.holster_rotation[2]), math.rad(ei.holster_rotation[3]))
-				end
-
-				World.unlink_unit(world, sidearm)
-				World.link_unit(world, sidearm, 0, char_unit, hnode)
-				Unit.set_local_position(sidearm, 0, pos)
-				Unit.set_local_rotation(sidearm, 0, rot)
-			end)
-		end
-
-		local function ensure_sidearm_owner(char_unit, sidearm)
-			if EntityAux.owned(sidearm) and EntityAux.has_component(sidearm, "equipment") then
-				local eq_m = EntityAux.state_master(sidearm, "equipment")
-
-				if type(eq_m) == "table" and eq_m.wielder ~= char_unit then
-					pcall(EntityAux.queue_command_master, sidearm, "equipment", "wielder", char_unit)
-				end
+			if next_name and NO_RETURN_STATES[next_name] then
+				return
 			end
 
-			if EntityAux.has_component(sidearm, "melee") then
-				local mst = EntityAux.state(sidearm, "melee")
+			if not is_char_alive_standing(unit, cst, inv) then
+				return
+			end
 
-				if type(mst) == "table" and mst.wielder ~= char_unit then
-					pcall(EntityAux.queue_command_slave, sidearm, "melee", "wielder", char_unit)
+			if ret.weapon and Unit.alive(ret.weapon) and is_saber_unit(inv.current_weapon) then
+				if instant_equip_weapon(unit, inv, ret.weapon) then
+					cst.current_weapon = ret.weapon
 				end
 			end
 		end
 
-		local function stop_offhand_firing(sidearm)
-			if sidearm and offhand_was_firing[sidearm] then
-				offhand_was_firing[sidearm] = nil
+		function BG._hook_smg_quick_saber()
+			-- A) Hook CharacterStateMelee.on_enter / on_exit：
+			--    此时上一状态的 on_exit 已使用原冲锋枪安全执行完毕，再瞬切军刀并挥砍；
+			--    近战结束退出时在 on_exit 自动无 CD 切回原冲锋枪。
+			local cs_melee = rawget(_G, "CharacterStateMelee")
 
-				if Unit.alive(sidearm) and EntityAux.owned(sidearm) and EntityAux.has_interface(sidearm, "weapon") then
-					pcall(EntityAux.queue_command_master_interface, sidearm, "weapon", "firing_auto", false)
+			if type(cs_melee) == "table" and type(cs_melee.on_enter) == "function" and not rawget(cs_melee, "_hb_bg_smg_qsaber") then
+				local orig_enter = cs_melee.on_enter
+				local orig_exit = cs_melee.on_exit
+
+				cs_melee.on_enter = function(unit, ctx, prev_state, params, comp)
+					local cst = type(ctx) == "table" and ctx.state or nil
+					local inv = (unit and Unit.alive(unit) and EntityAux.has_component(unit, "inventory"))
+						and (EntityAux.state_master(unit, "inventory") or EntityAux.state(unit, "inventory")) or nil
+
+					if active() and is_char_alive_standing(unit, cst, inv) then
+						local primary = cst.current_weapon or inv.current_weapon
+						local sidearm = inv.sidearm_weapon
+
+						if is_smg_unit(primary) and is_saber_unit(sidearm) and EntityAux.owned(sidearm) then
+							if instant_equip_weapon(unit, inv, sidearm) then
+								cst.current_weapon = sidearm
+								quick_saber_return[unit] = { weapon = primary }
+							end
+						end
+					end
+
+					return orig_enter(unit, ctx, prev_state, params, comp)
 				end
-			end
-		end
 
-		local function can_reload_ratio(wunit)
-			if not wunit or not Unit.alive(wunit) or is_saber_unit(wunit) or not EntityAux.has_interface(wunit, "weapon") then
-				return false, 1.0, nil
-			end
+				if type(orig_exit) == "function" then
+					cs_melee.on_exit = function(unit, ctx, next_state, comp)
+						local res = { orig_exit(unit, ctx, next_state, comp) }
+						local cst = type(ctx) == "table" and ctx.state or nil
+						local inv = (unit and Unit.alive(unit) and EntityAux.has_component(unit, "inventory"))
+							and (EntityAux.state_master(unit, "inventory") or EntityAux.state(unit, "inventory")) or nil
 
-			local ok, wst = pcall(EntityAux.state_master_interface, wunit, "weapon")
+						restore_smg_after_saber(unit, cst, inv, next_state)
 
-			if not ok or type(wst) ~= "table" or not wst.reloadable or wst.is_reloading then
-				return false, 1.0, wst
-			end
+						return unpack(res)
+					end
+				end
 
-			local cap = tonumber(wst.magazine_capacity) or (type(wst.weapon_info) == "table" and tonumber(wst.weapon_info.magazine_capacity)) or 0
-			local cur = tonumber(wst.rounds) or 0
-
-			if cap <= 0 then
-				return false, 1.0, wst
+				cs_melee._hb_bg_smg_qsaber = true
 			end
 
-			return true, math.max(0, cur) / cap, wst
-		end
-
-		local function trigger_offhand_reload(char_unit, sidearm, sst)
-			stop_offhand_firing(sidearm)
-			pcall(EntityAux.queue_command_master_interface, sidearm, "weapon", "reload")
-
-			if EntityAux.has_component(char_unit, "customization") and type(sst) == "table" and sst.num_mags then
-				local ev = (sst.num_mags == 1) and "ammo_low" or "reloading"
-
-				pcall(EntityAux.queue_command_master, char_unit, "customization", "communication_event", ev)
-			end
-		end
-
-		function BG._hook_smg_dual_wield()
+			-- B) Hook CharacterStateMachine.update：
+			--    1. 冲锋枪与副武器互切极速切枪（0.04s）
+			--    2. 开火态按近战键直接打断并进入 CharacterStateMelee（触发瞬切军刀）
+			--    3. 兜底清理异常退出近战态时的切回状态
 			local csm = rawget(_G, "CharacterStateMachine")
 
-			if type(csm) ~= "table" or type(csm.update) ~= "function" or rawget(csm, "_hb_bg_smg_dual") then
+			if type(csm) ~= "table" or type(csm.update) ~= "function" or rawget(csm, "_hb_bg_smg_qsaber") then
 				return
 			end
 
@@ -1568,233 +1496,73 @@ do
 
 			csm.update = function(unit, ctx, dt, comp, ...)
 				local cst = type(ctx) == "table" and ctx.state or nil
-				local primary, sidearm = get_dual_wield_pair(unit, cst)
+				local inv = (unit and Unit.alive(unit) and EntityAux.has_component(unit, "inventory"))
+					and (EntityAux.state_master(unit, "inventory") or EntityAux.state(unit, "inventory")) or nil
+				local cur_st = type(cst) == "table" and cst.current_state or nil
+				local st_name = type(cur_st) == "table" and cur_st.name or nil
+				local want_fire_melee = false
 
-				if primary and sidearm and EntityAux.owned(sidearm) and type(cst.input) == "table" then
-					local d = (type(dt) == "number" and dt > 0 and dt < 0.5) and dt or (1 / 60)
+				if active() and is_char_alive_standing(unit, cst, inv) then
+					-- 1) 冲锋枪与副武器互切：极速切枪（0.04s）
+					if st_name == "CharacterStateSwitchWeapon" and type(inv.switch_weapon_time) == "number" and inv.switch_weapon_time > 0.04 then
+						local cw = inv.current_weapon
+						local lw = inv.last_weapon
+						local sa = inv.sidearm_weapon
 
-					ensure_sidearm_owner(unit, sidearm)
-
-					if offhand_saber_cd[unit] and offhand_saber_cd[unit] > 0 then
-						offhand_saber_cd[unit] = offhand_saber_cd[unit] - d
-					end
-
-					-- 1) 近战键 -> 左手副武器触发（屏蔽原版 input.melee，不打断右手冲锋枪射击与走位）
-					local melee_pressed = (cst.input.melee == true)
-					local melee_held = melee_pressed or is_melee_button_held(unit)
-
-					cst.input.melee = false
-
-					if is_saber_unit(sidearm) then
-						local mst = EntityAux.has_component(sidearm, "melee") and EntityAux.state(sidearm, "melee") or nil
-						local ready = (tonumber(offhand_saber_cd[unit]) or 0) <= 0
-							and (type(mst) ~= "table" or (tonumber(mst.melee_time) or 0) <= 0)
-
-						if (melee_pressed or melee_held) and ready then
-							pcall(EntityAux.queue_command_master, sidearm, "melee", "melee")
-
-							if comp and type(comp.trigger_event) == "function" then
-								pcall(comp.trigger_event, comp, "on_add_to_stat", unit, "melee_attacks", 1)
-							end
-
-							offhand_saber_cd[unit] = 0.35
-						end
-					elseif EntityAux.has_interface(sidearm, "weapon") then
-						local ok_ws, sst = pcall(EntityAux.state_master_interface, sidearm, "weapon")
-
-						if ok_ws and type(sst) == "table" and not sst.is_reloading then
-							if melee_pressed then
-								pcall(EntityAux.queue_command_master_interface, sidearm, "weapon", "firing_single")
-							end
-
-							if melee_held then
-								pcall(EntityAux.queue_command_master_interface, sidearm, "weapon", "firing_auto", true)
-								offhand_was_firing[sidearm] = true
-							else
-								stop_offhand_firing(sidearm)
-							end
-						else
-							stop_offhand_firing(sidearm)
+						if sa and ((cw == sa and is_smg_unit(lw)) or (lw == sa and is_smg_unit(cw))) then
+							inv.switch_weapon_time = 0.04
 						end
 					end
 
-					-- 2) 换弹键（R）：左右手独立换弹，优先换剩余弹匣百分比更低的一把
-					if cst.input.reload == true then
-						local p_ok, p_ratio = can_reload_ratio(primary)
-						local s_ok, s_ratio, s_st = can_reload_ratio(sidearm)
+					-- 2) 开火态按近战键：记录意图，等本帧 orig_update 安全结束后直接转入 CharacterStateMelee
+					if st_name and FIRE_STATES[st_name] and type(cst.input) == "table" and cst.input.melee == true then
+						local primary = cst.current_weapon or inv.current_weapon
+						local sidearm = inv.sidearm_weapon
 
-						if s_ok and (not p_ok or s_ratio < p_ratio) then
-							trigger_offhand_reload(unit, sidearm, s_st)
-							-- 消费此次 R 键，右手冲锋枪继续正常开火/移动，不被打断
-							cst.input.reload = false
+						if is_smg_unit(primary) and is_saber_unit(sidearm) and EntityAux.owned(sidearm) then
+							want_fire_melee = true
 						end
-					end
-				else
-					-- 非双持态：若有先前左手副手连射残留且当前并未正式切到副武器，立即停火
-					local prev = dual_linked[unit]
-
-					if prev and (type(cst) ~= "table" or cst.current_weapon ~= prev) then
-						stop_offhand_firing(prev)
 					end
 				end
 
-				return orig_update(unit, ctx, dt, comp, ...)
-			end
+				local res = { orig_update(unit, ctx, dt, comp, ...) }
 
-			csm._hb_bg_smg_dual = true
-		end
+				-- 若在开火态按下近战键且本帧结束后仍处于正常站立非近战态，安全执行状态切换进入军刀挥砍
+				if want_fire_melee and active() and is_char_alive_standing(unit, cst, inv) and cst.new_state == nil then
+					local after_st = cst.current_state
+					local melee_st = rawget(_G, "CharacterStateMelee")
 
-		function BG._sync_smg_dual_visuals(state, on)
-			local wp = state and state.world_proxy
-			local world = wp and type(wp.get_world) == "function" and wp:get_world() or nil
+					if type(after_st) == "table" and after_st ~= melee_st and type(melee_st) == "table" then
+						local after_name = after_st.name
 
-			if not world then
-				return
-			end
-
-			local active_chars = {}
-
-			if on then
-				for _, p in pairs(state.players or {}) do
-					local go = p.player_go
-					local ok, char_u = pcall(function()
-						return go and go:exists() and go:get("avatar_unit")
-					end)
-
-					if ok and char_u and Unit.alive(char_u) and EntityAux.has_component(char_u, "character") then
-						local cst = EntityAux.state_master(char_u, "character") or EntityAux.state(char_u, "character")
-						local primary, sidearm = get_dual_wield_pair(char_u, cst)
-
-						if primary and sidearm then
-							active_chars[char_u] = sidearm
-							ensure_sidearm_owner(char_u, sidearm)
-
-							local eq_s = EntityAux.has_component(sidearm, "equipment") and EntityAux.state(sidearm, "equipment") or nil
-
-							-- 等待第 1 帧原版 holster 完成后再挂左手，避免被 EquipmentComponent 覆盖
-							if dual_linked[char_u] ~= sidearm and type(eq_s) == "table" and eq_s.was_wielded == false and not eq_s.wielded then
-								if link_sidearm_left_hand(world, char_u, sidearm) then
-									dual_linked[char_u] = sidearm
-								end
+						if not (after_name and NO_RETURN_STATES[after_name]) then
+							if type(after_st.on_exit) == "function" then
+								pcall(after_st.on_exit, unit, ctx, melee_st, comp)
 							end
-						end
-					end
-				end
-			end
 
-			-- 退出双持态或关闭模式时，无损恢复副武器挂回原版枪套（若玩家手动切到副武器则由原版接管右手）
-			for char_u, old_sa in pairs(dual_linked) do
-				if active_chars[char_u] ~= old_sa then
-					dual_linked[char_u] = nil
+							cst.current_state = melee_st
 
-					if Unit.alive(old_sa) then
-						local inv = Unit.alive(char_u) and EntityAux.has_component(char_u, "inventory")
-							and (EntityAux.state_master(char_u, "inventory") or EntityAux.state(char_u, "inventory")) or nil
-						local now_wielded_main = type(inv) == "table" and inv.current_weapon == old_sa
-
-						if not now_wielded_main then
-							stop_offhand_firing(old_sa)
-
-							if Unit.alive(char_u) then
-								relink_sidearm_holster(world, char_u, old_sa)
-							end
-						end
-					end
-				end
-			end
-		end
-
-		function BG._draw_smg_offhand_hud(state)
-			local show_sa = nil
-			local show_cd = 0
-
-			for _, p in pairs(state.players or {}) do
-				local go = p.player_go
-				local ok, char_u = pcall(function()
-					return go and go:exists() and go:owned() and go:get("avatar_unit")
-				end)
-
-				if ok and char_u and Unit.alive(char_u) and EntityAux.has_component(char_u, "character") then
-					local cst = EntityAux.state_master(char_u, "character")
-					local primary, sidearm = get_dual_wield_pair(char_u, cst)
-
-					if primary and sidearm then
-						show_sa = sidearm
-						show_cd = tonumber(offhand_saber_cd[char_u]) or 0
-
-						break
-					end
-				end
-			end
-
-			if not show_sa or not Unit.alive(show_sa) then
-				return
-			end
-
-			pcall(function()
-				local hud = state.hud
-				local gui = hud and (hud.gui or hud.hd_gui)
-
-				if type(gui) ~= "table" or type(gui.rect) ~= "function" then
-					return
-				end
-
-				local bx, by = 42, 138
-				local bw, bh = 188, 24
-				local name = sidearm_label(show_sa)
-				local pct = 1.0
-				local fill_col = Color(220, 85, 195, 245)
-				local label = ""
-
-				if is_saber_unit(show_sa) then
-					pct = (show_cd > 0) and math.max(0, 1 - show_cd / 0.35) or 1.0
-					fill_col = (show_cd > 0) and Color(220, 235, 185, 55) or Color(220, 110, 225, 150)
-					label = string.format("左手 %s [近战挥砍]", name)
-				elseif EntityAux.has_interface(show_sa, "weapon") then
-					local ok_ws, sst = pcall(EntityAux.state_master_interface, show_sa, "weapon")
-
-					if ok_ws and type(sst) == "table" then
-						local cap = tonumber(sst.magazine_capacity) or (type(sst.weapon_info) == "table" and tonumber(sst.weapon_info.magazine_capacity)) or 1
-						local cur = math.max(0, math.floor((tonumber(sst.rounds) or 0) + 0.0001))
-						local mags = tonumber(sst.num_mags) or 0
-
-						if sst.is_reloading then
-							local rdur = tonumber(sst.reload_duration) or 1.5
-							local rrem = math.max(0, tonumber(sst.reload_time) or 0)
-
-							pct = (rdur > 0) and math.max(0, math.min(1, 1 - rrem / rdur)) or 0
-							fill_col = Color(235, 240, 195, 55)
-							label = string.format("左手 %s 换弹 %.1fs", name, rrem)
-						else
-							pct = (cap > 0) and math.max(0, math.min(1, cur / cap)) or 0
-
-							if cur <= 0 then
-								fill_col = Color(230, 225, 75, 65)
-								label = string.format("左手 %s 空仓 [R] x%d", name, mags)
-							else
-								label = string.format("左手 %s %d/%d  x%d", name, cur, cap, mags)
+							if type(melee_st.on_enter) == "function" then
+								pcall(melee_st.on_enter, unit, ctx, after_st, nil, comp)
 							end
 						end
 					end
 				end
 
-				gui:rect(Vector3(bx - 2, by - 2, 940), Vector2(bw + 4, bh + 4), Color(185, 15, 18, 24))
-				gui:rect(Vector3(bx, by, 941), Vector2(bw * pct, bh), fill_col)
+				-- 兜底：若已不在近战态但仍有残留的切回记录，立刻切回冲锋枪
+				if quick_saber_return[unit] and type(cst) == "table" then
+					local after_st = cst.current_state
+					local after_name = type(after_st) == "table" and after_st.name or nil
 
-				if type(gui.text) == "function" and label ~= "" then
-					local prev = gui.current_font
-
-					if type(gui.fonts) == "table" and gui.fonts.chat then
-						gui:set_current_font("chat")
-					end
-
-					gui:text(label, Vector3(bx + 8, by + 5, 945), Color(255, 255, 255, 255))
-
-					if prev and gui.current_font ~= prev then
-						gui:set_current_font(prev)
+					if after_name ~= "CharacterStateMelee" then
+						restore_smg_after_saber(unit, cst, inv, after_st)
 					end
 				end
-			end)
+
+				return unpack(res)
+			end
+
+			csm._hb_bg_smg_qsaber = true
 		end
 	end
 
@@ -1809,7 +1577,7 @@ do
 		hook_explosions()
 		hook_arcshotgun_instant()
 		hook_orbital_strike_objectives()
-		BG._hook_smg_dual_wield()
+		BG._hook_smg_quick_saber()
 
 		local on = active()
 
@@ -1829,14 +1597,12 @@ do
 
 		if st.provinggrounds_seed then
 			sync_sh32_damage_zones(st, false)
-			BG._sync_smg_dual_visuals(st, false)
 			update_tesla_range_rings(st, d, false)
 
 			return
 		end
 
 		sync_sh32_damage_zones(st, on)
-		BG._sync_smg_dual_visuals(st, on)
 
 		if not on then
 			update_tesla_range_rings(st, d, false)
@@ -1846,7 +1612,6 @@ do
 
 		refresh_smoke_areas(st)
 		update_tesla_range_rings(st, d, true)
-		BG._draw_smg_offhand_hud(st)
 	end
 
 	local wm = rawget(_G, "WorldManager")

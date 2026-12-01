@@ -69,6 +69,9 @@ class DisplayPage(Page):
         self.ping_note.setVisible(False)
         hud.row("HUD 显示延迟", self.seg_ping, 6, self.ping_toggle, help="在队友的状态卡片下标注延迟，右边选取最近几次的平均。",
                 sub=self.ping_note, credit=OCT)
+        h.toggle(hud, "simple_hud", "简化 HUD",
+                 "关闭（默认）时任务中常驻显示所有队友的完整状态栏（4×4 板型，自己固定在左下第 1 格）；"
+                 "开启后任务中平时只显示自己和右上角阵亡队友，按住 Tab 打开地图时再展开全部队友的完整状态栏。")
         h.toggle(hud, "net_conflict_show", "网络冲突显示",
                  "网络不稳定掉出房间或进房冲突时，将「失去连接」提示直接显示为与哪位玩家断开连接，方便排查冲突对象。")
         self.view.row(hud)

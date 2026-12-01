@@ -4162,5 +4162,8 @@
   "修复载具停在斜坡、洼地或台阶边缘时，下车点落在地表碰撞网格下方导致直接掉穿地图的问题。仅当脚下本来有实心地面时将落点抬回地表；若车门探出悬崖外、下方本来无地面，仍照原版掉下去。对载具归属方及本机下车均生效，无 HellBox 的队友照常同玩。": "Fixes falling through the ground when exiting a vehicle parked on slopes, dips, or ledges where the exit point falls below the terrain mesh. Only lifts the exit point back onto solid ground when ground exists underneath; exiting off a cliff still drops you as in vanilla. Works for vehicle owners and local clients, fully compatible with vanilla teammates.",
   "已全部改成「自由」。": "All active slots set to \"Free\".",
   "已全部改成「随机」。": "All active slots set to \"Random\".",
-  "已开启，但目前都是「自由」。": "On, but all active slots are \"Free\"."
+  "已开启，但目前都是「自由」。": "On, but all active slots are \"Free\".",
+  "简化 HUD": "Simplified HUD",
+  "关闭（默认）时任务中常驻显示所有队友的完整状态栏（4×4 板型，自己固定在左下第 1 格）；开启后任务中平时只显示自己和右上角阵亡队友，按住 Tab 打开地图时再展开全部队友的完整状态栏。": "Off (default): always show full status bars for all teammates in missions (4x4 grid, yourself fixed at bottom-left slot 1). On: show only yourself and fallen teammates in the top-right during normal play, expanding all teammates' full HUDs while holding Tab to view the map.",
+  "任务里默认常驻显示全部队友的完整状态栏（4×4 共 16 格板型，自己固定在左下第 1 格，兼容无 MOD 原版房）；按 Tab 时地图半透明居中显示；可在「显示」页开启「简化 HUD」改为平时只显示自己与右上角阵亡队友、按 Tab 展开全部。": "In missions, all teammates' full status bars are shown by default (4x4 16-slot grid, yourself fixed at bottom-left slot 1, compatible with vanilla 4-player rooms). Pressing Tab shows a translucent centered map. Enable 'Simplified HUD' on the Display page to show only yourself and fallen teammates at top-right until Tab is held."
 }

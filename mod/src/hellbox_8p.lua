@@ -971,9 +971,10 @@ do
 		local MAP_CENTER_X = 640 -- 透明中置地图中心 X（1280 正中）
 		local MAP_CENTER_Y = 440 -- 透明中置地图中心 Y
 		local MAP_SIZE = 320 -- 透明中置地图边长（设计像素）
-		local MAP_BG_ALPHA = 95 -- 地图半透明暗底不透明度（0..255）
-		local MAP_TERRAIN_ALPHA = 0.58 -- 地图地形层透明度比例
-		local MAP_GRID_ALPHA = 0.55 -- 地图网格线透明度比例
+		local MAP_BG_ALPHA = 70 -- 地图半透明暗底不透明度（0..255，约 27%）
+		local MAP_BORDER_ALPHA = 95 -- 地图半透明细边框不透明度（0..255）
+		local MAP_TERRAIN_ALPHA = 0.42 -- 地图地形层透明度比例
+		local MAP_GRID_ALPHA = 0.40 -- 地图网格线透明度比例
 		local VANILLA_NAME_A = 255 -- 【源码】lua__hud__hud.lua:2011（draw_rank_and_title 写死的浅灰名字色 alpha）
 		local VANILLA_NAME_RGB = 178 -- 【源码】lua__hud__hud.lua:2011（draw_rank_and_title 写死的浅灰名字色 R/G/B）
 		local SELF_NAME_COLOR = { 255, 255, 255, 255 } -- 本机玩家名字字色（纯白）
@@ -998,6 +999,14 @@ do
 			local np = rawget(_G, "HellBoxNetPlayState")
 
 			return type(np) == "table" and np.active == true
+		end
+
+		-- 「显示」页「简化 HUD」开关（hop.txt 的 simple_hud，默认关闭 = 常驻显示所有人完整 HUD；开启 = 平时隐藏存活队友，按 Tab 展开）
+		local function is_simple_hud()
+			local hop = rawget(_G, "HellBoxHop")
+			local cfg = type(hop) == "table" and hop.config
+
+			return type(cfg) == "table" and cfg.simple_hud == "1"
 		end
 
 		local function panel_width(self, j)
@@ -1252,7 +1261,12 @@ do
 				local y = cur_y - panel_h
 				local x = base_x - col * (PANEL_DEFAULT_W + 16)
 
-				pos_map[item.idx] = Vector3(x, y, 0)
+				-- 存纯坐标表而不是共享 Vector3，防止原版 Hud.get_kia_target_position 原地修改返回的 Vector3 导致卡片偏移到屏幕右边缘
+				pos_map[item.idx] = {
+					x = x,
+					y = y,
+					countdown = item.countdown == true,
+				}
 				cur_y = y - DEAD_GAP
 			end
 
@@ -1284,16 +1298,20 @@ do
 		end
 
 		local function design_pos(self, i)
-			if not any_local_map(self) and type(self._hb8_dead_pos) == "table" and self._hb8_dead_pos[i] then
-				return self._hb8_dead_pos[i]
+			if is_simple_hud() and not any_local_map(self) and type(self._hb8_dead_pos) == "table" then
+				local dp = self._hb8_dead_pos[i]
+
+				if dp then
+					return Vector3(dp.x, dp.y, 0)
+				end
 			end
 
 			return slot_design_pos(self, visual_slot(self, i))
 		end
 
-		-- 任务里平时只显示本机面板 + 右上角死亡队友；按 Tab 开地图时底部 4×4 显示全部队友；飞船大厅与回放时全部显示
+		-- 默认（不简化）时任务中常驻显示所有队友完整 HUD；开启「简化 HUD」后平时只显示本机 + 右上角阵亡队友、按 Tab 展开全部
 		local function hide_panel(self, p, i)
-			if self.state_name == "menu" or is_replay_active() then
+			if not is_simple_hud() or self.state_name == "menu" or is_replay_active() then
 				return false
 			end
 
@@ -1353,6 +1371,7 @@ do
 		end
 
 		-- 绘制透明中置地图期间临时给 map_hd_gui 叠加透明度，并修正中心准星坐标（跑完立即还原）
+		-- 注意：Bitsquid 引擎里全局 Color 是带 __call 的 table/userdata，type(Color) 并不是 "function"，不能用 type(mk_color) == "function" 判断！
 		local function call_with_transparent_map(map_gui, info, cx, cy, fn, ...)
 			if type(map_gui) ~= "table" or type(map_gui.image) ~= "function" or type(map_gui.rotated_image) ~= "function" then
 				return fn(...)
@@ -1363,16 +1382,32 @@ do
 			local orig_img = map_gui.image
 			local orig_rot = map_gui.rotated_image
 			local mk_color = rawget(_G, "Color")
+			local has_color = mk_color ~= nil
 
 			map_gui.image = function(g, mat, pos, size, color, ...)
 				if mat == "map_background_01" then
-					if type(mk_color) == "function" then
-						color = mk_color(MAP_BG_ALPHA, 16, 22, 26)
+					local fade = info.fade or 1
+
+					if has_color and type(g.rect) == "function" and pos and size then
+						-- 用 Gui.rect 替代原版厚重底图，确保真正半透明不挡视野，再描 1px 细边框方便辨认范围
+						local bg_a = math.floor(MAP_BG_ALPHA * fade)
+						local bd_a = math.floor(MAP_BORDER_ALPHA * fade)
+						local z = pos.z or 1
+
+						g:rect(pos, size, mk_color(bg_a, 10, 16, 22))
+						g:rect(Vector3(pos.x, pos.y, z + 0.1), Vector2(size.x, 1), mk_color(bd_a, 180, 210, 220))
+						g:rect(Vector3(pos.x, pos.y + size.y - 1, z + 0.1), Vector2(size.x, 1), mk_color(bd_a, 180, 210, 220))
+						g:rect(Vector3(pos.x, pos.y, z + 0.1), Vector2(1, size.y), mk_color(bd_a, 180, 210, 220))
+						g:rect(Vector3(pos.x + size.x - 1, pos.y, z + 0.1), Vector2(1, size.y), mk_color(bd_a, 180, 210, 220))
+
+						return
+					elseif has_color then
+						color = mk_color(math.floor(MAP_BG_ALPHA * fade), 16, 22, 26)
 					end
 				elseif mat == "icon_map_dropzone_selection_01" then
 					pos = Vector3(cx - 16, cy - 16, 20)
 				elseif mat == "hud_map_dottedlines_01" then
-					if type(mk_color) == "function" then
+					if has_color then
 						color = mk_color(math.floor(150 * (info.fade or 1) * MAP_GRID_ALPHA), 255, 255, 255)
 					end
 				end
@@ -1381,7 +1416,7 @@ do
 			end
 
 			map_gui.rotated_image = function(g, mat, pos, size, angle, color, ...)
-				if (mat == "map" or mat == "custom_map") and type(mk_color) == "function" then
+				if (mat == "map" or mat == "custom_map") and has_color then
 					color = mk_color(math.floor(255 * (info.fade or 1) * MAP_TERRAIN_ALPHA), 255, 255, 255)
 				end
 
@@ -1444,7 +1479,7 @@ do
 					self._hb8_any_map = open
 					self._hb8_frame_scanned = true
 
-					if not open then
+					if is_simple_hud() and not open then
 						local ok_d, dpos = pcall(compute_dead_positions, self, players)
 
 						self._hb8_dead_pos = ok_d and dpos or nil
@@ -1519,7 +1554,23 @@ do
 						return
 					end
 
+					local was_hidden = info._hb8_hidden == true
+
 					info._hb8_hidden = nil
+
+					-- 简化 HUD 模式下，原本隐藏的存活队友阵亡后直接出现在右上角：初始高度直接对齐 minimized，避免从 76 骤缩到 32 时图标跟着晃动
+					if was_hidden and is_simple_hud() and not any_local_map(self) and type(self._hb8_dead_pos) == "table" then
+						local dp = self._hb8_dead_pos[i]
+
+						if dp and not dp.countdown and HudSettings and HudSettings.settings and HudSettings.settings.player_hud then
+							local hh = HudSettings.settings.player_hud.hud_heights
+
+							if hh and hh.minimized then
+								info.current_height = hh.minimized
+								info.target_height = hh.minimized
+							end
+						end
+					end
 
 					local want = design_pos(self, i)
 
