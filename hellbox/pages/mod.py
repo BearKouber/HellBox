@@ -2,6 +2,7 @@
 功能页：HellBox 装进游戏的各个小功能，按用途分组显示，鼠标悬停时底栏显示说明。
 """
 import build
+import hellbox_hop as hop
 import hellbox_options as options
 import ui
 from pages import profile_feed
@@ -58,6 +59,16 @@ class ModPage(Page):
         self.live_actions = None
         self.dh_rows = {}
         self.reading_actions = False
+
+        VC = ui.Qt.AlignmentFlag.AlignVCenter
+        self._master_inited = False
+        self.master_on = ui.Var(False)
+        self.master_toggle = self._ctl(ui.Toggle(None, self.master_on, command=self._toggle_all))
+        self.head_lay.addWidget(ui.Label("总开关", font=ui.f_zh(10, True)), 0, VC)
+        self.head_lay.addSpacing(4)
+        self.head_lay.addWidget(ui.Help("一键开启或关闭本页所有开关（不锁定，开启后仍可单独关闭某项；可再次关闭/打开以全关或全开）。"), 0, VC)
+        self.head_lay.addSpacing(8)
+        self.head_lay.addWidget(self.master_toggle, 0, VC)
 
         self.off_card = ui.Box(None, fill=ui.SALMON, border=2, shadow=4, pad=(14, 10, 14, 10), vertical=False)
         self.off_card.lay.addWidget(ui.Label("「核心」未开启，本页功能不可用。", font=ui.f_zh(10, True)), 0,
@@ -203,6 +214,41 @@ class ModPage(Page):
 
     def _flag(self, key):
         apply(self.app, {key: bool(self.flags[key].get())})
+
+    def _toggle_states(self, cfg, dh):
+        hcfg = hop.load()
+        given = hop.yielded()
+        states = [bool(build.get_carry_vehicle()), bool(build.get_commend_friends())]
+        for k in self.flags:
+            if not (dh and k in self.dh_rows):
+                states.append(bool(cfg[k]))
+        for k in self.hop.toggles:
+            if k not in given:
+                states.append(bool(hcfg[k]))
+        return states
+
+    def _toggle_all(self):
+        want = bool(self.master_on.get())
+        dh = build.dive_harder_on()
+        given = hop.yielded()
+        opt_changes = {k: want for k in self.flags if not (dh and k in self.dh_rows)}
+        hop_changes = {k: want for k in self.hop.toggles if k not in given}
+
+        def action():
+            build.set_carry_vehicle(want)
+            build.set_commend_friends(want)
+            if opt_changes:
+                options.save(opt_changes)
+            if hop_changes:
+                hop.save(hop_changes)
+            build.write_live_options()
+            if build.game_running():
+                return "已全部打开（游戏内立即生效）。" if want else "已全部关闭（游戏内立即生效）。"
+            if build.status() in ("on", "old"):
+                return "已全部打开，下次进游戏生效。" if want else "已全部关闭，下次进游戏生效。"
+            return "已保存，打开「核心」开关时一起装。"
+
+        self.app.run(action)
 
     # ------------------------------------------------------------ 刷新星球 / 报复关 / 丢装备 / 补给键
     def set_key(self, value):
@@ -413,3 +459,14 @@ class ModPage(Page):
             hint = ""
         self.key_hint.config(text=hint)
         self.key_hint.setVisible(bool(hint))
+        states = self._toggle_states(cfg, dh)
+        if states:
+            if not self._master_inited:
+                self._master_inited = True
+                self.master_on.set(all(states))
+            elif all(states):
+                if not self.master_on.get():
+                    self.master_on.set(True)
+            elif not any(states):
+                if self.master_on.get():
+                    self.master_on.set(False)

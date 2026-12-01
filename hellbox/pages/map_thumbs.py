@@ -1,19 +1,20 @@
 """
 训练地图小图：游戏按编号拼图，MOD 负责拼好写进 maps2/<编号>.txt，这里从玩家游戏文件里取地块贴图画出来。
 """
+import hashlib
 import math
 import os
 import struct
 
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt
-from PySide6.QtGui import QColor, QImage, QPainter
+from PySide6.QtGui import QColor, QImage, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
 import ui
 from i18n import tr
 
 DIR = os.path.join(os.environ.get("APPDATA", ""), "Arrowhead", "Helldivers", "hellbox")
-MAPS = os.path.join(DIR, "maps2")
+MAPS = os.path.join(DIR, "maps3")
 TILES = os.path.join(DIR, "tiles3")
 REQUESTS = os.path.join(DIR, "map-requests.txt")
 BACKGROUND = "#23221e"
@@ -35,6 +36,15 @@ _wanted = {}
 
 def trial_key(race, tod, diff, chal, terrain):
     return f"t {race} {tod} {diff} {chal} {int(terrain)}", f"t_{race}_{tod}_{diff}_{chal}_{int(terrain)}"
+
+
+def custom_key(seed, obj_spec):
+    """带自选任务串的地图预览键；无自选任务时退回纯整数 seed。"""
+    seed = int(seed)
+    if not obj_spec:
+        return seed
+    h = hashlib.md5(obj_spec.encode("ascii")).hexdigest()[:8]
+    return f"c {seed} {h} {obj_spec}", f"c_{seed}_{h}"
 
 
 def _line(item):
@@ -66,9 +76,9 @@ def load(seed):
             lines = f.read().splitlines()
     except OSError:
         return None
-    if not lines or lines[0] != "HBMAP2":
+    if not lines or lines[0] not in ("HBMAP3", "HBMAP2"):
         return None
-    out = {"env": "", "mode": "", "tiles": []}
+    out = {"env": "", "mode": "", "tiles": [], "objectives": []}
     for line in lines[1:]:
         parts = line.split()
         if parts[:1] == ["env"]:
@@ -82,10 +92,52 @@ def load(seed):
                                      "edge": parts[8] == "1"})
             except ValueError:
                 pass
+        elif parts[:1] == ["obj"] and len(parts) >= 5:
+            try:
+                out["objectives"].append({
+                    "name": parts[1],
+                    "x": float(parts[2]),
+                    "y": float(parts[3]),
+                    "hidden": parts[4] == "1",
+                    "tile": int(parts[5]) if len(parts) >= 6 else 0,
+                })
+            except ValueError:
+                pass
     if not out["tiles"]:
         return None
     _layouts[seed] = out
     return out
+
+
+def objective_groups(layout):
+    """把地图布局里的任务按所属地块合并，返回 (任务列表, 撤离点列表, 投递箱列表)。"""
+    if not layout or not layout.get("objectives"):
+        return [], [], []
+    missions, by_key = [], {}
+    extracts, drops = [], []
+    for o in layout["objectives"]:
+        nm = o["name"]
+        if nm == "mission_objective_extract":
+            extracts.append(o)
+            continue
+        if nm == "mission_objective_droppoint":
+            drops.append(o)
+            continue
+        key = (o.get("tile") or 0, nm) if o.get("tile") else (len(missions) + 1, nm)
+        grp = by_key.get(key)
+        if grp is None:
+            grp = {"index": len(missions) + 1, "name": nm, "xs": [o["x"]], "ys": [o["y"]], "hidden": bool(o.get("hidden"))}
+            by_key[key] = grp
+            missions.append(grp)
+        else:
+            grp["xs"].append(o["x"])
+            grp["ys"].append(o["y"])
+            grp["hidden"] = grp["hidden"] or bool(o.get("hidden"))
+    for g in missions:
+        g["x"] = sum(g["xs"]) / len(g["xs"])
+        g["y"] = sum(g["ys"]) / len(g["ys"])
+        g["sub_count"] = len(g["xs"])
+    return missions, extracts, drops
 
 
 # ------------------------------------------------------------ 从游戏文件取贴图
@@ -312,11 +364,56 @@ def _rendered(layout, w, h):
             if dx or dy:
                 p.drawImage(dx, dy, sil)
     p.drawImage(0, 0, terrain)
+    if w >= 96 and layout.get("mode") not in ("genocide", "provinggrounds_genocide_map") and layout.get("objectives"):
+        _draw_objectives(p, layout, ox, oy, s, w, h)
     p.end()
     if len(_cache) > 64:
         _cache.clear()
     _cache[key] = out
     return out
+
+
+def _obj_screen_xy(wx, wy, ox, oy, s, h):
+    return ox + s * (wx + 1.0), h - (oy - s * (wy + 1.0))
+
+
+def _draw_objectives(p, layout, ox, oy, s, w, h):
+    missions, extracts, drops = objective_groups(layout)
+    big = w >= 150
+    p.save()
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    # 投递箱（浅蓝小方块）
+    dr = 4.5 if big else 3.0
+    for d in drops:
+        sx, sy = _obj_screen_xy(d["x"], d["y"], ox, oy, s, h)
+        p.setPen(QPen(QColor("#141210"), 1.5))
+        p.setBrush(QColor("#69b8ff"))
+        p.drawRect(QRectF(sx - dr, sy - dr, dr * 2, dr * 2))
+    # 撤离点（青色圆点）
+    er = 5.5 if big else 3.5
+    for ex in extracts:
+        sx, sy = _obj_screen_xy(ex["x"], ex["y"], ox, oy, s, h)
+        p.setPen(QPen(QColor("#141210"), 1.8))
+        p.setBrush(QColor("#4ee6ec"))
+        p.drawEllipse(QPointF(sx, sy), er, er)
+    # 任务目标（亮黄圆点；大图带编号 1..N，隐藏任务加虚线圈）
+    mr = 7.5 if big else 4.2
+    if big:
+        p.setFont(ui.f_mono(8, True))
+    for g in missions:
+        sx, sy = _obj_screen_xy(g["x"], g["y"], ox, oy, s, h)
+        if g["hidden"]:
+            pen = QPen(QColor("#f5c518"), 1.3, Qt.PenStyle.DashLine)
+            p.setPen(pen)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawEllipse(QPointF(sx, sy), mr + (5.5 if big else 3.0), mr + (5.5 if big else 3.0))
+        p.setPen(QPen(QColor("#141210"), 1.8))
+        p.setBrush(QColor("#f5c518"))
+        p.drawEllipse(QPointF(sx, sy), mr, mr)
+        if big:
+            p.setPen(QColor("#141210"))
+            p.drawText(QRectF(sx - mr, sy - mr, mr * 2, mr * 2), Qt.AlignmentFlag.AlignCenter, str(g["index"]))
+    p.restore()
 
 
 class MapThumb(QWidget):

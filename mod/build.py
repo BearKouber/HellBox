@@ -18,6 +18,7 @@ from bundle import LUA, compress, decompress, murmur64a, parse
 import hellbox_options
 import safe_write
 import hellbox_hop
+import hellbox_perf
 try:
     from i18n import T, tr  # HellBox 里跑时有中英文切换
 except ImportError:
@@ -113,6 +114,8 @@ PATCHES = {
         "src/hellbox_play.lua",
         "src/hellbox_drone_light.lua",  # 2026-11-20 HD1-035：鬼城里蜜蜂无人机带灯（借 hellbox_play 藏起来的灯，设置在 hop.txt），要在 hellbox_play 后面  # 2026-11-16 V0.95：「玩法」页（真训练场联机版 selected_trial + HellBox 版场上事件 / 换弹换枪，play.txt）
         "src/hellbox_self_bright.lua",  # 2026-11-26：「显示」页本机潜兵调亮（盔甲边缘反光 fresnel，关掉让原版重建部件；设置在 hop.txt，热生效）
+        "src/hellbox_no_shake.lua",  # 2026-12-01：关闭画面震动（拦截 CameraManager / CameraShaker / FlowCallbacks 震动，同时响应 perf.txt no_shake 与旧 hop.txt no_screen_shake）
+        "src/hellbox_perf.lua",  # 2026-12-01：「性能」页纯客户端画面性能优化（去雾/去焦痕/去爆炸粒子/去天气/去草丛/显卡渲染减负；perf.txt 热生效，联机可用）
         "src/host_loadout.lua",  # 2026-11-18 V0.96：房主定配装（host-loadout.txt → 房间数据 hellbox_lo → 开 HellBox 的队友锁格子）
         "src/host_loadout_menu.lua",  # 2026-11-18 V0.97：选装备界面按格子画锁 / ???（照抄原版 draw_menu，要在 host_loadout 后面）
         "src/better_loadout_menu.lua",  # 「更好的战略配备」：副武器/手雷分离、选装备界面重做、DLC 检测与成员天赋同步
@@ -245,9 +248,9 @@ def is_public():
 
 
 def config_paths():
-    """2026-11-30：全部用户控件已改为热切换（options.txt / hop.txt / names.txt），不再把用户设置编进 .patch_N，
-    因此这里只保留会改变编译结果的代码文件，改任何界面控件都不再触发重编 .patch_N。"""
-    names = (__file__, hellbox_options.__file__, hellbox_hop.__file__)
+    """2026-11-30：多数用户控件改为热切换（options.txt / hop.txt / names.txt）；
+    指针改色使用原版贴图补丁 + 编译进脚本的 @CURSOR_COLOR@（关闭 HellBox 后仍保留效果），保留 CURSOR_SETTINGS_FILE。"""
+    names = (CURSOR_SETTINGS_FILE, __file__, hellbox_options.__file__, hellbox_hop.__file__, hellbox_perf.__file__)
     return [path for path in names if os.path.isfile(path)]
 
 
@@ -310,23 +313,19 @@ def write_live_names():
 
 
 def write_live_options():
-    """把全部热切换开关写成游戏每秒读的 options.txt / hop.txt / names.txt。"""
+    """把全部热切换开关写成游戏每秒读的 options.txt / hop.txt / perf.txt / names.txt。"""
     hellbox_hop.write_live(dev=not is_public())  # 2026-11-20 HD1-035：收进来的 QoL 功能（hop.txt）
+    hellbox_perf.write_live()  # 「性能」页纯客户端画面减负设置（perf.txt）
     try:
         write_live_names()
     except OSError:
         pass
-    import cursor_mod
-    ccfg = cursor_mod.load()
     g = get_genocide()
     extra = {
         "front_mode": get_front_mode(),
         "genocide": "" if g is None else str(g),
         "commend_friends": get_commend_friends(),
         "eight_players": get_eight_players(),
-        "cursor_on": bool(ccfg["on"]),
-        "cursor_color": cursor_mod.lua_setting(),
-        "cursor_outline": bool(ccfg["outline"]),
     }
     return hellbox_options.write_live(get_carry_vehicle(), extra=extra)
 
@@ -621,6 +620,8 @@ def compile_lua(res, sources, eight_capable=False):
         text = text.replace('"@HELLBOX_OPTIONS@"', hellbox_options.lua_options(lua_quote))
     if '"@HELLBOX_HOP@"' in text:
         text = text.replace('"@HELLBOX_HOP@"', hellbox_hop.lua_defaults(lua_quote, dev=not is_public()))
+    if '"@HELLBOX_PERF@"' in text:
+        text = text.replace('"@HELLBOX_PERF@"', hellbox_perf.lua_defaults(lua_quote))
     if '"@HELLBOX_GLYPHS@"' in text:
         import glyphs  # 2026-11-26 名字不乱码：游戏字体里有哪些字（读不到就是 nil，游戏里只做长名字截断）
         try:
@@ -629,7 +630,8 @@ def compile_lua(res, sources, eight_capable=False):
             table = "nil"
         text = text.replace('"@HELLBOX_GLYPHS@"', table)
     if '"@CURSOR_COLOR@"' in text:
-        text = text.replace('"@CURSOR_COLOR@"', lua_quote(""))
+        import cursor_mod  # 放这里避免互相 import
+        text = text.replace('"@CURSOR_COLOR@"', lua_quote(cursor_mod.lua_setting()))
     with open(base + ".lua", "w", encoding="utf-8", newline="\n") as f:
         f.write(text)
     # luajit -b 需要在它自己的 src 目录下运行才能找到 jit/bcsave.lua

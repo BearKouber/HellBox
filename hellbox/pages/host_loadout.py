@@ -26,6 +26,7 @@ SPLIT_PERKS = {
 EXTRA_PERKS = [
     ("perk_reload_master", "装填大师", "Reload Master"),
     ("perk_driver_license", "机动车驾驶证", "Vehicle License"),
+    ("perk_mysterious", "我很神秘", "Mysterious"),
 ]
 EXTRA_PERK_KEYS = {k for k, _zh, _en in EXTRA_PERKS}
 SIDEARMS = [
@@ -43,7 +44,7 @@ GRENADES = [
 ]
 FREE_ITEMS = {
     "weapon_pistol", "weapon_saber", "grenade_frag",
-    "perk_reload_master", "perk_driver_license",
+    "perk_reload_master", "perk_driver_license", "perk_mysterious",
 }
 
 
@@ -70,9 +71,6 @@ def load():
             cfg[k] = ""
             cfg["name." + k] = ""
         cfg["_was_off"] = "1"
-    if cfg.get("perk") == "perk_mysterious":
-        cfg["perk"] = ""
-        cfg["name.perk"] = ""
     return cfg
 
 

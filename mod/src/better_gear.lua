@@ -312,21 +312,7 @@ do
 			return
 		end
 
-		-- ============ 0. 全局状态模版：燃烧 200 DPS × 4s ============
-		local sts = rawget(_G, "StatusTemplateSettings")
-
-		if type(sts) == "table" then
-			if type(sts.regular_burn) == "table" then
-				save_and_set(sts.regular_burn, "power", 200)
-				save_and_set(sts.regular_burn, "duration", 4)
-			end
-
-			if type(sts.heavy_burn) == "table" then
-				save_and_set(sts.heavy_burn, "power", 200)
-				save_and_set(sts.heavy_burn, "duration", 4)
-			end
-		end
-
+		-- ============ 0. 手榴弹上限改为 3 颗（燃烧模板保持原版不改全局，避免敌军火焰秒人；我方燃烧在 hook_burn_priority 动态结算） ============
 		set_inventory_grenade_upvalue(3)
 
 		-- ============ A. 主武器 ============
@@ -406,7 +392,7 @@ do
 			save_and_set(t, "weapon_info.hit_status_effects", nse)
 		end)
 
-		-- 6) LAS-5 长柄镰：出伤速度 +25%（在 HealthComponent Hook 对 delta_time x1.25，不改转向速度）
+		-- 6) LAS-5 长柄镰：基础出伤速度 +50% + 随热量最高再 ×2（满热超过镰刀，在 HealthComponent Hook 实现）
 
 		-- 7) AC-3 电弧发射器：增加冲锋枪同款小眩晕（bullet_stun）+ 穿拿盾军团士兵在 Hook 里实现
 		for_unit_tables("equipment/wep_arcrifle_01", function(t)
@@ -456,31 +442,10 @@ do
 			save_and_set(t, "weapon_info.reload_duration_fast", 1.5)
 		end)
 
-		-- 11) AC-5 电弧霰弹枪：不需要蓄力、开火直接满蓄力，1s 攻击后摇/间隔（按住每秒开火一次不蓄力），射程减少 25%
+		-- 11) AC-5 电弧霰弹枪：不需要蓄力、按 50% 蓄力瞬发（伤害 210、扇区 40°、未升射程 5m / 满升 6.5m），1s 攻击后摇/间隔
 		for_unit_tables("equipment/wep_arcshotgun_01", function(t)
 			save_and_set(t, "weapon_info.min_heat_to_fire", 0)
 			save_and_set(t, "weapon_info.firerate", 60)
-
-			local maxp = get_orig(t, "weapon_info.max_power")
-
-			if type(maxp) == "number" then
-				save_and_set(t, "weapon_info.min_power", maxp)
-			end
-
-			local max_arc = get_orig(t, "weapon_info.arc_size_max")
-
-			if type(max_arc) == "number" then
-				save_and_set(t, "weapon_info.arc_size_min", max_arc)
-			end
-
-			local max_r = get_orig(t, "weapon_info.max_range_from_owner")
-
-			if type(max_r) == "number" then
-				local new_r = max_r * 0.75
-
-				save_and_set(t, "weapon_info.max_range_from_owner", new_r)
-				save_and_set(t, "weapon_info.min_range_from_owner", new_r)
-			end
 		end)
 
 		-- ============ B. 支援武器 & 背包 ============
@@ -491,36 +456,13 @@ do
 			save_and_set(t, "weapon_info.reload_duration_fast", 2.5)
 		end)
 
-		-- 13) LAS-98 激光大炮：出伤速度 +25%（Hook delta_time x1.25，不改转向速度）+ 命中燃烧（heavy_burn）
-		for_unit_tables("equipment/wep_lasercannon_01", function(t)
-			local orig_se = get_orig(t, "weapon_info.hit_status_effects")
-			local nse = {}
+		-- 13) LAS-98 激光大炮：出伤速度 +25%（Hook delta_time x1.25，不改转向速度）；不附带火焰附伤
 
-			if type(orig_se) == "table" then
-				for i, v in ipairs(orig_se) do
-					nse[i] = v
-				end
-			end
-
-			local has = false
-
-			for _, v in ipairs(nse) do
-				if v == "heavy_burn" then
-					has = true
-				end
-			end
-
-			if not has then
-				nse[#nse + 1] = "heavy_burn"
-			end
-
-			save_and_set(t, "weapon_info.hit_status_effects", nse)
-		end)
-
-		-- 14) RL-112 无后座力步枪：备弹 6 -> 8 发（在弹药背包），换弹时间 5s -> 3s
+		-- 14) RL-112 无后座力步枪：备弹 6 -> 8 发（在弹药背包），换弹时间 5s -> 3.5s，不可阻挡（穿透直线含坦克在 Hook 补全）
 		for_unit_tables("equipment/wep_rpg_01", function(t)
-			save_and_set(t, "weapon_info.reload_duration", 3)
-			save_and_set(t, "weapon_info.reload_duration_fast", 3)
+			save_and_set(t, "weapon_info.reload_duration", 3.5)
+			save_and_set(t, "weapon_info.reload_duration_fast", 3.5)
+			save_and_set(t, "weapon_info.attributes.unstoppable", true)
 		end)
 		for_unit_tables("equipment/wep_rpg_backpack_01", function(t)
 			save_and_set(t, "backpack_info.num_uses", 8)
@@ -540,19 +482,39 @@ do
 			save_and_set(t, "weapon_info.reload_duration_fast", 2)
 		end)
 
-		-- 17) MLS-4X “突击队”：备弹 6 -> 8 发（在弹药背包），换弹时间 5s -> 3s
+		-- 17) MLS-4X “突击队”：备弹 6 -> 8 发（在弹药背包），换弹时间 5s -> 3.5s
 		for_unit_tables("equipment/wep_missile_launcher_01", function(t)
-			save_and_set(t, "weapon_info.reload_duration", 3)
-			save_and_set(t, "weapon_info.reload_duration_fast", 3)
+			save_and_set(t, "weapon_info.reload_duration", 3.5)
+			save_and_set(t, "weapon_info.reload_duration_fast", 3.5)
 		end)
 		for_unit_tables("equipment/wep_missile_launcher_backpack_01", function(t)
 			save_and_set(t, "backpack_info.num_uses", 8)
 			save_and_set(t, "backpack_info.num_uses_max", 8)
 		end)
 
-		-- 18) AD-334 “护卫犬”：伤害 50 -> 150
+		-- 17B) M-25 “雷鸣”迫击炮：满级单弹匣从 4 轮（12 枚）削弱为 3 轮（9 枚）
+		for_unit_tables("equipment/wep_mortar_01", function(t)
+			local orig_cap = get_orig(t, "weapon_info.magazine_capacity")
+
+			if type(orig_cap) == "number" and orig_cap > 9 then
+				save_and_set(t, "weapon_info.magazine_capacity", 9)
+			end
+
+			if type(t.upgrade_info) == "table" and type(t.upgrade_info[1]) == "table" then
+				local u1_cap = get_orig(t, "upgrade_info.1.weapon_info.magazine_capacity")
+
+				if type(u1_cap) == "number" and u1_cap > 9 then
+					save_and_set(t, "upgrade_info.1.weapon_info.magazine_capacity", 9)
+				end
+			end
+		end)
+
+		-- 18) AD-334 “护卫犬”：伤害 50 -> 150，同时提升巡航跟随速度与开火转向响应（配合夹角门控 Hook 修复对空气空射/跟丢不开火）
 		for_unit_tables("equipment/equipment_drone_defensive_01", function(t)
 			save_and_set(t, "weapon_info.power", 150)
+			save_and_set(t, "drone_info.max_speed", 16)
+			save_and_set(t, "drone_info.turn_speed_firing", 0.02)
+			save_and_set(t, "drone_info.check_for_target_interval", 0.35)
 		end)
 
 		-- 19) AD-289 “天使”：治疗剂容量 50 -> 200
@@ -573,7 +535,10 @@ do
 		end)
 
 		-- ============ C. 载具 & 机甲 ============
-		-- 21) EXO-44 践踏者：导弹改为无视护甲
+		-- 21) EXO-44 步行者：转管机枪增加手枪穿甲（armorpiercing），导弹改为无视护甲
+		for_unit_tables("gameobjects/gameobject_mechsuit_01", function(t)
+			save_and_set(t, "weapon_info.attributes.armorpiercing", true)
+		end)
 		for _, mpath in ipairs({ "gameobjects/gameobject_homing_missile_mech", "gameobjects/gameobject_homing_missile_anti_tank" }) do
 			for_unit_tables(mpath, function(t)
 				save_and_set(t, "explosive_info.ignore_armor", true)
@@ -588,21 +553,24 @@ do
 			save_and_set(t, "weapon_info.attributes.armorpiercing", false)
 		end)
 
-		-- 23) EXO-48 “黑曜石”：保持原射速、散布、射程与效果不变，仅伤害与穿甲改为 AC-22 机炮数值（600 / 暴击 720）
+		-- 23) EXO-48 “黑曜石”：伤害与穿甲改为 AC-22 机炮数值（600 / 暴击 720），两臂弹药削弱一半（250 -> 125）
 		for _, arm in ipairs({ "gameobjects/gameobject_mechsuit_02_autocannon_arm", "gameobjects/gameobject_mechsuit_02_autocannon_arm_right" }) do
 			for_unit_tables(arm, function(t)
 				save_and_set(t, "weapon_info.power", 600)
 				save_and_set(t, "weapon_info.power_crit", 720)
 				save_and_set(t, "weapon_info.attributes.armorpiercing", false)
+				mul_val(t, "weapon_info.magazine_capacity", 0.5, true, 1)
 			end)
 		end
 
-		-- 24) EXO-51 “重步者”：弹容量增加 50%
+		-- 24) EXO-51 “重步者”：弹容量增加 50%，喷火器直喷伤害增强（250 -> 350，燃烧叠层与焚化炉一致最高 2 层在 Hook 实现）
 		for_unit_tables("gameobjects/gameobject_mechsuit_03_cannon", function(t)
 			mul_val(t, "weapon_info.magazine_capacity", 1.5, true, 1)
 		end)
 		for_unit_tables("gameobjects/gameobject_mechsuit_03_flamethrower", function(t)
 			mul_val(t, "weapon_info.magazine_capacity", 1.5, true, 1)
+			save_and_set(t, "weapon_info.power", 350)
+			save_and_set(t, "weapon_info.power_crit", 350)
 		end)
 
 		-- 25) MC-109 “神锤”摩托车：血量增加一倍（x2）
@@ -660,6 +628,35 @@ do
 			end
 		end)
 
+		-- ============ F. 「更好的战略配备」敌军增强（生化人/光能者；虫族 N12+ 巡逻队与多人敌军移速 +25% 在机制 Hook 里动态管理） ============
+		-- 33) 生化人·军团士兵（带盾）：投掷力气 +50%，并同步扩展投掷距离至 15m、压平抛射仰角确保飞得更远更准
+		for_unit_tables("characters/cyborg_soldier_shield/cyborg_soldier_shield", function(t)
+			mul_val(t, "enemy_info.power", 1.5)
+			save_and_set(t, "enemy_info.attack_range_shoot_max", 15)
+			save_and_set(t, "enemy_info.z_direction", 0.58)
+		end)
+
+		-- 34) 光能者：全部单位本体血量 +25%
+		for _, illum in ipairs({
+			"characters/illuminate_apprentice/illuminate_apprentice",
+			"characters/illuminate_hunter/illuminate_hunter",
+			"characters/illuminate_hunter/illuminate_hunter_elite",
+			"characters/illuminate_illusionist/illuminate_illusionist",
+			"characters/illuminate_illusionist/illuminate_illusionist_assassinate",
+			"characters/illuminate_obelisk/illuminate_obelisk",
+			"characters/illuminate_observer/illuminate_observer",
+			"characters/illuminate_observer/illuminate_observer_elite",
+			"characters/illuminate_observer/illuminate_observer_obsidian",
+			"characters/illuminate_trickster/illuminate_trickster",
+			"characters/illuminate_tripod/illuminate_tripod",
+			"characters/illuminate_tripod/illuminate_tripod_elite",
+			"characters/illuminate_boss/illuminate_boss",
+		}) do
+			for_unit_tables(illum, function(t)
+				mul_val(t, "health_info.health", 1.25, true, 1)
+			end)
+		end
+
 		BG.applied = true
 		log("applied new better_gear table overrides")
 	end
@@ -667,15 +664,60 @@ do
 	-- ----------------------------------------------------------------------
 	-- 第二部分：核心机制级 Runtime Hook
 	-- ----------------------------------------------------------------------
-	local function add_status_safe(target, status_name)
+	local function add_status_safe(target, status_name, attacker_unit, owner_unit)
 		if not target or not Unit.alive(target) or not EntityAux.has_component(target, "status") then
 			return
 		end
 
-		pcall(EntityAux.queue_command_master, target, "status", "add_status_effect", status_name)
+		if attacker_unit or owner_unit then
+			pcall(EntityAux.queue_command_master, target, "status", "add_status", {
+				status_effect = status_name,
+				attacker_unit = attacker_unit,
+				owner_unit = owner_unit,
+			})
+		else
+			pcall(EntityAux.queue_command_master, target, "status", "add_status", status_name)
+		end
 	end
 
-	-- 1) 燃烧系统修复：修复原版「弱火吞强火」Bug（按 power 优先，不再只比 timer）
+	-- 1) 燃烧系统重做（以毒气 heavy_poison_damage = 100 DPS 为基准）：
+	--    - 敌军来源火焰（如生化兵喷火）：100% 走游戏原版数值与原版逻辑（24 DPS x 5s），绝不秒杀潜兵
+	--    - 我方常规火（除焚化炉/重步者外，含燃烧雷/焦土/烈焰手枪/燃烧空袭）：最多 1 层，100 DPS x 5s（毒的 1 倍），取最高伤害
+	--    - 焚化炉（FLAM-40）& EXO-51 重步者喷火器：最多叠加 2 层（0.25s 叠层冷却），100 -> 200 DPS x 5s（满层精确为毒的 2 倍）
+	local function is_enemy_burn_source(new_eff)
+		local atk = type(new_eff) == "table" and new_eff.attacker_unit
+		local own = type(new_eff) == "table" and new_eff.owner_unit
+
+		if atk and Unit.alive(atk) and EntityAux.has_component(atk, "enemy") then
+			return true
+		end
+
+		if own and Unit.alive(own) and EntityAux.has_component(own, "enemy") then
+			return true
+		end
+
+		local ap = (atk and Unit.alive(atk)) and unit_path_of(atk) or ""
+		local op = (own and Unit.alive(own)) and unit_path_of(own) or ""
+
+		if ap:find("characters/cyborg_") or ap:find("characters/bug_") or ap:find("characters/illuminate_")
+				or op:find("characters/cyborg_") or op:find("characters/bug_") or op:find("characters/illuminate_") then
+			return true
+		end
+
+		return false
+	end
+
+	local function is_stackable_flamer_source(new_eff)
+		local atk = type(new_eff) == "table" and new_eff.attacker_unit
+		local ap = (atk and Unit.alive(atk)) and unit_path_of(atk) or ""
+
+		if ap:find("wep_flamethrower_01") or ap:find("flamethrower_napalm_area") or ap:find("mechsuit_03_flamethrower") then
+			return true
+		end
+
+		return false
+	end
+
 	local function hook_burn_priority()
 		local ss = rawget(_G, "StatusSettings")
 
@@ -688,15 +730,19 @@ do
 		local orig_act = ss.burn.activate_master
 
 		ss.burn.activate_master = function(unit, status_comp, new_eff, st, tpl, ...)
-			if not active() then
+			if not active() or is_enemy_burn_source(new_eff) then
 				return orig_act(unit, status_comp, new_eff, st, tpl, ...)
 			end
 
+			local is_flamer = is_stackable_flamer_source(new_eff)
+			local now = Application.time_since_launch and Application.time_since_launch() or 0
 			local list = type(st) == "table" and st.status_effects
 
 			new_eff.health_state = EntityAux.state(unit, "health")
-			new_eff.timer = tpl.duration
-			new_eff.power = tpl.power
+			new_eff.timer = 5.0
+			new_eff.power = 100 -- 我方常规火基线：毒(100 DPS)的 1 倍，持续 5 秒
+			new_eff._hb_stacks = 1
+			new_eff._hb_last_stack_t = now
 			new_eff.active = true
 			new_eff.damage_timer = 0.25
 
@@ -704,16 +750,38 @@ do
 				for _, cur in ipairs(list) do
 					if cur ~= new_eff and cur.name == "burn" and cur.active and not cur.remove then
 						local cur_p = tonumber(cur.power) or 0
-						local new_p = tonumber(new_eff.power) or 0
+						local cur_stacks = tonumber(cur._hb_stacks) or 1
 
-						-- 只有新火伤害 >= 旧火伤害才替换（若同伤则继承跳伤计时器并刷新时长）；弱火绝不顶掉强火！
-						if new_p > cur_p or (new_p == cur_p and (cur.timer or 0) <= (new_eff.timer or 0)) then
-							new_eff.damage_timer = cur.damage_timer or 0.25
-							cur.active = false
-							cur.remove = true
-						else
+						if is_flamer then
+							-- 焚化炉 / 重步者：最多叠 2 层（100 -> 200 DPS x 5s，满层为毒的 2 倍），带 0.25s 叠层冷却
+							local last_t = tonumber(cur._hb_last_stack_t) or 0
+							local next_stacks = cur_stacks
+
+							if cur_stacks < 2 and (now - last_t) >= 0.25 then
+								next_stacks = cur_stacks + 1
+								cur._hb_last_stack_t = now
+							end
+
+							local target_p = math.max(cur_p, next_stacks * 100)
+
+							cur._hb_stacks = next_stacks
+							cur.power = target_p
+							cur.timer = math.max(tonumber(cur.timer) or 0, 5.0)
 							new_eff.active = false
 							new_eff.remove = true
+						else
+							-- 其他我方装备（含燃烧雷/焦土/烈焰手枪/燃烧空袭）：严格 1 层（100 DPS x 5s），按最高伤害保留，不降低已有强火
+							if cur_p > 100 then
+								cur.timer = math.max(tonumber(cur.timer) or 0, 5.0)
+								new_eff.active = false
+								new_eff.remove = true
+							else
+								new_eff.damage_timer = cur.damage_timer or 0.25
+								new_eff.power = math.max(cur_p, 100)
+								new_eff._hb_stacks = 1
+								cur.active = false
+								cur.remove = true
+							end
 						end
 
 						break
@@ -780,8 +848,12 @@ do
 		ic._hb_bg_gren3 = true
 	end
 
-	-- 3) 真·隐身烟雾系统：烟雾生效范围内的玩家/载具敌人完全看不到、不索敌、不拉警报
+	-- 3) 真·隐身系统（烟雾弹 + 「我很神秘」统一入口）& 手持烟雾手雷 3 秒持续时间（到期同步销毁烟雾粒子特效与隐藏区域模型）
+	local GRENADE_SMOKE_DUR = 3.0
 	local smoke_areas = setmetatable({}, { __mode = "k" }) -- smoke_unit -> radius
+	local grenade_smoke_ttl = setmetatable({}, { __mode = "k" }) -- 手持烟雾雷生成的 smoke_unit -> { rem = 秒, stopped = bool }（兜底）
+	local grenade_smoke_vfx = {} -- { { world = w, pid = pid, rem = 秒 } } 手持烟雾雷生成的 wep_handgrenade_smoke 粒子句柄
+	local recent_smoke_grenades = {} -- { x, y, t }（仅用于区分手持烟雾雷与烟雾炮击）
 
 	local function get_smoke_radius(sunit)
 		local r = smoke_areas[sunit]
@@ -811,10 +883,179 @@ do
 		return r
 	end
 
-	local function refresh_smoke_areas(state)
+	local function mark_grenade_smoke_explosion(pos)
+		if not pos then
+			return
+		end
+
+		local now = Application.time_since_launch and Application.time_since_launch() or 0
+
+		recent_smoke_grenades[#recent_smoke_grenades + 1] = {
+			x = pos.x,
+			y = pos.y,
+			t = now,
+		}
+	end
+
+	local function consume_recent_grenade_smoke(pos)
+		if not pos or #recent_smoke_grenades == 0 then
+			return false
+		end
+
+		local now = Application.time_since_launch and Application.time_since_launch() or 0
+		local matched = false
+
+		for i = #recent_smoke_grenades, 1, -1 do
+			local rec = recent_smoke_grenades[i]
+
+			if (now - rec.t) > 0.4 then
+				table.remove(recent_smoke_grenades, i)
+			elseif not matched then
+				local dx = pos.x - rec.x
+				local dy = pos.y - rec.y
+
+				if dx * dx + dy * dy <= 4.0 then
+					matched = true
+					table.remove(recent_smoke_grenades, i)
+				end
+			end
+		end
+
+		return matched
+	end
+
+	local function is_smoke_area_active(su)
+		if not su or not Unit.alive(su) then
+			return false
+		end
+
+		if EntityAux.has_component(su, "spawn_area_effect") then
+			local mst = EntityAux.state_master(su, "spawn_area_effect")
+			local sst = EntityAux.state(su, "spawn_area_effect")
+			local st = (type(mst) == "table" and mst) or (type(sst) == "table" and sst) or nil
+
+			if type(st) == "table" then
+				if st.field_active == false and (st.field_was_active == true or (tonumber(st.time_until_end) or 1) <= 0) then
+					return false
+				end
+			end
+		end
+
+		local rec = grenade_smoke_ttl[su]
+
+		if type(rec) == "table" and rec.stopped then
+			return false
+		end
+
+		return true
+	end
+
+	local function apply_grenade_smoke_duration(u)
+		if not u or not Unit.alive(u) then
+			return
+		end
+
+		local act = 0.1
+
+		-- gameobject_smoke_area 使用 spawn_area_effect 组件：
+		-- 缩短 time_until_end 到 act + 2.5s 后，原版 update_masters 会在 2.5s 时把 field_active 置 false，
+		-- 并自动同步到房主与所有客机的 update_slaves 触发 Unit.flow_event(u, "on_field_stop") 停止产烟消散，0.5s 后自然 despawn。
+		if EntityAux.has_component(u, "spawn_area_effect") then
+			local mst = EntityAux.state_master(u, "spawn_area_effect")
+
+			if type(mst) == "table" and type(mst.time_until_end) == "number" then
+				act = tonumber(mst.time_until_activation) or 0.1
+				mst.time_until_end = math.min(mst.time_until_end, act + GRENADE_SMOKE_DUR)
+			end
+
+			local sst = EntityAux.state(u, "spawn_area_effect")
+
+			if type(sst) == "table" and type(sst.time_until_end) == "number" then
+				act = tonumber(sst.time_until_activation) or act
+				sst.time_until_end = math.min(sst.time_until_end, act + GRENADE_SMOKE_DUR)
+			end
+		end
+
+		grenade_smoke_ttl[u] = {
+			rem = act + GRENADE_SMOKE_DUR,
+			stopped = false,
+		}
+	end
+
+	local function refresh_smoke_areas(state, dt)
+		local sp = type(state) == "table" and state.entity_spawner
+		local wp = type(state) == "table" and state.world_proxy
+		local cur_world = wp and type(wp.get_world) == "function" and wp:get_world() or nil
+
+		-- 驱动手持烟雾手雷 3 秒烟雾视觉粒子倒计时（到期立即销毁粒子，避免残留 12 秒视觉烟雾）
+		if type(dt) == "number" and dt > 0 and #grenade_smoke_vfx > 0 then
+			for i = #grenade_smoke_vfx, 1, -1 do
+				local rec = grenade_smoke_vfx[i]
+
+				rec.rem = rec.rem - dt
+
+				if rec.rem <= 0 then
+					if cur_world and rec.world == cur_world and rec.pid then
+						pcall(function()
+							if not World.are_particles_playing or World.are_particles_playing(cur_world, rec.pid) then
+								World.destroy_particles(cur_world, rec.pid)
+							end
+						end)
+					end
+
+					table.remove(grenade_smoke_vfx, i)
+				end
+			end
+		end
+
+		-- 驱动手持烟雾手雷 3 秒兜底倒计时（不影响轰鸣者烟雾炮击的 12 秒）
+		if type(dt) == "number" and dt > 0 then
+			for su, rec in pairs(grenade_smoke_ttl) do
+				if not Unit.alive(su) then
+					grenade_smoke_ttl[su] = nil
+					smoke_areas[su] = nil
+				else
+					rec.rem = rec.rem - dt
+
+					if rec.rem <= 0 and not rec.stopped then
+						rec.stopped = true
+						smoke_areas[su] = nil
+
+						-- 确保立刻停止区域遮挡并隐藏单位可见性（触发 on_field_stop）
+						pcall(Unit.set_unit_visibility, su, false)
+
+						if EntityAux.has_component(su, "spawn_area_effect") then
+							local mst = EntityAux.state_master(su, "spawn_area_effect")
+
+							if type(mst) == "table" then
+								mst.time_until_end = math.min(tonumber(mst.time_until_end) or 0, -0.01)
+								mst.field_active = false
+							end
+
+							local sst = EntityAux.state(su, "spawn_area_effect")
+
+							if type(sst) == "table" then
+								sst.time_until_end = math.min(tonumber(sst.time_until_end) or 0, -0.01)
+								sst.field_active = false
+							end
+						else
+							pcall(Unit.flow_event, su, "on_field_stop")
+						end
+					elseif rec.rem <= -0.6 then
+						grenade_smoke_ttl[su] = nil
+						smoke_areas[su] = nil
+
+						if sp and type(sp.despawn_entity) == "function" and EntityAux.owned(su) then
+							pcall(sp.despawn_entity, sp, su)
+						end
+					end
+				end
+			end
+		end
+
 		-- 清理已失效烟雾
 		for su in pairs(smoke_areas) do
-			if not Unit.alive(su) then
+			if not Unit.alive(su) or not is_smoke_area_active(su) then
 				smoke_areas[su] = nil
 			end
 		end
@@ -827,13 +1068,13 @@ do
 			return
 		end
 
-		for _, cname in ipairs({ "ttl", "spawn_area_effect", "area_effect", "status_area" }) do
+		for _, cname in ipairs({ "spawn_area_effect", "ttl", "field", "area_effect", "status_area" }) do
 			local grp = groups[cname]
 
 			if type(grp) == "table" then
 				for _, side in ipairs({ "master", "slave" }) do
 					for u in pairs(grp[side] or {}) do
-						if Unit.alive(u) and not smoke_areas[u] and unit_path_of(u):find("smoke_area") then
+						if Unit.alive(u) and not smoke_areas[u] and unit_path_of(u):find("smoke_area") and is_smoke_area_active(u) then
 							get_smoke_radius(u)
 						end
 					end
@@ -858,7 +1099,7 @@ do
 		end
 
 		for su, rad in pairs(smoke_areas) do
-			if Unit.alive(su) then
+			if Unit.alive(su) and is_smoke_area_active(su) then
 				local oks, spos = pcall(Unit.world_position, su, 0)
 
 				if oks and spos then
@@ -877,8 +1118,135 @@ do
 		return false
 	end
 
+	local function has_any_mysterious_stealthed()
+		local bp = rawget(_G, "BetterPerks")
+
+		if type(bp) ~= "table" or type(bp.mysterious) ~= "table" then
+			return false
+		end
+
+		for u, rec in pairs(bp.mysterious) do
+			if u and Unit.alive(u) and type(rec) == "table" and rec.stealthed == true then
+				return true
+			end
+		end
+
+		return false
+	end
+
+	local function is_unit_stealthed(unit)
+		if is_unit_in_smoke(unit) then
+			return true
+		end
+
+		local bp = rawget(_G, "BetterPerks")
+
+		if type(bp) == "table" and type(bp.is_unit_mysterious_stealthed) == "function"
+				and bp.is_unit_mysterious_stealthed(unit) then
+			return true
+		end
+
+		return false
+	end
+
 	local function hook_smoke_stealth()
-		-- 监听生成烟雾区域单位
+		-- 在 ExplosiveComponent.update_masters 即将引爆手持烟雾雷时抢先记录坐标（update_masters 早于 update_slaves 的 do_explosion 执行）
+		local expc = rawget(_G, "ExplosiveComponent")
+
+		if type(expc) == "table" and type(expc.update_masters) == "function" and not rawget(expc, "_hb_bg_smoke_exp") then
+			local orig_exp_um = expc.update_masters
+
+			expc.update_masters = function(self, entities, dt, ...)
+				if active() and type(entities) == "table" then
+					for u, ctx in pairs(entities) do
+						local st = type(ctx) == "table" and ctx.state
+
+						if type(st) == "table" and st.armed and not st.has_exploded
+								and type(st.explosive_info) == "table"
+								and st.explosive_info.on_explode_unit_path == "gameobjects/gameobject_smoke_area"
+								and Unit.alive(u) and unit_path_of(u):find("grenade_smoke") then
+							local will_explode = false
+
+							if st.detonation_timer and (st.detonation_timer - (tonumber(dt) or 0)) < 0 then
+								will_explode = true
+							elseif (st.explosive_info.explode_on_impact or st.explosive_info.sweep_info) and st.has_collided then
+								will_explode = true
+							end
+
+							if will_explode then
+								local okp, p = pcall(Unit.world_position, u, 0)
+
+								if okp and p then
+									mark_grenade_smoke_explosion(p)
+								end
+							end
+						end
+					end
+				end
+
+				return orig_exp_um(self, entities, dt, ...)
+			end
+			expc._hb_bg_smoke_exp = true
+		end
+
+		-- 拦截手持烟雾雷 on_explode 触发的 particle_effect_world_aligned，记录粒子句柄以便 3 秒到期同步销毁视觉烟雾（不影响烟雾炮击）
+		local fc = rawget(_G, "FlowCallbacks")
+
+		if type(fc) == "table" and type(fc.particle_effect_world_aligned) == "function" and not rawget(fc, "_hb_bg_smoke_vfx") then
+			local orig_pe = fc.particle_effect_world_aligned
+
+			fc.particle_effect_world_aligned = function(arg, ...)
+				if active() and type(arg) == "table"
+						and arg.effect == "effects/generated/wep_handgrenade_smoke"
+						and arg.unit and Unit.alive(arg.unit)
+						and unit_path_of(arg.unit):find("grenade_smoke") then
+					local ok, handled = pcall(function()
+						local wp = fc.world_proxy or (fc.current_state and fc.current_state.world_proxy)
+						local world = wp and type(wp.get_world) == "function" and wp:get_world() or nil
+
+						if not world then
+							return false
+						end
+
+						local node = arg.node ~= nil and Unit.node(arg.unit, arg.node) or 0
+						local pos = Unit.world_position(arg.unit, node)
+						local rot = Unit.world_rotation(arg.unit, node)
+						local fwd = Quaternion.forward(rot)
+
+						fwd.z = 0
+
+						local nfwd = Vector3.normalize(fwd)
+
+						if Vector3.length_xy_squared(nfwd) > 0 then
+							rot = Quaternion.look(nfwd)
+						else
+							rot = Quaternion.look(Vector3.forward())
+						end
+
+						local pid = World.create_particles(world, arg.effect, pos, rot)
+
+						if pid then
+							grenade_smoke_vfx[#grenade_smoke_vfx + 1] = {
+								world = world,
+								pid = pid,
+								rem = 0.1 + GRENADE_SMOKE_DUR,
+							}
+						end
+
+						return true
+					end)
+
+					if ok and handled then
+						return
+					end
+				end
+
+				return orig_pe(arg, ...)
+			end
+			fc._hb_bg_smoke_vfx = true
+		end
+
+		-- 监听生成烟雾区域单位（若是手持烟雾手雷生成，则压到 3 秒并在失效时同步清理视觉与区域）
 		local st = game_state()
 		local sp = st and st.entity_spawner
 
@@ -890,6 +1258,20 @@ do
 
 				if active() and u and type(unit_path) == "string" and unit_path:find("smoke_area") then
 					get_smoke_radius(u)
+
+					local check_pos = pos
+
+					if not check_pos and Unit.alive(u) then
+						local okp, upos = pcall(Unit.world_position, u, 0)
+
+						if okp then
+							check_pos = upos
+						end
+					end
+
+					if consume_recent_grenade_smoke(check_pos) then
+						apply_grenade_smoke_duration(u)
+					end
 				end
 
 				return u
@@ -897,14 +1279,14 @@ do
 			sp._hb_bg_smoke_sp = true
 		end
 
-		-- Hook EnemyComponent.update_target：烟雾内的玩家/载具在索敌阶段临时不可见并清仇恨
+		-- Hook EnemyComponent.update_target：烟雾内或「我很神秘」隐身中的玩家/载具在索敌阶段不可见并清仇恨
 		local ec = rawget(_G, "EnemyComponent")
 
 		if type(ec) == "table" and type(ec.update_target) == "function" and not rawget(ec, "_hb_bg_smoke_ai") then
 			local orig_ut = ec.update_target
 
 			ec.update_target = function(self, enemy_unit, enemy_ctx, ...)
-				if not active() or next(smoke_areas) == nil then
+				if not active() or (next(smoke_areas) == nil and not has_any_mysterious_stealthed()) then
 					return orig_ut(self, enemy_unit, enemy_ctx, ...)
 				end
 
@@ -917,7 +1299,7 @@ do
 					if type(targets) == "table" then
 						for tunit, tctx in pairs(targets) do
 							if Unit.alive(tunit) and type(tctx) == "table" and type(tctx.state) == "table"
-									and tctx.state.targetable and is_unit_in_smoke(tunit) then
+									and tctx.state.targetable and is_unit_stealthed(tunit) then
 								masked[#masked + 1] = tctx.state
 								tctx.state.targetable = false
 							end
@@ -932,25 +1314,27 @@ do
 				end
 
 				if not ok then
-					error(err, 0)
+					log("update_target err: " .. tostring(err))
+
+					return
 				end
 
-				-- 额外保护：若 closest_player_unit 或残留 target_unit 在烟雾内，彻底清空并重置视线
+				-- 额外保护：若 closest_player_unit 或残留 target_unit 处于隐身中，彻底清空并重置视线
 				local est = type(enemy_ctx) == "table" and enemy_ctx.state
 
 				if type(est) == "table" then
-					if est.target_unit and is_unit_in_smoke(est.target_unit) then
+					if est.target_unit and is_unit_stealthed(est.target_unit) then
 						est.target_unit = nil
 						est.target_mover_state = nil
 					end
 
-					if est.closest_target_unit and is_unit_in_smoke(est.closest_target_unit) then
+					if est.closest_target_unit and is_unit_stealthed(est.closest_target_unit) then
 						est.closest_target_unit = nil
 						est.target_closest_mover_state = nil
 						est.can_see_closest_target = false
 					end
 
-					if est.closest_player_unit and is_unit_in_smoke(est.closest_player_unit) then
+					if est.closest_player_unit and is_unit_stealthed(est.closest_player_unit) then
 						est.closest_player_unit = nil
 					end
 				end
@@ -958,7 +1342,7 @@ do
 			ec._hb_bg_smoke_ai = true
 		end
 
-		-- Hook EnemyUtility.check_alert：巡逻队看不到烟雾内的目标，不拉警报
+		-- Hook EnemyUtility.check_alert：巡逻队看不到烟雾内或「我很神秘」隐身中的目标，不拉警报
 		local eu = rawget(_G, "EnemyUtility")
 
 		if type(eu) == "table" and type(eu.check_alert) == "function" and not rawget(eu, "_hb_bg_smoke_alert") then
@@ -966,7 +1350,7 @@ do
 
 			eu.check_alert = function(enemy_state, patrol_range, use_raycast, ...)
 				if active() and type(enemy_state) == "table" and enemy_state.closest_target_unit
-						and is_unit_in_smoke(enemy_state.closest_target_unit) then
+						and is_unit_stealthed(enemy_state.closest_target_unit) then
 					enemy_state.can_see_closest_target = false
 
 					return false
@@ -997,8 +1381,29 @@ do
 				local atk = data.attacker_unit or data.weapon_unit
 				local up = (atk and Unit.alive(atk)) and unit_path_of(atk) or ""
 
-				-- A) 长柄镰 / 激光大炮：出伤速度 +25%（delta_time x 1.25）
-				if up:find("wep_laserrifle_01") or up:find("wep_lasercannon_01") then
+				-- A) 长柄镰：基础出伤速度 +50% + 随热量最高再 ×2（0% 热量 1.5x -> 100% 满热 3.0x，满热 DPS 反超镰刀）
+				--    激光大炮：出伤速度 +25%（delta_time x 1.25）
+				if up:find("wep_laserrifle_01") then
+					data = shallow_copy(data)
+
+					local heat = 0
+
+					if atk and Unit.alive(atk) and EntityAux.has_component(atk, "beamweapon") then
+						local bst = EntityAux.state_master(atk, "beamweapon") or EntityAux.state(atk, "beamweapon")
+
+						if type(bst) == "table" and type(bst.heat) == "number" then
+							heat = math.max(0, math.min(1, bst.heat))
+						end
+					end
+
+					local mult = 1.5 * (1.0 + heat)
+
+					if type(data.delta_time) == "number" and data.delta_time > 0 then
+						data.delta_time = data.delta_time * mult
+					elseif type(data.power) == "number" then
+						data.power = data.power * mult
+					end
+				elseif up:find("wep_lasercannon_01") then
 					data = shallow_copy(data)
 
 					if type(data.delta_time) == "number" and data.delta_time > 0 then
@@ -1020,12 +1425,10 @@ do
 
 				local res = { orig(self, unit, ctx, command_name, data, ...) }
 
-				-- C) 命中附加状态兜底（仅对敌军单位）
+				-- C) 命中附加状态兜底（仅对敌军单位；激光大炮不再附带火焰附伤）
 				if Unit.alive(unit) and EntityAux.has_component(unit, "enemy") then
 					if up:find("wep_arcrifle_01") or up:find("wep_bolt_action_01") then
-						add_status_safe(unit, "bullet_stun")
-					elseif up:find("wep_lasercannon_01") then
-						add_status_safe(unit, "heavy_burn")
+						add_status_safe(unit, "bullet_stun", atk, data.owner_unit)
 					end
 				end
 
@@ -1069,7 +1472,7 @@ do
 		em._hb_bg_exp = true
 	end
 
-	-- 6) 电弧霰弹枪免蓄力即时满蓄开火 + 1s 攻击后摇（按住不动每 1s 开火一次，绝不进入蓄力）
+	-- 6) 电弧霰弹枪免蓄力 50% 蓄力瞬发 + 1s 攻击后摇（伤害 210、扇区 40°、未升射程 5m / 满升 6.5m，按住不动每 1s 开火一次，绝不进入蓄力）
 	local function hook_arcshotgun_instant()
 		local ac = rawget(_G, "ArcweaponComponent")
 
@@ -1086,10 +1489,11 @@ do
 					local st = ctx.state
 
 					if command_name == "firing_single" or (command_name == "firing_auto" and data == true) then
-						-- 仅在 1s 后摇结束且未排队开火时触发满蓄瞬发；后摇期间按住直接保持非蓄力状态，等待下一次 1s 到点自动开火
+						-- 仅在 1s 后摇结束且未排队开火时触发 50% 蓄力瞬发（伤害 210、扇区 40°、未升 5m / 满升 6.5m）
 						if (tonumber(st.fire_timer) or 0) <= 0 and not st.was_charging then
 							st.round_delay = 1.0
-							st.heat = 1.0
+							st.heat = 0.5
+							st._hb_instant_heat = 0.5
 							st.was_charging = true
 							st.charging = false
 							pcall(Unit.flow_event, unit, "fire_start")
@@ -1106,6 +1510,28 @@ do
 				end
 
 				return orig_cm(self, unit, ctx, command_name, data, ...)
+			end
+		end
+
+		if type(ac.update_masters) == "function" then
+			local orig_um = ac.update_masters
+
+			ac.update_masters = function(self, entities, dt, ...)
+				if active() and type(entities) == "table" then
+					local d = tonumber(dt) or 0
+
+					for _, ctx in pairs(entities) do
+						local st = type(ctx) == "table" and ctx.state
+
+						if type(st) == "table" and type(st._hb_instant_heat) == "number" then
+							-- 抵消原版 update_masters 扣减的一帧 heat_dissipation，确保精确按 50% 蓄力结算伤害与距离
+							st.heat = st._hb_instant_heat + (tonumber(st.heat_dissipation_per_second) or 0) * d
+							st._hb_instant_heat = nil
+						end
+					end
+				end
+
+				return orig_um(self, entities, dt, ...)
 			end
 		end
 
@@ -1342,6 +1768,12 @@ do
 
 		local quick_saber_return = setmetatable({}, { __mode = "k" }) -- char_unit -> { weapon = smg_u }
 
+		function BG._clear_smg_quick_saber()
+			for k in pairs(quick_saber_return) do
+				quick_saber_return[k] = nil
+			end
+		end
+
 		local function is_smg_unit(wunit)
 			return wunit ~= nil and Unit.alive(wunit) and unit_path_of(wunit):find("wep_submachinegun_") ~= nil
 		end
@@ -1566,10 +1998,587 @@ do
 		end
 	end
 
+	-- 11) RL-112 无后座力步枪「不可阻挡」直线穿透（允许穿过 health_info.large 坦克/战车/巨兽，仅被墙体/掩体/护盾挡停）
+	local function hook_rpg_unstoppable()
+		local wu = rawget(_G, "WeaponUtility")
+
+		if type(wu) ~= "table" or type(wu.shoot_ray_callback) ~= "function" or rawget(wu, "_hb_bg_rpg_pierce") then
+			return
+		end
+
+		local orig_src = wu.shoot_ray_callback
+
+		wu.shoot_ray_callback = function(wunit, ctx, comp, ray_offset, is_owned, weapon_info, explosive_info, owner_unit, marksman, ...)
+			local orig_cb = orig_src(wunit, ctx, comp, ray_offset, is_owned, weapon_info, explosive_info, owner_unit, marksman, ...)
+
+			if not wunit or not Unit.alive(wunit) or not unit_path_of(wunit):find("wep_rpg_01") then
+				return orig_cb
+			end
+
+			return function(hits, shot_id, ...)
+				if not active() or type(hits) ~= "table" then
+					return orig_cb(hits, shot_id, ...)
+				end
+
+				-- 临时解除本次射线命中单位的 health_info.large 阻挡标记，使 RL-112 真正穿透整条直线（含坦克）
+				local saved_large = {}
+				local seen_hi = {}
+
+				for _, h in ipairs(hits) do
+					local actor = type(h) == "table" and h[4]
+					local hu = actor and Actor.unit(actor)
+
+					if hu and Unit.alive(hu) then
+						local ok_s, s = pcall(function()
+							return LuaSettingsManager:get_settings_by_unit(hu)
+						end)
+						local hi = ok_s and type(s) == "table" and s.health_info
+
+						if type(hi) == "table" and hi.large and not seen_hi[hi] then
+							seen_hi[hi] = true
+							saved_large[#saved_large + 1] = { hi, hi.large }
+							hi.large = false
+						end
+					end
+				end
+
+				local ok, err = pcall(orig_cb, hits, shot_id, ...)
+
+				for i = 1, #saved_large do
+					saved_large[i][1].large = saved_large[i][2]
+				end
+
+				if not ok then
+					log("rpg_pierce err: " .. tostring(err))
+				end
+			end
+		end
+
+		wu._hb_bg_rpg_pierce = true
+	end
+
+	-- 12) AD-334 护卫犬开火逻辑修复：
+	--     - 枪口夹角门控（朝向与目标水平夹角 <= 20° 才允许开火，偏离时立即停火省弹，杜绝奔跑/转向对空气扫射）
+	--     - 开火态每 0.2s 复检视线，被墙体/掩体挡住立即停火，持续遮挡 > 0.45s 切回巡航换目标
+	--     - 放宽奔跑时的 8m 强制断锁至 12.5m，解决高速移动下频繁丢锁不开火
+	local function hook_guard_dog_fix()
+		local dc = rawget(_G, "DroneComponent")
+
+		if type(dc) ~= "table" or type(dc.update_masters) ~= "function" or rawget(dc, "_hb_bg_dogfix") then
+			return
+		end
+
+		local orig_um = dc.update_masters
+
+		dc.update_masters = function(self, entities, dt, ...)
+			if not active() or type(entities) ~= "table" then
+				return orig_um(self, entities, dt, ...)
+			end
+
+			local saved_targets = {}
+
+			-- 1) 奔跑拉扯保护：距离在 8~12.5m 时先记下当前锁定的目标，防原版 >8m 直接清空
+			for dunit, dctx in pairs(entities) do
+				local dst = type(dctx) == "table" and dctx.state
+
+				if type(dst) == "table" and not dst.target_friendly and dst.state == 4
+						and dst.drone_target_unit and Unit.alive(dst.drone_target_unit)
+						and dst.station_unit and Unit.alive(dst.station_unit) then
+					local okp, spos = pcall(Unit.world_position, dst.station_unit, 0)
+
+					if okp and spos then
+						local dx = spos.x - (dst.position_x or 0)
+						local dy = spos.y - (dst.position_y or 0)
+						local d2 = dx * dx + dy * dy
+
+						if d2 > 64 and d2 <= 156.25 then
+							saved_targets[dunit] = dst.drone_target_unit
+						end
+					end
+				end
+			end
+
+			local res = { orig_um(self, entities, dt, ...) }
+			local wp = self.world_proxy
+			local world = wp and type(wp.get_world) == "function" and wp:get_world() or nil
+			local pw = world and World.physics_world and World.physics_world(world) or nil
+
+			for dunit, dctx in pairs(entities) do
+				local dst = type(dctx) == "table" and dctx.state
+
+				if Unit.alive(dunit) and type(dst) == "table" and not dst.target_friendly then
+					-- 恢复被 8~12.5m 拉扯误清的有效目标（前提目标仍存活且在射程内、未空弹）
+					local keep = saved_targets[dunit]
+
+					if keep and Unit.alive(keep) and dst.state == 3 and not dst.drone_target_unit then
+						local wst = EntityAux.state_master_interface(dunit, "weapon")
+						local has_ammo = not wst or not wst.rounds or wst.rounds > 0
+						local hst = EntityAux.has_component(keep, "health") and EntityAux.state(keep, "health")
+						local alive_t = type(hst) ~= "table" or not hst.is_dead
+
+						if has_ammo and alive_t then
+							local okk, kpos = pcall(Unit.world_position, keep, 0)
+							local dpos = Vector3(dst.position_x or 0, dst.position_y or 0, dst.position_z or 0)
+
+							if okk and kpos and Vector3.distance(dpos, kpos) <= (tonumber(dst.check_for_target_radius) or 10) + 1.5 then
+								dst.drone_target_unit = keep
+								dst.state = 4
+							end
+						end
+					end
+
+					-- 2) 开火态枪口夹角门控 + 周期性视线遮挡复检
+					if dst.state == 4 and dst.drone_target_unit and Unit.alive(dst.drone_target_unit) then
+						pcall(function()
+							local dpos = Unit.world_position(dunit, 0)
+							local tpos = Unit.world_position(dst.drone_target_unit, 0)
+							local dx = tpos.x - dpos.x
+							local dy = tpos.y - dpos.y
+							local dist_xy = math.sqrt(dx * dx + dy * dy)
+							local aimed_ok = true
+
+							if dist_xy > 0.25 then
+								local fwd = Quaternion.forward(Unit.world_rotation(dunit, 0))
+								local flen = math.sqrt(fwd.x * fwd.x + fwd.y * fwd.y)
+
+								if flen > 0.01 then
+									local dot = (fwd.x / flen) * (dx / dist_xy) + (fwd.y / flen) * (dy / dist_xy)
+
+									-- 仅当水平夹角 <= ~20°（cos 20° ≈ 0.94）时允许开火，偏离过大立即停火省弹
+									if dot < 0.94 then
+										aimed_ok = false
+									end
+								end
+							end
+
+							-- 每 0.2s 复检视线是否被无血量墙体/岩石阻挡
+							dst._hb_los_cd = (tonumber(dst._hb_los_cd) or 0) - dt
+
+							if pw and dst._hb_los_cd <= 0 then
+								dst._hb_los_cd = 0.2
+								dst._hb_los_blocked = false
+
+								if dist_xy > 0.5 then
+									local from = dpos + Vector3(0, 0, 0.2)
+									local to = tpos + Vector3(0, 0, 0.9)
+									local delta = to - from
+									local len = Vector3.length(delta)
+
+									if len > 0.2 then
+										local hit, _, hdist, _, actor = PhysicsWorld.immediate_raycast(pw, from, Vector3.normalize(delta), len, "closest", "collision_filter", "damage_ray")
+
+										if hit and actor then
+											local hu = Actor.unit(actor)
+
+											if hu and hu ~= dunit and hu ~= dst.drone_target_unit
+													and not EntityAux.has_component(hu, "health")
+													and hdist and hdist < len - 0.6 then
+												dst._hb_los_blocked = true
+											end
+										end
+									end
+								end
+							end
+
+							if dst._hb_los_blocked then
+								dst._hb_block_dur = (tonumber(dst._hb_block_dur) or 0) + dt
+								aimed_ok = false
+
+								if dst._hb_block_dur >= 0.45 then
+									dst.drone_target_unit = nil
+									dst.fired_on_target = false
+									dst.state = 3
+									dst._hb_block_dur = 0
+									self:queue_command_master_interface(dunit, "weapon", "firing_auto", false)
+									dst._hb_dog_firing = false
+
+									return
+								end
+							else
+								dst._hb_block_dur = 0
+							end
+
+							local want_fire = aimed_ok == true
+
+							if dst._hb_dog_firing ~= want_fire then
+								dst._hb_dog_firing = want_fire
+								self:queue_command_master_interface(dunit, "weapon", "firing_auto", want_fire)
+							end
+						end)
+					else
+						dst._hb_dog_firing = false
+						dst._hb_block_dur = 0
+						dst._hb_los_blocked = false
+					end
+				end
+			end
+
+			return unpack(res)
+		end
+
+		dc._hb_bg_dogfix = true
+	end
+
+	-- 13) SMG-34「忍者」冲锋枪消音偷袭机制：
+	--     - 击中巡逻/未警报敌人时，彻底阻断向同组 group_entities 广播 aggro（队友绝不被惊动回头）
+	--     - 受击单体不会第一枪就立刻转身举盾（持续挨打 > 1.2s 或掉血 > 50% 才惊觉转向）
+	--     - 完全保留敌军正常视野检测（被看见依然会正常警觉与拉警报）
+	local ninja_sneak_rec = setmetatable({}, { __mode = "k" }) -- enemy_unit -> { first_t = ... }
+
+	local function hook_ninja_stealth()
+		local ec = rawget(_G, "EnemyComponent")
+
+		if type(ec) ~= "table" or type(ec.command_master) ~= "function" or rawget(ec, "_hb_bg_ninja") then
+			return
+		end
+
+		local orig_cm = ec.command_master
+
+		ec.command_master = function(self, unit, ctx, command_name, data, ...)
+			if active() and command_name == "damage_taken" and type(data) == "table" and type(ctx) == "table"
+					and type(ctx.state) == "table" and unit and Unit.alive(unit) then
+				local atk = data.attacker_unit
+
+				if atk and Unit.alive(atk) and unit_path_of(atk):find("wep_submachinegun_03") then
+					local est = ctx.state
+
+					-- 仅在敌军处于巡逻/未警报阶段生效（已拉警报/交火状态保持正常战斗仇恨）
+					if est.patroling and not est.alerted then
+						local now = Application.time_since_launch and Application.time_since_launch() or 0
+						local rec = ninja_sneak_rec[unit]
+
+						if not rec or (now - rec.last_t) > 4.0 then
+							rec = { first_t = now, last_t = now }
+							ninja_sneak_rec[unit] = rec
+						else
+							rec.last_t = now
+						end
+
+						local hst = EntityAux.has_component(unit, "health") and EntityAux.state(unit, "health")
+						local hp_ratio = (type(hst) == "table" and type(hst.hitpoints) == "number" and type(hst.max_hitpoints) == "number" and hst.max_hitpoints > 0)
+							and (hst.hitpoints / hst.max_hitpoints) or 1.0
+						-- 持续挨打 <= 1.2s 且血量 > 50% 时，受击单体也不写入 aggro_table，防止立刻转身举盾
+						local suppress_self_aggro = ((now - rec.first_t) <= 1.2) and (hp_ratio > 0.5)
+
+						-- 始终阻断向同巡逻队其他成员广播 aggro
+						local saved_group = est.group_entities
+						local owner = data.owner_unit
+						local saved_aggro_entry = nil
+						local had_aggro = false
+
+						if suppress_self_aggro and owner and type(est.aggro_table) == "table" then
+							local prev = est.aggro_table[owner]
+
+							if type(prev) == "table" then
+								had_aggro = true
+								saved_aggro_entry = shallow_copy(prev)
+							end
+						end
+
+						est.group_entities = {}
+
+						local ok, err = pcall(orig_cm, self, unit, ctx, command_name, data, ...)
+
+						est.group_entities = saved_group
+
+						if suppress_self_aggro and owner and type(est.aggro_table) == "table" then
+							if had_aggro then
+								est.aggro_table[owner] = saved_aggro_entry
+							else
+								est.aggro_table[owner] = nil
+							end
+						end
+
+						if not ok then
+							log("ninja_stealth err: " .. tostring(err))
+						end
+
+						return
+					end
+				end
+			end
+
+			return orig_cm(self, unit, ctx, command_name, data, ...)
+		end
+
+		ec._hb_bg_ninja = true
+	end
+
+	-- 14) 虫族 N12+ 巡逻队增强：原版巡逻兵额外附带 1 只虫族指挥官 + 3 只精英战士，并同步拉高虫族巡逻在场上限（9 -> 22）
+	local bug_patrol_saved_groups = {} -- group_name -> orig units table
+
+	local function restore_bug_patrol_groups()
+		local egs = rawget(_G, "EnemyGroupSettings")
+
+		if type(egs) == "table" then
+			for gname, orig_units in pairs(bug_patrol_saved_groups) do
+				if type(egs[gname]) == "table" then
+					egs[gname].units = orig_units
+				end
+			end
+		end
+
+		bug_patrol_saved_groups = {}
+	end
+
+	local function hook_bug_n12_patrols()
+		local pm = rawget(_G, "PatrolManager")
+
+		if type(pm) ~= "table" or type(pm.init_host) ~= "function" or rawget(pm, "_hb_bg_bug_cmd") then
+			return
+		end
+
+		local orig_ih = pm.init_host
+
+		pm.init_host = function(self, difficulty, enemy_race, ...)
+			restore_bug_patrol_groups()
+
+			local res = { orig_ih(self, difficulty, enemy_race, ...) }
+
+			if active() and enemy_race == "bugs" and (tonumber(difficulty) or 0) >= 12 then
+				pcall(function()
+					-- 提高巡逻在场上限，避免每队 +4 只后卡死巡逻刷新
+					if type(self.max_num_patrol_units) == "number" and self.max_num_patrol_units < 22 then
+						self.max_num_patrol_units = 22
+					end
+
+					local egs = rawget(_G, "EnemyGroupSettings")
+
+					if type(egs) ~= "table" or type(self.applicable_patrol_groups) ~= "table" then
+						return
+					end
+
+					local seen = {}
+
+					for _, pcfg in ipairs(self.applicable_patrol_groups) do
+						local gname = type(pcfg) == "table" and pcfg.group_info
+
+						if type(gname) == "string" and not seen[gname] and type(egs[gname]) == "table" and type(egs[gname].units) == "table" then
+							seen[gname] = true
+							bug_patrol_saved_groups[gname] = egs[gname].units
+
+							local new_units = {}
+
+							for i, u in ipairs(egs[gname].units) do
+								new_units[i] = u
+							end
+
+							new_units[#new_units + 1] = {
+								unit_path = "characters/bug_warrior/bug_warrior_commander",
+								amount = 1,
+							}
+							new_units[#new_units + 1] = {
+								unit_path = "characters/bug_warrior/bug_warrior_elite",
+								amount = 3,
+							}
+							egs[gname].units = new_units
+						end
+					end
+
+					log("bug_n12_patrols: added 1 Brood Commander + 3 Elite Warriors to N" .. tostring(difficulty) .. " bug patrols (cap=22)")
+				end)
+			end
+
+			return unpack(res)
+		end
+
+		pm._hb_bg_bug_cmd = true
+	end
+
+	-- 15) 多人（玩家数 >= 2）敌军移速 +25%（x1.25），单人或关闭「更好的战略配备」时自动无损还原
+	local ALL_ENEMY_PATHS = {
+		"characters/bug_hls/bug_hls",
+		"characters/bug_impaler/bug_impaler",
+		"characters/bug_scout/bug_scout",
+		"characters/bug_scout_jumping/bug_scout_jumping",
+		"characters/bug_stalker/bug_stalker",
+		"characters/bug_tank/bug_tank",
+		"characters/bug_tank/bug_tank_heavy",
+		"characters/bug_warrior/bug_warrior",
+		"characters/bug_warrior/bug_warrior_commander",
+		"characters/bug_warrior/bug_warrior_elite",
+		"characters/bug_boss/bug_boss",
+		"characters/cyborg_berserker/cyborg_berserker",
+		"characters/cyborg_berserker/cyborg_berserker_elite",
+		"characters/cyborg_dog/cyborg_dog_01",
+		"characters/cyborg_hulk/cyborg_hulk",
+		"characters/cyborg_hulk_assassinate/cyborg_hulk_assassinate",
+		"characters/cyborg_ifv/cyborg_ifv",
+		"characters/cyborg_initiate/cyborg_initiate",
+		"characters/cyborg_initiate/cyborg_initiate_elite",
+		"characters/cyborg_soldier/cyborg_soldier",
+		"characters/cyborg_soldier_cannon/cyborg_soldier_cannon",
+		"characters/cyborg_soldier_grenadelauncher/cyborg_soldier_grenadelauncher",
+		"characters/cyborg_soldier_shield/cyborg_soldier_shield",
+		"characters/cyborg_boss/cyborg_boss",
+		"characters/illuminate_apprentice/illuminate_apprentice",
+		"characters/illuminate_hunter/illuminate_hunter",
+		"characters/illuminate_hunter/illuminate_hunter_elite",
+		"characters/illuminate_illusionist/illuminate_illusionist",
+		"characters/illuminate_illusionist/illuminate_illusionist_assassinate",
+		"characters/illuminate_obelisk/illuminate_obelisk",
+		"characters/illuminate_observer/illuminate_observer",
+		"characters/illuminate_observer/illuminate_observer_elite",
+		"characters/illuminate_observer/illuminate_observer_obsidian",
+		"characters/illuminate_trickster/illuminate_trickster",
+		"characters/illuminate_tripod/illuminate_tripod",
+		"characters/illuminate_tripod/illuminate_tripod_elite",
+		"characters/illuminate_boss/illuminate_boss",
+	}
+
+	local mp_speed_saved = setmetatable({}, { __mode = "k" }) -- enemy_info_tbl -> { movement_speed=..., patrol_speed=..., wounded_movement_speed=... }
+	local mp_speed_applied = false
+
+	local function count_active_players(state)
+		local n = 0
+
+		for _, p in pairs(type(state) == "table" and state.players or {}) do
+			if type(p) == "table" and p.player_go then
+				local ok, ex = pcall(function()
+					return p.player_go:exists()
+				end)
+
+				if ok and ex then
+					n = n + 1
+				end
+			end
+		end
+
+		return n
+	end
+
+	local function sync_multiplayer_enemy_speed(state, gear_on)
+		local want = (gear_on == true) and (count_active_players(state) >= 2)
+
+		if want == mp_speed_applied then
+			return
+		end
+
+		if want then
+			for _, epath in ipairs(ALL_ENEMY_PATHS) do
+				for_unit_tables(epath, function(t)
+					local ei = type(t) == "table" and inner(t.enemy_info)
+
+					if type(ei) == "table" then
+						local rec = mp_speed_saved[ei]
+
+						if not rec then
+							rec = {
+								movement_speed = ei.movement_speed,
+								patrol_speed = ei.patrol_speed,
+								wounded_movement_speed = ei.wounded_movement_speed,
+							}
+							mp_speed_saved[ei] = rec
+						end
+
+						if type(rec.movement_speed) == "number" then
+							ei.movement_speed = rec.movement_speed * 1.25
+						end
+
+						if type(rec.patrol_speed) == "number" then
+							ei.patrol_speed = rec.patrol_speed * 1.25
+						end
+
+						if type(rec.wounded_movement_speed) == "number" then
+							ei.wounded_movement_speed = rec.wounded_movement_speed * 1.25
+						end
+					end
+				end)
+			end
+
+			mp_speed_applied = true
+			log("mp_enemy_speed: enabled +25% enemy speed for multiplayer")
+		else
+			for ei, rec in pairs(mp_speed_saved) do
+				if type(ei) == "table" and type(rec) == "table" then
+					if rec.movement_speed ~= nil then
+						ei.movement_speed = rec.movement_speed
+					end
+
+					if rec.patrol_speed ~= nil then
+						ei.patrol_speed = rec.patrol_speed
+					end
+
+					if rec.wounded_movement_speed ~= nil then
+						ei.wounded_movement_speed = rec.wounded_movement_speed
+					end
+				end
+			end
+
+			mp_speed_applied = false
+			log("mp_enemy_speed: restored vanilla enemy speed")
+		end
+	end
+
+	-- ----------------------------------------------------------------------
+	-- 跨局状态清理：Bitsquid 引擎中 Unit 为裸指针 lightuserdata，LuaJIT 弱键表不会回收；
+	-- 直接退回主菜单（exit_to_menu）会跳过 2 秒 despawn 缓冲并直接销毁 game_world，
+	-- 若残留旧世界 Unit* 到下一局再调 Unit.alive(...) 会导致引擎 C++ 崩溃。
+	-- 因此在 StateGame.on_exit 以及 StateGame 实例切换/退出时第一时间清空所有局内表。
+	-- ----------------------------------------------------------------------
+	local function clear_table(t)
+		if type(t) ~= "table" then
+			return
+		end
+
+		for k in pairs(t) do
+			t[k] = nil
+		end
+	end
+
+	function BG.clear_match_state()
+		clear_table(smoke_areas)
+		clear_table(grenade_smoke_ttl)
+		clear_table(grenade_smoke_vfx)
+		clear_table(recent_smoke_grenades)
+		clear_table(dz_saved)
+		clear_table(tesla_ring_cd)
+		clear_table(ninja_sneak_rec)
+
+		if type(BG._clear_smg_quick_saber) == "function" then
+			BG._clear_smg_quick_saber()
+		end
+	end
+
+	local function hook_state_game_exit()
+		local sg = rawget(_G, "StateGame")
+
+		if type(sg) ~= "table" or type(sg.on_exit) ~= "function" or rawget(sg, "_hb_bg_exit") then
+			return
+		end
+
+		local orig_exit = sg.on_exit
+
+		sg.on_exit = function(self, ...)
+			pcall(BG.clear_match_state)
+			pcall(restore_bug_patrol_groups)
+
+			local bp = rawget(_G, "BetterPerks")
+
+			if type(bp) == "table" and type(bp.clear_match_state) == "function" then
+				pcall(bp.clear_match_state)
+			end
+
+			local res = { orig_exit(self, ...) }
+
+			BG._last_game_state = nil
+			pcall(BG.clear_match_state)
+			pcall(restore_bug_patrol_groups)
+
+			if type(bp) == "table" and type(bp.clear_match_state) == "function" then
+				pcall(bp.clear_match_state)
+			end
+
+			return unpack(res)
+		end
+		sg._hb_bg_exit = true
+	end
+
 	-- ----------------------------------------------------------------------
 	-- 主循环：开关切换时自动热应用 / 无损恢复，并驱动机制更新
 	-- ----------------------------------------------------------------------
 	local function tick(dt)
+		hook_state_game_exit()
 		hook_burn_priority()
 		hook_grenade_cap_3()
 		hook_smoke_stealth()
@@ -1578,6 +2587,28 @@ do
 		hook_arcshotgun_instant()
 		hook_orbital_strike_objectives()
 		BG._hook_smg_quick_saber()
+		hook_rpg_unstoppable()
+		hook_guard_dog_fix()
+		hook_ninja_stealth()
+		hook_bug_n12_patrols()
+
+		local st = game_state()
+
+		if st ~= BG._last_game_state then
+			BG.clear_match_state()
+
+			if st == nil then
+				restore_bug_patrol_groups()
+			end
+
+			local bp = rawget(_G, "BetterPerks")
+
+			if type(bp) == "table" and type(bp.clear_match_state) == "function" then
+				pcall(bp.clear_match_state)
+			end
+
+			BG._last_game_state = st
+		end
 
 		local on = active()
 
@@ -1585,11 +2616,12 @@ do
 			apply_all_tables()
 		elseif not on and BG.applied then
 			restore_all_tables()
+			restore_bug_patrol_groups()
 		end
 
-		local st = game_state()
-
 		if not st then
+			sync_multiplayer_enemy_speed(nil, false)
+
 			return
 		end
 
@@ -1597,12 +2629,14 @@ do
 
 		if st.provinggrounds_seed then
 			sync_sh32_damage_zones(st, false)
+			sync_multiplayer_enemy_speed(st, false)
 			update_tesla_range_rings(st, d, false)
 
 			return
 		end
 
 		sync_sh32_damage_zones(st, on)
+		sync_multiplayer_enemy_speed(st, on)
 
 		if not on then
 			update_tesla_range_rings(st, d, false)
@@ -1610,7 +2644,7 @@ do
 			return
 		end
 
-		refresh_smoke_areas(st)
+		refresh_smoke_areas(st, d)
 		update_tesla_range_rings(st, d, true)
 	end
 

@@ -37,6 +37,8 @@ SPEC = [
     ("net_conflict_show", "toggle", True, None),
     # ── 显示：简化 HUD（src/hellbox_8p.lua 读；2026-12-01 用户要：默认关闭即常驻显示所有人完整 HUD，开启后仅显示自己与右上角阵亡队友、按 Tab 展开全部）──
     ("simple_hud", "toggle", False, None),
+    # ── 显示：关闭画面震动（src/hellbox_no_shake.lua 读；2026-12-01 用户要：关闭爆炸/炮击/开火等镜头画面震动，热生效）──
+    ("no_screen_shake", "toggle", False, None),
 ]
 KIND = {key: kind for key, kind, _, _ in SPEC}
 DEFAULT = {key: default for key, _, default, _ in SPEC}

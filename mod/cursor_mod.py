@@ -332,83 +332,118 @@ def _record(state):
 
 
 def status():
-    """2026-11-30 起指针改色改为纯 Lua 软光标热切换，不再往贴图 bundle 写 .patch_N：
-    返回 "on"（已开启指针改色）/ "off"（关闭，使用原版系统光标）。"""
-    return "on" if load()["on"] else "off"
+    """贴图部分："on" 已装当前设置 / "old" 装的是别的设置 / "off" 原版 / "unknown" 找不到文件或认不出（被别的工具改过、没有原版备份）。
 
-
-def cleanup_legacy_patches():
-    """清理旧版 HellBox 留下的指针贴图 .patch_N 与整份替换文件（游戏未运行时由 build.install / restore 顺手调用）。"""
-    import build as script_build
-    if script_build.game_running():
-        return
-    import patch_files
+    先看 STATE_FILE：游戏文件大小、修改时间都和上次记的一样，就直接用记下的结果（一眨眼）；
+    对不上（游戏更新过、别的工具动过）才逐字节比，比完再记一次。
+    """
+    stats = _game_stats()
+    if stats is None:
+        return "unknown"
     try:
-        contents = contents_dir()
-    except Exception:
-        return
-    for bundle in cp.BUNDLES:
-        try:
-            patch_files.take_out(contents, bundle, still_ok=lambda: not script_build.game_running())
-        except Exception:
-            pass
-    try:
-        _back_to_vanilla_files()
-    except Exception:
-        pass
+        with open(STATE_FILE, encoding="utf-8") as f:
+            rec = json.load(f)
+    except (OSError, ValueError):
+        rec = None
+    if rec and rec.get("v") == STATE_VERSION and rec.get("files") == stats:
+        if rec.get("state") == "on":
+            return "on" if rec.get("cfg") == load() else "old"
+        return rec.get("state", "unknown")
+    st = _slow_status()
+    if st in ("on", "off"):
+        _record(st)
+    return st
 
 
-def apply_live(cfg=None):
-    """热保存指针设置并推送到 options.txt，游戏内 1 秒内生效（无需关游戏、不写 .patch_N）。"""
+def _slow_status():
+    sts = {_bundle_status(b) for b in cp.BUNDLES}
+    if "unknown" in sts:
+        return "unknown"
+    if len(sts) == 1:
+        return sts.pop()
+    return "old"
+
+
+def script_mod_status():
     import build as script_build
-    if cfg is not None:
-        save(cfg)
-    script_build.write_live_options()
-    return "指针设置已生效。" if load()["on"] else "已恢复原版指针。"
+    try:
+        return script_build.status()
+    except Exception:
+        return "unknown"
+
+
+def _apply_script_part():
+    """脚本 mod 开着就重装一遍（把新颜色带进去 / 把颜色拿掉）。返回给用户看的一句话。"""
+    import build as script_build
+    st = script_mod_status()
+    if st in ("on", "old"):
+        script_build.install()
+        return "飘回角色的小十字也一起改了。" if load()["on"] else "飘回角色的小十字已恢复原版。"
+    return "脚本 mod 没装，飘回角色的小十字保持原版白色。"
+
+
+def game_running():
+    import build as script_build
+    return script_build.game_running()
 
 
 def install(script=True):
-    """兼容旧入口：开启指针改色并热生效（不再写贴图 .patch_N，也不重装核心脚本）。"""
+    """按当前设置装上（会自动打开开关）。返回说明文字。script=False：不重装脚本 mod（调用的人刚装过）。"""
+    import build as script_build
+    if game_running():
+        raise RuntimeError("游戏正在运行，请先关闭游戏。")
+    import patch_files
     cfg = load()
     cfg["on"] = True
-    return apply_live(cfg)
+    save(cfg)
+    _back_to_vanilla_files()
+    build()
+    contents = contents_dir()
+    for bundle in cp.BUNDLES:
+        with open(out_path(bundle), "rb") as f:
+            patch_files.put(contents, bundle, f.read(), "cursor", still_ok=lambda: not script_build.game_running())
+    _record("on")
+    return "指针和菜单箭头已改好。" + (_apply_script_part() if script else "")
 
 
 def restore(keep_setting=False, script=True):
-    """关闭指针改色并清理可能残留的旧版指针贴图 .patch_N。"""
+    """游戏里的指针换回原版。keep_setting=True：不动存着的设置（关「核心」时用，下次开核心照原来的设置装回去）。"""
+    import build as script_build
+    if game_running():
+        raise RuntimeError("游戏正在运行，请先关闭游戏。")
     if not keep_setting:
         cfg = load()
         cfg["on"] = False
         save(cfg)
-    cleanup_legacy_patches()
-    try:
-        import build as script_build
-        script_build.write_live_options()
-    except OSError:
-        pass
-    return "已恢复原版指针。"
+    import patch_files
+    contents = contents_dir()
+    for bundle in cp.BUNDLES:
+        patch_files.take_out(contents, bundle, still_ok=lambda: not script_build.game_running())
+    _back_to_vanilla_files()
+    _record("off")
+    return "指针和菜单箭头已恢复原版。" + (_apply_script_part() if script else "")
 
 
 def _back_to_vanilla_files():
-    """以前整份替换装过的贴图文件照原版备份换回去。"""
+    """以前整份替换装过的贴图文件照原版备份换回去（2026-11-20 起改用补丁，原文件要是原版）。没备份又不是原版 → 报错。"""
     import build as script_build
     for bundle in cp.BUNDLES:
         path = game_bundle_path(bundle)
-        if not os.path.exists(path) or is_vanilla(path, bundle):
+        if is_vanilla(path, bundle):
             continue
-        if ensure_backup(bundle) and is_vanilla(backup_path(bundle), bundle):
-            script_build.safe_copy(backup_path(bundle), path, to_game=True)
+        if not (ensure_backup(bundle) and is_vanilla(backup_path(bundle), bundle)):
+            raise RuntimeError(NOT_VANILLA)
+        script_build.safe_copy(backup_path(bundle), path, to_game=True)
 
 
 def apply_saved():
-    """打开「核心」时调：清理历史遗留的旧指针贴图 .patch_N，并同步当前热配置。"""
-    cleanup_legacy_patches()
-    try:
-        import build as script_build
-        script_build.write_live_options()
-    except OSError:
-        pass
-    return "ok"
+    """打开「核心」时调（2026-11-20 用户定：装核心后默认都是原版，有存过的设置就按存的）。
+    以前开核心直接调 install()，它会把「指针改色」强行打开、用默认亮绿色，玩家每次都得自己去指针页恢复原版。
+    现在：存的设置是开着才照它装；没存过 / 存的是关着 → 游戏里的指针保持（换回）原版，存的设置不动。
+    脚本 mod 由调用的人先装好（build.install 编 cursor_color.lua 时就按存的设置），这里不再重装。"""
+    if load()["on"]:
+        return install(script=False)
+    return restore(keep_setting=True, script=False)
 
 
 if __name__ == "__main__":

@@ -32,7 +32,7 @@ import logbook  # noqa: E402
 import netrec_index  # noqa: E402
 import ui  # noqa: E402
 
-VERSION = "V1.19.2"  # 2026-11-30 1.19.2：下车防掉地图、坦克后座/分屏防拉复活点、HAV大炮补弹、更好战备严格隔离与平衡调整、车灯提亮、鸣谢更新
+VERSION = "V1.19.5"  # 2026-12-01 1.19.5：电弧霰弹枪 50% 蓄力与伤害、无后座/突击队换弹 3.5s、烟雾弹 3s 且视觉粒子同步消失；选图修复城市+首领战双向置灰、新增大图自选任务（最多 8 个）与预览图任务点位/任务清单显示
 VERSION_NOTE = ""
 POLL_MS = 2000
 MASTER_HELP = ("核心：HellBox 总开关\n打开 = 安装 HellBox；关闭 = 游戏换回原版文件"

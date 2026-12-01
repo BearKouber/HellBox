@@ -107,6 +107,47 @@ class _MapRight(QWidget):
         self.lay.addWidget(text_col, 1)
 
 
+class _ObjCell(QWidget):
+    """选图「大图」自选任务里的单个任务格子：左任务名（点击快速 0/1 切换），右 - / 数量 / +。"""
+
+    def __init__(self, key, name, max_per, on_delta):
+        super().__init__()
+        self.key, self.max_per, self.on_delta = key, max_per, on_delta
+        self.count = 0
+        self.lay = QBoxLayout(QBoxLayout.Direction.LeftToRight, self)
+        self.lay.setContentsMargins(6, 4, 6, 4)
+        self.lay.setSpacing(4)
+        self.name_lbl = ui.Label(name, font=ui.f_zh(9, True), fg=ui.INK)
+        self.name_lbl.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.name_lbl.mousePressEvent = self._toggle
+        self.lay.addWidget(self.name_lbl, 1, VC)
+        btn_kw = dict(font=ui.f_mono(9, True), padx=6, pady=1, shadow=2)
+        self.btn_sub = ui.Button(None, "-", lambda: self.on_delta(self.key, -1), **btn_kw)
+        self.cnt_lbl = ui.Label("0", font=ui.f_mono(9, True), fg=ui.MUTED)
+        self.cnt_lbl.setFixedWidth(18)
+        self.cnt_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.btn_add = ui.Button(None, "+", lambda: self.on_delta(self.key, 1), **btn_kw)
+        self.lay.addWidget(self.btn_sub, 0, VC)
+        self.lay.addWidget(self.cnt_lbl, 0, VC)
+        self.lay.addWidget(self.btn_add, 0, VC)
+
+    def _toggle(self, e):
+        if e.button() == Qt.MouseButton.LeftButton:
+            self.on_delta(self.key, -self.count if self.count > 0 else 1)
+
+    def set_count(self, count, total_full):
+        self.count = count
+        self.cnt_lbl.config(text=str(count), fg=ui.INK if count > 0 else ui.MUTED)
+        self.name_lbl.config(fg=ui.INK if count > 0 else ui.MUTED)
+        self.btn_sub.set_enabled(count > 0)
+        self.btn_add.set_enabled((not total_full) and count < self.max_per)
+        self.update()
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        ui.paint_box(p, self.width(), self.height(), ui.MINT if self.count > 0 else ui.CARD, 2, 0)
+
+
 class SlotButton(ui.Clickable):
 
     def __init__(self, index, command):
@@ -141,11 +182,15 @@ class SlotButton(ui.Clickable):
             return
         cfg = self.data["cfg"]
         th = r.height() - 8
-        mt.paint(p, ui.QRect(r.right() - th - 3, r.top() + 4, th, th), mt.load(cfg["seed"]), "")
+        mkey = mt.custom_key(cfg["seed"], ds.encode_objectives(cfg["seed"], cfg.get("objectives")))
+        mt.paint(p, ui.QRect(r.right() - th - 3, r.top() + 4, th, th), mt.load(mkey), "")
         r = r.adjusted(0, 0, -(th + 6), 0)
         d = ds.decode(cfg["seed"])
         line1 = T('{0} · 难度 {1}', tr(dict(ds.RACES)[ds.race_key(cfg['seed'])]), d['difficulty'])
         line2 = f"{tr(ds.MISSION_NAME.get(d['mission'], ''))} · {tr(ds.ENVS[d['env']][1])} · {tr(ds.TIMES[d['time']][1])}"
+        obj_n = sum((cfg.get("objectives") or {}).values()) if d["mission"] == ds.MISSION else 0
+        if obj_n:
+            line2 += T(" · {0}任务", obj_n)
         if not build.is_public():
             line2 += " · " + tr(dict(MODE_TABS).get(cfg["spawn"]["mode"], ""))
         p.setPen(ui.qc(ui.INK))
@@ -179,6 +224,7 @@ class QuickPage(Page):
         self.runner_pid = None
         self.last = {}
         self._race_built = None
+        self._obj_key_built = None
         self._poll_timer = None
 
         d = ds.decode(self.cfg["seed"])
@@ -220,6 +266,8 @@ class QuickPage(Page):
             self.view.row(map_card, spawn_card)
             self.view.row(self._build_run(), self._build_status())
         self._rebuild_units()
+        self._sync_map_constraints()
+        self._rebuild_objectives()
         self._mode_changed(save=False)
         if not build.is_public():
             self._rebuild_scripts()
@@ -295,6 +343,7 @@ class QuickPage(Page):
             if var.get() != val:
                 var.set(val)
         self._race_built = None
+        self._obj_key_built = None
         self._mode_changed(save=False)
         if hasattr(self, "strong"):
             self.strong.load(self.cfg)  # 要在 _set_seed 前面：它会存设置，先把格子里的「变强」放上
@@ -357,20 +406,161 @@ class QuickPage(Page):
         rl.addSpacing(4)
         self.map_hint = ui.text(None, tr("点此选择地形（需游戏运行中）"), bold=True, size=10)
         rl.addWidget(self.map_hint)
+        self.map_objs = ui.text(None, "", size=9)
+        rl.addWidget(self.map_objs)
         rl.addStretch(1)
         w = _MapBody(left, _MapRight(self.map_thumb, text_col))
         card.add(w, top=4)
+        self._build_objectives(card)
         self.btn_start = ui.Button(None, "开始", self.start, kind="primary", padx=26, pady=6, font=ui.f_zh(11, True))
         card.add(self.btn_start, top=12, align=ui.LEFT)
         self._map_requested = None
         self.app.after(1000, self._map_tick)
         return card
 
+    def _build_objectives(self, card):
+        self.obj_wrap = QWidget()
+        wl = QVBoxLayout(self.obj_wrap)
+        wl.setContentsMargins(0, 0, 0, 0)
+        wl.setSpacing(6)
+        sep = QWidget()
+        sep.setFixedHeight(1)
+        ui.filled(sep, ui.DISABLED)
+        wl.addWidget(sep)
+        self.obj_open = bool(self.cfg.get("objectives"))
+        self.obj_sum = ui.Label("", font=ui.f_zh(9, True), fg=ui.INK, wrap=True)
+        seg = dict(font=ui.f_zh(9, True), padx=8, pady=2, shadow=2)
+        self.obj_clear_btn = ui.Button(None, "原版随机", self._obj_clear, **seg)
+        self.obj_fold_btn = ui.Button(None, "展开", self._obj_fold, **seg)
+        head, hl = ui.hbox(spacing=8)
+        hl.addWidget(self.obj_sum, 1, VC)
+        hl.addWidget(self.obj_clear_btn, 0, VC)
+        hl.addWidget(self.obj_fold_btn, 0, VC)
+        wl.addWidget(head)
+        self.obj_panel = QWidget()
+        pl = QVBoxLayout(self.obj_panel)
+        pl.setContentsMargins(0, 2, 0, 0)
+        pl.setSpacing(6)
+        grid_host = QWidget()
+        self.obj_grid = QGridLayout(grid_host)
+        self.obj_grid.setContentsMargins(0, 0, 0, 0)
+        self.obj_grid.setHorizontalSpacing(8)
+        self.obj_grid.setVerticalSpacing(6)
+        for col in range(3):
+            self.obj_grid.setColumnStretch(col, 1)
+        pl.addWidget(grid_host)
+        self.obj_hint = ui.text(None, "", muted=True, size=8)
+        pl.addWidget(self.obj_hint)
+        wl.addWidget(self.obj_panel)
+        self.obj_cells = {}
+        card.add(self.obj_wrap, top=10)
+        self._obj_show()
+
+    def _obj_fold(self):
+        self.obj_open = not self.obj_open
+        self._obj_show()
+
+    def _obj_show(self):
+        if not hasattr(self, "obj_panel"):
+            return
+        self.obj_panel.setVisible(self.obj_open)
+        self.obj_fold_btn.set_text("收起" if self.obj_open else "展开")
+
+    def _obj_clear(self):
+        if not self.cfg.get("objectives"):
+            return
+        self.cfg["objectives"] = {}
+        self._sync_objectives_ui()
+        self._map_requested = None
+        self._refresh_map_text()
+        self._save()
+
+    def _obj_delta(self, key, delta):
+        seed = self.cfg["seed"]
+        objs = ds.sanitize_objectives(seed, self.cfg.get("objectives"))
+        avail = {k: cap for k, _zh, _en, cap in ds.available_objectives(seed)}
+        if key not in avail:
+            return
+        cur = objs.get(key, 0)
+        total = sum(objs.values())
+        if delta > 0:
+            add = min(delta, avail[key] - cur, ds.MAX_CUSTOM_OBJECTIVES - total)
+            if add <= 0:
+                return
+            objs[key] = cur + add
+        elif delta < 0:
+            nxt = max(0, cur + delta)
+            if nxt == 0:
+                objs.pop(key, None)
+            else:
+                objs[key] = nxt
+        self.cfg["objectives"] = objs
+        self._sync_objectives_ui()
+        self._map_requested = None
+        self._refresh_map_text()
+        self._save()
+
+    def _rebuild_objectives(self):
+        if not hasattr(self, "obj_wrap"):
+            return
+        seed = self.cfg["seed"]
+        d = ds.decode(seed)
+        is_big = d["mission"] == ds.MISSION
+        self.obj_wrap.setVisible(is_big)
+        if not is_big:
+            return
+        key_tuple = (d["race"], d["env"])
+        self.cfg["objectives"] = ds.sanitize_objectives(seed, self.cfg.get("objectives"))
+        if key_tuple != self._obj_key_built:
+            self._obj_key_built = key_tuple
+            ui.clear_layout(self.obj_grid)
+            self.obj_cells = {}
+            avail = ds.available_objectives(seed)
+            for i, (k, zh, en, cap) in enumerate(avail):
+                cell = _ObjCell(k, ds.objective_name(k), cap, self._obj_delta)
+                self.obj_cells[k] = cell
+                self.obj_grid.addWidget(cell, i // 3, i % 3)
+            self.obj_hint.config(text=T(
+                "不选 = 原版随机（兼容无 HellBox 队友）；当前环境与种族共 {0} 种任务可选，同类可叠加（歼灭最多 1 个），单张图最多 {1} 个（单人直接生效，联机需队友也装 HellBox）。",
+                len(avail), ds.MAX_CUSTOM_OBJECTIVES,
+            ))
+        self._sync_objectives_ui()
+
+    def _sync_objectives_ui(self):
+        if not hasattr(self, "obj_cells"):
+            return
+        objs = ds.sanitize_objectives(self.cfg["seed"], self.cfg.get("objectives"))
+        self.cfg["objectives"] = objs
+        total = sum(objs.values())
+        full = total >= ds.MAX_CUSTOM_OBJECTIVES
+        for k, cell in self.obj_cells.items():
+            cell.set_count(objs.get(k, 0), full)
+        self.obj_clear_btn.set_enabled(total > 0)
+        if total == 0:
+            self.obj_sum.config(text=T("地图任务：原版随机（最多可自选 {0} 个）", ds.MAX_CUSTOM_OBJECTIVES), fg=ui.MUTED)
+        else:
+            parts = [f"{ds.objective_name(k)}×{objs[k]}" for k, *_ in ds.OBJECTIVES if k in objs]
+            self.obj_sum.config(text=T("地图任务：已选 {0} / {1} 个（{2}）", total, ds.MAX_CUSTOM_OBJECTIVES, tr("、").join(parts)), fg=ui.INK)
+
+    def _sync_map_constraints(self):
+        d = ds.decode(self.cfg["seed"])
+        # 城市地图无原版 Boss 地形（EnvironmentSettings.boss.city 只有占位升旗）：双向置灰互斥项
+        self.seg_env.allowed = {"0", "1", "2", "3"} if d["mission"] == ds.BOSS else None
+        self.seg_mission.allowed = {str(ds.GENOCIDE), str(ds.MISSION)} if d["env"] == ds.CITY else None
+        self.seg_env.update()
+        self.seg_mission.update()
+
+    def _map_key(self, seed=None, objs=None):
+        s = self.cfg["seed"] if seed is None else seed
+        o = self.cfg.get("objectives") if objs is None else objs
+        return mt.custom_key(s, ds.encode_objectives(s, o))
+
     def _map_seeds(self):
-        seeds = [self.cfg["seed"]]
+        seeds = [self._map_key()]
         for data in getattr(self, "slots", None) or []:
             if data:
-                seeds.append(data["cfg"]["seed"])
+                c = data["cfg"]
+                seeds.append(self._map_key(c["seed"], c.get("objectives")))
         return seeds
 
     def _map_tick(self):
@@ -378,7 +568,7 @@ class QuickPage(Page):
         if seeds != self._map_requested:
             self._map_requested = seeds
             mt.request(seeds, owner="quick")
-        self.map_thumb.set_cells(mt.load(self.cfg["seed"]))
+        self._refresh_map_text()
         if hasattr(self, "slot_btns"):
             for b in self.slot_btns:
                 b.update()
@@ -386,17 +576,25 @@ class QuickPage(Page):
 
     def _map_changed(self):
         base = int(self.v_seed.get()) if ds.valid_seed(self.v_seed.get()) else self.cfg["seed"]
-        seed = ds.with_fields(base, race=[k for k, _ in ds.RACES].index(self.v_race.get()), env=int(self.v_env.get()),
-                              time=int(self.v_time.get()), difficulty=self.st_diff.value(), mission=int(self.v_mission.get()))
+        env = int(self.v_env.get())
+        mission = int(self.v_mission.get())
+        if mission == ds.BOSS and env == ds.CITY:
+            env = 0
+        seed = ds.with_fields(base, race=[k for k, _ in ds.RACES].index(self.v_race.get()), env=env,
+                              time=int(self.v_time.get()), difficulty=self.st_diff.value(), mission=mission)
         self._set_seed(seed)
 
     def _set_seed(self, seed):
+        if ds.is_city_boss(seed):
+            seed = ds.with_fields(seed, env=0)
         self.cfg["seed"] = seed
         d = ds.decode(seed)
         for var, val in ((self.v_seed, str(seed)), (self.v_mission, str(d["mission"])), (self.v_race, ds.RACES[d["race"]][0]), (self.v_env, str(d["env"])),
                          (self.v_time, str(d["time"])), (self.v_diff, str(d["difficulty"]))):
             if var.get() != val:
                 var.set(val)
+        self._sync_map_constraints()
+        self._rebuild_objectives()
         self._refresh_map_text()
         self._rebuild_units()
         if hasattr(self, "strong"):
@@ -404,22 +602,52 @@ class QuickPage(Page):
         self._save()
 
     def _pick_terrain(self):
-        def picked(seed):
-            self._set_seed(seed)
-            self._map_requested = None
-            self.app.say(T('换了地形：{0}', ds.describe(seed)), "ok")
         seed = self.cfg["seed"]
-        map_picker.MapPicker(self.view, seed, map_picker.candidates(seed), picked,
+        spec = ds.encode_objectives(seed, self.cfg.get("objectives"))
+
+        def picked(chosen):
+            real_seed = map_picker._seed_int(chosen)
+            if real_seed is None:
+                return
+            self._set_seed(real_seed)
+            self._map_requested = None
+            self.app.say(T('换了地形：{0}', ds.describe(real_seed)), "ok")
+
+        cands = [mt.custom_key(s, spec) for s in map_picker.candidates(seed)]
+        map_picker.MapPicker(self.view, mt.custom_key(seed, spec), cands, picked,
                              lambda: bool(self.app.state.get("running")), title=ds.describe(seed)).exec()
         self._map_requested = None
 
     def _default_map(self):
         self._set_seed(ds.DEFAULT["seed"])
 
+    def _format_map_objs(self, layout):
+        seed = self.cfg["seed"]
+        d = ds.decode(seed)
+        if d["mission"] == ds.BOSS:
+            return tr("本图任务：击杀阵营首领"), ui.MUTED
+        if d["mission"] == ds.GENOCIDE:
+            return tr("本图任务：报复打击"), ui.MUTED
+        missions, extracts, drops = mt.objective_groups(layout)
+        if missions:
+            items = [f"{g['index']}. {ds.objective_name(g['name'])}" + (tr("（隐藏）") if g["hidden"] else "") for g in missions]
+            legend = tr("黄点=任务 · 蓝点=撤离") + (tr(" · 浅蓝=投递箱") if drops else "")
+            head = T("本图任务（共 {0} 个｜{1}）：", len(missions), legend)
+            return head + "\n" + "  ".join(items), ui.INK
+        objs = ds.sanitize_objectives(seed, self.cfg.get("objectives"))
+        if objs:
+            parts = [f"{ds.objective_name(k)}×{objs[k]}" for k, *_ in ds.OBJECTIVES if k in objs]
+            return T("自选任务（游戏运行中可预览点位）：{0}", tr("、").join(parts)), ui.MUTED
+        return tr("本图任务：游戏运行中（主菜单 / 飞船）自动显示"), ui.MUTED
+
     def _refresh_map_text(self):
         self.map_hint.config(text=tr("点此选择地形（需游戏运行中）"))
+        layout = mt.load(self._map_key())
         if hasattr(self, "map_thumb"):
-            self.map_thumb.set_cells(mt.load(self.cfg["seed"]))
+            self.map_thumb.set_cells(layout)
+        if hasattr(self, "map_objs"):
+            text, fg = self._format_map_objs(layout)
+            self.map_objs.config(text=text, fg=fg)
 
     # ------------------------------------------------------------ 出怪
     def _build_spawn(self):

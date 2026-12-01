@@ -2,6 +2,7 @@
 显示页：只调整自己画面的显示（名字、自己、任务画面），全部热生效。
 """
 import build
+import hellbox_hop as hop
 import hellbox_options as options
 import ui
 from pages.base import Page
@@ -26,6 +27,15 @@ class DisplayPage(Page):
 
     def build(self):
         h = self.hop = HopRows(self)
+        VC = ui.Qt.AlignmentFlag.AlignVCenter
+        self._master_inited = False
+        self.master_on = ui.Var(False)
+        self.master_toggle = ui.Toggle(None, self.master_on, command=self._toggle_all)
+        self.head_lay.addWidget(ui.Label("总开关", font=ui.f_zh(10, True)), 0, VC)
+        self.head_lay.addSpacing(4)
+        self.head_lay.addWidget(ui.Help("一键开启或关闭本页所有开关（不锁定，开启后仍可单独关闭某项；可再次关闭/打开以全关或全开）。"), 0, VC)
+        self.head_lay.addSpacing(8)
+        self.head_lay.addWidget(self.master_toggle, 0, VC)
 
         self.off_card = ui.Box(None, fill=ui.SALMON, border=2, shadow=4, pad=(14, 10, 14, 10), vertical=False)
         self.off_card.lay.addWidget(ui.Label("「核心」未开启，本页功能不可用。", font=ui.f_zh(10, True)), 0,
@@ -79,11 +89,44 @@ class DisplayPage(Page):
     def _flag(self, key, var):
         apply(self.app, {key: bool(var.get())})
 
+    def _toggle_states(self, cfg, dh):
+        hcfg = hop.load()
+        given = hop.yielded()
+        states = [bool(hcfg[k]) for k in self.hop.toggles if k not in given]
+        states.append(bool(cfg["hide_samples"]))
+        if not dh:
+            states.append(bool(cfg["dh_ping"]))
+        return states
+
+    def _toggle_all(self):
+        want = bool(self.master_on.get())
+        dh = build.dive_harder_on()
+        given = hop.yielded()
+        hop_changes = {k: want for k in self.hop.toggles if k not in given}
+        opt_changes = {"hide_samples": want}
+        if not dh:
+            opt_changes["dh_ping"] = want
+
+        def action():
+            if hop_changes:
+                hop.save(hop_changes)
+            if opt_changes:
+                options.save(opt_changes)
+            build.write_live_options()
+            if build.game_running():
+                return "已全部打开（游戏内立即生效）。" if want else "已全部关闭（游戏内立即生效）。"
+            if build.status() in ("on", "old"):
+                return "已全部打开，下次进游戏生效。" if want else "已全部关闭，下次进游戏生效。"
+            return "已保存，打开「核心」开关时一起装。"
+
+        self.app.run(action)
+
     def sync(self):
         on = self.app.mod_on()
         live = on and not self.app.busy
         self.off_row.setVisible(self.app.state["script"] is not None and not on)
         self.hop.sync(live)
+        self.master_toggle.set_enabled(live)
         if self.app.busy:
             return
         cfg = options.load()
@@ -99,3 +142,14 @@ class DisplayPage(Page):
         if self.ping_note.text() != text:
             self.ping_note.config(text=text)
             self.ping_note.setVisible(bool(text))
+        states = self._toggle_states(cfg, dh)
+        if states:
+            if not self._master_inited:
+                self._master_inited = True
+                self.master_on.set(all(states))
+            elif all(states):
+                if not self.master_on.get():
+                    self.master_on.set(True)
+            elif not any(states):
+                if self.master_on.get():
+                    self.master_on.set(False)

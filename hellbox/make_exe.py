@@ -19,7 +19,7 @@ WORK = os.path.join(ROOT, ".work", "hellbox-build")
 DIST = os.path.join(ROOT, "bin")
 
 # mod 代码在磁盘上，不打进 exe
-FROM_DISK = ["build", "bundle", "cursor_mod", "cursor_patch", "texture", "room_name_live", "hellbox_options", "hellbox_hop", "bridge", "drill_spec", "ghost_maps", "patch_files", "obsidian_compat", "camera_stack", "safe_write", "eight_players", "glyphs", "ljbc", "better_icons", "mech_feed", "blackbox", "recorder", "rec_score"]
+FROM_DISK = ["build", "bundle", "cursor_mod", "cursor_patch", "texture", "room_name_live", "hellbox_options", "hellbox_hop", "hellbox_perf", "bridge", "drill_spec", "ghost_maps", "patch_files", "obsidian_compat", "camera_stack", "safe_write", "eight_players", "glyphs", "ljbc", "better_icons", "mech_feed", "blackbox", "recorder", "rec_score"]
 
 # mod 代码用到、界面本身没用到的模块
 HIDDEN = ["hashlib", "functools", "copy", "random", "re", "shutil", "struct", "subprocess", "zlib", "winreg", "json", "time", "math", "base64", "bisect",
@@ -42,7 +42,7 @@ PRUNE = ["translations", "opengl32sw.dll", "Qt6Network.dll", "Qt6Svg.dll", "plug
 
 
 PUBLIC_MOD_FILES = ("build.py", "bundle.py", "cursor_mod.py", "cursor_patch.py", "texture.py",
-                    "room_name_live.py", "hellbox_options.py", "hellbox_hop.py",
+                    "room_name_live.py", "hellbox_options.py", "hellbox_hop.py", "hellbox_perf.py",
                     "ghost_maps.py", "ghost_shading.bin",
                     "patch_files.py", "obsidian_compat.py", "safe_write.py",
                     "camera_stack.py", "eight_players.py", "ljbc.py",

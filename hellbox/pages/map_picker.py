@@ -57,14 +57,35 @@ class ClickMap(mt.MapThumb):
             self.on_click()
 
 
+def _seed_int(item):
+    if isinstance(item, int):
+        return item
+    if isinstance(item, tuple) and item and isinstance(item[0], str) and item[0].startswith("c "):
+        parts = item[0].split()
+        if len(parts) >= 2 and parts[1].isdigit():
+            return int(parts[1])
+    return None
+
+
+def _obj_tooltip(layout):
+    missions, _ex, _dr = mt.objective_groups(layout)
+    if not missions:
+        return ""
+    parts = [f"{g['index']}. {ds.objective_name(g['name'])}" + (tr("（隐藏）") if g["hidden"] else "") for g in missions]
+    return "\n" + T("任务（{0}）：{1}", len(missions), "  ".join(parts))
+
+
 class _Thumb(ui.Clickable):
 
     def __init__(self, seed, layout, index, picked, on_pick):
         super().__init__()
         self.seed, self.layout_data, self.index, self.picked, self.on_pick = seed, layout, index, picked, on_pick
         self.setFixedSize(THUMB, THUMB + 22)
-        if isinstance(seed, int):
-            self.setToolTip(tr(ds.describe(seed)))
+        si = _seed_int(seed)
+        tip = tr(ds.describe(si)) if si is not None else ""
+        tip += _obj_tooltip(layout)
+        if tip:
+            self.setToolTip(tip.strip())
 
     def paintEvent(self, _e):
         p = QPainter(self)

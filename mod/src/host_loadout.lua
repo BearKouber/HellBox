@@ -35,7 +35,7 @@ do
 
 	local KEY = "hellbox_lo"
 	local SLOTS = { "perk", "primary", "sidearm", "grenade", "s5", "s6", "s7", "s8" }
-	local EXTRA_PERKS = { perk_reload_master = true, perk_driver_license = true }
+	local EXTRA_PERKS = { perk_reload_master = true, perk_driver_license = true, perk_mysterious = true }
 	local VALID_SIDEARMS = {
 		weapon_pistol = true, perk_revolver_sidearm = true, perk_flamepistol_sidearm = true,
 		perk_plasmapistol_sidearm = true, weapon_saber = true,
@@ -45,7 +45,7 @@ do
 	}
 	local FREE_ITEMS = {
 		weapon_pistol = true, weapon_saber = true, grenade_frag = true,
-		perk_reload_master = true, perk_driver_license = true,
+		perk_reload_master = true, perk_driver_license = true, perk_mysterious = true,
 	}
 
 	local function hb_dir()

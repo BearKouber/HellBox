@@ -41,6 +41,278 @@ do
 	local MAX_AGE = 20
 	local WAIT_AGE = 600 -- 【用户 2026-11-22】游戏关着时点「开始」：开游戏、进飞船最多等 10 分钟（和选战备标记的 10 分钟一样）
 	local SHIP_SETTLE = 3 -- 【暂定】进飞船后等几秒再开，飞船和房间先建好
+	local OBJ_KEY = "hellbox_obj"
+	local MAX_CUSTOM_OBJ = 8
+
+	-- ------------------------------------------------------------ 选图「大图」自选任务（单人直接生效，联机经大厅数据同步给装了 HellBox 的队友）
+	local function parse_obj_spec(spec)
+		if type(spec) ~= "string" or spec == "" then
+			return nil
+		end
+
+		local items, total = {}, 0
+
+		for part in spec:gmatch("[^,]+") do
+			local name, cnt = part:match("^([a-z0-9_]+):(%d+)$")
+			cnt = tonumber(cnt)
+
+			if name and cnt and cnt >= 1 then
+				local take = math.min(math.floor(cnt), MAX_CUSTOM_OBJ - total)
+
+				if take > 0 then
+					items[#items + 1] = { name = name, count = take }
+					total = total + take
+				end
+
+				if total >= MAX_CUSTOM_OBJ then
+					break
+				end
+			end
+		end
+
+		if #items == 0 then
+			return nil
+		end
+
+		return items
+	end
+
+	local function lobby_api_of(lobby)
+		if type(lobby) ~= "table" or not lobby.lobby then
+			return nil
+		end
+
+		local ok, api = pcall(function()
+			return lobby.is_lan and LanLobby or SteamLobby
+		end)
+
+		return ok and api or nil
+	end
+
+	local function publish_obj_lobby(text)
+		text = text or ""
+
+		if G.pub_obj == text then
+			return
+		end
+
+		local ng = rawget(_G, "NetworkGlobal")
+		local lobby = type(ng) == "table" and ng.lobby
+
+		if type(lobby) ~= "table" or not lobby.lobby then
+			return
+		end
+
+		local ok_h, is_host = pcall(lobby.is_host, lobby)
+
+		if not (ok_h and is_host) then
+			return
+		end
+
+		local api = lobby_api_of(lobby)
+
+		if api and type(api.set_data) == "function" then
+			local ok = pcall(api.set_data, lobby.lobby, OBJ_KEY, text)
+
+			if ok then
+				G.pub_obj = text
+			end
+		end
+	end
+
+	local function clear_custom_obj()
+		G.custom_obj = nil
+		publish_obj_lobby("")
+	end
+
+	local function set_custom_obj(seed, raw_spec)
+		local items = parse_obj_spec(raw_spec)
+
+		if not items then
+			clear_custom_obj()
+
+			return
+		end
+
+		G.custom_obj = {
+			seed = seed,
+			raw = raw_spec,
+			items = items,
+			entered_game = false
+		}
+		publish_obj_lobby(tostring(seed) .. "|" .. raw_spec)
+	end
+
+	local function active_custom_obj_for(seed)
+		local co = G.custom_obj
+
+		if type(co) == "table" and co.seed == seed and type(co.items) == "table" and #co.items > 0 then
+			return co.items
+		end
+
+		-- 客机读取房主通过房间数据广播的自选任务
+		local ng = rawget(_G, "NetworkGlobal")
+		local lobby = type(ng) == "table" and ng.lobby
+
+		if type(lobby) == "table" and lobby.lobby then
+			local ok_h, is_host = pcall(lobby.is_host, lobby)
+
+			if not (ok_h and is_host) then
+				local api = lobby_api_of(lobby)
+
+				if api and type(api.data) == "function" then
+					local ok, raw = pcall(api.data, lobby.lobby, OBJ_KEY)
+
+					if ok and type(raw) == "string" and raw ~= "" then
+						local s_str, spec = raw:match("^(%d+)|(.+)$")
+
+						if tonumber(s_str) == seed then
+							return parse_obj_spec(spec)
+						end
+					end
+				end
+			end
+		end
+
+		return nil
+	end
+
+	local function shallow_copy_tile(t)
+		local out = {}
+
+		for k, v in pairs(t) do
+			out[k] = v
+		end
+
+		return out
+	end
+
+	local function tile_has_objective(tile, obj_name)
+		if type(tile) ~= "table" or type(tile.objectives) ~= "table" then
+			return false
+		end
+
+		for _, o in ipairs(tile.objectives) do
+			if type(o) == "table" and o.name == obj_name then
+				return true
+			end
+		end
+
+		return false
+	end
+
+	local function hook_custom_objectives()
+		local gl = rawget(_G, "GeneratedLevel")
+
+		if type(gl) ~= "table" or type(gl.generate_mission) ~= "function" or rawget(gl, "_hb_custom_obj_hooked") then
+			return
+		end
+
+		local orig_gen = gl.generate_mission
+
+		gl.generate_mission = function(self, ...)
+			if type(self) == "table" and self.mission_type_name == "mission" then
+				local items = nil
+
+				if rawget(_G, "_hb_map_preview_generating") then
+					local prev_spec = rawget(_G, "_hb_map_preview_obj_spec")
+
+					if type(prev_spec) == "string" and prev_spec ~= "" then
+						items = parse_obj_spec(prev_spec)
+					end
+				else
+					items = active_custom_obj_for(self.seed)
+				end
+
+				if items and type(self.environment) == "table" and type(self.environment.mission) == "table" then
+					local orig_list = self.environment.mission
+					local diff = tonumber(self.difficulty) or 1
+					local plan = {}
+
+					for _, item in ipairs(items) do
+						local fit, any = {}, {}
+
+						for _, tile in ipairs(orig_list) do
+							if tile_has_objective(tile, item.name) then
+								any[#any + 1] = tile
+
+								local dr = tile.difficulty_range
+
+								if type(dr) ~= "table" or ((tonumber(dr.min) or 1) <= diff and diff <= (tonumber(dr.max) or 15)) then
+									fit[#fit + 1] = tile
+								end
+							end
+						end
+
+						local pool = (#fit > 0) and fit or any
+
+						if #pool > 0 then
+							plan[#plan + 1] = { pool = pool, count = item.count }
+						end
+					end
+
+					if #plan > 0 then
+						local ds_tbl = rawget(_G, "DifficultySettings")
+						local gls = rawget(_G, "GeneratedLevelSettings")
+						local oi = type(gls) == "table" and type(gls.mission) == "table" and gls.mission.objective_info or nil
+						local orig_calc = ds_tbl and ds_tbl.calculate_mission_points
+						local orig_max_obj = oi and oi.max_objectives
+						local orig_max_uniq = oi and oi.max_unique_objectives
+
+						local ok, err = pcall(function()
+							if ds_tbl then
+								ds_tbl.calculate_mission_points = function()
+									return 1
+								end
+							end
+
+							if oi then
+								oi.max_objectives = 1
+								oi.max_unique_objectives = 10
+							end
+
+							for _, step in ipairs(plan) do
+								for _ = 1, step.count do
+									local idx = (self.random and #step.pool > 1) and self.random:random(1, #step.pool) or 1
+									local tile = shallow_copy_tile(step.pool[idx])
+
+									tile.cost = 1
+									tile.max_amount = 1
+									tile.hidden = nil
+									tile.difficulty_range = { min = 1, max = 15 }
+									self.environment.mission = { tile }
+									orig_gen(self)
+								end
+							end
+						end)
+
+						self.environment.mission = orig_list
+
+						if ds_tbl and orig_calc then
+							ds_tbl.calculate_mission_points = orig_calc
+						end
+
+						if oi then
+							oi.max_objectives = orig_max_obj
+							oi.max_unique_objectives = orig_max_uniq
+						end
+
+						if ok then
+							return
+						end
+
+						if rawget(_G, "HellBoxLog") then
+							pcall(HellBoxLog, "hellbox_start", "custom_obj err: " .. tostring(err))
+						end
+					end
+				end
+			end
+
+			return orig_gen(self, ...)
+		end
+
+		gl._hb_custom_obj_hooked = true
+	end
 
 	local function dir()
 		local appdata = os.getenv and os.getenv("APPDATA")
@@ -213,12 +485,17 @@ do
 		local state = sm:get_current_state()
 
 		if name == "menu" and type(state) == "table" then
+			if G.custom_obj and G.custom_obj.entered_game then
+				clear_custom_obj()
+			end
+
 			if G.map_used then
 				-- 打完回到飞船：恢复原样
 				G.map = G.map_used
 				disarm_map()
 				G.map, G.map_used = nil, nil
 				G.map_state = "done"
+				clear_custom_obj()
 
 				return
 			end
@@ -230,6 +507,7 @@ do
 					disarm_map()
 					G.map = nil
 					G.map_state = "cancelled"
+					clear_custom_obj()
 				elseif mine(t) then
 					state.is_last_mission = false
 
@@ -250,13 +528,19 @@ do
 					-- 房主在星图上选了别的星球 / 别的训练场：这次作废，星球交给原版管
 					G.map = nil
 					G.map_state = "cancelled"
+					clear_custom_obj()
 				end
 			elseif mine(t) then
 				-- 上次设了没打就关了游戏（存档里还留着）：放回原来的星球
 				disarm_map()
+				clear_custom_obj()
 			end
-		elseif (name == "mission_start" or name == "game") and G.map and type(state) == "table" then
-			if state.mission_seed == G.map.seed then
+		elseif (name == "mission_start" or name == "game") and type(state) == "table" then
+			if name == "game" and G.custom_obj and state.mission_seed == G.custom_obj.seed then
+				G.custom_obj.entered_game = true
+			end
+
+			if G.map and state.mission_seed == G.map.seed then
 				G.map_used = G.map
 				G.map = nil
 				G.played_seed = G.map_used.seed -- 战绩（hellbox_results.lua）认这一关是「选图」
@@ -351,10 +635,12 @@ do
 			local ok, err = pcall(arm_map, ship, seed, id)
 
 			if not ok then
+				clear_custom_obj()
 				answer(id, "error")
 				error(err, 0)
 			end
 
+			set_custom_obj(seed, req.objectives)
 			G.last = "armed"
 			answer(id, "armed")
 
@@ -375,6 +661,8 @@ do
 			G.map_state = "cancelled"
 		end
 
+		set_custom_obj(seed, req.objectives)
+
 		local ok, err = pcall(function()
 			SaveManager:set("dropzone_position", nil)
 			sm:change_state("transition", {
@@ -389,6 +677,7 @@ do
 		end)
 
 		if not ok then
+			clear_custom_obj()
 			answer(id, "error")
 			error(err, 0)
 		end
@@ -410,6 +699,8 @@ do
 		local next_check = 0
 
 		G.tick = function(self, ...)
+			pcall(hook_custom_objectives)
+
 			local now = Application.time_since_launch()
 
 			if now >= next_check then
