@@ -45,6 +45,12 @@ def strong_lines(cfg):
     return f"wave={wave}\nrevive={1 if revive else 0}\n"
 
 
+def objectives_lines(cfg):
+    """选图「大图」自选任务：仅在大图模式且至少选了 1 个任务时带 objectives=（空 = 原版随机）。"""
+    spec = drill_spec.encode_objectives(int(cfg["seed"]), cfg.get("objectives"))
+    return f"objectives={spec}\n" if spec else ""
+
+
 def start_in_game(cfg, drop_play_trial=None):
     import uuid
     dropped = bool(drop_play_trial and drop_play_trial())
@@ -59,7 +65,7 @@ def start_in_game(cfg, drop_play_trial=None):
     mark_loadout()
     tmp = START_REQ + ".tmp"
     with open(tmp, "w", encoding="ascii") as f:
-        f.write(f"HBSTART1\nid={rid}\ntime={int(time.time())}\nseed={int(cfg['seed'])}\nmode=auto\n" + strong_lines(cfg))
+        f.write(f"HBSTART1\nid={rid}\ntime={int(time.time())}\nseed={int(cfg['seed'])}\nmode=auto\n" + strong_lines(cfg) + objectives_lines(cfg))
     os.replace(tmp, START_REQ)
     end = time.monotonic() + START_WAIT
     result = None
@@ -112,7 +118,7 @@ def launch_online(cfg, drop_play_trial=None):
     mark_loadout()
     tmp = START_REQ + ".tmp"
     with open(tmp, "w", encoding="ascii") as f:
-        f.write(f"HBSTART1\nid={uuid.uuid4().hex[:12]}\ntime={int(time.time())}\nseed={int(cfg['seed'])}\nmode=auto\nwait=1\n" + strong_lines(cfg))
+        f.write(f"HBSTART1\nid={uuid.uuid4().hex[:12]}\ntime={int(time.time())}\nseed={int(cfg['seed'])}\nmode=auto\nwait=1\n" + strong_lines(cfg) + objectives_lines(cfg))
     os.replace(tmp, START_REQ)
     subprocess.Popen([str(steam), "-applaunch", build.STEAM_APP_ID],
                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),

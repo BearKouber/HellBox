@@ -8,6 +8,7 @@ from pages.logs import LogsPage
 from pages.mod import ModPage
 from pages.multi import MultiPage
 from pages.names import NamesPage
+from pages.perf import PerfPage
 from pages.play import PlayPage
 from pages.quick import QuickPage
 from pages.record import RecordPage
@@ -15,8 +16,8 @@ from pages.results import ResultsPage
 from pages.split import SplitPage
 from pages.voice import VoicePage
 
-PAGES = [ModPage, DisplayPage, VoicePage, QuickPage, PlayPage, MultiPage, DataPage, NamesPage, CharacterPage, CursorPage, ResultsPage, RecordPage, LogsPage]
-NAV = [("游戏里", ["mod", "display", "voice", "quick", "play", "multi"]),
+PAGES = [ModPage, DisplayPage, PerfPage, VoicePage, QuickPage, PlayPage, MultiPage, DataPage, NamesPage, CharacterPage, CursorPage, ResultsPage, RecordPage, LogsPage]
+NAV = [("游戏里", ["mod", "display", "perf", "voice", "quick", "play", "multi"]),
        ("改数据", ["data"]),
        ("我的", ["names", "character", "cursor", "results", "record", "logs"])]
 NAV_BOTTOM = ["about"]

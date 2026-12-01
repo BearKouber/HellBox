@@ -8,7 +8,7 @@
 --      未拥有 DLC 或未解锁的副武器/手雷不可选用。
 --   3. 不改原版 m.loadout_menu 的 7 项结构，新增的副武器 / 手雷焦点与子菜单独立挂在 m.hb_bl，
 --      并排画在主武器与战略配备之间；支持键鼠、手柄、预设 1/2/3、随机配装、以及房主定配装锁定。
---   4. 选中的 2 个新天赋（装填大师 / 机动车驾驶证）存在本地 hellbox/better-loadout.txt，
+--   4. 选中的 3 个新天赋（装填大师 / 机动车驾驶证 / 我很神秘）存在本地 hellbox/better-loadout.txt，
 --      原版存档格暂用合法原版天赋占位，出生时屏蔽占位天赋并启用真实新天赋，关 Mod 绝不崩档。
 --   5. 通过 SteamLobby.set_member_data("hb_perk", ...) 向房主与队友同步本机玩家真实天赋。
 do
@@ -57,13 +57,19 @@ do
 			name = "perk_reload_master",
 			icon = "perk_reload_master_01",
 			zh = "装填大师",
-			desc = "出生与呼叫战备武器落地直接满备弹；背负补给包时，可为载具/机甲的机枪、机炮、HAV主炮与重步者喷火器按换弹消耗1格补给装满。",
+			desc = "出生与呼叫战备武器落地直接满备弹；背负补给包时，可为所有机甲双臂武器及载具机枪/机炮/HAV主炮按换弹补满（机甲双臂独立计费，优先补弹药比例最少的一臂，每臂消耗1格补给）。",
 		},
 		{
 			name = "perk_driver_license",
 			icon = "perk_driver_license_01",
 			zh = "机动车驾驶证",
 			desc = "驾驶载具与机甲时，启动与停止加速度+100%，所有载具移动速度+50%。",
+		},
+		{
+			name = "perk_mysterious",
+			icon = "perk_mysterious_01",
+			zh = "我很神秘",
+			desc = "脱战且无互动8秒后进入烟雾级隐身；移动/奔跑/飞扑/瞄准不破隐，仅互动/开火/战备/近战/换弹/乘载具/受击或5米内有敌军时破隐并重计8秒。",
 		},
 	}
 
@@ -78,7 +84,7 @@ do
 		perk_lasersight = "激光瞄准线；激光瞄准单位绿色战备优先攻击；仅直射武器生效：战备武器暴击+75%、主/副武器暴击+25%、射程+50%。",
 		perk_heavy_armor = "重型护甲防护；移除移速惩罚，免疫击倒效果，受到伤害减免50%。",
 		perk_strong_arm = "远投强化；近战伤害+50，受击判定增至2个目标（最多一次打两个）。",
-		perk_precision_call_in = "呼叫时间降低50%；有冷却的蓝色战备选1个局内给2个，各自独立计算冷却。",
+		perk_precision_call_in = "呼叫时间降低50%；有冷却的蓝色战备选1个局内给2个且独立算冷却，但被复制战备的冷却时间延长至125%。",
 	}
 
 	BL.SIDEARMS = {
@@ -213,7 +219,7 @@ do
 			local pk, perk, side, gren = line:match("^([%d_]+)=([^|]*)|([^|]*)|([^|]*)$")
 
 			if pk then
-				local saved_perk = (perk ~= "" and perk ~= "perk_mysterious") and perk or nil
+				local saved_perk = (perk ~= "") and perk or nil
 
 				BL.prefs[pk] = {
 					perk = saved_perk,
@@ -932,14 +938,29 @@ do
 	--------------------------------------------------------------------------
 	local last_pub_perk
 	local last_pub_bl
+	local last_pub_lobby
+
+	local function check_pub_lobby(lobby_handle)
+		if lobby_handle ~= last_pub_lobby then
+			last_pub_lobby = lobby_handle
+			last_pub_perk = nil
+			last_pub_bl = nil
+		end
+	end
 
 	local function sync_member_perk(perk_name)
 		local ng = rawget(_G, "NetworkGlobal")
 		local lobby = type(ng) == "table" and ng.lobby
 
 		if type(lobby) ~= "table" or not lobby.lobby or lobby.backend_type ~= "STEAM" then
+			last_pub_lobby = nil
+			last_pub_perk = nil
+			last_pub_bl = nil
+
 			return
 		end
+
+		check_pub_lobby(lobby.lobby)
 
 		local sl = rawget(_G, "SteamLobby")
 
@@ -960,8 +981,14 @@ do
 		local lobby = type(ng) == "table" and ng.lobby
 
 		if type(lobby) ~= "table" or not lobby.lobby or lobby.backend_type ~= "STEAM" then
+			last_pub_lobby = nil
+			last_pub_perk = nil
+			last_pub_bl = nil
+
 			return
 		end
+
+		check_pub_lobby(lobby.lobby)
 
 		local sl = rawget(_G, "SteamLobby")
 
@@ -1131,6 +1158,7 @@ do
 			gui.clippable_materials.perk_grenade_frag_01 = true
 			gui.clippable_materials.perk_reload_master_01 = true
 			gui.clippable_materials.perk_driver_license_01 = true
+			gui.clippable_materials.perk_mysterious_01 = true
 		end
 
 		hd_gui:set_clip_region({ 10, 100, w - 20, 2000 })

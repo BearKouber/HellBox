@@ -49,12 +49,51 @@ CURRENT = os.path.join(HERE, "logs", "drill_current.json")  # 正在跑的那次
 RACES = [("bugs", "虫族"), ("cyborgs", "生化人"), ("illuminates", "光能者")]  # 2026-11-14 按游戏百科全书
 ENVS = [("desert", "沙漠"), ("forest", "森林"), ("snow", "雪地"), ("lava", "熔岩"), ("city", "城市")]
 TIMES = [("dawn", "黎明"), ("day", "白天"), ("dusk", "黄昏"), ("night", "夜晚")]
+MISSION = 0
+BOSS = 1
 GENOCIDE = 2
+CITY = 4  # ENVS 中「城市」索引：原版 EnvironmentSettings.boss.city 没有 Boss 地块（只有占位升旗），首领战与城市互斥
 # 训练能选的任务类型（2026-11-15 用户要求：除了报复关，还要大图（普通任务）和首领战）。值 = 编号里的任务类型
-MISSIONS = [(GENOCIDE, "报复"), (0, "大图"), (1, "首领战")]
+MISSIONS = [(GENOCIDE, "报复"), (MISSION, "大图"), (BOSS, "首领战")]
 MISSION_NAME = dict(MISSIONS)
 MAX_TERRAIN = 214
 MAX_SEED = 2147483646
+
+# 选图「大图」可自选的任务类型（共 17 种，来自游戏 EnvironmentSettings.mission.*）：
+# (内部键, 中文名, 英文名, 单图同类上限, {环境键: 可用种族集合})
+MAX_CUSTOM_OBJECTIVES = 8
+_ALL_RACES = frozenset(("bugs", "cyborgs", "illuminates"))
+_ALL_ENVS = {e: _ALL_RACES for e in ("desert", "forest", "snow", "lava", "city")}
+_NO_CITY = {e: _ALL_RACES for e in ("desert", "forest", "snow", "lava")}
+_NO_SNOW = {e: _ALL_RACES for e in ("desert", "forest", "lava", "city")}
+_BUG_NO_CITY = {e: frozenset(("bugs",)) for e in ("desert", "forest", "snow", "lava")}
+_CYB_NO_CITY = {e: frozenset(("cyborgs",)) for e in ("desert", "forest", "snow", "lava")}
+_ILL_NO_CITY = {e: frozenset(("illuminates",)) for e in ("desert", "forest", "snow", "lava")}
+OBJECTIVES = [
+    ("mission_objective_flag", "占领地区", "Capture Area", MAX_CUSTOM_OBJECTIVES, _ALL_ENVS),
+    ("mission_objective_samsite", "启动防空导弹", "Activate SAM Site", MAX_CUSTOM_OBJECTIVES, _ALL_ENVS),
+    ("mission_objective_missile_ramp", "防守发射台", "Defend Launchpad", MAX_CUSTOM_OBJECTIVES, _ALL_ENVS),
+    ("mission_objective_artillery", "激活火炮", "Activate Artillery", MAX_CUSTOM_OBJECTIVES, _ALL_ENVS),
+    ("mission_objective_oildrill", "地质勘探", "Geological Survey", MAX_CUSTOM_OBJECTIVES, _ALL_ENVS),
+    ("mission_objective_exterminate", "歼灭敌人", "Exterminate", 1, _ALL_ENVS),
+    ("mission_objective_unexploded_ordnance", "拆除哑弹", "Disarm Ordnance", MAX_CUSTOM_OBJECTIVES, _ALL_ENVS),
+    ("mission_objective_escort", "护送幸存者", "Escort Survivors", MAX_CUSTOM_OBJECTIVES, _NO_SNOW),
+    ("mission_objective_black_box", "运送黑匣子", "Retrieve Black Box", MAX_CUSTOM_OBJECTIVES, _NO_CITY),
+    ("mission_objective_convoy", "护送列车", "Escort Convoy", MAX_CUSTOM_OBJECTIVES, _NO_CITY),
+    ("mission_objective_assassinate", "暗杀目标", "Assassinate Target", MAX_CUSTOM_OBJECTIVES, _NO_CITY),
+    ("mission_objective_oilextractor", "石油萃取器", "Activate Oil Extractor", MAX_CUSTOM_OBJECTIVES, {
+        "desert": frozenset(("bugs",)),
+        "forest": frozenset(("bugs",)),
+        "snow": frozenset(("bugs",)),
+        "lava": _ALL_RACES,
+    }),
+    ("mission_objective_bugnest", "摧毁虫巢", "Destroy Bug Nests", MAX_CUSTOM_OBJECTIVES, _BUG_NO_CITY),
+    ("mission_objective_cyborg_aa", "摧毁防空炮", "Destroy AA Guns", MAX_CUSTOM_OBJECTIVES, _CYB_NO_CITY),
+    ("mission_objective_antenna", "停用通讯塔", "Deactivate Antenna", MAX_CUSTOM_OBJECTIVES, _CYB_NO_CITY),
+    ("mission_objective_beacon", "摧毁光能信标", "Destroy Beacons", MAX_CUSTOM_OBJECTIVES, _ILL_NO_CITY),
+    ("mission_objective_illuminate_carry", "运送能量核心", "Retrieve Power Core", MAX_CUSTOM_OBJECTIVES, _ILL_NO_CITY),
+]
+OBJECTIVE_MAP = {k: (zh, en, cap, er) for k, zh, en, cap, er in OBJECTIVES}
 
 SPAWN_MODES = [("vanilla", "原版出怪"), ("only", "只出选中的"), ("seq", "按节奏出"), ("wave", "从第 N 波开打")]
 
@@ -73,6 +112,8 @@ DEFAULT = {
     "stop": {"kills": 20, "first_death": True, "minutes": 0},
     # 2026-11-25 用户定「变强」（选图存档下面一格，只在一个人打报复关时生效）：从第几波开始（1 = 原版）、复活币开关
     "strong": {"wave": 1, "revive": False},
+    # 选图「大图」自选任务：{objective_key: count}；空字典 = 原版随机
+    "objectives": {},
 }
 
 
@@ -233,6 +274,66 @@ def race_key(seed):
     return RACES[decode(seed)["race"]][0]
 
 
+def env_key(seed):
+    e = decode(seed)["env"]
+    return ENVS[e][0] if e < len(ENVS) else "desert"
+
+
+def is_city_boss(seed):
+    d = decode(seed)
+    return d["mission"] == BOSS and d["env"] == CITY
+
+
+def available_objectives(seed):
+    """当前地图编号（大图模式 + 种族 + 环境）可用的自选任务列表：[(key, zh, en, max_per), ...]。非大图返回空列表。"""
+    d = decode(seed)
+    if d["mission"] != MISSION or d["env"] >= len(ENVS):
+        return []
+    ek = ENVS[d["env"]][0]
+    rk = RACES[d["race"]][0]
+    return [(k, zh, en, cap) for k, zh, en, cap, er in OBJECTIVES if rk in er.get(ek, ())]
+
+
+def sanitize_objectives(seed, raw):
+    """按当前地图编号清洗自选任务字典（过滤不支持的任务、限制单项与总数上限）。"""
+    if not isinstance(raw, dict):
+        return {}
+    avail = {k: cap for k, _zh, _en, cap in available_objectives(seed)}
+    if not avail:
+        return {}
+    out, total = {}, 0
+    for k, _zh, _en, _cap, _er in OBJECTIVES:
+        if k not in avail:
+            continue
+        try:
+            n = int(raw.get(k) or 0)
+        except (TypeError, ValueError):
+            n = 0
+        if n <= 0:
+            continue
+        n = min(n, avail[k], MAX_CUSTOM_OBJECTIVES - total)
+        if n > 0:
+            out[k] = n
+            total += n
+        if total >= MAX_CUSTOM_OBJECTIVES:
+            break
+    return out
+
+
+def encode_objectives(seed, objs):
+    """序列化为传给游戏 mod 的紧凑串：key:n,key2:n2；未选返回空串。"""
+    clean = sanitize_objectives(seed, objs)
+    return ",".join(f"{k}:{clean[k]}" for k, *_ in OBJECTIVES if k in clean)
+
+
+def objective_name(key):
+    info = OBJECTIVE_MAP.get(key)
+    if not info:
+        return key
+    zh, en, _cap, _er = info
+    return en if tr("虫族") != "虫族" else zh
+
+
 def describe(seed):
     d = decode(seed)
     env = ENVS[d["env"]][1] if d["env"] < len(ENVS) else T('环境{0}', d['env'])
@@ -283,9 +384,12 @@ def normalize(cfg):
     cfg = cfg or {}
     if valid_seed(cfg.get("seed")):
         out["seed"] = int(cfg["seed"])
+    if is_city_boss(out["seed"]):
+        out["seed"] = with_fields(out["seed"], env=0)
     for k in ("spawn", "run", "stop", "strong"):
         if isinstance(cfg.get(k), dict):
             out[k].update(cfg[k])
+    out["objectives"] = sanitize_objectives(out["seed"], cfg.get("objectives"))
     sg = out["strong"]
     try:
         sg["wave"] = max(1, min(99, int(sg.get("wave") or 1)))
@@ -352,6 +456,8 @@ def problems(cfg):
     out = []
     if not valid_seed(cfg["seed"]):
         out.append("地图编号不对（要是报复关的编号）。")
+    elif is_city_boss(cfg["seed"]):
+        out.append("城市地图没有首领战地形，请换其他环境或换地图类型。")
     sp = cfg["spawn"]
     if sp["mode"] in ("only", "seq") and not selected_units(cfg):
         out.append("出怪选了「只出选中的 / 按节奏出」，但这个种族一只怪都没勾。")

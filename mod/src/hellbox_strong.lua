@@ -63,6 +63,7 @@ do
 		G.refill = nil
 		G.reset_objective = nil
 		G.handled = nil
+		G.suppress_missile = nil
 	end
 
 	local function now()
@@ -327,6 +328,7 @@ do
 		G.reset_objective = true
 		G.refill = { player = p, dead = unit }
 		G.handled = unit
+		G.suppress_missile = unit
 		G.resets = (G.resets or 0) + 1
 
 		log(string.format("revive #%d: cleared %d enemies, aborted %d beacons, removed %s objects", G.resets, n, b,
@@ -505,6 +507,36 @@ do
 
 					if not ok then
 						log(err)
+					end
+				end
+
+				-- 2026-12-01：命数用完触发复活币时已清除场上所有敌人与物体，不再落下原版报复关复活附带的撕裂者导弹
+				if G.suppress_missile == unit then
+					G.suppress_missile = nil
+
+					local sm = type(self) == "table" and self.spawn_manager
+
+					if type(sm) == "table" and type(sm.queue_spawn) == "function" then
+						local raw_qs = rawget(sm, "queue_spawn")
+						local orig_qs = sm.queue_spawn
+
+						sm.queue_spawn = function(sm_self, path, ...)
+							if path == "gameobjects/missile_strike" then
+								return
+							end
+
+							return orig_qs(sm_self, path, ...)
+						end
+
+						local res = { pcall(orig_death, self, unit, ...) }
+
+						sm.queue_spawn = raw_qs
+
+						if not res[1] then
+							error(res[2], 0)
+						end
+
+						return unpack(res, 2)
 					end
 				end
 

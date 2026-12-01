@@ -36,29 +36,43 @@ do
 		return false
 	end
 
-	local function generate(seed, pg)
-		local level = GeneratedLevel()
+	local function generate(seed, pg, obj_spec)
+		_G._hb_map_preview_generating = true
+		_G._hb_map_preview_obj_spec = obj_spec
 
-		level:initialize(nil, seed, pg)
-		level:generate_area()
-		level:generate_mission()
-		level:generate_children()
-		level:generate_unique()
-		level:generate_children()
-		level:generate_extract()
-		level:generate_children()
-		level:generate_rare()
-		level:generate_children()
-		level:generate_special()
-		level:generate_edge()
-		level:generate_common()
+		local ok, level = pcall(function()
+			local lv = GeneratedLevel()
+
+			lv:initialize(nil, seed, pg)
+			lv:generate_area()
+			lv:generate_mission()
+			lv:generate_children()
+			lv:generate_unique()
+			lv:generate_children()
+			lv:generate_extract()
+			lv:generate_children()
+			lv:generate_rare()
+			lv:generate_children()
+			lv:generate_special()
+			lv:generate_edge()
+			lv:generate_common()
+
+			return lv
+		end)
+
+		_G._hb_map_preview_generating = nil
+		_G._hb_map_preview_obj_spec = nil
+
+		if not ok then
+			error(level, 0)
+		end
 
 		return level
 	end
 
 	local function render(level)
 		local lines = {
-			"HBMAP2",
+			"HBMAP3",
 			"env " .. tostring(level.environment and level.environment.path or ""),
 			"mode " .. tostring(level.mission_type_name or ""),
 		}
@@ -66,7 +80,7 @@ do
 		local settings = rawget(_G, "GeneratedLevelSettings")
 		local gs = settings and settings.genocide
 
-		for _, tile in ipairs(level.spawn_list or {}) do
+		for idx, tile in ipairs(level.spawn_list or {}) do
 			local mult = 1
 
 			if genocide and gs then
@@ -75,6 +89,31 @@ do
 
 			lines[#lines + 1] = string.format("tile %s %d %d %d %d %d %g %d", tostring(tile.level_name), tile.rot or 0,
 				tile.x or 0, tile.y or 0, tile.size_x or 1, tile.size_y or 1, mult, tile.is_edge and 1 or 0)
+
+			if type(tile.objectives) == "table" then
+				local rot = tile.rot or 0
+				local hidden = tile.objective_hidden_data ~= nil and 1 or 0
+
+				for _, o in ipairs(tile.objectives) do
+					if type(o) == "table" and type(o.name) == "string" and o.name ~= "" then
+						local ox = (type(o.position) == "table" and tonumber(o.position[1])) or 12
+						local oy = (type(o.position) == "table" and tonumber(o.position[2])) or 12
+
+						if rot == 1 then
+							ox, oy = 24 - oy, ox
+						elseif rot == 2 then
+							ox, oy = 24 - ox, 24 - oy
+						elseif rot == 3 then
+							ox, oy = oy, 24 - ox
+						end
+
+						local wx = (tile.x or 0) + ox / 24.0
+						local wy = (tile.y or 0) + oy / 24.0
+
+						lines[#lines + 1] = string.format("obj %s %.3f %.3f %d %d", o.name, wx, wy, hidden, idx)
+					end
+				end
+			end
 		end
 
 		return table.concat(lines, "\n") .. "\n"
@@ -112,7 +151,7 @@ do
 		return seed, P.modulate_seed_flat_indicies(ci - 1, 0, 0)
 	end
 
-	-- 返回 文件名（不带 .txt）, 地图编号, 第二个编号（试炼场才有）
+	-- 返回 文件名（不带 .txt）, 地图编号, 第二个编号（试炼场才有）, 自选任务串（选图自定义任务才有）
 	local function next_request(dir)
 		local f = io.open(dir .. "map-requests.txt", "rb")
 
@@ -120,7 +159,7 @@ do
 			return nil
 		end
 
-		local text = f:read(16384) or "" -- 2026-11-22「挑地形」一次要 215 张，清单变长
+		local text = f:read(32768) or "" -- 2026-11-22「挑地形」一次要 215 张，带自选任务串时略放宽
 
 		f:close()
 
@@ -130,23 +169,34 @@ do
 			if seed then
 				local key = string.format("%d", seed)
 
-				if seed >= 0 and seed <= 2147483647 and not G.failed[key] and not exists(dir .. "maps2/" .. key .. ".txt") then
+				if seed >= 0 and seed <= 2147483647 and not G.failed[key] and not exists(dir .. "maps3/" .. key .. ".txt") then
 					return key, seed
 				end
 			else
-				local race, tod, diff, chal, terrain = line:match("^t (%S+) (%S+) (%S+) (%S+) (%d+)$")
+				local c_seed, c_hash, c_spec = line:match("^c (%d+) ([0-9a-f]+) (%S+)$")
 
-				if race then
-					local key = "t_" .. race .. "_" .. tod .. "_" .. diff .. "_" .. chal .. "_" .. terrain
+				if c_seed then
+					local s = tonumber(c_seed)
+					local key = "c_" .. c_seed .. "_" .. c_hash
 
-					if not G.failed[key] and not exists(dir .. "maps2/" .. key .. ".txt") then
-						local s, pg = trial_seeds(race, tod, diff, chal, terrain)
+					if s and s >= 0 and s <= 2147483647 and not G.failed[key] and not exists(dir .. "maps3/" .. key .. ".txt") then
+						return key, s, nil, c_spec
+					end
+				else
+					local race, tod, diff, chal, terrain = line:match("^t (%S+) (%S+) (%S+) (%S+) (%d+)$")
 
-						if s then
-							return key, s, pg
+					if race then
+						local key = "t_" .. race .. "_" .. tod .. "_" .. diff .. "_" .. chal .. "_" .. terrain
+
+						if not G.failed[key] and not exists(dir .. "maps3/" .. key .. ".txt") then
+							local s, pg = trial_seeds(race, tod, diff, chal, terrain)
+
+							if s then
+								return key, s, pg
+							end
+
+							G.failed[key] = true
 						end
-
-						G.failed[key] = true
 					end
 				end
 			end
@@ -166,14 +216,14 @@ do
 			return
 		end
 
-		local key, seed, pg = next_request(dir)
+		local key, seed, pg, obj_spec = next_request(dir)
 
 		if not key then
 			return
 		end
 
 		local ok, result = pcall(function()
-			return render(generate(seed, pg))
+			return render(generate(seed, pg, obj_spec))
 		end)
 
 		if not ok then
@@ -184,7 +234,7 @@ do
 			return
 		end
 
-		local name = dir .. "maps2/" .. key
+		local name = dir .. "maps3/" .. key
 		local f = io.open(name .. ".tmp", "wb")
 
 		if not f then
