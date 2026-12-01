@@ -927,32 +927,38 @@ def scan_external_bridge_modules(contents, bundle):
     （例如 captain / recorder / enemy / optimization；若 HellBox 开着分屏则排除 camera，否则连外部 camera 也保留）。"""
     import patch_files
     exclude = {"camera"} if camera_enabled() else set()
-    # 收集从低到高所有含 BOOT_ID 的层：bundle 本体 + 各可达 .patch_N
-    layers = []
-    base_path = os.path.join(contents, bundle)
-    if os.path.isfile(base_path):
-        try:
-            raw, size = decompress(read(base_path))
-            boot_chunk = camera_stack.extract_boot_chunk(raw[:size])
-            if boot_chunk is not None:
-                base_c, mods = camera_stack.split_embedded(boot_chunk)
-                if hashlib.sha256(base_c).hexdigest() == camera_stack.VANILLA_SCRIPT_SHA:
-                    layers.append((base_path, mods))
-        except Exception:
-            pass
-    for slot in patch_files.slots(contents, bundle):
-        if not patch_files.reachable(contents, bundle, slot):
+    # 先确定可达层，再从高到低找 BOOT_ID。不能先按“能否解析”过滤层，
+    # 否则会把已被未知启动脚本覆盖的旧模块误当成当前模块。
+    layers = [os.path.join(contents, bundle)]
+    for expected, slot in enumerate(patch_files.slots(contents, bundle)):
+        if slot != expected:
             break
-        p = patch_files.path_of(contents, bundle, slot)
-        info = _inspect_patch_file(p)
-        if info and info["has_boot"] and info["boot_modules"] is not None and info["boot_base"] is not None:
-            if hashlib.sha256(info["boot_base"]).hexdigest() == camera_stack.VANILLA_SCRIPT_SHA:
-                layers.append((p, info["boot_modules"]))
-    if not layers:
-        return {}
-    # 最高含 BOOT_ID 的层为当前生效权威层（若用户在桥接工坊卸载了某模块，这里也会同步反映）
-    top_mods = layers[-1][1]
-    return {k: v for k, v in top_mods.items() if k not in exclude}
+        layers.append(patch_files.path_of(contents, bundle, slot))
+    for path in reversed(layers):
+        try:
+            _props, entries = patch_files.read_entries(path, want={_BOOT_KEY})
+        except Exception as exc:
+            # 读取失败时无法确认该层是否覆盖了 BOOT_ID，不能退回低层。
+            raise RuntimeError(f"无法读取启动资源层 {path}；已停止桥接合并：{exc}") from exc
+        if _BOOT_KEY not in entries:
+            continue
+        try:
+            _flags, variants = entries[_BOOT_KEY]
+            if len(variants) != 1:
+                raise camera_stack.CameraError("启动资源必须有且仅有一个版本")
+            _lang, blob, stream_size = variants[0]
+            if stream_size or len(blob) <= 8 or struct.unpack_from("<I", blob)[0] != len(blob) - 8:
+                raise camera_stack.CameraError("启动资源长度或 stream 信息不受支持")
+            camera_stack.validate_bytecode(blob[8:])
+            base_chunk, mods = camera_stack.split_embedded(blob[8:])
+            if hashlib.sha256(base_chunk).hexdigest() != camera_stack.VANILLA_SCRIPT_SHA:
+                raise camera_stack.CameraError("启动脚本版本未验证")
+        except (camera_stack.CameraError, ValueError, IndexError, struct.error) as exc:
+            raise RuntimeError(
+                f"最高生效启动脚本不受支持：{path}；已停止桥接合并，不使用低层旧模块：{exc}"
+            ) from exc
+        return {k: v for k, v in mods.items() if k not in exclude}
+    return {}
 
 
 def _apply_external_bridge_to_patch(patch_bytes, ext_mods):

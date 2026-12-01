@@ -1258,6 +1258,162 @@ do
 
 	BP.veh_reloads = BP.veh_reloads or {}
 
+	local function is_weapon_reload_locked(wunit)
+		if not active() or not wunit then
+			return false
+		end
+
+		for _, rl in pairs(BP.veh_reloads) do
+			if type(rl) == "table" then
+				if rl.is_exo then
+					if type(rl.arm) == "table" and rl.arm.kind == "weapon" and rl.arm.unit == wunit then
+						return true
+					end
+				elseif type(rl.locked_weapons) == "table" and rl.locked_weapons[wunit] then
+					return true
+				end
+			end
+		end
+
+		return false
+	end
+
+	local function is_exo_missile_reload_locked(vunit)
+		if not active() or not vunit then
+			return false
+		end
+
+		for _, rl in pairs(BP.veh_reloads) do
+			if type(rl) == "table" and rl.is_exo and rl.vehicle == vunit
+					and type(rl.arm) == "table" and rl.arm.kind == "exo_missiles" then
+				return true
+			end
+		end
+
+		return false
+	end
+
+	local function force_stop_weapon_fire(state, wu, vunit)
+		if not wu or not Unit.alive(wu) then
+			return
+		end
+
+		local cname, wctx = get_weapon_comp(state, wu)
+
+		if wctx and type(wctx.state) == "table" then
+			wctx.state.firing_auto = false
+			wctx.state.firing_single = false
+			wctx.state.firing_auto_input = false
+
+			if type(wctx.state.fire_timer) == "number" then
+				wctx.state.fire_timer = math.max(wctx.state.fire_timer, 0.1)
+			end
+		end
+
+		if cname and EntityAux.has_component(wu, cname) then
+			local sst = EntityAux.state(wu, cname)
+
+			if type(sst) == "table" then
+				sst.firing_auto = false
+				sst.firing_single = false
+
+				if type(sst.fire_timer) == "number" then
+					sst.fire_timer = math.max(sst.fire_timer, 0.1)
+				end
+			end
+
+			pcall(EntityAux.queue_command_master, wu, cname, "firing_auto", false)
+		end
+
+		-- EXO-44 机枪挂在机甲本体上：清除 ExosuitStateDefault.is_firing 锁存，装完松手/按住都能顺畅恢复开火
+		if vunit and wu == vunit and EntityAux.has_component(vunit, "vehicle") then
+			local vst = EntityAux.state_master(vunit, "vehicle")
+
+			if type(vst) == "table" then
+				vst.is_firing = false
+			end
+		end
+	end
+
+	local function hook_vehicle_reload_fire_lock()
+		-- 1) 拦截 FirearmComponent.command_master：装填中的那一臂/炮塔彻底禁止开火（含 slave 光线与单发 RPC）
+		local fc = rawget(_G, "FirearmComponent")
+
+		if type(fc) == "table" and type(fc.command_master) == "function" and not rawget(fc, "_hb_bp_rlock") then
+			local orig_fc = fc.command_master
+
+			fc.command_master = function(self, unit, ctx, cmd, data, ...)
+				if (cmd == "firing_auto" or cmd == "firing_single") and is_weapon_reload_locked(unit) then
+					if type(ctx) == "table" and type(ctx.state) == "table" then
+						ctx.state.firing_auto = false
+						ctx.state.firing_single = false
+						ctx.state.firing_auto_input = false
+					end
+
+					if unit and Unit.alive(unit) and EntityAux.has_component(unit, "firearm") then
+						local sst = EntityAux.state(unit, "firearm")
+
+						if type(sst) == "table" then
+							sst.firing_auto = false
+							sst.firing_single = false
+						end
+					end
+
+					return
+				end
+
+				return orig_fc(self, unit, ctx, cmd, data, ...)
+			end
+			fc._hb_bp_rlock = true
+		end
+
+		-- 2) 拦截 FlameweaponComponent.command_master（EXO-51 喷火臂）
+		local flc = rawget(_G, "FlameweaponComponent")
+
+		if type(flc) == "table" and type(flc.command_master) == "function" and not rawget(flc, "_hb_bp_rlock") then
+			local orig_flc = flc.command_master
+
+			flc.command_master = function(self, unit, ctx, cmd, data, ...)
+				if (cmd == "firing_auto" or cmd == "firing_single") and is_weapon_reload_locked(unit) then
+					if type(ctx) == "table" and type(ctx.state) == "table" then
+						ctx.state.firing_auto = false
+						ctx.state.firing_single = false
+					end
+
+					if unit and Unit.alive(unit) and EntityAux.has_component(unit, "flameweapon") then
+						local sst = EntityAux.state(unit, "flameweapon")
+
+						if type(sst) == "table" then
+							sst.firing_auto = false
+							sst.firing_single = false
+						end
+					end
+
+					return
+				end
+
+				return orig_flc(self, unit, ctx, cmd, data, ...)
+			end
+			flc._hb_bp_rlock = true
+		end
+
+		-- 3) 拦截 ExosuitInventoryComponent.command_master（EXO-44 导弹臂）
+		local eic = rawget(_G, "ExosuitInventoryComponent")
+
+		if type(eic) == "table" and type(eic.command_master) == "function" and not rawget(eic, "_hb_bp_rlock") then
+			local orig_eic = eic.command_master
+
+			eic.command_master = function(self, unit, ctx, cmd, data, ...)
+				if cmd == "launch_grenade" and is_exo_missile_reload_locked(unit) then
+					return
+				end
+
+				return orig_eic(self, unit, ctx, cmd, data, ...)
+			end
+			eic._hb_bp_rlock = true
+		end
+	end
+
 	local function read_reload_pressed(player)
 		local ok, pressed = pcall(function()
 			local pad = type(player) == "table" and player.pad_number
@@ -1445,7 +1601,7 @@ do
 							else
 								rl.remain = rl.remain - dt
 
-								-- 装填期间禁火对应武器
+								-- 装填期间彻底禁火正在换弹的那一臂/对应炮塔（另一臂仍可正常射击）
 								if rl.is_exo and rl.arm then
 									if rl.arm.kind == "exo_missiles" then
 										local vst = EntityAux.has_component(vunit, "vehicle") and EntityAux.state_master(vunit, "vehicle")
@@ -1454,32 +1610,17 @@ do
 											vst.grenade_cooldown_time = math.max(tonumber(vst.grenade_cooldown_time) or 0, 0.25)
 										end
 									elseif rl.arm.unit and Unit.alive(rl.arm.unit) then
-										local cname, wctx = get_weapon_comp(state, rl.arm.unit)
-
-										if wctx and type(wctx.state) == "table" then
-											if type(wctx.state.fire_timer) == "number" then
-												wctx.state.fire_timer = math.max(wctx.state.fire_timer, 0.25)
-											elseif cname == "flameweapon" then
-												wctx.state.firing_auto = false
-												wctx.state.firing_single = false
-												pcall(EntityAux.queue_command_master, rl.arm.unit, "flameweapon", "firing_auto", false)
-											end
-										end
+										force_stop_weapon_fire(state, rl.arm.unit, vunit)
 									end
 								else
-									for _, wu in ipairs(weapons) do
-										local cname, wctx = get_weapon_comp(state, wu)
+									local locked = {}
 
-										if wctx and type(wctx.state) == "table" then
-											if type(wctx.state.fire_timer) == "number" then
-												wctx.state.fire_timer = math.max(wctx.state.fire_timer, 0.25)
-											elseif cname == "flameweapon" then
-												wctx.state.firing_auto = false
-												wctx.state.firing_single = false
-												pcall(EntityAux.queue_command_master, wu, "flameweapon", "firing_auto", false)
-											end
-										end
+									for _, wu in ipairs(weapons) do
+										locked[wu] = true
+										force_stop_weapon_fire(state, wu, vunit)
 									end
+
+									rl.locked_weapons = locked
 								end
 
 								if rl.remain <= 0 then
@@ -1510,6 +1651,17 @@ do
 										arm = best_arm,
 										label = best_arm.label,
 									}
+
+									if best_arm.kind == "exo_missiles" then
+										local vst = EntityAux.has_component(vunit, "vehicle") and EntityAux.state_master(vunit, "vehicle")
+
+										if type(vst) == "table" then
+											vst.grenade_cooldown_time = math.max(tonumber(vst.grenade_cooldown_time) or 0, 0.25)
+										end
+									else
+										force_stop_weapon_fire(state, best_arm.unit, vunit)
+									end
+
 									log("reload_master: started 8.0s exosuit reload for arm [" .. tostring(best_arm.label) .. "]")
 								end
 							else
@@ -1525,11 +1677,19 @@ do
 								end
 
 								if any_need then
+									local locked = {}
+
+									for _, wu in ipairs(weapons) do
+										locked[wu] = true
+										force_stop_weapon_fire(state, wu, vunit)
+									end
+
 									BP.veh_reloads[unit] = {
 										vehicle = vunit,
 										remain = 10.0,
 										total = 10.0,
 										is_exo = false,
+										locked_weapons = locked,
 										label = "武器",
 									}
 									log("reload_master: started 10.0s vehicle MG/autocannon reload")
@@ -2222,6 +2382,7 @@ do
 		hook_heavy_armor_and_melee()
 		hook_precision_call_in()
 		hook_rm_stratagem_drops()
+		hook_vehicle_reload_fire_lock()
 		hook_vehicle_reload_hud()
 		hook_mysterious_damage_and_hud()
 
