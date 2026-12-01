@@ -392,7 +392,10 @@ do
 			save_and_set(t, "weapon_info.hit_status_effects", nse)
 		end)
 
-		-- 6) LAS-5 长柄镰：基础出伤速度 +50% + 随热量最高再 ×2（满热超过镰刀，在 HealthComponent Hook 实现）
+		-- 6) LAS-5 长柄镰：开火转向 0.35 -> 0.45；出伤速度随热量线性增伤 1.15x -> 1.85x（在 HealthComponent Hook 实现）
+		for_unit_tables("equipment/wep_laserrifle_01", function(t)
+			save_and_set(t, "weapon_info.turn_speed_fire", 0.45)
+		end)
 
 		-- 7) AC-3 电弧发射器：增加冲锋枪同款小眩晕（bullet_stun）+ 穿拿盾军团士兵在 Hook 里实现
 		for_unit_tables("equipment/wep_arcrifle_01", function(t)
@@ -1363,10 +1366,10 @@ do
 	end
 
 	-- 4) HealthComponent.command_master Hook（正确 5 参数签名：self, unit, ctx, command_name, data）
-	--    - 长柄镰 / 激光大炮：出伤速度 +25%（delta_time × 1.25，不改穿甲阈值）
+	--    - 长柄镰：出伤速度随热量线性增伤 1.15x -> 1.85x（1.15 + 0.7 * heat，不改穿甲阈值）
+	--    - 激光大炮：出伤速度 +25%（delta_time × 1.25，不改穿甲阈值）
 	--    - 电弧发射器：可对拿盾军团士兵（cyborg_soldier_shield）直接造成伤害 + 附带小眩晕
 	--    - 建构：附带小眩晕（兜底）
-	--    - 激光大炮：附带燃烧（heavy_burn，兜底）
 	local function hook_damage_and_status()
 		local hc = rawget(_G, "HealthComponent")
 
@@ -1381,7 +1384,7 @@ do
 				local atk = data.attacker_unit or data.weapon_unit
 				local up = (atk and Unit.alive(atk)) and unit_path_of(atk) or ""
 
-				-- A) 长柄镰：基础出伤速度 +50% + 随热量最高再 ×2（0% 热量 1.5x -> 100% 满热 3.0x，满热 DPS 反超镰刀）
+				-- A) 长柄镰：随热量线性增伤 1.15x -> 1.85x（0% 热量 316/633 DPS -> 100% 满热 509/1018 DPS，与短刀/镰刀形成梯度分工）
 				--    激光大炮：出伤速度 +25%（delta_time x 1.25）
 				if up:find("wep_laserrifle_01") then
 					data = shallow_copy(data)
@@ -1396,7 +1399,7 @@ do
 						end
 					end
 
-					local mult = 1.5 * (1.0 + heat)
+					local mult = 1.15 + 0.7 * heat
 
 					if type(data.delta_time) == "number" and data.delta_time > 0 then
 						data.delta_time = data.delta_time * mult
@@ -1633,109 +1636,233 @@ do
 		end
 	end
 
-	-- 9) 外层空间轨道激光炮：可锁定虫族重巢 / 生化防空炮 / 光能信标（objective_destroy_object），与敌军按距离混排
+	-- 9) 外层空间轨道激光炮：
+	--    - 可锁定虫族重巢 / 生化防空炮 / 光能信标（objective_destroy_object），与敌军按距离混排
+	--    - 修复原版 HomingComponent 纯径向加速（v²/a = 6m 轨道半径）且受防空炮/坦克模型高度 Z 偏移干扰，
+	--      导致激光绕着防空炮或坦克转圈而不直接命中的问题：改为平面直追 + 切向阻尼 + 贴近制动直击目标中心
 	local function hook_orbital_strike_objectives()
 		local hc = rawget(_G, "HomingComponent")
 
-		if type(hc) ~= "table" or type(hc.setup_master) ~= "function" or rawget(hc, "_hb_bg_orbital_obj") then
+		if type(hc) ~= "table" or type(hc.setup_master) ~= "function" then
 			return
 		end
 
-		local orig_sm = hc.setup_master
+		if not rawget(hc, "_hb_bg_orbital_obj") then
+			local orig_sm = hc.setup_master
 
-		hc.setup_master = function(self, unit, ctx, data, ...)
-			local res = { orig_sm(self, unit, ctx, data, ...) }
+			hc.setup_master = function(self, unit, ctx, data, ...)
+				local res = { orig_sm(self, unit, ctx, data, ...) }
 
-			if active() and unit and Unit.alive(unit) and unit_path_of(unit):find("orbital_strike")
-					and type(ctx) == "table" and type(ctx.state) == "table"
-					and type(ctx.state.nearby_targets_callback) == "function" then
-				local st = ctx.state
-				local orig_cb = st.nearby_targets_callback
+				if active() and unit and Unit.alive(unit) and unit_path_of(unit):find("orbital_strike")
+						and type(ctx) == "table" and type(ctx.state) == "table"
+						and type(ctx.state.nearby_targets_callback) == "function" then
+					local st = ctx.state
+					local orig_cb = st.nearby_targets_callback
 
-				st.nearby_targets_callback = function(actors)
-					orig_cb(actors)
+					st.nearby_targets_callback = function(actors)
+						orig_cb(actors)
 
-					if not active() or not Unit.alive(unit) then
-						return
-					end
-
-					pcall(function()
-						local hi = st.homing_info
-						local radius = (type(hi) == "table" and tonumber(hi.check_for_targets_radius)) or 15
-						local r2 = radius * radius
-						local lpos = st.position and Vector3Aux.unbox(st.position) or Unit.world_position(unit, 0)
-						local best_u = nil
-						local best_d2 = math.huge
-
-						local function consider(u)
-							if not u or not Unit.alive(u) or not EntityAux.has_component(u, "health") then
-								return
-							end
-
-							local hst = EntityAux.state(u, "health")
-
-							if type(hst) ~= "table" or hst.is_dead then
-								return
-							end
-
-							local okp, upos = pcall(Unit.world_position, u, 0)
-
-							if not okp or not upos then
-								return
-							end
-
-							local dx = upos.x - lpos.x
-							local dy = upos.y - lpos.y
-							local d2 = dx * dx + dy * dy
-
-							if d2 <= r2 and d2 < best_d2 then
-								best_d2 = d2
-								best_u = u
-							end
+						if not active() or not Unit.alive(unit) then
+							return
 						end
 
-						-- 1) 原版已筛出的有效敌军（保留隐身/闪避/untargetable_units 过滤）
-						if type(st.nearby_targets) == "table" then
-							for _, eu in ipairs(st.nearby_targets) do
-								consider(eu)
+						pcall(function()
+							local hi = st.homing_info
+							local radius = (type(hi) == "table" and tonumber(hi.check_for_targets_radius)) or 15
+							local r2 = radius * radius
+							local lpos = st.position and Vector3Aux.unbox(st.position) or Unit.world_position(unit, 0)
+							local best_u = nil
+							local best_d2 = math.huge
+
+							local function consider(u)
+								if not u or not Unit.alive(u) or not EntityAux.has_component(u, "health") then
+									return
+								end
+
+								local hst = EntityAux.state(u, "health")
+
+								if type(hst) ~= "table" or hst.is_dead then
+									return
+								end
+
+								local okp, upos = pcall(Unit.world_position, u, 0)
+
+								if not okp or not upos then
+									return
+								end
+
+								local dx = upos.x - lpos.x
+								local dy = upos.y - lpos.y
+								local d2 = dx * dx + dy * dy
+
+								if d2 <= r2 and d2 < best_d2 then
+									best_d2 = d2
+									best_u = u
+								end
 							end
-						end
 
-						-- 2) 射程内所有未摧毁的 objective_destroy_object（虫族重巢 / 生化防空炮 / 光能信标），按距离混排
-						local gs = game_state()
-						local em = gs and gs.entity_manager
-						local grp = em and em.component_name_to_contexts and em.component_name_to_contexts.objective_destroy_object
+							-- 1) 原版已筛出的有效敌军（保留隐身/闪避/untargetable_units 过滤）
+							if type(st.nearby_targets) == "table" then
+								for _, eu in ipairs(st.nearby_targets) do
+									consider(eu)
+								end
+							end
 
-						if type(grp) == "table" then
-							for _, side in ipairs({ "master", "slave" }) do
-								local tbl = grp[side]
+							-- 2) 射程内所有未摧毁的 objective_destroy_object（虫族重巢 / 生化防空炮 / 光能信标），按距离混排
+							local gs = game_state()
+							local em = gs and gs.entity_manager
+							local grp = em and em.component_name_to_contexts and em.component_name_to_contexts.objective_destroy_object
 
-								if type(tbl) == "table" then
-									for ou, octx in pairs(tbl) do
-										local ost = type(octx) == "table" and octx.state
+							if type(grp) == "table" then
+								for _, side in ipairs({ "master", "slave" }) do
+									local tbl = grp[side]
 
-										if type(ost) == "table" and ost.mission_state == "pending" then
-											consider(ou)
+									if type(tbl) == "table" then
+										for ou, octx in pairs(tbl) do
+											local ost = type(octx) == "table" and octx.state
+
+											if type(ost) == "table" and ost.mission_state == "pending" then
+												consider(ou)
+											end
 										end
 									end
 								end
 							end
-						end
 
-						if best_u then
-							st.target_unit = best_u
-							st.target_unit_health_state = EntityAux.state(best_u, "health")
-							st.has_target = true
-							st.dirty = true
-						end
-					end)
+							if best_u then
+								st.target_unit = best_u
+								st.target_unit_health_state = EntityAux.state(best_u, "health")
+								st.has_target = true
+								st.dirty = true
+							end
+						end)
+					end
 				end
+
+				return unpack(res)
 			end
 
-			return unpack(res)
+			hc._hb_bg_orbital_obj = true
 		end
 
-		hc._hb_bg_orbital_obj = true
+		if type(hc.update_masters) == "function" and not rawget(hc, "_hb_bg_orbital_steer") then
+			local orig_um = hc.update_masters
+
+			hc.update_masters = function(self, entities, dt, ...)
+				local pre = nil
+
+				if active() and type(entities) == "table" and type(dt) == "number" and dt > 0 then
+					for u, ctx in pairs(entities) do
+						if u and Unit.alive(u) and unit_path_of(u):find("orbital_strike")
+								and type(ctx) == "table" and type(ctx.state) == "table" then
+							local st = ctx.state
+
+							if not st.has_exploded and st.target_unit and type(st.position) == "table" and type(st.velocity) == "table" then
+								pre = pre or {}
+								pre[u] = {
+									x = tonumber(st.position.x) or 0,
+									y = tonumber(st.position.y) or 0,
+									vx = tonumber(st.velocity.x) or 0,
+									vy = tonumber(st.velocity.y) or 0,
+								}
+							end
+						end
+					end
+				end
+
+				local res = { orig_um(self, entities, dt, ...) }
+
+				if pre and active() then
+					for u, old in pairs(pre) do
+						local ctx = entities[u]
+						local st = type(ctx) == "table" and ctx.state or nil
+
+						if st and Unit.alive(u) and not st.has_exploded and st.target_unit then
+							local tu = st.target_unit
+							local hst = st.target_unit_health_state
+							local obj_done = false
+
+							if Unit.alive(tu) and EntityAux.has_component(tu, "objective_destroy_object") then
+								local ost = EntityAux.state(tu, "objective_destroy_object")
+
+								if type(ost) == "table" and ost.mission_state and ost.mission_state ~= "pending" then
+									obj_done = true
+								end
+							end
+
+							if obj_done or not Unit.alive(tu) or (type(hst) == "table" and hst.is_dead) then
+								st.has_target = false
+								st.target_unit = nil
+								st.target_unit_health_state = nil
+								st.dirty = true
+							else
+								pcall(function()
+									local tpos = Unit.world_position(tu, 0)
+									local dx = tpos.x - old.x
+									local dy = tpos.y - old.y
+									local dist = math.sqrt(dx * dx + dy * dy)
+									local hi = st.homing_info
+									local max_v = (type(hi) == "table" and tonumber(hi.max_velocity)) or 6
+									local nx, ny, nvx, nvy
+
+									if dist <= 0.05 then
+										nx = tpos.x
+										ny = tpos.y
+										nvx = 0
+										nvy = 0
+									else
+										local ux = dx / dist
+										local uy = dy / dist
+										local brake_t = math.max(dt, 0.12)
+										local des_spd = math.min(max_v, dist / brake_t)
+										local dvx = ux * des_spd
+										local dvy = uy * des_spd
+										local alpha = math.min(1, dt * 16)
+
+										nvx = old.vx + (dvx - old.vx) * alpha
+										nvy = old.vy + (dvy - old.vy) * alpha
+
+										local spd = math.sqrt(nvx * nvx + nvy * nvy)
+
+										if spd > max_v and spd > 1e-6 then
+											nvx = nvx / spd * max_v
+											nvy = nvy / spd * max_v
+										end
+
+										nx = old.x + nvx * dt
+										ny = old.y + nvy * dt
+
+										-- 防单帧冲过目标中心导致来回摆动
+										if nvx * (tpos.x - nx) + nvy * (tpos.y - ny) < 0 then
+											nx = tpos.x
+											ny = tpos.y
+											nvx = 0
+											nvy = 0
+										end
+									end
+
+									-- 接近目标时贴齐目标地面高度，避免防空炮/坦克高大炮塔把地面射线顶高导致爆炸球打偏
+									local nz = (dist < 2.5) and tpos.z or (tonumber(st.position and st.position.z) or tpos.z)
+
+									st.position = Vector3Aux.box(st.position, Vector3(nx, ny, nz))
+									st.velocity = Vector3Aux.box(st.velocity, Vector3(nvx, nvy, 0))
+
+									if dist > 0.01 then
+										st.rotation = QuaternionAux.box(st.rotation, Quaternion.normalize(Quaternion.look(Vector3(dx / dist, dy / dist, 0))))
+									end
+
+									st.dirty = true
+								end)
+							end
+						end
+					end
+				end
+
+				return unpack(res)
+			end
+
+			hc._hb_bg_orbital_steer = true
+		end
 	end
 
 	-- 10) 冲锋枪单手快拔：
@@ -1787,7 +1914,10 @@ do
 				return false
 			end
 
-			if cst.is_seated or cst.current_seat_unit or inv.held_grenade then
+			-- 注意：InventoryComponent.command_master 扔出战备球/手雷后只设 grenade_thrown=true，不清空 master 上的 held_grenade
+			local holding_throwable = inv.held_grenade ~= nil and inv.grenade_thrown ~= true and Unit.alive(inv.held_grenade)
+
+			if cst.is_seated or cst.current_seat_unit or holding_throwable then
 				return false
 			end
 
