@@ -32,7 +32,7 @@ import logbook  # noqa: E402
 import netrec_index  # noqa: E402
 import ui  # noqa: E402
 
-VERSION = "V1.19.6"  # 2026-12-02 1.19.6：机甲换弹彻底禁火对应手臂（另一臂可正常开火）、修复冲锋枪用战备后近战变肘击、修复轨道激光绕防空炮/坦克转圈、长柄镰调整为方案B（1.15x->1.85x + 开火转向0.45）
+VERSION = "V1.19.7"  # 2026-12-02 1.19.7：回放默认公共视角（原游戏同屏 + 分屏兼容，全员分散优先跟1号位/录像拥有者）、新增公共/跟随一键切换按钮与V键、修复点击玩家HUD切换跟随视角
 VERSION_NOTE = ""
 POLL_MS = 2000
 MASTER_HELP = ("核心：HellBox 总开关\n打开 = 安装 HellBox；关闭 = 游戏换回原版文件"

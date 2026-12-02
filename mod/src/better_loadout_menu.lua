@@ -57,7 +57,7 @@ do
 			name = "perk_reload_master",
 			icon = "perk_reload_master_01",
 			zh = "装填大师",
-			desc = "出生与呼叫战备武器落地直接满备弹；背负补给包时，可为所有机甲双臂武器及载具机枪/机炮/HAV主炮按换弹补满（机甲双臂独立计费，优先补弹药比例最少的一臂，每臂消耗1格补给）。",
+			desc = "出生与呼叫战备武器落地直接满备弹；背负补给包时，可为所有机甲双臂武器及载具机枪/机炮/HAV主炮按换弹补满（机甲双臂独立计费，优先补弹药比例最少的一臂，每臂消耗1格补给；换弹期间对应装填中的武器无法开火）。",
 		},
 		{
 			name = "perk_driver_license",
@@ -68,8 +68,26 @@ do
 		{
 			name = "perk_mysterious",
 			icon = "perk_mysterious_01",
-			zh = "我很神秘",
-			desc = "脱战且无互动8秒后进入烟雾级隐身；移动/奔跑/飞扑/瞄准不破隐，仅互动/开火/战备/近战/换弹/乘载具/受击或5米内有敌军时破隐并重计8秒。",
+			zh = "静默协议",
+			desc = "脱战8秒后进入烟雾级隐身；2米内有敌军持续3秒才会被发现，仅开枪/丢出战备球/扶人/乘载具/受击破隐（消音「忍者」开枪不破隐）；破隐前1.5秒伤害+100%。",
+		},
+		{
+			name = "perk_fortress_core",
+			icon = "perk_fortress_core_01",
+			zh = "阵地核心",
+			desc = "位于自己已部署绿色战备30米内时，自身伤害/防御/移速+25%，对应防御塔伤害/防御/范围+25%（非防御塔绿战备仅伤害+25%）；不在范围内则自身伤害/防御/移速-25%，且距离自己30米外的己方防御塔伤害/防御/范围-25%。",
+		},
+		{
+			name = "perk_scavenger",
+			icon = "perk_scavenger_01",
+			zh = "拾荒者",
+			desc = "初始个人全属性伤害为70%，本局每拾取1个样本增加5%伤害，仅对选用该天赋者生效。",
+		},
+		{
+			name = "perk_orbital_authority",
+			icon = "perk_orbital_authority_01",
+			zh = "轨道火力权限",
+			desc = "所有红色进攻战备伤害全部增加25%。",
 		},
 	}
 
@@ -81,8 +99,8 @@ do
 
 	-- 增强后的 4 个原版天赋在「更好的战略配备」开启时的说明文本
 	BL.ENHANCED_PERK_DESC = {
-		perk_lasersight = "激光瞄准线；激光瞄准单位绿色战备优先攻击；仅直射武器生效：战备武器暴击+75%、主/副武器暴击+25%、射程+50%。",
-		perk_heavy_armor = "重型护甲防护；移除移速惩罚，免疫击倒效果，受到伤害减免50%。",
+		perk_lasersight = "激光瞄准线；激光瞄准单位绿色战备优先攻击；仅直射武器生效：战备武器暴击+75%、主/副武器暴击+25%（三叉戟不享受增伤）、射程+50%。",
+		perk_heavy_armor = "重型护甲防护；移除移速惩罚，免疫击倒效果，受到伤害减免25%。",
 		perk_strong_arm = "远投强化；近战伤害+50，受击判定增至2个目标（最多一次打两个）。",
 		perk_precision_call_in = "呼叫时间降低50%；有冷却的蓝色战备选1个局内给2个且独立算冷却，但被复制战备的冷却时间延长至125%。",
 	}
@@ -1049,6 +1067,33 @@ do
 		end
 	end
 
+	-- 安全读取 GameObject 字段：必须先校验 player_go:has(field) 再调 :get(field)。
+	-- Bitsquid 引擎底层 GameSession.game_object_field 在字段不存在于该对象 schema 时（例如对局内 player_mission 读 perk_index）
+	-- 会返回 -1 并直接做无符号越界寻址（+16GB 读违例），引发 C++ 层直接闪退，Lua pcall 无法拦截。
+	local function safe_go_get(go, field)
+		if type(go) ~= "table" or type(go.exists) ~= "function" or type(go.get) ~= "function" then
+			return false, nil
+		end
+
+		local ok_e, exists = pcall(go.exists, go)
+
+		if not ok_e or not exists then
+			return false, nil
+		end
+
+		if type(go.has) ~= "function" then
+			return false, nil
+		end
+
+		local ok_h, has = pcall(go.has, go, field)
+
+		if not ok_h or not has then
+			return false, nil
+		end
+
+		return pcall(go.get, go, field)
+	end
+
 	-- 读取任意玩家（含远端队友）在「更好的战略配备」下同步的 (perk, sidearm, grenade)
 	function BL.get_peer_selection(player_go)
 		local lock_p = host_rule_val("perks")
@@ -1065,7 +1110,7 @@ do
 			if type(lobby) == "table" and lobby.lobby and lobby.backend_type == "STEAM"
 					and type(sl) == "table" and type(sl.member_data) == "function" then
 				local ok_o, peer = pcall(player_go.owner, player_go)
-				local ok_i, slot_idx = pcall(player_go.get, player_go, "index")
+				local ok_i, slot_idx = safe_go_get(player_go, "index")
 
 				if ok_o and peer then
 					local ok_m, raw = pcall(sl.member_data, lobby.lobby, peer, "hb_bl")
@@ -1082,7 +1127,7 @@ do
 									first_pk, first_s, first_g = pk, sd, gr
 								end
 
-								if tonumber(s_idx) == slot_idx then
+								if ok_i and tonumber(s_idx) == slot_idx then
 									matched_pk, matched_s, matched_g = pk, sd, gr
 
 									break
@@ -1105,7 +1150,10 @@ do
 						if BL.GRENADE_MAP[use_g] then
 							grenade = use_g
 						end
-					else
+					end
+
+					-- 若 hb_bl 缺失或其中的天赋字段为空，继续兜底读 hb_perk
+					if not perk then
 						local ok_pk, pk_only = pcall(sl.member_data, lobby.lobby, peer, "hb_perk")
 
 						if ok_pk and type(pk_only) == "string" and pk_only ~= "" then
@@ -1115,9 +1163,10 @@ do
 				end
 			end
 
-			-- 2) 兜底：若对方尚未广播 hb_bl，尝试从原版 perk_index 推断原版副武器/手雷天赋
+			-- 2) 兜底：仅在存在 perk_index 字段的选装备菜单对象（player_menu）上推断原版副武器/手雷天赋；
+			--    局内 player_mission 对象不含 perk_index 字段，绝不能直接调 GameObject:get("perk_index")！
 			if not perk then
-				local ok_pi, pi = pcall(player_go.get, player_go, "perk_index")
+				local ok_pi, pi = safe_go_get(player_go, "perk_index")
 				local pdef = ok_pi and type(pi) == "number" and pi > 0 and LoadoutSettings and LoadoutSettings.perks and LoadoutSettings.perks[pi]
 
 				if type(pdef) == "table" and type(pdef.name) == "string" then
@@ -1156,9 +1205,12 @@ do
 		-- 正常同步 clip_pos / clip_size，上下滚动时严格裁切、绝不突出到标题上方或描述下方
 		if type(gui) == "table" and type(gui.clippable_materials) == "table" then
 			gui.clippable_materials.perk_grenade_frag_01 = true
-			gui.clippable_materials.perk_reload_master_01 = true
-			gui.clippable_materials.perk_driver_license_01 = true
-			gui.clippable_materials.perk_mysterious_01 = true
+
+			for _, ep in ipairs(BL.EXTRA_PERKS) do
+				if type(ep.icon) == "string" then
+					gui.clippable_materials[ep.icon] = true
+				end
+			end
 		end
 
 		hd_gui:set_clip_region({ 10, 100, w - 20, 2000 })
@@ -1938,7 +1990,7 @@ do
 
 	BL.resolve_player_selection = resolve_player_selection
 
-	-- 查询指定潜兵单位的真实天赋名（本机直接读状态，远端队友读 Steam member_data）
+	-- 查询指定潜兵单位的真实天赋名（本机直接读状态，远端队友读 Steam member_data，兜底读单位同步 inventory.perk）
 	function BL.get_unit_perk(unit, state)
 		if not unit or not Unit.alive(unit) then
 			return nil
@@ -1961,9 +2013,7 @@ do
 				and type(sl) == "table" and type(sl.member_data) == "function" then
 			for _, p in pairs(state.players or {}) do
 				local go = p.player_go
-				local ok, av = pcall(function()
-					return go and go:exists() and go:get("avatar_unit")
-				end)
+				local ok, av = safe_go_get(go, "avatar_unit")
 
 				if ok and av == unit then
 					local pk = BL.get_peer_selection(go)
@@ -1972,6 +2022,22 @@ do
 						return pk
 					end
 				end
+			end
+		end
+
+		-- 安全兜底：若远端成员数据尚未到达或未开「更好的战略配备」，直接从已同步的 inventory.perk 读取原版天赋（绝不越界查 player_mission）
+		if EntityAux.has_component(unit, "inventory") then
+			local inv = EntityAux.state(unit, "inventory")
+			local pi = type(inv) == "table" and inv.perk or nil
+
+			if type(pi) == "number" and pi > 0 and LoadoutSettings and LoadoutSettings.perks then
+				local pdef = LoadoutSettings.perks[pi]
+
+				if type(pdef) == "table" and type(pdef.name) == "string" and not BL.SPLIT_PERKS[pdef.name] then
+					return pdef.name
+				end
+			elseif type(pi) == "string" and pi ~= "" and not BL.SPLIT_PERKS[pi] then
+				return pi
 			end
 		end
 
@@ -1992,7 +2058,7 @@ do
 		for idx, p in pairs(state.players or {}) do
 			local go = p.player_go
 			local ok, unit = pcall(function()
-				return go and go:exists() and go:owned() and go:get("avatar_unit")
+				return go and go:exists() and go:owned() and go:has("avatar_unit") and go:get("avatar_unit")
 			end)
 
 			if ok and unit and Unit.alive(unit) and EntityAux.has_component(unit, "character")
@@ -2117,7 +2183,7 @@ do
 						for _, p in pairs(st.players) do
 							local go = p.player_go
 							local ok, av = pcall(function()
-								return go and go:exists() and go:owned() and go:get("avatar_unit")
+								return go and go:exists() and go:owned() and go:has("avatar_unit") and go:get("avatar_unit")
 							end)
 
 							if ok and av == unit then

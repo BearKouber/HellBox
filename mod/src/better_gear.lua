@@ -445,10 +445,21 @@ do
 			save_and_set(t, "weapon_info.reload_duration_fast", 1.5)
 		end)
 
-		-- 11) AC-5 电弧霰弹枪：不需要蓄力、按 50% 蓄力瞬发（伤害 210、扇区 40°、未升射程 5m / 满升 6.5m），1s 攻击后摇/间隔
+		-- 11) AC-5 电弧霰弹枪：不需要蓄力、1s 攻击间隔瞬发；
+		--     伤害固定为 75% 蓄力（20 + 380*0.75 = 305），射程与扇区在瞬发 Hook 中按 60% 蓄力结算（44°、未升 5.6m / 满升 7.4m）
 		for_unit_tables("equipment/wep_arcshotgun_01", function(t)
 			save_and_set(t, "weapon_info.min_heat_to_fire", 0)
 			save_and_set(t, "weapon_info.firerate", 60)
+
+			local orig_min = get_orig(t, "weapon_info.min_power")
+			local orig_max = get_orig(t, "weapon_info.max_power")
+
+			if type(orig_min) == "number" and type(orig_max) == "number" then
+				local p75 = orig_min + (orig_max - orig_min) * 0.75
+
+				save_and_set(t, "weapon_info.min_power", p75)
+				save_and_set(t, "weapon_info.max_power", p75)
+			end
 		end)
 
 		-- ============ B. 支援武器 & 背包 ============
@@ -495,23 +506,6 @@ do
 			save_and_set(t, "backpack_info.num_uses_max", 8)
 		end)
 
-		-- 17B) M-25 “雷鸣”迫击炮：满级单弹匣从 4 轮（12 枚）削弱为 3 轮（9 枚）
-		for_unit_tables("equipment/wep_mortar_01", function(t)
-			local orig_cap = get_orig(t, "weapon_info.magazine_capacity")
-
-			if type(orig_cap) == "number" and orig_cap > 9 then
-				save_and_set(t, "weapon_info.magazine_capacity", 9)
-			end
-
-			if type(t.upgrade_info) == "table" and type(t.upgrade_info[1]) == "table" then
-				local u1_cap = get_orig(t, "upgrade_info.1.weapon_info.magazine_capacity")
-
-				if type(u1_cap) == "number" and u1_cap > 9 then
-					save_and_set(t, "upgrade_info.1.weapon_info.magazine_capacity", 9)
-				end
-			end
-		end)
-
 		-- 18) AD-334 “护卫犬”：伤害 50 -> 150，同时提升巡航跟随速度与开火转向响应（配合夹角门控 Hook 修复对空气空射/跟丢不开火）
 		for_unit_tables("equipment/equipment_drone_defensive_01", function(t)
 			save_and_set(t, "weapon_info.power", 150)
@@ -525,13 +519,13 @@ do
 			save_and_set(t, "weapon_info.magazine_capacity", 200)
 		end)
 
-		-- 20) SH-32 定向动能护盾：护盾护甲区间 ×1.5（MK1 20~400 -> 30~600，MK2/3 30~600 -> 45~900）
+		-- 20) SH-32 定向动能护盾：护盾护甲区间 ×1.25（MK1 20~400 -> 25~500，MK2/3 30~600 -> 37.5~750）
 		for_unit_tables("characters/helldiver_private_01/helldiver_private_01", function(t)
 			if type(t.damage_zones) == "table" then
 				for idx, dz in ipairs(t.damage_zones) do
 					if type(dz) == "table" and dz.event == "damage_projected_shield" then
-						mul_val(t, "damage_zones." .. tostring(idx) .. ".armor_min", 1.5)
-						mul_val(t, "damage_zones." .. tostring(idx) .. ".armor_max", 1.5)
+						mul_val(t, "damage_zones." .. tostring(idx) .. ".armor_min", 1.25)
+						mul_val(t, "damage_zones." .. tostring(idx) .. ".armor_max", 1.25)
 					end
 				end
 			end
@@ -1416,8 +1410,8 @@ do
 					end
 				end
 
-				-- B) 电弧发射器：打拿盾军团士兵时绕过正面盾牌判定（angle_hit = math.pi 避开正面 140° 盾区）
-				if up:find("wep_arcrifle_01") then
+				-- B) 电弧发射器 / 电弧霰弹枪：打拿盾军团士兵时绕过正面盾牌判定（angle_hit = math.pi 避开正面 140° 盾区）
+				if up:find("wep_arcrifle_01") or up:find("wep_arcshotgun_01") then
 					local tp = unit_path_of(unit)
 
 					if tp:find("cyborg_soldier_shield") then
@@ -1475,7 +1469,8 @@ do
 		em._hb_bg_exp = true
 	end
 
-	-- 6) 电弧霰弹枪免蓄力 50% 蓄力瞬发 + 1s 攻击后摇（伤害 210、扇区 40°、未升射程 5m / 满升 6.5m，按住不动每 1s 开火一次，绝不进入蓄力）
+	-- 6) 电弧霰弹枪免蓄力瞬发 + 1s 攻击后摇：
+	--    范围按 60% 蓄力结算（扇区 44°、未升射程 5.6m / 满升 7.4m），伤害按 75% 蓄力结算（305），按住不动每 1s 开火一次，绝不进入蓄力
 	local function hook_arcshotgun_instant()
 		local ac = rawget(_G, "ArcweaponComponent")
 
@@ -1492,11 +1487,11 @@ do
 					local st = ctx.state
 
 					if command_name == "firing_single" or (command_name == "firing_auto" and data == true) then
-						-- 仅在 1s 后摇结束且未排队开火时触发 50% 蓄力瞬发（伤害 210、扇区 40°、未升 5m / 满升 6.5m）
+						-- 仅在 1s 后摇结束且未排队开火时触发 60% 蓄力范围瞬发（伤害由 min/max_power 锁定在 75% 蓄力 = 305）
 						if (tonumber(st.fire_timer) or 0) <= 0 and not st.was_charging then
 							st.round_delay = 1.0
-							st.heat = 0.5
-							st._hb_instant_heat = 0.5
+							st.heat = 0.6
+							st._hb_instant_heat = 0.6
 							st.was_charging = true
 							st.charging = false
 							pcall(Unit.flow_event, unit, "fire_start")
@@ -1527,7 +1522,7 @@ do
 						local st = type(ctx) == "table" and ctx.state
 
 						if type(st) == "table" and type(st._hb_instant_heat) == "number" then
-							-- 抵消原版 update_masters 扣减的一帧 heat_dissipation，确保精确按 50% 蓄力结算伤害与距离
+							-- 抵消原版 update_masters 扣减的一帧 heat_dissipation，确保精确按 60% 蓄力结算范围与扇区
 							st.heat = st._hb_instant_heat + (tonumber(st.heat_dissipation_per_second) or 0) * d
 							st._hb_instant_heat = nil
 						end
@@ -1535,6 +1530,42 @@ do
 				end
 
 				return orig_um(self, entities, dt, ...)
+			end
+		end
+
+		-- 对已出生的电弧霰弹枪实时同步 75% 蓄力伤害（并支持关模式即时恢复原版 20~400）
+		if type(ac.command_slave) == "function" then
+			local orig_cs = ac.command_slave
+
+			ac.command_slave = function(self, unit, ctx, command_name, data, ...)
+				local st = type(ctx) == "table" and ctx.state
+
+				if command_name == "shotgun_blast" and type(st) == "table" and st.type == "arcshotgun" then
+					if type(st._hb_orig_min_power) ~= "number" and type(st.min_power) == "number" and type(st.max_power) == "number" then
+						-- 若表覆盖已提前把 min/max 设为 305，则以原版 20~400 兜底保存；否则直接保存原始值
+						if st.min_power == st.max_power and math.abs(st.min_power - 305) < 0.01 then
+							st._hb_orig_min_power = 20
+							st._hb_orig_max_power = 400
+						else
+							st._hb_orig_min_power = st.min_power
+							st._hb_orig_max_power = st.max_power
+						end
+					end
+
+					if type(st._hb_orig_min_power) == "number" and type(st._hb_orig_max_power) == "number" then
+						if active() then
+							local p75 = st._hb_orig_min_power + (st._hb_orig_max_power - st._hb_orig_min_power) * 0.75
+
+							st.min_power = p75
+							st.max_power = p75
+						else
+							st.min_power = st._hb_orig_min_power
+							st.max_power = st._hb_orig_max_power
+						end
+					end
+				end
+
+				return orig_cs(self, unit, ctx, command_name, data, ...)
 			end
 		end
 
@@ -1548,7 +1579,7 @@ do
 		for _, p in pairs(state.players or {}) do
 			local go = p.player_go
 			local ok, unit = pcall(function()
-				return go and go:exists() and go:get("avatar_unit")
+				return go and go:exists() and go:has("avatar_unit") and go:get("avatar_unit")
 			end)
 
 			if ok and unit and Unit.alive(unit) and EntityAux.has_component(unit, "health") then
@@ -1566,11 +1597,11 @@ do
 
 							if on then
 								if type(rec.min) == "number" then
-									dz.armor_min = rec.min * 1.5
+									dz.armor_min = rec.min * 1.25
 								end
 
 								if type(rec.max) == "number" then
-									dz.armor_max = rec.max * 1.5
+									dz.armor_max = rec.max * 1.25
 								end
 							else
 								dz.armor_min = rec.min

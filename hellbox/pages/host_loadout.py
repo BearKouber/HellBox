@@ -26,7 +26,10 @@ SPLIT_PERKS = {
 EXTRA_PERKS = [
     ("perk_reload_master", "装填大师", "Reload Master"),
     ("perk_driver_license", "机动车驾驶证", "Vehicle License"),
-    ("perk_mysterious", "我很神秘", "Mysterious"),
+    ("perk_mysterious", "静默协议", "Silent Protocol"),
+    ("perk_fortress_core", "阵地核心", "Fortress Core"),
+    ("perk_scavenger", "拾荒者", "Scavenger"),
+    ("perk_orbital_authority", "轨道火力权限", "Orbital Authority"),
 ]
 EXTRA_PERK_KEYS = {k for k, _zh, _en in EXTRA_PERKS}
 SIDEARMS = [
@@ -45,6 +48,7 @@ GRENADES = [
 FREE_ITEMS = {
     "weapon_pistol", "weapon_saber", "grenade_frag",
     "perk_reload_master", "perk_driver_license", "perk_mysterious",
+    "perk_fortress_core", "perk_scavenger", "perk_orbital_authority",
 }
 
 

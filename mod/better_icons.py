@@ -5,13 +5,16 @@ r"""「更好的战略配备」自定义天赋/手雷图标生成与 UI 贴图�
   - 由总材质 0xafa98ef66b673ce3（Stingray Material v10，按 IdString32 升序排列）绑定。
 
 本模块负责：
-  1. 用 4× 超采样绘制 4 张与原版绝地潜兵 1 统一风格的纯白/浅灰扁平军事剪影图标（356×92 RGBA）：
+  1. 用 4× 超采样绘制 7 张与原版绝地潜兵 1 统一风格的纯白/浅灰扁平军事剪影图标（356×92 RGBA）：
        - perk_grenade_frag_01     破片手雷
        - perk_reload_master_01    装填大师
        - perk_driver_license_01   机动车驾驶证
-       - perk_mysterious_01       我很神秘
+       - perk_mysterious_01       静默协议
+       - perk_fortress_core_01    阵地核心
+       - perk_scavenger_01        拾荒者
+       - perk_orbital_authority_01 轨道火力权限
   2. 将 RGBA PNG 编码为带 7 级 mipmap 的标准 DXT5 (BC3) DDS 纹理字节（纯 Python，零外部工具依赖）；
-  3. 精确解析材质 0xafa98ef66b673ce3，按 IdString32 升序插入 4 条 52 字节子材质记录；
+  3. 精确解析材质 0xafa98ef66b673ce3，按 IdString32 升序插入 7 条 52 字节子材质记录；
   4. 通过 patch_files.py 生成轻量 .patch_N 补丁（仅 ~200KB），不改动任何原版大文件。
 """
 import io
@@ -49,6 +52,7 @@ TESLA_RING_PART = 0x7B3698D32D0419A2
 TESLA_RING_NAMES = ("effects/hb_tesla_ring_1x", "effects/hb_tesla_ring_125x")
 TESLA_RING_SCALE = 1.25
 TESLA_RING_VER = "1.25x"
+ICON_VER = "v3_7icons"
 ASSETS_DIR = os.path.join(HERE, "assets", "icons")
 
 ICON_NAMES = (
@@ -56,6 +60,9 @@ ICON_NAMES = (
     "perk_reload_master_01",
     "perk_driver_license_01",
     "perk_mysterious_01",
+    "perk_fortress_core_01",
+    "perk_scavenger_01",
+    "perk_orbital_authority_01",
 )
 
 
@@ -202,13 +209,18 @@ def package_replacements(raw_boot: bytes, icon_names=ICON_NAMES) -> dict[tuple[i
 
 def stale(contents_dir: str) -> bool:
     """UI 图标补丁或电塔范围圈粒子补丁是否缺失或版本过期。"""
+    rec_all = patch_files.load_record()
     for bn in UI_BUNDLES:
-        if os.path.exists(os.path.join(contents_dir, bn)) and not patch_files.installed(contents_dir, bn):
-            return True
+        if os.path.exists(os.path.join(contents_dir, bn)):
+            if not patch_files.installed(contents_dir, bn):
+                return True
+            rec = rec_all.get(bn)
+            if not rec or rec.get("ver") != ICON_VER:
+                return True
     if os.path.exists(os.path.join(contents_dir, TESLA_BUNDLE)):
         if not patch_files.installed(contents_dir, TESLA_BUNDLE):
             return True
-        rec = patch_files.load_record().get(TESLA_BUNDLE)
+        rec = rec_all.get(TESLA_BUNDLE)
         if not rec or rec.get("ver") != TESLA_RING_VER:
             return True
     return False
@@ -600,11 +612,252 @@ def draw_perk_mysterious():
     return _finish(im)
 
 
+def draw_perk_fortress_core():
+    """阵地核心：左侧自动防御炮台剪影 + 向外扩散的阵地范围波纹 + 右侧厚重防御盾徽与菱形核心强化。"""
+    im, d, s = _canvas()
+
+    # 中段：从炮台向外扩散的 3 道同心弧形防区波纹（象征 30m 阵地覆盖圈）
+    wx, wy = 112 * s, 48 * s
+    for r_mid, thick, a0_deg, a1_deg, al in (
+        (68, 4.5, -52, 46, 155),
+        (90, 4.0, -46, 40, 105),
+        (112, 3.5, -40, 34, 62),
+    ):
+        ro = (r_mid + thick * 0.5) * s
+        ri = (r_mid - thick * 0.5) * s
+        pts_o, pts_i = [], []
+        steps = 28
+        for i in range(steps + 1):
+            ang = math.radians(a0_deg + (a1_deg - a0_deg) * i / steps)
+            pts_o.append((wx + ro * math.cos(ang), wy + ro * math.sin(ang)))
+            pts_i.append((wx + ri * math.cos(ang), wy + ri * math.sin(ang)))
+        d.polygon(pts_o + list(reversed(pts_i)), fill=(238, 238, 238, al))
+
+    # 左侧：标志性自动炮台剪影（三脚架底座 + 装甲炮塔机身 + 双联枪管 + 顶部感应雷达）
+    col_t = (246, 246, 246, 255)
+    # 地面基座与三脚斜撑
+    d.polygon([(46 * s, 80 * s), (138 * s, 80 * s), (132 * s, 74 * s), (52 * s, 74 * s)], fill=(215, 215, 215, 230))
+    d.polygon([(58 * s, 75 * s), (70 * s, 75 * s), (86 * s, 50 * s), (76 * s, 50 * s)], fill=col_t)
+    d.polygon([(114 * s, 75 * s), (126 * s, 75 * s), (108 * s, 50 * s), (98 * s, 50 * s)], fill=col_t)
+    d.rectangle([86 * s, 50 * s, 98 * s, 75 * s], fill=col_t)
+    # 旋转基座颈环
+    d.rectangle([76 * s, 44 * s, 108 * s, 51 * s], fill=(225, 225, 225, 255))
+    # 炮塔装甲机匣（带斜切棱角）
+    d.polygon([
+        (56 * s, 26 * s), (112 * s, 22 * s), (122 * s, 29 * s),
+        (122 * s, 43 * s), (64 * s, 45 * s), (56 * s, 39 * s),
+    ], fill=col_t)
+    # 炮塔机匣侧面镂空装饰缝
+    d.rectangle([66 * s, 31 * s, 92 * s, 35 * s], fill=(0, 0, 0, 0))
+    # 顶部传感器圆顶与短天线
+    d.polygon([(78 * s, 16 * s), (98 * s, 16 * s), (103 * s, 23 * s), (73 * s, 23 * s)], fill=(235, 235, 235, 255))
+    d.rectangle([85 * s, 9 * s, 89 * s, 17 * s], fill=(235, 235, 235, 255))
+    # 双联粗枪管（向右略微上扬） + 枪口制退器
+    d.polygon([(120 * s, 25 * s), (168 * s, 22 * s), (168 * s, 29 * s), (120 * s, 32 * s)], fill=(255, 255, 255, 255))
+    d.polygon([(120 * s, 34 * s), (162 * s, 32 * s), (162 * s, 38 * s), (120 * s, 40 * s)], fill=(232, 232, 232, 255))
+    d.rectangle([166 * s, 20 * s, 173 * s, 31 * s], fill=(255, 255, 255, 255))
+
+    # 右侧：厚重六边形军事盾徽（象征防御/阵地核心）+ 中心棱晶核
+    sx, sy = 266 * s, 47 * s
+    d.polygon([
+        (sx, sy - 34 * s),
+        (sx + 30 * s, sy - 22 * s),
+        (sx + 27 * s, sy + 9 * s),
+        (sx, sy + 35 * s),
+        (sx - 27 * s, sy + 9 * s),
+        (sx - 30 * s, sy - 22 * s),
+    ], fill=(248, 248, 248, 255))
+    # 盾内镂空框（留出厚边框）
+    d.polygon([
+        (sx, sy - 24 * s),
+        (sx + 20 * s, sy - 15 * s),
+        (sx + 18 * s, sy + 6 * s),
+        (sx, sy + 24 * s),
+        (sx - 18 * s, sy + 6 * s),
+        (sx - 20 * s, sy - 15 * s),
+    ], fill=(0, 0, 0, 0))
+    # 盾徽中央高亮菱形「阵地核心」
+    d.polygon([
+        (sx, sy - 15 * s),
+        (sx + 12 * s, sy - 1 * s),
+        (sx, sy + 14 * s),
+        (sx - 12 * s, sy - 1 * s),
+    ], fill=(255, 255, 255, 255))
+
+    # 最右侧双向上强化人字箭头（象征攻/防/速全属性 +25%）
+    for ay, al in ((36, 255), (56, 195)):
+        ax = 314 * s
+        d.polygon([
+            (ax, (ay - 12) * s), (ax + 14 * s, (ay + 2) * s), (ax + 14 * s, (ay + 9) * s),
+            (ax, (ay - 5) * s), (ax - 14 * s, (ay + 9) * s), (ax - 14 * s, (ay + 2) * s),
+        ], fill=(255, 255, 255, al))
+    return _finish(im)
+
+
+def draw_perk_scavenger():
+    """拾荒者：3 枚从暗到亮递增的经典研究样本棱晶胶囊 + 右侧阶梯增伤条与爆发上扬箭头。"""
+    im, d, s = _canvas()
+
+    # 柔和放射背光（偏右侧爆发点）
+    cx_bg, cy_bg = 266 * s, 50 * s
+    for a_deg in (-65, -35, -5, 25, 55):
+        a0 = math.radians(a_deg - 8)
+        a1 = math.radians(a_deg + 8)
+        r = 140 * s
+        d.polygon([
+            (cx_bg, cy_bg),
+            (cx_bg + r * math.cos(a0), cy_bg - r * math.sin(a0)),
+            (cx_bg + r * math.cos(a1), cy_bg - r * math.sin(a1)),
+        ], fill=(255, 255, 255, 30))
+
+    # 左侧：3 枚绝地潜兵经典「研究样本」棱晶剪影（由左到右渐亮递增，象征收集叠加）
+    def draw_sample_crystal(cx, cy, scale_h, alpha):
+        col = (245, 245, 245, alpha)
+        w = 13 * scale_h * s
+        h = 30 * scale_h * s
+        # 主体六边形棱晶
+        d.polygon([
+            (cx, cy - h),
+            (cx + w, cy - h * 0.42),
+            (cx + w, cy + h * 0.42),
+            (cx, cy + h),
+            (cx - w, cy + h * 0.42),
+            (cx - w, cy - h * 0.42),
+        ], fill=col)
+        # 内部刻面切口（打造样本管/结晶的立体辨识度）
+        if alpha >= 140:
+            iw = w * 0.46
+            ih = h * 0.48
+            d.polygon([
+                (cx, cy - ih),
+                (cx + iw, cy),
+                (cx, cy + ih),
+                (cx - iw, cy),
+            ], fill=(0, 0, 0, 0))
+            # 中心亮核点
+            cw = w * 0.22
+            ch = h * 0.22
+            d.polygon([
+                (cx, cy - ch),
+                (cx + cw, cy),
+                (cx, cy + ch),
+                (cx - cw, cy),
+            ], fill=(255, 255, 255, alpha))
+        # 上下样本底座金属环片
+        d.rectangle([cx - w * 0.65, cy + h + 2 * s, cx + w * 0.65, cy + h + 5.5 * s], fill=(235, 235, 235, min(255, int(alpha * 0.85))))
+
+    draw_sample_crystal(62 * s, 51 * s, 0.78, 105)
+    draw_sample_crystal(106 * s, 48 * s, 0.90, 175)
+    draw_sample_crystal(154 * s, 44 * s, 1.04, 255)
+
+    # 中段：3 级阶梯增幅柱（象征每捡一个样本 +5% 叠层成长）
+    bars = [(194, 56, 78, 155), (210, 44, 78, 205), (226, 30, 78, 255)]
+    for bx, by0, by1, al in bars:
+        d.rectangle([bx * s, by0 * s, (bx + 11) * s, by1 * s], fill=(245, 245, 245, al))
+
+    # 右侧：锐利粗壮的向上爆发增伤箭簇 + 箭身内嵌 "+" 号
+    ax = 282 * s
+    d.polygon([
+        (ax, 12 * s),
+        (ax + 34 * s, 44 * s),
+        (ax + 16 * s, 44 * s),
+        (ax + 16 * s, 78 * s),
+        (ax - 16 * s, 78 * s),
+        (ax - 16 * s, 44 * s),
+        (ax - 34 * s, 44 * s),
+    ], fill=(252, 252, 252, 255))
+    # 箭身内部镂空 "+" 号
+    d.rectangle([ax - 10 * s, 53 * s, ax + 10 * s, 59 * s], fill=(0, 0, 0, 0))
+    d.rectangle([ax - 3 * s, 46 * s, ax + 3 * s, 66 * s], fill=(0, 0, 0, 0))
+    return _finish(im)
+
+
+def draw_perk_orbital_authority():
+    """轨道火力权限：全幅平铺的超级地球轨道指挥权徽（展开三层军事飞翼 + 中央六角指挥星盾 + 底部双层军阶人字）。"""
+    im, d, s = _canvas()
+    cx, cy = 178 * s, 34 * s
+
+    # 全幅展开的左右对称三层硬朗军事飞翼（横向铺满 356×92）
+    for side in (-1, 1):
+        # 上翼主刃
+        d.polygon([
+            (cx + side * 31 * s, cy - 14.5 * s),
+            (cx + side * 154 * s, cy - 24.5 * s),
+            (cx + side * 140 * s, cy - 10.0 * s),
+            (cx + side * 35 * s, cy - 3.5 * s),
+        ], fill=(250, 250, 250, 252))
+
+        # 中翼副刃
+        d.polygon([
+            (cx + side * 34 * s, cy + 1.5 * s),
+            (cx + side * 124 * s, cy - 5.5 * s),
+            (cx + side * 110 * s, cy + 7.5 * s),
+            (cx + side * 32 * s, cy + 11.5 * s),
+        ], fill=(240, 240, 240, 210))
+
+        # 下翼短刃
+        d.polygon([
+            (cx + side * 30 * s, cy + 16.0 * s),
+            (cx + side * 90 * s, cy + 12.0 * s),
+            (cx + side * 77 * s, cy + 23.0 * s),
+            (cx + side * 26 * s, cy + 25.5 * s),
+        ], fill=(230, 230, 230, 165))
+
+        # 上翼外段战术分缝镂空（增强军工机械质感）
+        d.polygon([
+            (cx + side * 106 * s, cy - 22.5 * s),
+            (cx + side * 112 * s, cy - 23.0 * s),
+            (cx + side * 103 * s, cy - 7.0 * s),
+            (cx + side * 97 * s, cy - 6.5 * s),
+        ], fill=(0, 0, 0, 0))
+
+    # 中央厚重六边形指挥盾章
+    def shield_pts(rx_t, ry_t, rx_b, ry_b):
+        return [
+            (cx, cy - ry_t),
+            (cx + rx_t, cy - ry_t * 0.44),
+            (cx + rx_b, cy + ry_b * 0.42),
+            (cx, cy + ry_b),
+            (cx - rx_b, cy + ry_b * 0.42),
+            (cx - rx_t, cy - ry_t * 0.44),
+        ]
+
+    # 盾外透明隔离带，确保与两侧飞翼利落分离
+    d.polygon(shield_pts(31.5 * s, 29.0 * s, 28.0 * s, 29.0 * s), fill=(0, 0, 0, 0))
+    # 盾徽主体厚框与内镂空
+    d.polygon(shield_pts(27.0 * s, 25.5 * s, 23.8 * s, 25.5 * s), fill=(252, 252, 252, 255))
+    d.polygon(shield_pts(20.0 * s, 19.0 * s, 17.4 * s, 19.0 * s), fill=(0, 0, 0, 0))
+
+    # 盾徽中央锐利五角指挥星（超级地球最高火力权限象征）
+    star = []
+    for i in range(10):
+        ang = -math.pi / 2 + i * math.pi / 5
+        r = (15.5 if i % 2 == 0 else 6.4) * s
+        star.append((cx + r * math.cos(ang), cy + 0.6 * s + r * math.sin(ang)))
+    d.polygon(star, fill=(255, 255, 255, 255))
+
+    # 盾徽正下方：双层加粗向上军阶强化人字（^^）
+    for vy, al, hw in ((71.5, 255, 32), (82.5, 195, 24)):
+        d.polygon([
+            (cx, (vy - 8.2) * s),
+            (cx + hw * s, (vy + 1.6) * s),
+            (cx + hw * s, (vy + 7.4) * s),
+            (cx, (vy - 2.2) * s),
+            (cx - hw * s, (vy + 7.4) * s),
+            (cx - hw * s, (vy + 1.6) * s),
+        ], fill=(255, 255, 255, al))
+
+    return _finish(im)
+
+
 DRAWERS = {
     "perk_grenade_frag_01": draw_perk_grenade_frag,
     "perk_reload_master_01": draw_perk_reload_master,
     "perk_driver_license_01": draw_perk_driver_license,
     "perk_mysterious_01": draw_perk_mysterious,
+    "perk_fortress_core_01": draw_perk_fortress_core,
+    "perk_scavenger_01": draw_perk_scavenger,
+    "perk_orbital_authority_01": draw_perk_orbital_authority,
 }
 
 
@@ -822,7 +1075,8 @@ def install_icons(contents_dir: str, still_ok=lambda: True, force_regen: bool = 
             continue
         props = patch_files.props_of(base_path)
         patch_data = patch_files.make_patch(props, entries)
-        slot = patch_files.put(contents_dir, bn, patch_data, what="better_icons", still_ok=still_ok)
+        slot = patch_files.put(contents_dir, bn, patch_data, what="better_icons",
+                               still_ok=still_ok, extra={"ver": ICON_VER})
         installed.append(f"{bn}.patch_{slot} ({len(patch_data) // 1024}KB)")
 
     tesla_entries = _build_tesla_ring_entries(contents_dir)
