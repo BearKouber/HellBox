@@ -154,6 +154,7 @@ class App(QWidget):
             return
 
         if "--check-ui" not in sys.argv:
+            reset_split_session()
             try:
                 netrec_index.ensure_default_recording()
             except OSError as e:
@@ -649,6 +650,14 @@ class App(QWidget):
             self.run(build.install, "新设置已安装", "正在安装新设置")
 
 
+def reset_split_session():
+    from pages.split import reset_session
+    try:
+        reset_session()
+    except OSError as e:
+        logbook.warn("HellBox", T("分屏设置保存失败：{0}", e))
+
+
 def main():
     if sys.platform == "win32":
         try:
@@ -690,6 +699,8 @@ def main():
         code = qapp.exec()
     finally:
         alive.stop()
+        if app.pages:
+            reset_split_session()
     sys.exit(code)
 
 
