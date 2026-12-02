@@ -2245,6 +2245,83 @@ do
 	}
 
 	BP.mysterious = BP.mysterious or setmetatable({}, { __mode = "k" }) -- avatar_unit -> { cd, stealthed, exposed_flash, near_enemy_t, ambush_t, last_hp }
+	BP.mysterious_targets = {}
+
+	local function hook_mysterious_targeting()
+		local component = rawget(_G, "EnemyTargetComponent")
+
+		if type(component) ~= "table" or type(component.command_master) ~= "function"
+				or component._hb_mysterious_targeting then
+			return
+		end
+
+		local original = component.command_master
+		component.command_master = function(self, unit, context, command, ...)
+			local record = BP.mysterious_targets[unit]
+			if record and record.game == game_state() and record.context == context
+					and record.state == context.state and not record.publishing
+					and (command == "enable" or command == "disable") then
+				record.restore = command == "enable"
+				if BP.is_unit_mysterious_stealthed(unit) then
+					command = "disable"
+				end
+			end
+			return original(self, unit, context, command, ...)
+		end
+		component._hb_mysterious_targeting = true
+	end
+
+	function BP.sync_mysterious_targeting(state, enabled)
+		hook_mysterious_targeting()
+		local manager = type(state) == "table" and state.entity_manager
+		local controller = manager and manager.components and manager.components.enemy_target
+		local component = rawget(_G, "EnemyTargetComponent")
+		local function publish(unit, record, value)
+			if not controller or not component or type(component.command_master) ~= "function" then
+				return false
+			end
+			record.publishing = true
+			local ok, err = pcall(component.command_master, controller, unit, record.context,
+				value and "enable" or "disable")
+			record.publishing = nil
+			if not ok then
+				log("mysterious targeting: " .. tostring(err))
+			end
+			return ok
+		end
+
+		for unit, record in pairs(BP.mysterious_targets) do
+			local context = master_ctx(state, "enemy_target", unit)
+			if record.game ~= state or context ~= record.context or context.state ~= record.state then
+				BP.mysterious_targets[unit] = nil
+			elseif not Unit.alive(unit) then
+				BP.mysterious_targets[unit] = nil
+			elseif not enabled or not BP.is_unit_mysterious_stealthed(unit) then
+				if publish(unit, record, record.restore) then
+					BP.mysterious_targets[unit] = nil
+				end
+			end
+		end
+
+		if not enabled then
+			return
+		end
+		for unit in pairs(BP.mysterious) do
+			local context = master_ctx(state, "enemy_target", unit)
+			if context and type(context.state) == "table" and type(context.state.targetable) == "boolean"
+					and BP.is_unit_mysterious_stealthed(unit) then
+				local record = BP.mysterious_targets[unit]
+				if not record then
+					record = { game = state, context = context, state = context.state,
+						restore = context.state.targetable }
+					BP.mysterious_targets[unit] = record
+				end
+				if not record.applied or context.state.targetable ~= false then
+					record.applied = publish(unit, record, false)
+				end
+			end
+		end
+	end
 
 	local function is_ninja_smg_unit(wep)
 		return wep ~= nil and Unit.alive(wep) and unit_path_of(wep):find("wep_submachinegun_03") ~= nil
@@ -2282,6 +2359,7 @@ do
 
 			rec.stealthed = false
 			rec.cd = MYST_CD
+			BP.sync_mysterious_targeting(game_state(), active())
 
 			if flash_red then
 				rec.exposed_flash = 0.65
@@ -3950,6 +4028,7 @@ do
 	end
 
 	function BP.clear_match_state()
+		BP.sync_mysterious_targeting(game_state(), false)
 		clear_table(patched_weapons)
 		clear_table(laser_marked)
 		clear_table(driver_saved)
@@ -4012,6 +4091,8 @@ do
 		end
 
 		if not active() then
+			BP.sync_mysterious_targeting(st, false)
+			clear_table(BP.mysterious)
 			if st and type(BP.restore_fortress_runtime) == "function" then
 				BP.restore_fortress_runtime(st)
 			end
@@ -4020,6 +4101,8 @@ do
 		end
 
 		if not st or st.provinggrounds_seed then
+			BP.sync_mysterious_targeting(st, false)
+			clear_table(BP.mysterious)
 			if st and type(BP.restore_fortress_runtime) == "function" then
 				BP.restore_fortress_runtime(st)
 			end
@@ -4032,6 +4115,7 @@ do
 		update_laser_priority_targets(st, d)
 		update_vehicles_and_reloads(st, d)
 		update_mysterious(st, d)
+		BP.sync_mysterious_targeting(st, true)
 		BP.update_fortress_core(st, d)
 	end
 
