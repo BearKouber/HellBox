@@ -2233,7 +2233,6 @@ do
 	-- ----------------------------------------------------------------------
 	local MYST_CD = 8.0
 	local MYST_NEAR_ENEMY_R = 2.0
-	local MYST_NEAR_ENEMY_R2 = MYST_NEAR_ENEMY_R * MYST_NEAR_ENEMY_R
 	local MYST_DETECT_TIME = 3.0
 	local MYST_AMBUSH_DURATION = 1.5
 	local MYST_FIRE_STATES = {
@@ -2399,7 +2398,7 @@ do
 			local tbl = egrp[side]
 
 			if type(tbl) == "table" then
-				for eunit in pairs(tbl) do
+				for eunit, context in pairs(tbl) do
 					if Unit.alive(eunit) then
 						local hst = EntityAux.has_component(eunit, "health") and EntityAux.state(eunit, "health")
 
@@ -2409,8 +2408,22 @@ do
 							if oke and epos then
 								local dx = epos.x - ux
 								local dy = epos.y - uy
+								local settings = type(context) == "table" and context.settings
+								local radius = type(settings) == "table" and tonumber(settings.unit_radius)
+								if not radius then
+									local ok_settings, unit_settings = pcall(function()
+										return LuaSettingsManager:get_settings_by_unit(eunit)
+									end)
+									if ok_settings and type(unit_settings) == "table" then
+										radius = tonumber(unit_settings.unit_radius)
+									end
+								end
+								if not radius or radius < 0 or radius ~= radius or radius == math.huge then
+									radius = 0
+								end
+								local range = MYST_NEAR_ENEMY_R + radius
 
-								if dx * dx + dy * dy < MYST_NEAR_ENEMY_R2 then
+								if dx * dx + dy * dy <= range * range then
 									return true
 								end
 							end
