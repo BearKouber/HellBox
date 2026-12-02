@@ -16,6 +16,7 @@ import safe_write
 
 FILE = Path(__file__).with_name("hellbox_hop.json")
 LIVE = Path(os.environ.get("APPDATA", "")) / "Arrowhead" / "Helldivers" / "hellbox" / "hop.txt"
+HUD_CACHE = LIVE.with_name("simple-hud.json")
 
 # (键, 类型, 默认, 附加)：类型 toggle / number（附加 = (最小, 最大, 步长)）/ choice（附加 = 可选键）
 SPEC = [
@@ -69,6 +70,12 @@ def load():
         data = {}
     if not isinstance(data, dict):
         data = {}
+    try:
+        cached = json.loads(HUD_CACHE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        cached = None
+    if isinstance(cached, dict) and isinstance(cached.get("simple_hud"), bool):
+        data["simple_hud"] = cached["simple_hud"]
     return {key: _clean(key, data.get(key, DEFAULT[key])) for key in DEFAULT}
 
 
@@ -79,6 +86,8 @@ def save(changes):
             data[key] = _clean(key, value)
     FILE.parent.mkdir(parents=True, exist_ok=True)
     safe_write.write_text(FILE, json.dumps(data, ensure_ascii=False, indent=2) + "\n", crlf=True)
+    HUD_CACHE.parent.mkdir(parents=True, exist_ok=True)
+    safe_write.write_text(HUD_CACHE, json.dumps({"simple_hud": data["simple_hud"]}) + "\n")
     return data
 
 

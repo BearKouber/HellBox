@@ -73,6 +73,11 @@ def save_settings(mask, enc, pat, ratio=0):
     os.replace(tmp, SETTINGS)
 
 
+def reset_session():
+    _, enc, pat, ratio = load_settings()
+    save_settings(0, enc, pat, ratio)
+
+
 def read_status():
     import time
     try:
@@ -119,7 +124,7 @@ def describe(detail):
 class SplitPage(Page):
     key = "split"
     tab = "分屏"
-    when = "不需要运行 HellBox，游戏内自动生效。只支持本机 1 名玩家"
+    when = "关闭 HellBox 后自动关闭分屏，下次打开需重新开启。只支持本机 1 名玩家"
     when_color = ui.YELLOW
 
     def build(self):

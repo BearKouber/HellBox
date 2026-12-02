@@ -89,6 +89,10 @@ Permission denied: ...\play.txt.tmp
 
 ## 目录
 
+“简化 HUD”会记住上次选择，保存在 `%APPDATA%/Arrowhead/Helldivers/hellbox/simple-hud.json`，更换程序目录后仍可读取。没有缓存时沿用旧配置。
+
+分屏开关只在本次 HellBox 会话内生效：正常退出时关闭，启动时也会清除上次遗留的开启状态；画面比例保留。异常退出时游戏按现有心跳超时机制关闭分屏。
+
 - `hellbox/`：PySide6 界面。
 - `mod/`：核心安装和游戏内 Lua 脚本（`mod/src`、`mod/hop`）；`mod/camera/` 是分屏。
 - `ai/`：数据表。
