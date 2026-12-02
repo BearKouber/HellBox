@@ -182,10 +182,33 @@ do
             if es and ns and gs and type(es.go_id) == "function" and type(gs.game_object_field) == "function" then
                 local ok_g, gid = pcall(es.go_id, es, unit)
                 if ok_g and type(gid) == "number" and gid ~= 65535 then
-                    local ok_u, up_id = pcall(gs.game_object_field, ns, gid, "unit_path")
-                    local ups = state.entity_spawner and state.entity_spawner.unit_paths
-                    if ok_u and type(up_id) == "number" and type(ups) == "table" and type(ups[up_id]) == "string" then
-                        p = ups[up_id]
+                    local ok_ex, ex = true, true
+                    if type(gs.game_object_exists) == "function" then
+                        ok_ex, ex = pcall(gs.game_object_exists, ns, gid)
+                    end
+                    -- 仅在确认该 GameObject 类型确实包含 unit_path 字段时读取，避免 C++ 越界读违例（pcall 无法拦截）
+                    local has_up = false
+                    if ok_ex and ex and type(gs.game_object_type) == "function" then
+                        if not G._go_types_loaded then
+                            G._go_types_loaded = true
+                            local ok1, nt = pcall(require, "lua/generated/network_object_types")
+                            local ok2, fl = pcall(require, "lua/generated/game_object_fields_lookup")
+                            G._go_types = ok1 and type(nt) == "table" and nt or nil
+                            G._go_fields = ok2 and type(fl) == "table" and fl or nil
+                        end
+                        if G._go_types and G._go_fields then
+                            local ok_t, tidx = pcall(gs.game_object_type, ns, gid)
+                            local tname = ok_t and type(tidx) == "number" and G._go_types[tidx] or nil
+                            local fmap = tname and G._go_fields[tname] or nil
+                            has_up = type(fmap) == "table" and fmap.unit_path ~= nil
+                        end
+                    end
+                    if has_up then
+                        local ok_u, up_id = pcall(gs.game_object_field, ns, gid, "unit_path")
+                        local ups = state.entity_spawner and state.entity_spawner.unit_paths
+                        if ok_u and type(up_id) == "number" and type(ups) == "table" and type(ups[up_id]) == "string" then
+                            p = ups[up_id]
+                        end
                     end
                 end
             end

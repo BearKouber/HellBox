@@ -1,14 +1,17 @@
--- [better perks] 「更好的战略配备」7 项天赋机制（4 原版增强 + 3 全新天赋）。
+-- [better perks] 「更好的战略配备」10 项天赋机制（4 原版增强 + 6 全新天赋）。
 -- 由 build.py 追加到 character_state_machine 末尾，位于 better_loadout_menu.lua 之后、better_gear.lua 之前。
 --
 -- 包含：
 --   1. perk_lasersight        激光瞄准模块：保留激光线 + 激光瞄准单位绿色战备优先攻击 + 仅对直射武器生效（战备武器暴击伤害+75%，主/副武器暴击伤害+25%，射程+50%）
---   2. perk_heavy_armor       重型护甲：保留重甲护甲 + 移除移速惩罚 + 免疫击倒 + 受到伤害减免50%
+--   2. perk_heavy_armor       重型护甲：保留重甲护甲 + 移除移速惩罚 + 免疫击倒 + 受到伤害减免25%
 --   3. perk_strong_arm        有力的臂膀：保留远投 + 近战伤害+50 + 受击判定增至2个目标（最多一次打两个）
 --   4. perk_precision_call_in 精准呼叫：呼叫时间降低50% + 有冷却的蓝色战备选1个局内给2个且各自独立计算冷却，但被复制战备的冷却时间延长至125%
 --   5. perk_reload_master     装填大师（新）：出生与自己呼叫的战备武器落地直接满备弹；背负补给包时可为所有机甲双臂武器（独立计费、优先补弹药比例最少的一臂，每臂消耗1格补给）及载具机枪/机炮/HAV主炮补弹
 --   6. perk_driver_license    机动车驾驶证（新）：驾驶载具/机甲时，启动与停止加速度+100%，所有载具移动速度+50%
---   7. perk_mysterious        我很神秘（新）：脱战、无动作且5米内无敌军持续8秒进入类烟雾弹隐身；仅步行/爬行维持，跑步/动作/受击/5米内有敌即破隐，HUD战备栏旁显示同款CD小贴图
+--   7. perk_mysterious        静默协议（新）：脱战8s进入烟雾级隐身；2米内敌军持续3s才被发现；仅开枪/丢出战备球/扶人/受击/乘载具破隐（消音「忍者」开枪不破隐）；破隐前1.5s伤害+100%；HUD战备栏旁显示同款CD小贴图
+--   8. perk_fortress_core     阵地核心（新）：位于自己已部署绿色战备30m内时，自身伤害/防御/移速+25%，对应绿色防御塔伤害/防御/范围+25%（非防御塔绿战备仅伤害+25%）；不在30m内则自身伤害/防御/移速-25%，且距离自己30m外的己方防御塔伤害/防御/范围-25%
+--   9. perk_scavenger         拾荒者（新）：初始个人全属性伤害70%，本局每拾取1个样本增加5%，仅对选用该天赋者生效
+--  10. perk_orbital_authority 轨道火力权限（新）：所有红色进攻战备伤害+25%
 do
 	local BP = BetterPerks or {}
 
@@ -210,14 +213,15 @@ do
 			return
 		end
 
-		-- 激光瞄准模块仅对直射武器（firearm / beamweapon）生效，抛物线/喷射/电弧类武器不生效
+		-- 激光瞄准模块仅对直射武器（firearm / beamweapon）生效，抛物线/喷射/电弧类武器不生效；三叉戟不享受增伤加成
 		local is_laser = (perk_name == "perk_lasersight") and is_direct_fire_comp(cname)
+		local is_trident = unit_path_of(wunit):find("wep_lasershotgun") ~= nil
 		local crit_mult = is_support and 1.75 or 1.25
 		local wi = shallow_copy(rec.base_wi)
 
-		-- 激光瞄准模块：直射战备武器暴击伤害+75%（x1.75）、直射主/副武器暴击伤害+25%（x1.25）、射程+50%（x1.5）
+		-- 激光瞄准模块：直射战备武器暴击伤害+75%（x1.75）、直射主/副武器暴击伤害+25%（x1.25，三叉戟除外）、射程+50%（x1.5）
 		if is_laser then
-			if type(wi.power_crit) == "number" then
+			if not is_trident and type(wi.power_crit) == "number" then
 				wi.power_crit = wi.power_crit * crit_mult
 			end
 
@@ -324,7 +328,7 @@ do
 			for _, p in pairs(state.players or {}) do
 				local go = p.player_go
 				local ok, unit = pcall(function()
-					return go and go:exists() and go:owned() and go:get("avatar_unit")
+					return go and go:exists() and go:owned() and go:has("avatar_unit") and go:get("avatar_unit")
 				end)
 
 				if ok and unit and Unit.alive(unit) and EntityAux.has_component(unit, "character")
@@ -510,8 +514,10 @@ do
 			ss.knockdown._hb_bp_kd = true
 		end
 
-		-- 2C) 重型护甲受到伤害减免 50%：
-		-- 在 HealthComponent.calculate_damage 计算完护甲减免后对最终伤害 x0.5，同时在 request_do_damage 中对远端友伤也 x0.5
+		-- 2C) 统一伤害与防御倍率结算：
+		--   - 攻击端（BP._dmg_mult_target / BP._dmg_mult_val）：静默协议破隐1.5s ×2、阵地核心 ±25%、拾荒者 70%+5%/样本、轨道火力权限 红战备+25%
+		--   - 防御端（BP.get_incoming_defense_mult）：重型护甲 ×0.75、阵地核心潜兵/防御塔 30m内 ×0.75 / 30m外 ×1.25
+		-- 在 HealthComponent.calculate_damage 计算完护甲减免后统一结算，同时在 request_do_damage 中对远端友伤应用防御倍率
 		local hc = rawget(_G, "HealthComponent")
 
 		if type(hc) == "table" and type(hc.calculate_damage) == "function" and not rawget(hc, "_hb_bp_calc_dmg") then
@@ -520,10 +526,25 @@ do
 			hc.calculate_damage = function(unit, power, armorignore, armorpiercing, angle_inc, angle_hit, dt, ignore_armor, is_crit, ...)
 				local dmg, zone, penetrated = orig_calc(unit, power, armorignore, armorpiercing, angle_inc, angle_hit, dt, ignore_armor, is_crit, ...)
 
-				if active() and type(dmg) == "number" and dmg > 0 and unit and Unit.alive(unit)
-						and EntityAux.has_component(unit, "character")
-						and get_perk(unit, game_state()) == "perk_heavy_armor" then
-					dmg = dmg * 0.5
+				if active() and type(dmg) == "number" and dmg > 0 then
+					if BP._dmg_mult_target and BP._dmg_mult_target == unit then
+						local om = tonumber(BP._dmg_mult_val) or 1.0
+
+						BP._dmg_mult_target = nil
+						BP._dmg_mult_val = nil
+
+						if om ~= 1.0 then
+							dmg = dmg * om
+						end
+					end
+
+					if unit and Unit.alive(unit) and type(BP.get_incoming_defense_mult) == "function" then
+						local dm = BP.get_incoming_defense_mult(unit)
+
+						if type(dm) == "number" and dm ~= 1.0 then
+							dmg = dmg * dm
+						end
+					end
 				end
 
 				return dmg, zone, penetrated
@@ -537,11 +558,14 @@ do
 			hc.command_master = function(self, unit, ctx, command_name, data, ...)
 				if active() and command_name == "request_do_damage" and type(data) == "table"
 						and unit and Unit.alive(unit) and EntityAux.owned(unit)
-						and EntityAux.has_component(unit, "character")
-						and get_perk(unit, game_state()) == "perk_heavy_armor"
-						and type(data.damage_hitpoints) == "number" then
-					data = shallow_copy(data)
-					data.damage_hitpoints = data.damage_hitpoints * 0.5
+						and type(data.damage_hitpoints) == "number"
+						and type(BP.get_incoming_defense_mult) == "function" then
+					local dm = BP.get_incoming_defense_mult(unit)
+
+					if type(dm) == "number" and dm ~= 1.0 then
+						data = shallow_copy(data)
+						data.damage_hitpoints = data.damage_hitpoints * dm
+					end
 				end
 
 				return orig_cmd(self, unit, ctx, command_name, data, ...)
@@ -1335,69 +1359,202 @@ do
 		end
 	end
 
-	local function hook_vehicle_reload_fire_lock()
-		-- 1) 拦截 FirearmComponent.command_master：装填中的那一臂/炮塔彻底禁止开火（含 slave 光线与单发 RPC）
-		local fc = rawget(_G, "FirearmComponent")
+	local function lock_weapon_state_tbl(st)
+		if type(st) ~= "table" then
+			return
+		end
 
-		if type(fc) == "table" and type(fc.command_master) == "function" and not rawget(fc, "_hb_bp_rlock") then
-			local orig_fc = fc.command_master
+		st.firing_auto = false
+		st.firing_single = false
+		st.firing_auto_input = false
 
-			fc.command_master = function(self, unit, ctx, cmd, data, ...)
-				if (cmd == "firing_auto" or cmd == "firing_single") and is_weapon_reload_locked(unit) then
-					if type(ctx) == "table" and type(ctx.state) == "table" then
-						ctx.state.firing_auto = false
-						ctx.state.firing_single = false
-						ctx.state.firing_auto_input = false
-					end
+		if type(st.fire_timer) == "number" then
+			st.fire_timer = math.max(st.fire_timer, 0.05)
+		end
+	end
 
-					if unit and Unit.alive(unit) and EntityAux.has_component(unit, "firearm") then
-						local sst = EntityAux.state(unit, "firearm")
+	local function enforce_locked_weapon_contexts(contexts)
+		if not active() or type(contexts) ~= "table" or not next(BP.veh_reloads) then
+			return
+		end
 
-						if type(sst) == "table" then
-							sst.firing_auto = false
-							sst.firing_single = false
+		for _, rl in pairs(BP.veh_reloads) do
+			if type(rl) == "table" then
+				if rl.is_exo then
+					local arm = rl.arm
+
+					if type(arm) == "table" and arm.kind == "weapon" and arm.unit then
+						local ctx = contexts[arm.unit]
+
+						if type(ctx) == "table" then
+							lock_weapon_state_tbl(ctx.state)
 						end
 					end
+				elseif type(rl.locked_weapons) == "table" then
+					for wu in pairs(rl.locked_weapons) do
+						local ctx = contexts[wu]
 
-					return
+						if type(ctx) == "table" then
+							lock_weapon_state_tbl(ctx.state)
+						end
+					end
 				end
-
-				return orig_fc(self, unit, ctx, cmd, data, ...)
 			end
+		end
+	end
+
+	local function hook_vehicle_reload_fire_lock()
+		-- 1) FirearmComponent：command_master / command_slave / update_masters / update_slaves 四层锁火，
+		--    装填中的那一臂/对应炮塔彻底禁止开火（不耗弹、不出射线/特效、不发单发 RPC），另一臂与未换弹武器完全不受影响
+		local fc = rawget(_G, "FirearmComponent")
+
+		if type(fc) == "table" and not rawget(fc, "_hb_bp_rlock") then
+			if type(fc.command_master) == "function" then
+				local orig_fc = fc.command_master
+
+				fc.command_master = function(self, unit, ctx, cmd, data, ...)
+					if (cmd == "firing_auto" or cmd == "firing_single") and is_weapon_reload_locked(unit) then
+						if type(ctx) == "table" then
+							lock_weapon_state_tbl(ctx.state)
+						end
+
+						if unit and Unit.alive(unit) and EntityAux.has_component(unit, "firearm") then
+							lock_weapon_state_tbl(EntityAux.state(unit, "firearm"))
+						end
+
+						return
+					end
+
+					return orig_fc(self, unit, ctx, cmd, data, ...)
+				end
+			end
+
+			if type(fc.command_slave) == "function" then
+				local orig_fcs = fc.command_slave
+
+				fc.command_slave = function(self, unit, ctx, cmd, data, ...)
+					if (cmd == "firing_auto" or cmd == "firing_single") and is_weapon_reload_locked(unit) then
+						if type(ctx) == "table" then
+							lock_weapon_state_tbl(ctx.state)
+						end
+
+						return
+					end
+
+					return orig_fcs(self, unit, ctx, cmd, data, ...)
+				end
+			end
+
+			if type(fc.update_masters) == "function" then
+				local orig_fum = fc.update_masters
+
+				fc.update_masters = function(self, contexts, dt, ...)
+					enforce_locked_weapon_contexts(contexts)
+
+					return orig_fum(self, contexts, dt, ...)
+				end
+			end
+
+			if type(fc.update_slaves) == "function" then
+				local orig_fus = fc.update_slaves
+
+				fc.update_slaves = function(self, contexts, dt, ...)
+					enforce_locked_weapon_contexts(contexts)
+
+					return orig_fus(self, contexts, dt, ...)
+				end
+			end
+
 			fc._hb_bp_rlock = true
 		end
 
-		-- 2) 拦截 FlameweaponComponent.command_master（EXO-51 喷火臂）
+		-- 2) FlameweaponComponent（EXO-51 喷火臂）：四层锁火，喷火换弹期间绝不喷火/耗燃料/生火区
 		local flc = rawget(_G, "FlameweaponComponent")
 
-		if type(flc) == "table" and type(flc.command_master) == "function" and not rawget(flc, "_hb_bp_rlock") then
-			local orig_flc = flc.command_master
+		if type(flc) == "table" and not rawget(flc, "_hb_bp_rlock") then
+			if type(flc.command_master) == "function" then
+				local orig_flc = flc.command_master
 
-			flc.command_master = function(self, unit, ctx, cmd, data, ...)
-				if (cmd == "firing_auto" or cmd == "firing_single") and is_weapon_reload_locked(unit) then
-					if type(ctx) == "table" and type(ctx.state) == "table" then
-						ctx.state.firing_auto = false
-						ctx.state.firing_single = false
-					end
-
-					if unit and Unit.alive(unit) and EntityAux.has_component(unit, "flameweapon") then
-						local sst = EntityAux.state(unit, "flameweapon")
-
-						if type(sst) == "table" then
-							sst.firing_auto = false
-							sst.firing_single = false
+				flc.command_master = function(self, unit, ctx, cmd, data, ...)
+					if (cmd == "firing_auto" or cmd == "firing_single") and is_weapon_reload_locked(unit) then
+						if type(ctx) == "table" then
+							lock_weapon_state_tbl(ctx.state)
 						end
+
+						if unit and Unit.alive(unit) and EntityAux.has_component(unit, "flameweapon") then
+							lock_weapon_state_tbl(EntityAux.state(unit, "flameweapon"))
+						end
+
+						return
 					end
 
-					return
+					return orig_flc(self, unit, ctx, cmd, data, ...)
 				end
-
-				return orig_flc(self, unit, ctx, cmd, data, ...)
 			end
+
+			if type(flc.command_slave) == "function" then
+				local orig_flcs = flc.command_slave
+
+				flc.command_slave = function(self, unit, ctx, cmd, data, ...)
+					if (cmd == "firing_auto" or cmd == "firing_single") and is_weapon_reload_locked(unit) then
+						if type(ctx) == "table" then
+							lock_weapon_state_tbl(ctx.state)
+						end
+
+						return
+					end
+
+					return orig_flcs(self, unit, ctx, cmd, data, ...)
+				end
+			end
+
+			if type(flc.update_masters) == "function" then
+				local orig_flum = flc.update_masters
+
+				flc.update_masters = function(self, contexts, dt, ...)
+					enforce_locked_weapon_contexts(contexts)
+
+					return orig_flum(self, contexts, dt, ...)
+				end
+			end
+
+			if type(flc.update_slaves) == "function" then
+				local orig_flus = flc.update_slaves
+
+				flc.update_slaves = function(self, contexts, dt, ...)
+					enforce_locked_weapon_contexts(contexts)
+
+					return orig_flus(self, contexts, dt, ...)
+				end
+			end
+
 			flc._hb_bp_rlock = true
 		end
 
-		-- 3) 拦截 ExosuitInventoryComponent.command_master（EXO-44 导弹臂）
+		-- 3) LauncherComponent 兜底锁火
+		local lc = rawget(_G, "LauncherComponent")
+
+		if type(lc) == "table" and not rawget(lc, "_hb_bp_rlock") then
+			if type(lc.command_master) == "function" then
+				local orig_lc = lc.command_master
+
+				lc.command_master = function(self, unit, ctx, cmd, data, ...)
+					if (cmd == "firing_auto" or cmd == "firing_single") and is_weapon_reload_locked(unit) then
+						if type(ctx) == "table" then
+							lock_weapon_state_tbl(ctx.state)
+						end
+
+						return
+					end
+
+					return orig_lc(self, unit, ctx, cmd, data, ...)
+				end
+			end
+
+			lc._hb_bp_rlock = true
+		end
+
+		-- 4) ExosuitInventoryComponent + ExosuitStateDefault（EXO-44 机枪/导弹输入层与命令层双保险）
 		local eic = rawget(_G, "ExosuitInventoryComponent")
 
 		if type(eic) == "table" and type(eic.command_master) == "function" and not rawget(eic, "_hb_bp_rlock") then
@@ -1411,6 +1568,50 @@ do
 				return orig_eic(self, unit, ctx, cmd, data, ...)
 			end
 			eic._hb_bp_rlock = true
+		end
+
+		local esd = rawget(_G, "ExosuitStateDefault")
+
+		if type(esd) == "table" and type(esd.update) == "function" and not rawget(esd, "_hb_bp_rlock") then
+			local orig_esd = esd.update
+
+			esd.update = function(unit, ctx, dt, ...)
+				local vst = type(ctx) == "table" and ctx.state
+				local inp = type(vst) == "table" and vst.input_data
+
+				if active() and type(inp) == "table" then
+					local lock_mg = is_weapon_reload_locked(unit)
+					local lock_msl = is_exo_missile_reload_locked(unit)
+
+					if lock_mg or lock_msl then
+						local saved_fire = inp.fire
+						local saved_throw = inp.throw
+
+						if lock_mg then
+							inp.fire = false
+						end
+
+						if lock_msl then
+							inp.throw = false
+							vst.grenade_cooldown_time = math.max(tonumber(vst.grenade_cooldown_time) or 0, 0.25)
+						end
+
+						local res = { pcall(orig_esd, unit, ctx, dt, ...) }
+
+						inp.fire = saved_fire
+						inp.throw = saved_throw
+
+						if not res[1] then
+							error(res[2])
+						end
+
+						return unpack(res, 2)
+					end
+				end
+
+				return orig_esd(unit, ctx, dt, ...)
+			end
+			esd._hb_bp_rlock = true
 		end
 	end
 
@@ -1550,7 +1751,7 @@ do
 		for _, p in pairs(state.players or {}) do
 			local go = p.player_go
 			local ok, unit = pcall(function()
-				return go and go:exists() and go:owned() and go:get("avatar_unit")
+				return go and go:exists() and go:owned() and go:has("avatar_unit") and go:get("avatar_unit")
 			end)
 
 			if ok and unit and Unit.alive(unit) and EntityAux.has_component(unit, "character") then
@@ -1594,14 +1795,22 @@ do
 
 						if rl and rl.vehicle == vunit then
 							local arm_ok = (not rl.is_exo) or (type(rl.arm) == "table" and rl.arm.unit and Unit.alive(rl.arm.unit))
-							local weapons = rl.is_exo and {} or get_vehicle_mg_autocannons(vunit)
+							local weapons = {}
+
+							if not rl.is_exo then
+								for _, wu in ipairs(rl.weapons or get_vehicle_mg_autocannons(vunit)) do
+									if wu and Unit.alive(wu) and EntityAux.owned(wu) then
+										weapons[#weapons + 1] = wu
+									end
+								end
+							end
 
 							if not bp or not arm_ok or (not rl.is_exo and #weapons == 0) then
 								BP.veh_reloads[unit] = nil
 							else
 								rl.remain = rl.remain - dt
 
-								-- 装填期间彻底禁火正在换弹的那一臂/对应炮塔（另一臂仍可正常射击）
+								-- 装填期间彻底禁火正在换弹的那一臂/对应炮塔（另一臂与满弹未换弹炮塔仍可正常射击）
 								if rl.is_exo and rl.arm then
 									if rl.arm.kind == "exo_missiles" then
 										local vst = EntityAux.has_component(vunit, "vehicle") and EntityAux.state_master(vunit, "vehicle")
@@ -1620,6 +1829,7 @@ do
 										force_stop_weapon_fire(state, wu, vunit)
 									end
 
+									rl.weapons = weapons
 									rl.locked_weapons = locked
 								end
 
@@ -1665,21 +1875,19 @@ do
 									log("reload_master: started 8.0s exosuit reload for arm [" .. tostring(best_arm.label) .. "]")
 								end
 							else
-								local weapons = get_vehicle_mg_autocannons(vunit)
-								local any_need = false
+								local all_weapons = get_vehicle_mg_autocannons(vunit)
+								local need_weapons = {}
 
-								for _, wu in ipairs(weapons) do
+								for _, wu in ipairs(all_weapons) do
 									if weapon_needs_ammo(state, wu) then
-										any_need = true
-
-										break
+										need_weapons[#need_weapons + 1] = wu
 									end
 								end
 
-								if any_need then
+								if #need_weapons > 0 then
 									local locked = {}
 
-									for _, wu in ipairs(weapons) do
+									for _, wu in ipairs(need_weapons) do
 										locked[wu] = true
 										force_stop_weapon_fire(state, wu, vunit)
 									end
@@ -1689,10 +1897,11 @@ do
 										remain = 10.0,
 										total = 10.0,
 										is_exo = false,
+										weapons = need_weapons,
 										locked_weapons = locked,
 										label = "武器",
 									}
-									log("reload_master: started 10.0s vehicle MG/autocannon reload")
+									log("reload_master: started 10.0s vehicle MG/autocannon reload (" .. tostring(#need_weapons) .. " weapons)")
 								end
 							end
 						end
@@ -1897,7 +2106,9 @@ do
 							local wst = EntityAux.state_master_interface(wu, "weapon") or EntityAux.state_interface(wu, "weapon")
 
 							if wst then
-								draw_veh_weapon_icon_sweep(wst, gui, f, hud_settings, nil, pct)
+								local this_pct = is_weapon_reload_locked(wu) and pct or nil
+
+								draw_veh_weapon_icon_sweep(wst, gui, f, hud_settings, nil, this_pct)
 								draw_veh_ammo_gauge(wu, wst, gui, f, hud_settings, nil, blink_t, nil)
 							end
 						end
@@ -1905,26 +2116,31 @@ do
 						local ammo_w = hud_settings.equipment_info.ammo_icon.size.x
 						local ammo_off = Vector3.zero()
 						local reload_arm_u = rl.is_exo and rl.arm and rl.arm.unit or nil
+						local first_locked_u = nil
 
 						for i, wu in ipairs(weapons) do
 							local wst = (wu and Unit.alive(wu)) and (EntityAux.state_master_interface(wu, "weapon") or EntityAux.state_interface(wu, "weapon"))
 
 							if wst then
-								local is_this = (not reload_arm_u) or (wu == reload_arm_u)
+								local is_this = is_weapon_reload_locked(wu)
+
+								if is_this and not first_locked_u then
+									first_locked_u = wu
+								end
 
 								draw_veh_ammo_gauge(wu, wst, gui, f, hud_settings, ammo_off, blink_t, is_this and pct or nil)
 								ammo_off.x = ammo_off.x + ammo_w
 							end
 						end
 
-						-- 枪械图标：优先用正在装填那一臂的图标做 M25 同款颜色进度填装
-						local icon_wep = reload_arm_u or weapons[1]
+						-- 枪械图标：优先用正在装填那一臂/对应炮塔的图标做 M25 同款颜色进度填装
+						local icon_wep = reload_arm_u or first_locked_u or weapons[1]
 						local icon_wst = (icon_wep and Unit.alive(icon_wep))
 							and (EntityAux.state_master_interface(icon_wep, "weapon") or EntityAux.state_interface(icon_wep, "weapon"))
 							or (weapons[1] and (EntityAux.state_master_interface(weapons[1], "weapon") or EntityAux.state_interface(weapons[1], "weapon")))
 
 						if icon_wst then
-							draw_veh_weapon_icon_sweep(icon_wst, gui, f, hud_settings, Vector3((#weapons - 1) * ammo_w, 0, 0), pct)
+							draw_veh_weapon_icon_sweep(icon_wst, gui, f, hud_settings, Vector3((#weapons - 1) * ammo_w, 0, 0), (reload_arm_u or first_locked_u) and pct or nil)
 						end
 					end
 				elseif vinfo.vehicle_type == "exosuit" then
@@ -2007,31 +2223,63 @@ do
 	end
 
 	-- ----------------------------------------------------------------------
-	-- 7. 我很神秘：脱战、无动作且 5m 内无敌军持续 8s 进入烟雾级隐身；仅步行/爬行维持；HUD 战备栏旁绘制同款 CD 小贴图
+	-- 7. 静默协议（原「我很神秘」）：
+	--    - 脱战持续 8s 进入烟雾级隐身；
+	--    - 2 米范围内存在敌军持续 3s 才会被发现；
+	--    - 仅开枪、丢出战备球、扶人（以及死亡/倒地/乘载具/受击）破隐并重计 8s；
+	--    - 消音「忍者」冲锋枪（SMG-34）开枪不会破隐；
+	--    - 破隐后的前 1.5s 所有伤害 +100%（×2）；
+	--    - HUD 战备栏旁绘制同款 CD 小贴图
 	-- ----------------------------------------------------------------------
 	local MYST_CD = 8.0
-	local MYST_NEAR_ENEMY_R = 5.0
+	local MYST_NEAR_ENEMY_R = 2.0
 	local MYST_NEAR_ENEMY_R2 = MYST_NEAR_ENEMY_R * MYST_NEAR_ENEMY_R
-	local MYST_SAFE_STATES = {
-		CharacterStateIdle = true,
-		CharacterStateWalk = true,
-		CharacterStateSprint = true,
-		CharacterStateCrawl = true,
-		CharacterStateDodge = true,
-		CharacterStateJump = true,
-		CharacterStateMap = true,
-		CharacterStateSwitchWeapon = true,
-		CharacterStateTeleport = true,
-		CharacterStateAim = true,
-		CharacterStateAimWalk = true,
+	local MYST_DETECT_TIME = 3.0
+	local MYST_AMBUSH_DURATION = 1.5
+	local MYST_FIRE_STATES = {
+		CharacterStateFire = true,
+		CharacterStateWalkFire = true,
+		CharacterStateAimFire = true,
+		CharacterStateAimWalkFire = true,
+		CharacterStateDownedAimFire = true,
 	}
 
-	BP.mysterious = BP.mysterious or setmetatable({}, { __mode = "k" }) -- avatar_unit -> { cd, stealthed, exposed_flash, last_hp, last_x, last_y }
+	BP.mysterious = BP.mysterious or setmetatable({}, { __mode = "k" }) -- avatar_unit -> { cd, stealthed, exposed_flash, near_enemy_t, ambush_t, last_hp }
 
-	function BP.break_mysterious(unit, flash_red)
+	local function is_ninja_smg_unit(wep)
+		return wep ~= nil and Unit.alive(wep) and unit_path_of(wep):find("wep_submachinegun_03") ~= nil
+	end
+
+	local function is_wielding_ninja_smg(unit, cst)
+		if not unit or not Unit.alive(unit) then
+			return false
+		end
+
+		local cw = type(cst) == "table" and cst.current_weapon or nil
+
+		if is_ninja_smg_unit(cw) then
+			return true
+		end
+
+		if EntityAux.has_component(unit, "inventory") then
+			local inv = EntityAux.state_master(unit, "inventory") or EntityAux.state(unit, "inventory")
+
+			if type(inv) == "table" and is_ninja_smg_unit(inv.current_weapon) then
+				return true
+			end
+		end
+
+		return false
+	end
+
+	function BP.break_mysterious(unit, flash_red, grant_ambush)
 		local rec = unit and BP.mysterious[unit]
 
 		if type(rec) == "table" then
+			if rec.stealthed and grant_ambush ~= false then
+				rec.ambush_t = MYST_AMBUSH_DURATION
+			end
+
 			rec.stealthed = false
 			rec.cd = MYST_CD
 
@@ -2051,7 +2299,17 @@ do
 		return type(rec) == "table" and rec.stealthed == true
 	end
 
-	local function has_enemy_within_5m(state, ux, uy)
+	function BP.is_mysterious_ambush(unit)
+		if not active() or not unit or not Unit.alive(unit) then
+			return false
+		end
+
+		local rec = BP.mysterious[unit]
+
+		return type(rec) == "table" and (tonumber(rec.ambush_t) or 0) > 0
+	end
+
+	local function has_enemy_within_2m(state, ux, uy)
 		local em = type(state) == "table" and state.entity_manager
 		local egrp = type(em) == "table" and em.component_name_to_contexts and em.component_name_to_contexts.enemy
 
@@ -2087,13 +2345,59 @@ do
 		return false
 	end
 
+	local function is_unit_firing_weapon(unit)
+		if not unit or not Unit.alive(unit) or not EntityAux.has_component(unit, "inventory") then
+			return false
+		end
+
+		local inv = EntityAux.state_master(unit, "inventory") or EntityAux.state(unit, "inventory")
+		local wep = type(inv) == "table" and inv.current_weapon
+
+		if not wep or not Unit.alive(wep) then
+			return false
+		end
+
+		local okw, wst = pcall(EntityAux.state_interface, wep, "weapon")
+
+		if okw and type(wst) == "table" then
+			if wst.firing_auto == true or wst.firing_single == true or wst.firing == true then
+				return true
+			end
+		end
+
+		return false
+	end
+
+	local function is_unit_reviving(unit, cst)
+		if type(cst) ~= "table" then
+			return false
+		end
+
+		local cur_st = cst.current_state
+		local st_name = type(cur_st) == "table" and cur_st.name or nil
+
+		if st_name ~= "CharacterStateInteract" then
+			return false
+		end
+
+		local ist = cst.interactor_state
+
+		if type(ist) ~= "table" and EntityAux.has_component(unit, "interactor") then
+			ist = EntityAux.state_master(unit, "interactor") or EntityAux.state(unit, "interactor")
+		end
+
+		local ev = type(ist) == "table" and ist.interact_event
+
+		return type(ev) == "string" and ev:sub(1, 7) == "help_up"
+	end
+
 	local function update_mysterious(state, dt)
 		local seen = {}
 
 		for _, p in pairs(state.players or {}) do
 			local go = p.player_go
 			local ok, unit = pcall(function()
-				return go and go:exists() and go:get("avatar_unit")
+				return go and go:exists() and go:has("avatar_unit") and go:get("avatar_unit")
 			end)
 
 			if ok and unit and Unit.alive(unit) and EntityAux.has_component(unit, "character")
@@ -2107,9 +2411,9 @@ do
 						cd = MYST_CD,
 						stealthed = false,
 						exposed_flash = 0,
+						near_enemy_t = 0,
+						ambush_t = 0,
 						last_hp = nil,
-						last_x = nil,
-						last_y = nil,
 					}
 					BP.mysterious[unit] = rec
 				end
@@ -2118,18 +2422,25 @@ do
 					rec.exposed_flash = math.max(0, rec.exposed_flash - dt)
 				end
 
+				if (rec.ambush_t or 0) > 0 then
+					rec.ambush_t = math.max(0, rec.ambush_t - dt)
+				end
+
 				local hst = EntityAux.has_component(unit, "health") and EntityAux.state(unit, "health")
 				local cst = EntityAux.state_master(unit, "character") or EntityAux.state(unit, "character")
 				local okp, pos = pcall(Unit.world_position, unit, 0)
 				local cur_hp = type(hst) == "table" and tonumber(hst.hitpoints) or nil
 				local broken = false
 				local flash_red = false
+				local grant_ambush = true
 
-				-- 1) 死亡 / 倒地 / 乘载具或机甲：直接破隐
+				-- 1) 死亡 / 倒地 / 乘载具或机甲：直接破隐（不触发破隐增伤）
 				if not okp or not pos or (type(hst) == "table" and (hst.is_dead or hst.is_downed)) then
 					broken = true
+					grant_ambush = false
 				elseif type(cst) == "table" and (cst.is_seated or cst.current_seat_unit) then
 					broken = true
+					grant_ambush = false
 				end
 
 				-- 2) 受到伤害：立即显形并重计 8s
@@ -2142,26 +2453,41 @@ do
 					rec.last_hp = cur_hp
 				end
 
-				-- 3) 角色状态检查：移动与瞄准（静止/步行/奔跑/爬行/飞扑/跳包/看地图/切枪/站立瞄准/移动瞄准）均不破隐；
-				--    仅战斗与互动动作（互动/任务终端/搬箱/开火/换弹/近战/投雷/战备）破隐并重计 8s
-				if not broken and type(cst) == "table" then
-					local cur_st = cst.current_state
+				-- 3) 仅开枪、丢出战备球、扶人破隐（消音「忍者」冲锋枪开枪不破隐）；换弹/近战/普通投雷/输战备码/互动终端/搬箱/跑跳扑瞄等均不破隐
+				if not broken then
+					local cur_st = type(cst) == "table" and cst.current_state or nil
 					local st_name = type(cur_st) == "table" and cur_st.name or nil
 
-					if st_name and not MYST_SAFE_STATES[st_name] then
+					if not is_wielding_ninja_smg(unit, cst)
+							and ((st_name and MYST_FIRE_STATES[st_name])
+								or (type(cst) == "table" and cst.is_firing)
+								or is_unit_firing_weapon(unit)) then
 						broken = true
-					elseif cst.is_firing then
+					elseif st_name == "CharacterStateStratagemsThrow"
+							and type(cst) == "table" and (cst.has_thrown or cst.throw_done) then
+						broken = true
+					elseif is_unit_reviving(unit, cst) then
 						broken = true
 					end
 				end
 
-				-- 4) 5 米贴脸显形：小于 5 米存在存活敌军即失去隐身
-				if not broken and okp and pos and has_enemy_within_5m(state, pos.x, pos.y) then
-					broken = true
-					flash_red = true
+				-- 4) 2 米内持续 3 秒才被发现：离开 2 米则重置发现计时
+				if okp and pos and has_enemy_within_2m(state, pos.x, pos.y) then
+					rec.near_enemy_t = (rec.near_enemy_t or 0) + dt
+
+					if rec.near_enemy_t >= MYST_DETECT_TIME then
+						broken = true
+						flash_red = true
+					end
+				else
+					rec.near_enemy_t = 0
 				end
 
 				if broken then
+					if rec.stealthed and grant_ambush then
+						rec.ambush_t = MYST_AMBUSH_DURATION
+					end
+
 					if rec.stealthed and flash_red then
 						rec.exposed_flash = 0.65
 					elseif flash_red then
@@ -2187,17 +2513,70 @@ do
 		end
 	end
 
+	local function weapon_owner_of(wep, ctx)
+		local st = type(ctx) == "table" and ctx.state
+
+		if type(st) == "table" then
+			if st.owner_unit and Unit.alive(st.owner_unit) then
+				return st.owner_unit
+			end
+
+			if st.last_wielder and Unit.alive(st.last_wielder) then
+				return st.last_wielder
+			end
+		end
+
+		if wep and Unit.alive(wep) and EntityAux.has_component(wep, "equipment") then
+			local est = EntityAux.state(wep, "equipment")
+
+			if type(est) == "table" then
+				local w = est.wielder or est.owner_unit
+
+				if w and Unit.alive(w) then
+					return w
+				end
+			end
+		end
+
+		return nil
+	end
+
 	local function hook_mysterious_damage_and_hud()
-		-- A) 受击立即破隐（监听 HealthComponent.command_master）
+		-- A) 受击立即破隐 + 统一攻击端伤害倍率（静默协议破隐前1.5s ×2 / 阵地核心 ±25% / 拾荒者 70%+5%/样本 / 轨道火力权限 红战备+25%）
+		--    同时覆盖房主 command_master 与客机 filter_slave_command
 		local hc = rawget(_G, "HealthComponent")
 
 		if type(hc) == "table" and type(hc.command_master) == "function" and not rawget(hc, "_hb_bp_myst_dmg") then
 			local orig_cm = hc.command_master
 
 			hc.command_master = function(self, unit, ctx, command_name, data, ...)
-				if active() and (command_name == "do_damage" or command_name == "request_do_damage")
-						and unit and Unit.alive(unit) and BP.mysterious[unit] then
-					BP.break_mysterious(unit, true)
+				if active() and (command_name == "do_damage" or command_name == "request_do_damage") then
+					if unit and Unit.alive(unit) and BP.mysterious[unit] then
+						BP.break_mysterious(unit, true, true)
+					end
+
+					if command_name == "do_damage" and type(data) == "table" and type(BP.compute_outgoing_damage_mult) == "function" then
+						local om = BP.compute_outgoing_damage_mult(unit, data)
+
+						if type(om) == "number" and om ~= 1.0 then
+							local prev_t = BP._dmg_mult_target
+							local prev_v = BP._dmg_mult_val
+
+							BP._dmg_mult_target = unit
+							BP._dmg_mult_val = om
+
+							local res = { pcall(orig_cm, self, unit, ctx, command_name, data, ...) }
+
+							BP._dmg_mult_target = prev_t
+							BP._dmg_mult_val = prev_v
+
+							if not res[1] then
+								error(res[2])
+							end
+
+							return unpack(res, 2)
+						end
+					end
 				end
 
 				return orig_cm(self, unit, ctx, command_name, data, ...)
@@ -2205,7 +2584,170 @@ do
 			hc._hb_bp_myst_dmg = true
 		end
 
-		-- B) HUD 战备冷却栏旁绘制「我很神秘」同款 32×32 小贴图 + 8s 倒计时遮罩
+		if type(hc) == "table" and type(hc.filter_slave_command) == "function" and not rawget(hc, "_hb_bp_myst_fsc") then
+			local orig_fsc = hc.filter_slave_command
+
+			hc.filter_slave_command = function(self, unit, ctx, command_name, data, ...)
+				if active() and command_name == "do_damage" and type(data) == "table" and type(BP.compute_outgoing_damage_mult) == "function" then
+					local om = BP.compute_outgoing_damage_mult(unit, data)
+
+					if type(om) == "number" and om ~= 1.0 then
+						local prev_t = BP._dmg_mult_target
+						local prev_v = BP._dmg_mult_val
+
+						BP._dmg_mult_target = unit
+						BP._dmg_mult_val = om
+
+						local res = { pcall(orig_fsc, self, unit, ctx, command_name, data, ...) }
+
+						BP._dmg_mult_target = prev_t
+						BP._dmg_mult_val = prev_v
+
+						if not res[1] then
+							error(res[2])
+						end
+
+						return unpack(res, 2)
+					end
+				end
+
+				return orig_fsc(self, unit, ctx, command_name, data, ...)
+			end
+			hc._hb_bp_myst_fsc = true
+		end
+
+		-- A2) 开枪即时破隐（保证首发射击在造成伤害前就进入 1.5s 破隐增伤窗口，同时兼容联机客机；消音「忍者」开枪不破隐）
+		for _, cname in ipairs({ "FirearmComponent", "BeamweaponComponent", "FlameweaponComponent", "LauncherComponent" }) do
+			local comp = rawget(_G, cname)
+
+			if type(comp) == "table" and not rawget(comp, "_hb_bp_myst_fire") then
+				if type(comp.command_master) == "function" then
+					local orig_wcm = comp.command_master
+
+					comp.command_master = function(self, wep, ctx, command_name, data, ...)
+						if active() and not is_ninja_smg_unit(wep)
+								and (command_name == "firing_single" or (command_name == "firing_auto" and data == true)) then
+							local owner = weapon_owner_of(wep, ctx)
+
+							if owner and BP.mysterious[owner] then
+								BP.break_mysterious(owner, false, true)
+							end
+						end
+
+						return orig_wcm(self, wep, ctx, command_name, data, ...)
+					end
+				end
+
+				if type(comp.command_slave) == "function" then
+					local orig_wcs = comp.command_slave
+
+					comp.command_slave = function(self, wep, ctx, command_name, data, ...)
+						if active() and not is_ninja_smg_unit(wep)
+								and (command_name == "firing_single" or (command_name == "firing_auto" and data == true)) then
+							local owner = weapon_owner_of(wep, ctx)
+
+							if owner and BP.mysterious[owner] then
+								BP.break_mysterious(owner, false, true)
+							end
+						end
+
+						return orig_wcs(self, wep, ctx, command_name, data, ...)
+					end
+				end
+
+				comp._hb_bp_myst_fire = true
+			end
+		end
+
+		local arc_comp = rawget(_G, "ArcweaponComponent")
+
+		if type(arc_comp) == "table" and not rawget(arc_comp, "_hb_bp_myst_fire") then
+			if type(arc_comp.command_master) == "function" then
+				local orig_acm = arc_comp.command_master
+
+				arc_comp.command_master = function(self, wep, ctx, command_name, data, ...)
+					local st = type(ctx) == "table" and ctx.state
+
+					if active() and type(st) == "table" and st.type == "arcshotgun"
+							and (command_name == "firing_single" or (command_name == "firing_auto" and data == true)) then
+						local owner = weapon_owner_of(wep, ctx)
+
+						if owner and BP.mysterious[owner] then
+							BP.break_mysterious(owner, false, true)
+						end
+					end
+
+					return orig_acm(self, wep, ctx, command_name, data, ...)
+				end
+			end
+
+			if type(arc_comp.command_slave) == "function" then
+				local orig_acs = arc_comp.command_slave
+
+				arc_comp.command_slave = function(self, wep, ctx, command_name, data, ...)
+					if active() and (command_name == "shotgun_blast" or command_name == "chain_hit") then
+						local owner = weapon_owner_of(wep, ctx)
+
+						if owner and BP.mysterious[owner] then
+							BP.break_mysterious(owner, false, true)
+						end
+					end
+
+					return orig_acs(self, wep, ctx, command_name, data, ...)
+				end
+			end
+
+			arc_comp._hb_bp_myst_fire = true
+		end
+
+		-- A3) 丢出战备球即时破隐（仅真正抛出战备球时触发，输入战备码/取消投掷不破隐；兼容联机客机）
+		local inv_comp = rawget(_G, "InventoryComponent")
+
+		if type(inv_comp) == "table" and not rawget(inv_comp, "_hb_bp_myst_strat") then
+			if type(inv_comp.command_master) == "function" then
+				local orig_icm = inv_comp.command_master
+
+				inv_comp.command_master = function(self, unit, ctx, command_name, data, ...)
+					if active() and command_name == "throw_stratagem" and unit and BP.mysterious[unit] then
+						BP.break_mysterious(unit, false, true)
+					end
+
+					return orig_icm(self, unit, ctx, command_name, data, ...)
+				end
+			end
+
+			if type(inv_comp.rpc_stratagem_info) == "function" then
+				local orig_rsi = inv_comp.rpc_stratagem_info
+
+				inv_comp.rpc_stratagem_info = function(self, sender, unit, slot_idx, strat_id, upg, cd, ...)
+					if active() and unit and BP.mysterious[unit] and tonumber(cd) and tonumber(cd) > 0 then
+						BP.break_mysterious(unit, false, true)
+					end
+
+					return orig_rsi(self, sender, unit, slot_idx, strat_id, upg, cd, ...)
+				end
+			end
+
+			inv_comp._hb_bp_myst_strat = true
+		end
+
+		-- A4) 扶人即时破隐（兼容联机客机 InteractableCharacterComponent.rpc_on_interact）
+		local icc = rawget(_G, "InteractableCharacterComponent")
+
+		if type(icc) == "table" and type(icc.rpc_on_interact) == "function" and not rawget(icc, "_hb_bp_myst_revive") then
+			local orig_roi = icc.rpc_on_interact
+
+			icc.rpc_on_interact = function(self, sender, target_unit, interactor_unit, action_name, ...)
+				if active() and action_name == "help_up" and interactor_unit and BP.mysterious[interactor_unit] then
+					BP.break_mysterious(interactor_unit, false, true)
+				end
+
+				return orig_roi(self, sender, target_unit, interactor_unit, action_name, ...)
+			end
+			icc._hb_bp_myst_revive = true
+		end
+
+		-- B) HUD 战备冷却栏旁绘制天赋状态小贴图（静默协议 / 阵地核心 / 拾荒者，统一 32×32 战备同款）
 		local hud_cls = rawget(_G, "Hud")
 
 		if type(hud_cls) ~= "table" or rawget(hud_cls, "_hb_bp_myst_hud") then
@@ -2240,9 +2782,11 @@ do
 							return
 						end
 
+						local gs = game_state()
 						local rec = BP.mysterious[unit]
+						local pk = rec and "perk_mysterious" or get_perk(unit, gs)
 
-						if not rec then
+						if pk ~= "perk_mysterious" and pk ~= "perk_fortress_core" and pk ~= "perk_scavenger" then
 							return
 						end
 
@@ -2268,38 +2812,16 @@ do
 						local px = start_pos.x + used_slots * (icon_sz.x + spacing)
 						local py = (tonumber(y_height) or 0) + start_pos.y
 						local pz = (start_pos.z or 5) + 1
-						local icon_name = "stratagem_artillery_smoke"
 
-						if rec.stealthed then
-							-- 隐身生效中：青色高亮描边 + 亮图标
-							gui:rect(Vector3(px - 2, py - 2, pz), Vector2(icon_sz.x + 4, icon_sz.y + 4), Color(210, 75, 220, 245))
-							gui:rect(Vector3(px, py, pz + 0.5), icon_sz, Color(190, 12, 30, 42))
-							gui:image(icon_name, Vector3(px, py, pz + 1), icon_sz, Color(255, 130, 240, 255))
-						else
-							-- 读秒冷却中：战备同款暗底 + 自下而上填充 + 居中倒计时秒数
-							local ratio = math.max(0, math.min(1, (tonumber(rec.cd) or MYST_CD) / MYST_CD))
-							local fill_h = (1 - ratio) * icon_sz.y
-							local border_col = (rec.exposed_flash and rec.exposed_flash > 0)
-								and Color(230, 235, 70, 70)
-								or Color(160, 40, 50, 62)
-
-							gui:rect(Vector3(px - 1, py - 1, pz), Vector2(icon_sz.x + 2, icon_sz.y + 2), border_col)
-							gui:image(icon_name, Vector3(px, py, pz + 1), icon_sz, Color(115, 110, 115, 125))
-
-							if fill_h > 0.5 then
-								gui:image(icon_name, Vector3(px, py, pz + 1.5), Vector2(icon_sz.x, fill_h), Color(210, 140, 215, 255), Vector2(0, ratio), Vector2(1, 1))
-							end
-
-							local sec = math.max(1, math.ceil(rec.cd or MYST_CD))
-							local txt = tostring(sec)
+						local function draw_centered_text(txt, font_name, ty_off, txt_col)
 							local prev_font = gui.current_font
 
 							if type(gui.set_current_font) == "function" then
-								pcall(gui.set_current_font, gui, "body_large")
+								pcall(gui.set_current_font, gui, font_name)
 							end
 
-							local tx = px + icon_sz.x * 0.5 - 5
-							local ty = py + 8
+							local tx = px + icon_sz.x * 0.5 - #txt * 4
+							local ty = py + ty_off
 
 							if self.gui_metrics_cacher and type(self.gui_metrics_cacher.get_text_extents) == "function" then
 								local okm, _, _, tw = pcall(self.gui_metrics_cacher.get_text_extents, self.gui_metrics_cacher, gui, txt)
@@ -2309,15 +2831,74 @@ do
 								end
 							end
 
-							local txt_col = (rec.exposed_flash and rec.exposed_flash > 0)
-								and Color(255, 255, 140, 140)
-								or Color(255, 255, 255, 255)
-
 							gui:text(txt, Vector3(tx, ty, pz + 2.5), txt_col, nil)
 
 							if prev_font and gui.current_font ~= prev_font and type(gui.set_current_font) == "function" then
 								pcall(gui.set_current_font, gui, prev_font)
 							end
+						end
+
+						if pk == "perk_mysterious" and rec then
+							local icon_name = "stratagem_artillery_smoke"
+
+							if rec.stealthed then
+								-- 隐身生效中：青色高亮描边 + 亮图标（2 米内被持续侦测时改橙红预警描边）
+								local stealth_border = (rec.near_enemy_t and rec.near_enemy_t > 0)
+									and Color(230, 255, 130, 50)
+									or Color(210, 75, 220, 245)
+
+								gui:rect(Vector3(px - 2, py - 2, pz), Vector2(icon_sz.x + 4, icon_sz.y + 4), stealth_border)
+								gui:rect(Vector3(px, py, pz + 0.5), icon_sz, Color(190, 12, 30, 42))
+								gui:image(icon_name, Vector3(px, py, pz + 1), icon_sz, Color(255, 130, 240, 255))
+							else
+								-- 读秒冷却中：战备同款暗底 + 自下而上填充 + 居中倒计时秒数（破隐前 1.5s 增伤期金色高亮描边）
+								local ratio = math.max(0, math.min(1, (tonumber(rec.cd) or MYST_CD) / MYST_CD))
+								local fill_h = (1 - ratio) * icon_sz.y
+								local border_col = (rec.ambush_t and rec.ambush_t > 0)
+									and Color(245, 255, 200, 60)
+									or ((rec.exposed_flash and rec.exposed_flash > 0)
+										and Color(230, 235, 70, 70)
+										or Color(160, 40, 50, 62))
+
+								gui:rect(Vector3(px - 1, py - 1, pz), Vector2(icon_sz.x + 2, icon_sz.y + 2), border_col)
+								gui:image(icon_name, Vector3(px, py, pz + 1), icon_sz, Color(115, 110, 115, 125))
+
+								if fill_h > 0.5 then
+									gui:image(icon_name, Vector3(px, py, pz + 1.5), Vector2(icon_sz.x, fill_h), Color(210, 140, 215, 255), Vector2(0, ratio), Vector2(1, 1))
+								end
+
+								local sec = math.max(1, math.ceil(rec.cd or MYST_CD))
+								local txt_col = (rec.exposed_flash and rec.exposed_flash > 0)
+									and Color(255, 255, 140, 140)
+									or Color(255, 255, 255, 255)
+
+								draw_centered_text(tostring(sec), "body_large", 8, txt_col)
+							end
+						elseif pk == "perk_fortress_core" then
+							local fp = BP.fortress_player and BP.fortress_player[unit]
+							local in_z = type(fp) == "table" and fp.in_zone == true
+							local border_col = in_z and Color(235, 85, 235, 110) or Color(215, 225, 75, 75)
+							local bg_col = in_z and Color(185, 14, 40, 20) or Color(185, 42, 14, 14)
+							local img_col = in_z and Color(225, 130, 255, 155) or Color(125, 175, 100, 100)
+							local txt_col = in_z and Color(255, 165, 255, 175) or Color(255, 255, 145, 145)
+
+							gui:rect(Vector3(px - 2, py - 2, pz), Vector2(icon_sz.x + 4, icon_sz.y + 4), border_col)
+							gui:rect(Vector3(px, py, pz + 0.5), icon_sz, bg_col)
+							gui:image("stratagem_turret", Vector3(px, py, pz + 1), icon_sz, img_col)
+							draw_centered_text(in_z and "+25" or "-25", "body", 9, txt_col)
+						elseif pk == "perk_scavenger" then
+							local mult = (type(BP.get_scavenger_mult) == "function") and BP.get_scavenger_mult(unit, gs) or 0.70
+							local pct = math.floor(mult * 100 + 0.5)
+							local boosted = pct >= 100
+							local border_col = boosted and Color(235, 255, 210, 75) or Color(190, 165, 140, 95)
+							local bg_col = boosted and Color(185, 38, 30, 10) or Color(175, 26, 24, 22)
+							local img_col = boosted and Color(215, 255, 225, 120) or Color(125, 175, 160, 135)
+							local txt_col = boosted and Color(255, 255, 235, 120) or Color(255, 230, 200, 160)
+
+							gui:rect(Vector3(px - 2, py - 2, pz), Vector2(icon_sz.x + 4, icon_sz.y + 4), border_col)
+							gui:rect(Vector3(px, py, pz + 0.5), icon_sz, bg_col)
+							gui:image("stratagem_uav", Vector3(px, py, pz + 1), icon_sz, img_col)
+							draw_centered_text(tostring(pct) .. "%", "body", 9, txt_col)
 						end
 					end)
 				end
@@ -2327,6 +2908,1031 @@ do
 		end
 
 		hud_cls._hb_bp_myst_hud = true
+	end
+
+	-- ----------------------------------------------------------------------
+	-- 8/9/10. 阵地核心（perk_fortress_core）、拾荒者（perk_scavenger）、轨道火力权限（perk_orbital_authority）
+	-- ----------------------------------------------------------------------
+	do
+		local FORTRESS_RADIUS = 30.0
+		local FORTRESS_RADIUS2 = FORTRESS_RADIUS * FORTRESS_RADIUS
+
+		BP.green_units = BP.green_units or {} -- green_unit -> { owner = unit, is_turret = bool, in_range = bool }
+		BP.red_units = BP.red_units or {} -- red_unit -> owner_unit (or true)
+		BP.fortress_player = BP.fortress_player or {} -- player_unit -> { in_zone = bool }
+		BP.turret_range_saved = BP.turret_range_saved or {} -- turret_unit -> { kind, base_check_r, base_wep_r, base_tesla_r, last_mult, inst_ti, inst_wi }
+		BP.turret_proj_owner_turret = BP.turret_proj_owner_turret or {} -- proj_unit -> turret_unit
+		BP.turret_child_to_parent = BP.turret_child_to_parent or {} -- child_weapon_unit -> turret_unit
+		BP.mover_scale_saved = BP.mover_scale_saved or {} -- player_unit -> true
+		BP.match_samples = BP.match_samples or 0
+
+		local function is_green_turret_unit(u)
+			if not u or not Unit.alive(u) then
+				return false
+			end
+
+			if EntityAux.has_component(u, "turret")
+					or EntityAux.has_component(u, "launcher_turret")
+					or EntityAux.has_component(u, "tesla") then
+				return true
+			end
+
+			local p = unit_path_of(u)
+
+			return p:find("hellpod_minigun_turret") ~= nil
+				or p:find("hellpod_railcannon_turret") ~= nil
+				or p:find("hellpod_grenade_turret") ~= nil
+				or p:find("hellpod_tesla_01") ~= nil
+				or p:find("mannable_turret") ~= nil
+		end
+
+		local function is_green_non_turret_path(p)
+			if type(p) ~= "string" or p == "" then
+				return false
+			end
+
+			return p:find("mine_01") ~= nil
+				or p:find("mine_stun") ~= nil
+				or p:find("minedrop") ~= nil
+				or p:find("barricade") ~= nil
+				or p:find("barbed_wire") ~= nil
+				or p:find("hellpod_distractor") ~= nil
+				or p:find("artillery_02") ~= nil
+				or p:find("uav_drone") ~= nil
+		end
+
+		local function is_red_stratagem_unit(u)
+			if not u or not Unit.alive(u) then
+				return false
+			end
+
+			if BP.red_units[u] then
+				return true
+			end
+
+			local p = unit_path_of(u)
+
+			if p == "" then
+				return false
+			end
+
+			-- 排除手持武器、载具/机甲导弹、绿色炮台/地雷/烟雾炮击
+			if p:find("wep_") or p:find("artillery_02") or p:find("smoke")
+					or p:find("turret") or p:find("mine") or p:find("mechsuit")
+					or p:find("homing_missile_mech") or p:find("homing_missile_anti_tank")
+					or p:find("tesla") or p:find("barricade") or p:find("distractor") or p:find("uav_drone") then
+				return false
+			end
+
+			return p:find("airstrike") ~= nil
+				or p:find("dive_bomb") ~= nil
+				or p:find("strafingrun") ~= nil
+				or p:find("napalmstrike") ~= nil
+				or p:find("napalm_area") ~= nil
+				or p:find("napalm_fire") ~= nil
+				or p:find("close_air_support") ~= nil
+				or p:find("missile_barrage") ~= nil
+				or p:find("artillery_01") ~= nil
+				or p:find("artillery_shell") ~= nil
+				or p:find("artillery_round") ~= nil
+				or p:find("precision_artillery") ~= nil
+				or p:find("orbital_strike") ~= nil
+				or p:find("missile_strike") ~= nil
+				or p:find("shredder") ~= nil
+				or p:find("railcannon_strike") ~= nil
+				or p:find("static_field") ~= nil
+		end
+
+		local function register_green_unit(u, owner, force_turret)
+			if not u or not Unit.alive(u) then
+				return
+			end
+
+			local existing = BP.green_units[u]
+			local is_t = (force_turret == true) or is_green_turret_unit(u)
+
+			if existing then
+				if owner and Unit.alive(owner) then
+					existing.owner = owner
+				end
+
+				if is_t then
+					existing.is_turret = true
+				end
+			else
+				BP.green_units[u] = {
+					owner = owner,
+					is_turret = is_t,
+					in_range = true,
+				}
+			end
+		end
+
+		local function is_green_unit_active(u)
+			if not u or not Unit.alive(u) then
+				return false
+			end
+
+			if EntityAux.has_component(u, "health") then
+				local hst = EntityAux.state(u, "health")
+
+				if type(hst) == "table" and hst.is_dead then
+					return false
+				end
+			end
+
+			if EntityAux.has_component(u, "turret") then
+				local tst = EntityAux.state_master(u, "turret") or EntityAux.state(u, "turret")
+
+				if type(tst) == "table" and (tst.was_dead or tst.out_of_ammo or tst.time_to_die) then
+					return false
+				end
+			end
+
+			if EntityAux.has_component(u, "launcher_turret") then
+				local tst = EntityAux.state_master(u, "launcher_turret") or EntityAux.state(u, "launcher_turret")
+
+				if type(tst) == "table" and (tst.was_dead or tst.out_of_ammo or tst.time_to_die) then
+					return false
+				end
+			end
+
+			if EntityAux.has_component(u, "tesla") then
+				local tst = EntityAux.state_master(u, "tesla") or EntityAux.state(u, "tesla")
+
+				if type(tst) == "table" and (tst.was_dead or tst.time_to_die) then
+					return false
+				end
+			end
+
+			if EntityAux.has_component(u, "mine") then
+				local mst = EntityAux.state_master(u, "mine") or EntityAux.state(u, "mine")
+
+				if type(mst) == "table" and (mst.has_exploded or mst.time_to_die or not mst.is_stratagem) then
+					return false
+				end
+			end
+
+			if EntityAux.has_component(u, "minedrop") then
+				local md = EntityAux.state_master(u, "minedrop") or EntityAux.state(u, "minedrop")
+
+				-- 仅保留刚投放阶段的载具，落地后的每枚地雷/铁丝网均由 mine / spawn_area_effect 独立追踪
+				if type(md) == "table" and (tonumber(md.time_active) or 0) > 6.0 then
+					return false
+				end
+			end
+
+			if EntityAux.has_component(u, "spawn_area_effect") then
+				local sst = EntityAux.state_master(u, "spawn_area_effect") or EntityAux.state(u, "spawn_area_effect")
+
+				if type(sst) == "table" and type(sst.time_until_end) == "number" and sst.time_until_end <= 0 then
+					return false
+				end
+			end
+
+			if EntityAux.has_component(u, "uav_drone") then
+				local ust = EntityAux.state_master(u, "uav_drone") or EntityAux.state(u, "uav_drone")
+
+				if type(ust) == "table" and type(ust.current_state_index) == "number" and ust.current_state_index > 2 then
+					return false
+				end
+			end
+
+			if EntityAux.has_component(u, "artillery") then
+				local ast = EntityAux.state_master(u, "artillery") or EntityAux.state(u, "artillery")
+
+				if type(ast) == "table" and type(ast.time_active) == "number" and ast.time_active <= 0 then
+					return false
+				end
+			end
+
+			return true
+		end
+
+		local function apply_turret_range_mult(state, tunit, mult)
+			if not tunit or not Unit.alive(tunit) then
+				return
+			end
+
+			local saved = BP.turret_range_saved[tunit]
+
+			if saved and saved.last_mult == mult and saved.ready then
+				return
+			end
+
+			-- 1) TurretComponent (A/MG-11 转管机枪炮台, A/RX-34 轨道炮炮台)
+			if EntityAux.has_component(tunit, "turret") then
+				local mctx = master_ctx(state, "turret", tunit)
+				local sctx = slave_ctx(state, "turret", tunit)
+				local m_ti = mctx and type(mctx.state) == "table" and mctx.state.turret_info
+				local s_wi = sctx and type(sctx.state) == "table" and sctx.state.weapon_info
+					or (mctx and type(mctx.state) == "table" and mctx.state.weapon_info)
+
+				if not saved then
+					local base_cr = type(m_ti) == "table" and tonumber(m_ti.check_for_enemies_radius) or nil
+					local base_wr = type(s_wi) == "table" and tonumber(s_wi.range) or nil
+
+					-- 组件上下文在出生首帧可能尚未挂载到 component_name_to_contexts，未就绪则下帧重试
+					if not base_cr and not base_wr then
+						return
+					end
+
+					saved = {
+						kind = "turret",
+						base_check_r = base_cr,
+						base_wep_r = base_wr,
+						inst_ti = base_cr and shallow_copy(m_ti) or nil,
+						inst_wi = base_wr and shallow_copy(s_wi) or nil,
+						last_mult = nil,
+					}
+					BP.turret_range_saved[tunit] = saved
+				else
+					if not saved.base_check_r and type(m_ti) == "table" and tonumber(m_ti.check_for_enemies_radius) then
+						saved.base_check_r = tonumber(m_ti.check_for_enemies_radius)
+						saved.inst_ti = shallow_copy(m_ti)
+						saved.last_mult = nil
+					end
+
+					if not saved.base_wep_r and type(s_wi) == "table" and tonumber(s_wi.range) then
+						saved.base_wep_r = tonumber(s_wi.range)
+						saved.inst_wi = shallow_copy(s_wi)
+						saved.last_mult = nil
+					end
+				end
+
+				if mctx and type(mctx.state) == "table" and saved.inst_ti and saved.base_check_r then
+					saved.inst_ti.check_for_enemies_radius = saved.base_check_r * mult
+					mctx.state.turret_info = saved.inst_ti
+				end
+
+				if saved.inst_wi and saved.base_wep_r then
+					saved.inst_wi.range = saved.base_wep_r * mult
+
+					if mctx and type(mctx.state) == "table" then
+						mctx.state.weapon_info = saved.inst_wi
+					end
+
+					if sctx and type(sctx.state) == "table" then
+						sctx.state.weapon_info = saved.inst_wi
+
+						-- 同步重建射线闭包以使实际弹道最大射程跟随 ±25% 变化
+						local em = state and state.entity_manager
+						local comp = em and em.components and em.components.turret
+
+						if comp and comp.world_proxy and type(WeaponUtility) == "table" and type(WeaponUtility.shoot_ray_callback) == "function" then
+							pcall(function()
+								local world = comp.world_proxy:get_world()
+								local pw = World.physics_world(world)
+								local upg = LoadoutSettings.get_upgraded_settings(tunit)
+								local expl = type(upg) == "table" and upg.explosive_info or nil
+								local cb = WeaponUtility.shoot_ray_callback(tunit, sctx, comp, { x = 0, y = 0, z = 0 }, false, saved.inst_wi, expl, sctx.state.owner_unit)
+
+								sctx.state.raycast_slave = PhysicsWorld.make_raycast(pw, cb, "all", "collision_filter", "damage_ray")
+							end)
+						end
+					end
+				end
+
+				saved.last_mult = mult
+				saved.ready = (saved.base_check_r ~= nil and saved.base_wep_r ~= nil)
+
+				return
+			end
+
+			-- 2) LauncherTurretComponent (A/GL-8 发射器炮台)
+			if EntityAux.has_component(tunit, "launcher_turret") then
+				local mctx = master_ctx(state, "launcher_turret", tunit)
+				local m_ti = mctx and type(mctx.state) == "table" and mctx.state.turret_info
+
+				if not saved then
+					local base_cr = type(m_ti) == "table" and tonumber(m_ti.check_for_enemies_radius) or nil
+
+					if not base_cr then
+						return
+					end
+
+					saved = {
+						kind = "launcher_turret",
+						base_check_r = base_cr,
+						inst_ti = shallow_copy(m_ti),
+						last_mult = nil,
+					}
+					BP.turret_range_saved[tunit] = saved
+				end
+
+				if mctx and type(mctx.state) == "table" and saved.inst_ti and saved.base_check_r then
+					saved.inst_ti.check_for_enemies_radius = saved.base_check_r * mult
+					mctx.state.turret_info = saved.inst_ti
+				end
+
+				saved.last_mult = mult
+				saved.ready = true
+
+				return
+			end
+
+			-- 3) TeslaComponent (A/AC-6 特斯拉塔)
+			if EntityAux.has_component(tunit, "tesla") then
+				local mctx = master_ctx(state, "tesla", tunit)
+				local sctx = slave_ctx(state, "tesla", tunit)
+				local m_ti = mctx and type(mctx.state) == "table" and mctx.state.tesla_info
+				local s_ti = sctx and type(sctx.state) == "table" and sctx.state.tesla_info
+
+				if not saved then
+					local base_r = (mctx and type(mctx.state) == "table" and tonumber(mctx.state._hb_base_range))
+						or (type(m_ti) == "table" and tonumber(m_ti.range))
+						or (type(s_ti) == "table" and tonumber(s_ti.range))
+						or nil
+
+					if type(base_r) ~= "number" then
+						return
+					end
+
+					saved = {
+						kind = "tesla",
+						base_tesla_r = base_r,
+						inst_ti = (mctx and type(mctx.state) == "table" and mctx.state._hb_inst_ti)
+							or (type(m_ti) == "table" and shallow_copy(m_ti))
+							or nil,
+						inst_s_ti = type(s_ti) == "table" and shallow_copy(s_ti) or nil,
+						last_mult = nil,
+					}
+					BP.turret_range_saved[tunit] = saved
+				else
+					if not saved.inst_ti and type(m_ti) == "table" then
+						saved.inst_ti = (mctx and type(mctx.state) == "table" and mctx.state._hb_inst_ti) or shallow_copy(m_ti)
+						saved.last_mult = nil
+					end
+
+					if not saved.inst_s_ti and type(s_ti) == "table" then
+						saved.inst_s_ti = shallow_copy(s_ti)
+						saved.last_mult = nil
+					end
+				end
+
+				if type(saved.base_tesla_r) == "number" then
+					local nr = saved.base_tesla_r * mult
+
+					if mctx and type(mctx.state) == "table" and saved.inst_ti then
+						saved.inst_ti.range = nr
+						mctx.state.tesla_info = saved.inst_ti
+					end
+
+					if sctx and type(sctx.state) == "table" and saved.inst_s_ti then
+						saved.inst_s_ti.range = nr
+						sctx.state.tesla_info = saved.inst_s_ti
+					end
+				end
+
+				saved.last_mult = mult
+				saved.ready = (saved.inst_ti ~= nil and saved.inst_s_ti ~= nil)
+
+				return
+			end
+
+			-- 4) AT-47 反坦克炮台（mannable_turret_01，自身或挂点 weapon 具有 firearm）
+			local weapons = {}
+
+			if EntityAux.has_component(tunit, "firearm") then
+				weapons[#weapons + 1] = tunit
+			end
+
+			if EntityAux.has_component(tunit, "seat") then
+				local sst = EntityAux.state(tunit, "seat")
+
+				if type(sst) == "table" and type(sst.seat_weapon_units) == "table" then
+					for _, wu in pairs(sst.seat_weapon_units) do
+						if type(wu) == "table" then
+							for _, sub in pairs(wu) do
+								if sub and Unit.alive(sub) then
+									BP.turret_child_to_parent[sub] = tunit
+									weapons[#weapons + 1] = sub
+								end
+							end
+						elseif wu and Unit.alive(wu) then
+							BP.turret_child_to_parent[wu] = tunit
+							weapons[#weapons + 1] = wu
+						end
+					end
+				end
+			end
+
+			if #weapons > 0 then
+				if not saved then
+					saved = { kind = "mannable", last_mult = nil }
+					BP.turret_range_saved[tunit] = saved
+				end
+
+				for _, wu in ipairs(weapons) do
+					if EntityAux.has_component(wu, "firearm") then
+						if mult == 1.0 then
+							pcall(EntityAux.queue_command_slave, wu, "firearm", "reset_range_multiplier")
+						else
+							pcall(EntityAux.queue_command_slave, wu, "firearm", "set_range_multiplier", mult)
+						end
+					end
+				end
+
+				saved.last_mult = mult
+				saved.ready = true
+			end
+		end
+
+		function BP.get_scavenger_samples(owner_unit, state)
+			local st = state or game_state()
+			local best = tonumber(BP.match_samples) or 0
+
+			if type(st) == "table" and type(st.players) == "table" then
+				for _, p in pairs(st.players) do
+					local go = type(p) == "table" and p.player_go
+
+					if go then
+						local ok_s, smp = pcall(function()
+							if go:exists() and go:has("research_samples") then
+								return go:get("research_samples")
+							end
+
+							return nil
+						end)
+
+						if ok_s and type(smp) == "number" then
+							local ok_av, av = pcall(function()
+								return go:has("avatar_unit") and go:get("avatar_unit")
+							end)
+
+							if ok_av and av == owner_unit then
+								return math.max(0, math.floor(math.max(smp, best)))
+							end
+
+							if smp > best then
+								best = smp
+							end
+						end
+					end
+				end
+			end
+
+			return math.max(0, math.floor(best))
+		end
+
+		function BP.get_scavenger_mult(owner_unit, state)
+			return 0.70 + 0.05 * BP.get_scavenger_samples(owner_unit, state)
+		end
+
+		-- 防御端倍率（<1 为减伤，>1 为增伤）
+		function BP.get_incoming_defense_mult(unit)
+			if not unit or not Unit.alive(unit) then
+				return 1.0
+			end
+
+			local gs = game_state()
+
+			if EntityAux.has_component(unit, "character") then
+				local pk = get_perk(unit, gs)
+
+				if pk == "perk_heavy_armor" then
+					return 0.75
+				elseif pk == "perk_fortress_core" then
+					local fp = BP.fortress_player[unit]
+
+					return (type(fp) == "table" and fp.in_zone) and 0.75 or 1.25
+				end
+
+				return 1.0
+			end
+
+			local ginfo = BP.green_units[unit]
+
+			if type(ginfo) == "table" and ginfo.is_turret and ginfo.owner and Unit.alive(ginfo.owner) then
+				if get_perk(ginfo.owner, gs) == "perk_fortress_core" then
+					return ginfo.in_range and 0.75 or 1.25
+				end
+			end
+
+			return 1.0
+		end
+
+		-- 攻击端统一倍率结算
+		function BP.compute_outgoing_damage_mult(target_unit, data)
+			if type(data) ~= "table" then
+				return 1.0
+			end
+
+			local gs = game_state()
+			local atk = data.attacker_unit or data.weapon_unit
+			local owner = data.owner_unit
+
+			-- 若为 A/GL-8 炮台抛射物或 AT-47 挂点武器，映射回对应防御塔本体
+			local resolved_green = nil
+
+			if atk and Unit.alive(atk) then
+				local parent_t = BP.turret_proj_owner_turret[atk] or BP.turret_child_to_parent[atk]
+
+				if parent_t and BP.green_units[parent_t] then
+					resolved_green = BP.green_units[parent_t]
+				elseif BP.green_units[atk] then
+					resolved_green = BP.green_units[atk]
+				end
+			end
+
+			-- 兜底反查 owner_unit
+			if (not owner or not Unit.alive(owner)) and resolved_green and resolved_green.owner and Unit.alive(resolved_green.owner) then
+				owner = resolved_green.owner
+			elseif (not owner or not Unit.alive(owner)) and atk and BP.red_units[atk] and type(BP.red_units[atk]) ~= "boolean" and Unit.alive(BP.red_units[atk]) then
+				owner = BP.red_units[atk]
+			end
+
+			if not owner or not Unit.alive(owner) then
+				return 1.0
+			end
+
+			local mult = 1.0
+			local pk = get_perk(owner, gs)
+
+			-- 1) 静默协议：破隐前 1.5s 所有伤害 +100%（×2）
+			if owner ~= target_unit and BP.is_mysterious_ambush(owner) then
+				mult = mult * 2.0
+			end
+
+			-- 2) 阵地核心：
+			--    - 己方防御塔：30m 内 +25%（×1.25），30m 外 -25%（×0.75）
+			--    - 己方非防御塔绿战备（如地雷/反步兵屏障）：30m 内 +25%（×1.25），30m 外不变
+			--    - 自身攻击（非绿战备来源）：在自己绿色战备 30m 内 +25%（×1.25），不在范围 -25%（×0.75）
+			if pk == "perk_fortress_core" then
+				if resolved_green and resolved_green.owner == owner then
+					if resolved_green.is_turret then
+						mult = mult * (resolved_green.in_range and 1.25 or 0.75)
+					elseif resolved_green.in_range then
+						mult = mult * 1.25
+					end
+				elseif owner ~= target_unit then
+					local fp = BP.fortress_player[owner]
+
+					mult = mult * ((type(fp) == "table" and fp.in_zone) and 1.25 or 0.75)
+				end
+			end
+
+			-- 3) 拾荒者：初始个人全属性伤害 70%，每捡 1 个样本 +5%（仅对选该天赋者生效）
+			if pk == "perk_scavenger" and owner ~= target_unit then
+				mult = mult * BP.get_scavenger_mult(owner, gs)
+			end
+
+			-- 4) 轨道火力权限：所有红色进攻战备伤害 +25%（×1.25）
+			if pk == "perk_orbital_authority" and owner ~= target_unit and atk and is_red_stratagem_unit(atk) then
+				mult = mult * 1.25
+			end
+
+			return mult
+		end
+
+		function BP.hook_new_perks()
+			-- A) 样本计数兜底 Hook
+			local sg = rawget(_G, "StateGame")
+
+			if type(sg) == "table" and type(sg.on_research_sample_picked_up) == "function" and not rawget(sg, "_hb_bp_samples") then
+				local orig_smp = sg.on_research_sample_picked_up
+
+				sg.on_research_sample_picked_up = function(self, sample_unit, ...)
+					local res = { orig_smp(self, sample_unit, ...) }
+
+					BP.match_samples = (tonumber(BP.match_samples) or 0) + 1
+
+					return unpack(res)
+				end
+				sg._hb_bp_samples = true
+			end
+
+			-- B) Hellpod 落地记录绿色/红色战备单位与归属（涵盖全部炮台、AT-47、特斯拉塔、干扰信标等）
+			local hp = rawget(_G, "HellpodComponent")
+
+			if type(hp) == "table" and type(hp.setup_master) == "function" and not rawget(hp, "_hb_bp_track") then
+				local orig_hp = hp.setup_master
+
+				hp.setup_master = function(self, unit, ctx, data, ...)
+					local res = { orig_hp(self, unit, ctx, data, ...) }
+
+					pcall(function()
+						local st = type(ctx) == "table" and ctx.state
+						local si = type(st) == "table" and st.stratagem_info
+						local su = type(st) == "table" and st.stratagem_unit
+						local own = type(st) == "table" and st.owner_unit
+
+						if su and Unit.alive(su) and type(si) == "table" then
+							if si.stratagem_type == "defensive" then
+								register_green_unit(su, own, is_green_turret_unit(su))
+							elseif si.stratagem_type == "offensive" then
+								BP.red_units[su] = own or true
+							end
+						end
+					end)
+
+					return unpack(res)
+				end
+				hp._hb_bp_track = true
+			end
+
+			-- C) 绿色战备各组件 setup_master 追踪归属 + 特斯拉塔动态射程代理
+			for _, pair in ipairs({
+				{ "TurretComponent", true },
+				{ "LauncherTurretComponent", true },
+				{ "MineComponent", false },
+				{ "MinedropComponent", false },
+				{ "DistractorComponent", false },
+				{ "UavDroneComponent", false },
+			}) do
+				local cname, is_t = pair[1], pair[2]
+				local comp = rawget(_G, cname)
+
+				if type(comp) == "table" and type(comp.setup_master) == "function" and not rawget(comp, "_hb_bp_green") then
+					local orig_sm = comp.setup_master
+
+					comp.setup_master = function(self, unit, ctx, data, ...)
+						local res = { orig_sm(self, unit, ctx, data, ...) }
+
+						pcall(function()
+							local own = (type(data) == "table" and data.owner_unit)
+								or (type(ctx) == "table" and type(ctx.state) == "table" and ctx.state.owner_unit)
+
+							if cname == "MineComponent" then
+								local mst = type(ctx) == "table" and ctx.state
+
+								if type(mst) == "table" and mst.is_stratagem then
+									register_green_unit(unit, own, false)
+								end
+							else
+								register_green_unit(unit, own, is_t)
+							end
+						end)
+
+						return unpack(res)
+					end
+					comp._hb_bp_green = true
+				end
+			end
+
+			local tc = rawget(_G, "TeslaComponent")
+
+			if type(tc) == "table" and type(tc.setup_master) == "function" and not rawget(tc, "_hb_bp_tesla") then
+				local orig_tsm = tc.setup_master
+
+				tc.setup_master = function(self, unit, ctx, data, ...)
+					local res = { orig_tsm(self, unit, ctx, data, ...) }
+
+					pcall(function()
+						local st = type(ctx) == "table" and ctx.state
+						local own = (type(data) == "table" and data.owner_unit) or (type(st) == "table" and st.owner_unit)
+
+						register_green_unit(unit, own, true)
+
+						-- 包装 overlap_callback，使特斯拉塔 per-instance tesla_info.range 动态生效且不污染共享模板
+						if type(st) == "table" and type(st.tesla_info) == "table" and type(st.overlap_callback) == "function" then
+							local orig_ti = st.tesla_info
+							local inst_ti = shallow_copy(orig_ti)
+
+							st._hb_base_range = tonumber(orig_ti.range) or 8
+							st._hb_inst_ti = inst_ti
+							st.tesla_info = inst_ti
+
+							local orig_cb = st.overlap_callback
+
+							st.overlap_callback = function(actors)
+								local saved_r = orig_ti.range
+
+								orig_ti.range = inst_ti.range
+
+								local ok, err = pcall(orig_cb, actors)
+
+								orig_ti.range = saved_r
+
+								if not ok then
+									log("tesla_cb err: " .. tostring(err))
+								end
+							end
+						end
+					end)
+
+					return unpack(res)
+				end
+				tc._hb_bp_tesla = true
+			end
+
+			-- D) A/GL-8 发射器炮台抛射物归属追踪（关联抛射物 -> 发射它的炮台，便于计算 ±25% 炮台伤害）
+			local ltc = rawget(_G, "LauncherTurretComponent")
+
+			if type(ltc) == "table" and type(ltc.do_fire) == "function" and not rawget(ltc, "_hb_bp_proj") then
+				local orig_df = ltc.do_fire
+
+				ltc.do_fire = function(self, unit, state_tbl, ...)
+					local prev = BP._launching_turret_unit
+
+					BP._launching_turret_unit = unit
+
+					local res = { pcall(orig_df, self, unit, state_tbl, ...) }
+
+					BP._launching_turret_unit = prev
+
+					if not res[1] then
+						error(res[2])
+					end
+
+					return unpack(res, 2)
+				end
+				ltc._hb_bp_proj = true
+			end
+
+			local es = rawget(_G, "EntitySpawner")
+
+			if type(es) == "table" and type(es.spawn_entity) == "function" and not rawget(es, "_hb_bp_proj") then
+				local orig_se = es.spawn_entity
+
+				es.spawn_entity = function(self, unit_path, ...)
+					local spawned = orig_se(self, unit_path, ...)
+
+					if BP._launching_turret_unit and spawned and Unit.alive(spawned) then
+						BP.turret_proj_owner_turret[spawned] = BP._launching_turret_unit
+					end
+
+					return spawned
+				end
+				es._hb_bp_proj = true
+			end
+
+			-- E) 区域效果 & 红色进攻战备追踪（反步兵屏障 / 烟雾炮击 / 燃烧区域 / 全部红战备）
+			local sae = rawget(_G, "SpawnAreaEffectComponent")
+
+			if type(sae) == "table" and type(sae.setup_master) == "function" and not rawget(sae, "_hb_bp_area") then
+				local orig_sae = sae.setup_master
+
+				sae.setup_master = function(self, unit, ctx, data, ...)
+					local res = { orig_sae(self, unit, ctx, data, ...) }
+
+					pcall(function()
+						local own = (type(data) == "table" and data.owner_unit)
+							or (type(ctx) == "table" and type(ctx.state) == "table" and ctx.state.owner_unit)
+						local p = unit_path_of(unit)
+
+						if is_green_non_turret_path(p) then
+							register_green_unit(unit, own, false)
+						elseif is_red_stratagem_unit(unit) then
+							BP.red_units[unit] = own or true
+						end
+					end)
+
+					return unpack(res)
+				end
+				sae._hb_bp_area = true
+			end
+
+			for _, cname in ipairs({ "AirstrikeComponent", "StrafingrunComponent", "NapalmstrikeComponent", "ArtilleryComponent", "TargetedStrikeComponent" }) do
+				local comp = rawget(_G, cname)
+
+				if type(comp) == "table" and type(comp.setup_master) == "function" and not rawget(comp, "_hb_bp_red") then
+					local orig_sm = comp.setup_master
+
+					comp.setup_master = function(self, unit, ctx, data, ...)
+						local res = { orig_sm(self, unit, ctx, data, ...) }
+
+						pcall(function()
+							local own = (type(data) == "table" and data.owner_unit)
+								or (type(ctx) == "table" and type(ctx.state) == "table" and ctx.state.owner_unit)
+							local p = unit_path_of(unit)
+
+							if p:find("artillery_02") or p:find("smoke") then
+								register_green_unit(unit, own, false)
+							else
+								BP.red_units[unit] = own or true
+							end
+						end)
+
+						return unpack(res)
+					end
+					comp._hb_bp_red = true
+				end
+			end
+
+			-- F) ExplosionManager.do_explosion 兜底：若某些炮弹 Flow 未填 attacker_unit 而仅填 src_unit，自动补全 attacker_unit 便于 HealthComponent 识别红/绿战备
+			local em = rawget(_G, "ExplosionManager")
+
+			if type(em) == "table" and type(em.do_explosion) == "function" and not rawget(em, "_hb_bp_expl") then
+				local orig_ex = em.do_explosion
+
+				em.do_explosion = function(self, src_unit, pos_box, expl_info, attacker_unit, owner_unit, col_filter, ...)
+					if active() and attacker_unit == nil and src_unit and Unit.alive(src_unit) then
+						if BP.green_units[src_unit] or BP.turret_proj_owner_turret[src_unit] or is_red_stratagem_unit(src_unit) then
+							attacker_unit = src_unit
+						end
+					end
+
+					return orig_ex(self, src_unit, pos_box, expl_info, attacker_unit, owner_unit, col_filter, ...)
+				end
+				em._hb_bp_expl = true
+			end
+		end
+
+		function BP.restore_fortress_runtime(state)
+			if next(BP.mover_scale_saved) then
+				for u in pairs(BP.mover_scale_saved) do
+					if u and Unit.alive(u) and EntityAux.has_component(u, "mover") then
+						local mst = EntityAux.state_master(u, "mover")
+
+						if type(mst) == "table" then
+							mst.velocity_scale = 1.0
+						end
+					end
+
+					BP.mover_scale_saved[u] = nil
+				end
+			end
+
+			if state and next(BP.turret_range_saved) then
+				for tu in pairs(BP.turret_range_saved) do
+					if tu and Unit.alive(tu) then
+						apply_turret_range_mult(state, tu, 1.0)
+					end
+
+					BP.turret_range_saved[tu] = nil
+				end
+			end
+		end
+
+		function BP.update_fortress_core(state, dt)
+			local em = type(state) == "table" and state.entity_manager
+			local groups = type(em) == "table" and em.component_name_to_contexts
+
+			-- 兜底扫描场上已存在的绿色战备实体（兼容联机客机与主机迁移）
+			if type(groups) == "table" then
+				for _, pair in ipairs({
+					{ "turret", true },
+					{ "launcher_turret", true },
+					{ "tesla", true },
+					{ "mine", false },
+					{ "distractor", false },
+					{ "spawn_area_effect", false },
+				}) do
+					local grp = groups[pair[1]]
+
+					if type(grp) == "table" then
+						for _, side in ipairs({ "master", "slave" }) do
+							local tbl = grp[side]
+
+							if type(tbl) == "table" then
+								for u, ctx in pairs(tbl) do
+									if u and Unit.alive(u) and not BP.green_units[u] and type(ctx) == "table" and type(ctx.state) == "table" then
+										local st = ctx.state
+										local own = st.owner_unit
+
+										if pair[1] == "mine" then
+											if st.is_stratagem and own then
+												register_green_unit(u, own, false)
+											end
+										elseif pair[1] == "spawn_area_effect" then
+											if own and is_green_non_turret_path(unit_path_of(u)) then
+												register_green_unit(u, own, false)
+											end
+										elseif own then
+											register_green_unit(u, own, pair[2])
+										end
+									end
+								end
+							end
+						end
+					end
+				end
+			end
+
+			-- 1) 收集所有存活潜兵位置与天赋
+			local player_pos = {} -- unit -> Vector3
+			local player_perk = {} -- unit -> perk_name
+			local player_owned = {} -- unit -> bool
+
+			for _, p in pairs(type(state) == "table" and state.players or {}) do
+				local go = type(p) == "table" and p.player_go
+				local ok, unit = pcall(function()
+					return go and go:exists() and go:has("avatar_unit") and go:get("avatar_unit")
+				end)
+
+				if ok and unit and Unit.alive(unit) and EntityAux.has_component(unit, "character") then
+					local hst = EntityAux.has_component(unit, "health") and EntityAux.state(unit, "health")
+					local alive_p = not (type(hst) == "table" and hst.is_dead)
+
+					if alive_p then
+						local okp, pos = pcall(Unit.world_position, unit, 0)
+
+						if okp and pos then
+							player_pos[unit] = pos
+						end
+					end
+
+					player_perk[unit] = get_perk(unit, state)
+
+					local ok_o, own_f = pcall(function()
+						return go:owned()
+					end)
+
+					player_owned[unit] = (ok_o and own_f == true)
+				end
+			end
+
+			-- 2) 更新所有绿色战备与归属潜兵的距离（<= 30m 判定）与防御塔射程倍率
+			local owner_in_zone = {} -- player_unit -> true
+
+			for gunit, ginfo in pairs(BP.green_units) do
+				if not gunit or not Unit.alive(gunit) then
+					BP.green_units[gunit] = nil
+					BP.turret_range_saved[gunit] = nil
+				else
+					local is_act = is_green_unit_active(gunit)
+					local own = ginfo.owner
+					local opos = (own and Unit.alive(own)) and player_pos[own] or nil
+					local in_r = false
+
+					if is_act and opos then
+						local okp, gpos = pcall(Unit.world_position, gunit, 0)
+
+						if okp and gpos then
+							local dx = gpos.x - opos.x
+							local dy = gpos.y - opos.y
+
+							if dx * dx + dy * dy <= FORTRESS_RADIUS2 then
+								in_r = true
+							end
+						end
+					end
+
+					ginfo.in_range = in_r
+
+					if in_r and own then
+						owner_in_zone[own] = true
+					end
+
+					if ginfo.is_turret then
+						local opk = own and player_perk[own] or nil
+
+						if opk == "perk_fortress_core" then
+							apply_turret_range_mult(state, gunit, in_r and 1.25 or 0.75)
+						elseif BP.turret_range_saved[gunit] then
+							apply_turret_range_mult(state, gunit, 1.0)
+						end
+					end
+				end
+			end
+
+			-- 清理死亡抛射物与挂点映射
+			for pu in pairs(BP.turret_proj_owner_turret) do
+				if not Unit.alive(pu) then
+					BP.turret_proj_owner_turret[pu] = nil
+				end
+			end
+
+			for cu, par in pairs(BP.turret_child_to_parent) do
+				if not Unit.alive(cu) or not Unit.alive(par) then
+					BP.turret_child_to_parent[cu] = nil
+				end
+			end
+
+			for ru in pairs(BP.red_units) do
+				if not Unit.alive(ru) then
+					BP.red_units[ru] = nil
+				end
+			end
+
+			-- 3) 更新每位潜兵的阵地核心状态 & 本机移速缩放（MoverComponent.velocity_scale）
+			local seen_fp = {}
+
+			for unit, pk in pairs(player_perk) do
+				if pk == "perk_fortress_core" then
+					local in_z = owner_in_zone[unit] == true
+
+					BP.fortress_player[unit] = { in_zone = in_z }
+					seen_fp[unit] = true
+
+					if player_owned[unit] and EntityAux.has_component(unit, "mover") then
+						local mst = EntityAux.state_master(unit, "mover")
+
+						if type(mst) == "table" then
+							mst.velocity_scale = in_z and 1.25 or 0.75
+							BP.mover_scale_saved[unit] = true
+						end
+					end
+				elseif BP.mover_scale_saved[unit] then
+					if player_owned[unit] and EntityAux.has_component(unit, "mover") then
+						local mst = EntityAux.state_master(unit, "mover")
+
+						if type(mst) == "table" then
+							mst.velocity_scale = 1.0
+						end
+					end
+
+					BP.mover_scale_saved[unit] = nil
+				end
+			end
+
+			for u in pairs(BP.fortress_player) do
+				if not seen_fp[u] then
+					BP.fortress_player[u] = nil
+				end
+			end
+		end
 	end
 
 	-- ----------------------------------------------------------------------
@@ -2349,6 +3955,17 @@ do
 		clear_table(driver_saved)
 		clear_table(BP.veh_reloads)
 		clear_table(BP.mysterious)
+		clear_table(BP.green_units)
+		clear_table(BP.red_units)
+		clear_table(BP.fortress_player)
+		clear_table(BP.turret_range_saved)
+		clear_table(BP.turret_proj_owner_turret)
+		clear_table(BP.turret_child_to_parent)
+		clear_table(BP.mover_scale_saved)
+		BP.match_samples = 0
+		BP._dmg_mult_target = nil
+		BP._dmg_mult_val = nil
+		BP._launching_turret_unit = nil
 		laser_scan_cd = 0
 	end
 
@@ -2385,6 +4002,7 @@ do
 		hook_vehicle_reload_fire_lock()
 		hook_vehicle_reload_hud()
 		hook_mysterious_damage_and_hud()
+		BP.hook_new_perks()
 
 		local st = game_state()
 
@@ -2394,10 +4012,18 @@ do
 		end
 
 		if not active() then
+			if st and type(BP.restore_fortress_runtime) == "function" then
+				BP.restore_fortress_runtime(st)
+			end
+
 			return
 		end
 
 		if not st or st.provinggrounds_seed then
+			if st and type(BP.restore_fortress_runtime) == "function" then
+				BP.restore_fortress_runtime(st)
+			end
+
 			return
 		end
 
@@ -2406,6 +4032,7 @@ do
 		update_laser_priority_targets(st, d)
 		update_vehicles_and_reloads(st, d)
 		update_mysterious(st, d)
+		BP.update_fortress_core(st, d)
 	end
 
 	local wm = rawget(_G, "WorldManager")

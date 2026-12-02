@@ -108,6 +108,13 @@ do
 		MP8_REPLAY_REV = 1, -- 【暂定】任务 I 5～8 人回放适配标记
 		CAM_SNAP_MIN_DT = 0.001, -- 【暂定】换人/首帧/拖进度后镜头一帧到位计算 1/dt 的 dt 下限（秒）
 		REPLAY_CAM_FOLLOW_MUL = 2, -- 【用户 2026-11-29】回放跟随镜头速度倍率（原版 follow_position_interp=0.6，【源码】lua__managers__camera_manager.lua:47）
+		SHARED_VANILLA_MAX_SPAN = 38, -- 【暂定】公共视角复用原版 saved_targets 允许的最大目标跨度（米），超限则过滤防拉去荒野
+		SHARED_SPLIT_NEAR_SPAN = 26, -- 【暂定】全员分屏时纳入锚点（默认录像者/1号位）同屏的队友半径（米）
+		SHARED_ZOOM_MIN_SPAN = 18, -- 【暂定】公共视角开始轻度拉高镜头的起始跨度（米，以内保持原版 17m）
+		SHARED_ZOOM_MAX_SPAN = 36, -- 【暂定】公共视角动态拉高镜头对应的上限跨度（米）
+		SHARED_ZOOM_BASE_DIST = 17, -- 【源码】lua__managers__camera_manager.lua:33-34（PC 原版 min/max_follow_distance=17）
+		SHARED_ZOOM_MAX_DIST = 28, -- 【暂定】全员分屏近距抱团时公共视角允许动态拉高的最大 follow_distance（米）
+		SHARED_ZOOM_INTERP = 4.0, -- 【暂定】公共视角动态镜头高度平滑速率（1/秒）
 		PLAY_ICON_FADE_SEC = 0.25, -- 【暂定】中央播放/暂停大图标线性淡入淡出时长（秒）
 		PLAY_ICON_BOX_DESIGN = 76, -- 【暂定】中央播放/暂停大图标底板边长（1280×720 设计像素）
 		PLAY_ICON_SIZE_DESIGN = 40, -- 【暂定】中央播放/暂停大图标图形边长（1280×720 设计像素）
@@ -2073,6 +2080,210 @@ do
 		return label
 	end
 
+	-- 判断 camera_target 属性是否属于 CameraCTRL 分屏协议（peer_modes.lua:18-19 写入的 look_ahead=8..15 + is_reverse=true 暗号）
+	function CoreUtil.is_peer_mode_wire(props)
+		if raw_type(props) ~= "table" then return false end
+		local la = props.look_ahead
+		return props.is_reverse == true and raw_type(la) == "number" and la >= 7.5 and la <= 15.5
+	end
+
+	local function pair_max_span_xy(list)
+		local n = #list
+		if n <= 1 then return 0 end
+		local max_d2 = 0
+		for i = 1, n - 1 do
+			local a = list[i]
+			for j = i + 1, n do
+				local b = list[j]
+				local dx = (a.x or 0) - (b.x or 0)
+				local dy = (a.y or 0) - (b.y or 0)
+				local d2 = dx * dx + dy * dy
+				if d2 > max_d2 then max_d2 = d2 end
+			end
+		end
+		return math.sqrt(max_d2)
+	end
+
+	-- 公共视角（cam_mode == 0）目标与镜头高度规划（纯函数，供运行期 CameraManager 钩子与离线单测共用）：
+	--   vanilla_targets: { { unit=..., x=..., y=..., props=... }, ... } 原版 camera_target.active==true 的活跃单位
+	--   live_units:      { { unit=..., slot=..., x=..., y=..., props=... }, ... } 当前存活玩家（坐车取载具）按槽位升序
+	--   anchor_slot:     全员分屏时的默认锚点槽位（优先录像拥有者 / 1 号位）
+	-- 返回: { mode = "vanilla"|"split_group"|"split_anchor"|"empty", targets = {...}, want_dist = number|nil, span = number }
+	function CoreUtil.compute_shared_cam_plan(vanilla_targets, live_units, anchor_slot)
+		local vt = raw_type(vanilla_targets) == "table" and vanilla_targets or {}
+		local lu = raw_type(live_units) == "table" and live_units or {}
+
+		-- 1) 原版同屏 / 部分分屏：原版 saved_targets（未开分屏的玩家、载具、空投仓、撤离机）天然构成真实公共屏
+		if #vt > 0 then
+			local span = pair_max_span_xy(vt)
+			if #vt == 1 or span <= CFG.SHARED_VANILLA_MAX_SPAN then
+				return { mode = "vanilla", targets = vt, want_dist = nil, span = span }
+			end
+			-- 极端保护：saved_targets 中出现超远异常点时，以锚点（或首个目标）筛选近距组，避免镜头拉去荒野
+			local pivot = vt[1]
+			if anchor_slot and anchor_slot >= 1 then
+				for i = 1, #lu do
+					if lu[i].slot == anchor_slot then
+						for j = 1, #vt do
+							if vt[j].unit == lu[i].unit then pivot = vt[j] break end
+						end
+						break
+					end
+				end
+			end
+			local filtered = { pivot }
+			local r2 = CFG.SHARED_SPLIT_NEAR_SPAN * CFG.SHARED_SPLIT_NEAR_SPAN
+			for i = 1, #vt do
+				local item = vt[i]
+				if item ~= pivot then
+					local dx = (item.x or 0) - (pivot.x or 0)
+					local dy = (item.y or 0) - (pivot.y or 0)
+					if (dx * dx + dy * dy) <= r2 then
+						filtered[#filtered + 1] = item
+					end
+				end
+			end
+			local fspan = pair_max_span_xy(filtered)
+			return { mode = "vanilla", targets = filtered, want_dist = nil, span = fspan }
+		end
+
+		-- 2) 全员分屏（saved_targets 为空）：优先锚定录像拥有者（或 1 号位，若阵亡则首位存活者）
+		if #lu == 0 then
+			return { mode = "empty", targets = {}, want_dist = nil, span = 0 }
+		end
+
+		local anchor = nil
+		if raw_type(anchor_slot) == "number" and anchor_slot >= 1 then
+			for i = 1, #lu do
+				if lu[i].slot == anchor_slot then anchor = lu[i] break end
+			end
+		end
+		if not anchor then
+			for i = 1, #lu do
+				if lu[i].slot == 1 then anchor = lu[i] break end
+			end
+		end
+		if not anchor then
+			anchor = lu[1]
+		end
+
+		-- 若有队友就在锚点附近（<= SHARED_SPLIT_NEAR_SPAN），自动并入同屏；全员分散时自然退回只跟锚点（1号/录像拥有者）
+		local selected = { anchor }
+		local seen_u = { [anchor.unit] = true }
+		local r2 = CFG.SHARED_SPLIT_NEAR_SPAN * CFG.SHARED_SPLIT_NEAR_SPAN
+		for i = 1, #lu do
+			local item = lu[i]
+			if item ~= anchor and not seen_u[item.unit] then
+				local dx = (item.x or 0) - (anchor.x or 0)
+				local dy = (item.y or 0) - (anchor.y or 0)
+				if (dx * dx + dy * dy) <= r2 then
+					seen_u[item.unit] = true
+					selected[#selected + 1] = item
+				end
+			end
+		end
+
+		if #selected == 1 then
+			return { mode = "split_anchor", targets = selected, want_dist = nil, span = 0 }
+		end
+
+		local span = pair_max_span_xy(selected)
+		local want_dist = nil
+		if span > CFG.SHARED_ZOOM_MIN_SPAN then
+			local denom = mmax(1, CFG.SHARED_ZOOM_MAX_SPAN - CFG.SHARED_ZOOM_MIN_SPAN)
+			local t = (span - CFG.SHARED_ZOOM_MIN_SPAN) / denom
+			if t < 0 then t = 0 elseif t > 1 then t = 1 end
+			want_dist = CFG.SHARED_ZOOM_BASE_DIST + (CFG.SHARED_ZOOM_MAX_DIST - CFG.SHARED_ZOOM_BASE_DIST) * t
+		end
+		return { mode = "split_group", targets = selected, want_dist = want_dist, span = span }
+	end
+
+	-- 直接从原版 Hud 实例的 hud_info + players 计算每个在场玩家状态栏的精确屏幕像素矩形
+	-- 不依赖 Hud.draw_hud_background 钩子与跨帧缓存，天然兼容原版 4 人与 hellbox_8p 4×4 排布及任意 ui_scale
+	-- 【源码】lua__hud__hud.lua:1407-1418, 1972-1987 / lua__gui__hd_gui.lua:40-44, 658-677
+	function CoreUtil.compute_hud_panel_rects(hud_inst, gui, fallback_players)
+		local rects = {}
+		if raw_type(hud_inst) ~= "table" or raw_type(gui) ~= "table" then
+			return rects
+		end
+		local hud_info = hud_inst.hud_info
+		local players = raw_type(hud_inst.players) == "table" and hud_inst.players or fallback_players
+		if raw_type(hud_info) ~= "table" or raw_type(players) ~= "table" then
+			return rects
+		end
+
+		local sc = (raw_type(gui.ui_scale) == "number" and gui.ui_scale > 0) and gui.ui_scale or 1
+		local ox = raw_type(gui.resolution_offset_x) == "number" and gui.resolution_offset_x or 0
+		local oy = raw_type(gui.resolution_offset_y) == "number" and gui.resolution_offset_y or 0
+
+		local function read_xy(v)
+			if not v then return nil, nil end
+			if raw_type(v) == "table" then
+				if raw_type(v.x) == "number" and raw_type(v.y) == "number" then
+					return v.x, v.y
+				end
+				return nil, nil
+			end
+			local v3 = rawget(_G, "Vector3")
+			if v3 and raw_type(v3.to_elements) == "function" then
+				local ok, vx, vy = pcall(v3.to_elements, v)
+				if ok and raw_type(vx) == "number" and raw_type(vy) == "number" then
+					return vx, vy
+				end
+			end
+			local ok_x, vx = pcall(function() return v.x end)
+			local ok_y, vy = pcall(function() return v.y end)
+			if ok_x and ok_y and raw_type(vx) == "number" and raw_type(vy) == "number" then
+				return vx, vy
+			end
+			return nil, nil
+		end
+
+		local n = #players
+		for i = 1, n do
+			local p = players[i]
+			local info = hud_info[i]
+			if raw_type(p) == "table" and raw_type(info) == "table" and not info._hb8_hidden then
+				local exists = false
+				if p.player_go and raw_type(p.player_go.exists) == "function" then
+					local ok_e, ex = pcall(p.player_go.exists, p.player_go)
+					exists = (ok_e and ex == true)
+				end
+				if exists then
+					local dx, dy = read_xy(info.player_hud_pos)
+					if not dx and raw_type(hud_inst.get_player_hud_pos) == "function" then
+						local ok_p, gp = pcall(hud_inst.get_player_hud_pos, hud_inst, i)
+						if ok_p and gp then
+							dx, dy = read_xy(gp)
+						end
+					end
+					if dx and dy then
+						local dw = (raw_type(info.width) == "number" and info.width > 0) and info.width or 248
+						local dh = (raw_type(info.current_height) == "number" and info.current_height > 0) and info.current_height
+							or ((raw_type(info.target_height) == "number" and info.target_height > 0) and info.target_height or CFG.HUD_PANEL_NORMAL_H)
+						local real_slot = i
+						if p.player_go and raw_type(p.player_go.get) == "function" then
+							local ok_i, idx = pcall(p.player_go.get, p.player_go, "index")
+							if ok_i and raw_type(idx) == "number" and idx >= 1 and idx <= CFG.MP8_MAX_PLAYERS then
+								real_slot = floor(idx)
+							end
+						end
+						-- 原版 basicbox_01 面板高度即 height（已含 color_bar=6 与 name_bar=29），外框上下各 1px
+						rects[real_slot] = {
+							slot = real_slot,
+							list_idx = i,
+							x = dx * sc + ox,
+							y = dy * sc + oy,
+							w = dw * sc,
+							h = dh * sc,
+						}
+					end
+				end
+			end
+		end
+		return rects
+	end
+
 	-- 客机录像 RPC 静态过滤规则（ReplayPlayer 与 IntensityScanner 共用，保证收集与实际分发一致）
 	-- 返回: allow(bool), drop_reason(nil | "to_drop" | "master_only")
 	function CoreUtil.should_accept_client_rpc(rname, dir, tmode)
@@ -3888,6 +4099,9 @@ do
 		step_cam_slot = CoreUtil.step_cam_slot,
 		default_cam_slot = CoreUtil.default_cam_slot,
 		format_cam_label = CoreUtil.format_cam_label,
+		is_peer_mode_wire = CoreUtil.is_peer_mode_wire,
+		compute_shared_cam_plan = CoreUtil.compute_shared_cam_plan,
+		compute_hud_panel_rects = CoreUtil.compute_hud_panel_rects,
 		NrecStream = NrecStream,
 		NrecFile = NrecFile,
 		IntensityScanner = IntensityScanner,
@@ -3927,10 +4141,14 @@ do
 		suppress_death_fx = false, -- Seek 及后置步进期间屏蔽 on_dead/on_bleed_dead 惨叫与血花
 		suppress_obj_banner_frames = 0, -- Seek 落地帧静默 MissionManager 完成横幅，防延迟字段同步误弹
 		initial_pump_done = false,
-		cam_mode = 0, -- 0 = ALL，1..8 = 指定玩家槽位
+		cam_mode = 0, -- 0 = 公共视角（原游戏同屏/分屏兼容），1..13 = 跟随指定玩家槽位
 		cam_label = "ALL",
-		cam_follow_av = nil, -- 当前正在跟的 avatar_unit，用于检测首次出现/复活/换新身体
+		default_cam_slot = 1, -- 本局默认槽位（录像拥有者 / 1号位，供切回跟随与全员分屏分散时锚定）
+		cam_last_follow_slot = 1, -- 上次跟随的玩家槽位（公共↔跟随一键切换时恢复）
+		cam_follow_av = nil, -- 当前正在跟的单位（人物或所乘载具），用于检测首次出现/复活/换新身体
 		cam_snap_pending = false, -- 为真时下一帧通过 interp=1/dt 直接到位到原版跟随取景
+		shared_cam_dist = nil, -- 公共视角动态拉远平滑缓存（米）
+		shared_cam_submode = nil, -- 公共视角当前子模式（vanilla / split_group / split_anchor / empty）
 		scanner = nil, -- IntensityScanner 实例（分帧扫描波形与关键时刻）
 		scanner_applied = false,
 		-- 关卡实体"藏不删"与单向变化/残骸恢复表
@@ -4762,6 +4980,10 @@ do
 		R.snapped_first_char = false
 		R.cam_follow_av = nil
 		R.cam_snap_pending = false
+		R.default_cam_slot = 1
+		R.cam_last_follow_slot = 1
+		R.shared_cam_dist = nil
+		R.shared_cam_submode = nil
 		R.logged_cam_follow_fix = false
 		R.logged_cam_follow_mul = false
 		R.logged_cam_upd_err = false
@@ -4824,19 +5046,98 @@ do
 		local sg = R.state_game
 		if not sg then return nil end
 		local players = sg.players
-		if raw_type(players) == "table" then
-			local pinfo = players[slot_idx]
-			if pinfo and pinfo.player_go and pinfo.player_go:exists() then
+		if raw_type(players) ~= "table" then return nil end
+
+		local function avatar_of(pinfo)
+			if raw_type(pinfo) == "table" and pinfo.player_go and pinfo.player_go:exists() then
 				local av = pinfo.player_go:get("avatar_unit")
 				if av and Unit.alive(av) then
 					return av
 				end
 			end
+			return nil
 		end
-		return nil
+
+		local direct = players[slot_idx]
+		if raw_type(direct) == "table" and direct.player_go and direct.player_go:exists() then
+			local ok_i, idx = pcall(direct.player_go.get, direct.player_go, "index")
+			if not ok_i or raw_type(idx) ~= "number" or floor(idx) == slot_idx then
+				return avatar_of(direct)
+			end
+		end
+		-- 兜底按 player_go:get("index") 匹配，防止重排/热加入槽位索引与数组下标不一致
+		for i = 1, #players do
+			local pinfo = players[i]
+			if raw_type(pinfo) == "table" and pinfo.player_go and pinfo.player_go:exists() then
+				local ok_i, idx = pcall(pinfo.player_go.get, pinfo.player_go, "index")
+				if ok_i and raw_type(idx) == "number" and floor(idx) == slot_idx then
+					return avatar_of(pinfo)
+				end
+			end
+		end
+		return avatar_of(direct)
 	end
 
-	-- 收集当前所有活着玩家的 avatar_unit（供 ALL 模式替代回放里原本为空的原版 CameraManager.targets）
+	-- 获取玩家当前应跟随的镜头单位（乘载具/机甲时优先跟载具单位，否则跟人物本体）
+	local function find_player_camera_unit_by_slot(slot_idx)
+		local av = find_player_avatar_by_slot(slot_idx)
+		if not av then return nil, nil end
+		local ea = rawget(_G, "EntityAux")
+		if raw_type(ea) == "table" and raw_type(ea.state) == "function" then
+			local ok_c, cst = pcall(ea.state, av, "character")
+			if ok_c and raw_type(cst) == "table" and cst.current_seat_unit and Unit.alive(cst.current_seat_unit) then
+				return cst.current_seat_unit, av
+			end
+		end
+		return av, av
+	end
+
+	local function safe_unit_xy(u)
+		if not u or not Unit.alive(u) then return nil, nil end
+		local ok, p = pcall(Unit.world_position, u, 0)
+		if ok and p then
+			local x, y = Vector3.to_elements(p)
+			if raw_type(x) == "number" and raw_type(y) == "number" then
+				return x, y
+			end
+		end
+		return nil, nil
+	end
+
+	local function sanitize_target_props(props)
+		if raw_type(props) == "table" and not CoreUtil.is_peer_mode_wire(props) then
+			return props
+		end
+		return { look_ahead = 0, bias = 1, is_reverse = false }
+	end
+
+	-- 收集当前所有活着玩家的镜头单位与坐标（按槽位升序，供公共视角在全员分屏时规划）
+	local function collect_live_player_units(saved_targets)
+		local sg = R.state_game
+		local players = sg and sg.players
+		if raw_type(players) ~= "table" then return {} end
+		local out = {}
+		local max_slot = mmax(#players, CFG.MP8_MAX_PLAYERS)
+		for slot = 1, max_slot do
+			local focus_u = find_player_camera_unit_by_slot(slot)
+			if focus_u then
+				local x, y = safe_unit_xy(focus_u)
+				if x and y then
+					local raw_p = raw_type(saved_targets) == "table" and saved_targets[focus_u] or nil
+					out[#out + 1] = {
+						unit = focus_u,
+						slot = slot,
+						x = x,
+						y = y,
+						props = sanitize_target_props(raw_p),
+					}
+				end
+			end
+		end
+		return out
+	end
+
+	-- 收集当前所有活着玩家的 avatar_unit（保留供淡入/过渡就绪判断使用）
 	local function collect_live_player_avatars(saved_targets)
 		local sg = R.state_game
 		local players = sg and sg.players
@@ -4846,7 +5147,7 @@ do
 		for i = 1, #players do
 			local av = find_player_avatar_by_slot(i)
 			if av then
-				out[av] = (raw_type(saved_targets) == "table" and saved_targets[av]) or { look_ahead = 0, bias = 1 }
+				out[av] = sanitize_target_props(raw_type(saved_targets) == "table" and saved_targets[av] or nil)
 				cnt = cnt + 1
 			end
 		end
@@ -4856,13 +5157,36 @@ do
 	local function get_preferred_camera_pos(fallback_kf_pos)
 		local sg = R.state_game
 		if R.cam_mode >= 1 and R.cam_mode <= CFG.MP8_MAX_PLAYERS then
-			local av = find_player_avatar_by_slot(R.cam_mode)
-			if av and Unit.alive(av) then
-				local ok, p = pcall(Unit.world_position, av, 0)
-				if ok and p then
-					local x, y = Vector3.to_elements(p)
-					return x, y
+			local focus_u = find_player_camera_unit_by_slot(R.cam_mode)
+			if focus_u then
+				local x, y = safe_unit_xy(focus_u)
+				if x and y then return x, y end
+			end
+		else
+			-- 公共视角优先对准原版 camera_target 活跃组，若为空（全员分屏）则对准默认槽位（录像拥有者/1号位）
+			local cm = rawget(_G, "CameraManager")
+			local saved = cm and cm.targets
+			local vt = {}
+			if raw_type(saved) == "table" then
+				for u, props in pairs(saved) do
+					if not CoreUtil.is_peer_mode_wire(props) then
+						local x, y = safe_unit_xy(u)
+						if x and y then
+							vt[#vt + 1] = { unit = u, x = x, y = y, props = props }
+						end
+					end
 				end
+			end
+			local lu = collect_live_player_units(saved)
+			local anchor = (R.default_cam_slot and R.default_cam_slot >= 1) and R.default_cam_slot or 1
+			local plan = CoreUtil.compute_shared_cam_plan(vt, lu, anchor)
+			if plan and #plan.targets > 0 then
+				local sx, sy = 0, 0
+				for i = 1, #plan.targets do
+					sx = sx + plan.targets[i].x
+					sy = sy + plan.targets[i].y
+				end
+				return sx / #plan.targets, sy / #plan.targets
 			end
 		end
 		if sg and sg.entity_manager then
@@ -4871,9 +5195,8 @@ do
 				local sx, sy, cnt = 0, 0, 0
 				for unit in pairs(chars) do
 					if Unit.alive(unit) then
-						local ok_p, p = pcall(Unit.world_position, unit, 0)
-						if ok_p and p then
-							local x, y = Vector3.to_elements(p)
+						local x, y = safe_unit_xy(unit)
+						if x and y then
 							sx = sx + x
 							sy = sy + y
 							cnt = cnt + 1
@@ -5374,10 +5697,16 @@ do
 		R.has_faded_in = false
 		R.fade_in_timer = 0
 		R.has_8p_slots = (need_slots > CFG.VANILLA_MAX_PLAYERS)
-		-- 2026-11-28 用户要：回放视角跟着某个人（分屏局全队散开，框全队看不清），开场跟录像的人自己
-		R.cam_mode = CoreUtil.default_cam_slot(nrec.roster)
+		-- 2026-12-02 用户定：默认公共视角（原游戏同屏，全员分屏分散时优先锚定录像拥有者/1号位），
+		-- 支持点底部按钮/V 键在「公共↔跟随」切换，点任意玩家 HUD 卡片直接跟随该玩家
+		local def_slot = CoreUtil.default_cam_slot(nrec.roster)
+		R.default_cam_slot = (def_slot and def_slot >= 1) and def_slot or 1
+		R.cam_last_follow_slot = R.default_cam_slot
+		R.cam_mode = 0
 		R.cam_follow_av = nil
 		R.cam_snap_pending = true
+		R.shared_cam_dist = nil
+		R.shared_cam_submode = nil
 		update_cam_label()
 		R.consumed_trigger_path = nrec_path
 		-- 需求 4：确认打开录像即将进入回放，立即删除 netplay.txt（失败则改名为 netplay-done.txt）
@@ -5480,6 +5809,7 @@ do
 			faster = np("9"),
 			cam_next = np("0"),
 			cam_alt = np("8"),
+			cam_toggle = resolve_key_idx({ "v" }),
 			-- 2026-11-28 跟分屏阵亡观战一样：W/A 上一位，S/D 下一位
 			cam_w = resolve_key_idx({ "w" }),
 			cam_a = resolve_key_idx({ "a" }),
@@ -5490,10 +5820,10 @@ do
 			chat = resolve_key_idx(chat_cands),
 		}
 		log_msg(sformat(
-			"快捷键索引解析完成: space=%s left=%s right=%s up=%s down=%s esc=%s tab=%s l=%s chat=%s | num5=%s num4=%s num6=%s num1=%s num3=%s num7=%s num9=%s num0=%s num8=%s",
+			"快捷键索引解析完成: space=%s left=%s right=%s up=%s down=%s esc=%s tab=%s l=%s v=%s chat=%s | num5=%s num4=%s num6=%s num1=%s num3=%s num7=%s num9=%s num0=%s num8=%s",
 			tostring(R.keys.space), tostring(R.keys.left), tostring(R.keys.right),
 			tostring(R.keys.up), tostring(R.keys.down), tostring(R.keys.esc),
-			tostring(R.keys.tab), tostring(R.keys.light), tostring(R.keys.chat),
+			tostring(R.keys.tab), tostring(R.keys.light), tostring(R.keys.cam_toggle), tostring(R.keys.chat),
 			tostring(R.keys.pause), tostring(R.keys.back_10), tostring(R.keys.fwd_10),
 			tostring(R.keys.back_60), tostring(R.keys.fwd_60),
 			tostring(R.keys.slower), tostring(R.keys.faster),
@@ -5927,6 +6257,65 @@ do
 		end
 	end
 
+	-- 统一切换回放视角（0 = 公共视角；1..13 = 跟随指定槽位），同步 Toast、上次跟随槽位与日志
+	function BarUI.set_cam_mode(target_mode, source_tag)
+		BarUI.detect_locale_only()
+		local cn = R.ui.is_chinese
+		local mode = (raw_type(target_mode) == "number" and target_mode >= 1 and target_mode <= CFG.MP8_MAX_PLAYERS)
+			and floor(target_mode) or 0
+		R.cam_mode = mode
+		if mode >= 1 then
+			R.cam_last_follow_slot = mode
+		end
+		R.cam_follow_av = nil
+		R.cam_snap_pending = true
+		R.shared_cam_submode = nil
+		update_cam_label()
+		if mode == 0 then
+			BarUI.show_toast(cn and "视角: 公共视角（V 切换跟随）" or "Camera: Shared (V to follow)", 1.8)
+		else
+			local has_av = (find_player_camera_unit_by_slot(mode) ~= nil)
+			if has_av then
+				BarUI.show_toast((cn and "跟随视角: " or "Follow: ") .. R.cam_label, 1.8)
+			else
+				BarUI.show_toast(
+					(cn and "跟随视角: " or "Follow: ") .. R.cam_label .. (cn and "（当前阵亡/待命）" or " (dead/waiting)"),
+					2.2
+				)
+			end
+		end
+		log_msg("回放视角切换(" .. tostring(source_tag or "user") .. ") -> " .. R.cam_label .. " (mode=" .. tostring(mode) .. ")", "INFO")
+	end
+
+	-- 一键在「公共视角 ↔ 跟随视角」之间切换（公共→跟随恢复上次跟随槽位或录像拥有者/1号位）
+	function BarUI.toggle_cam_mode(source_tag)
+		if R.cam_mode == 0 then
+			local slots = CoreUtil.collect_cam_slots(R.nrec and R.nrec.roster, R.state_game and R.state_game.players)
+			local pick = R.cam_last_follow_slot
+			local valid = false
+			if raw_type(pick) == "number" and pick >= 1 then
+				for i = 1, #slots do
+					if slots[i] == pick then valid = true break end
+				end
+			end
+			if not valid then
+				pick = R.default_cam_slot
+				if raw_type(pick) == "number" and pick >= 1 then
+					for i = 1, #slots do
+						if slots[i] == pick then valid = true break end
+					end
+				end
+			end
+			if not valid then
+				pick = slots[1] or 1
+			end
+			BarUI.set_cam_mode(pick, source_tag or "toggle")
+		else
+			R.cam_last_follow_slot = R.cam_mode
+			BarUI.set_cam_mode(0, source_tag or "toggle")
+		end
+	end
+
 	-- 画面中央半透明播放/暂停大图标（表示当前状态：暂停中/播完停住画暂停双竖杠，播放中画播放三角）
 	function BarUI.draw_center_play_icon(gui, sw, sh, bs, layer, p, alpha)
 		if raw_type(alpha) ~= "number" or alpha <= 0 then return end
@@ -6045,10 +6434,35 @@ do
 		local just_released = (not left_down) and ui.prev_left_down
 		ui.prev_left_down = left_down
 
-		-- 回放点击角色 HUD 面板切换视角（避开下方进度条，且未隐藏 HUD、未拖动进度条时生效）
+		-- 直接从 Hud 实例的 hud_info + players 实时计算每个在场玩家状态栏的屏幕像素矩形（不依赖 draw_hud_background 钩子）
+		if not R.hud_hidden then
+			R.hud_panel_rects = CoreUtil.compute_hud_panel_rects(hud_inst, gui, R.state_game and R.state_game.players)
+			if not R.bar_diag or not R.bar_diag.hud_rects_ready then
+				local cnt, sample = 0, nil
+				for slot, rect in pairs(R.hud_panel_rects) do
+					cnt = cnt + 1
+					if not sample or slot < sample.slot then sample = rect end
+				end
+				if cnt > 0 and sample then
+					bar_diag_once("hud_rects_ready", sformat(
+						"玩家 HUD 点击区就绪: %d 个面板，示例 P%d=(%.0f,%.0f %.0fx%.0f)",
+						cnt, sample.slot, sample.x, sample.y, sample.w, sample.h
+					))
+				end
+			end
+		else
+			R.hud_panel_rects = {}
+		end
+
+		-- 回放点击角色 HUD 面板切换跟随视角（仅避开当前实际可见的进度条区域，且未隐藏 HUD、未拖动进度条时生效）
 		local hovered_hud = nil
 		if has_mouse and not R.hud_hidden and not ui.dragging then
-			local on_bar = BarUI.point_in_rect(mx, my, lay.bar_x, lay.bar_y, lay.bar_w, lay.bar_h)
+			local on_bar
+			if ui.bar_visible then
+				on_bar = BarUI.point_in_rect(mx, my, lay.bar_x, lay.bar_y, lay.bar_w, lay.bar_h)
+			else
+				on_bar = BarUI.point_in_rect(mx, my, lay.slim_x, lay.slim_y, lay.slim_w, lay.slim_h)
+			end
 			if not on_bar then
 				for _, rect in pairs(R.hud_panel_rects) do
 					if BarUI.point_in_rect(mx, my, rect.x, rect.y, rect.w, rect.h) then
@@ -6063,17 +6477,7 @@ do
 			if just_pressed then
 				local target_slot = hovered_hud.slot
 				if target_slot and target_slot >= 1 and target_slot <= CFG.MP8_MAX_PLAYERS then
-					R.cam_mode = target_slot
-					R.cam_follow_av = nil
-					R.cam_snap_pending = true
-					update_cam_label()
-					local has_av = (find_player_avatar_by_slot(target_slot) ~= nil)
-					if has_av then
-						BarUI.show_toast((ui.is_chinese and "视角: " or "Camera: ") .. R.cam_label, 1.8)
-					else
-						BarUI.show_toast((ui.is_chinese and "视角: " or "Camera: ") .. R.cam_label .. (ui.is_chinese and "（当前阵亡/待命）" or " (dead/waiting)"), 2.2)
-					end
-					log_msg("回放点击HUD切换视角 -> " .. R.cam_label .. " (slot=" .. tostring(target_slot) .. ")", "INFO")
+					BarUI.set_cam_mode(target_slot, "点击HUD")
 				end
 			end
 		end
@@ -6182,9 +6586,20 @@ do
 			local light_w = mmax(floor(40 * bs), floor(light_sample_w + 12 * bs))
 			local light_x = spd_x - floor(6 * bs) - light_w
 
+			local function build_cam_btn_label()
+				if R.cam_mode == 0 then
+					return ui.is_chinese and "公共视角" or "Shared"
+				end
+				return (ui.is_chinese and "跟随 P" or "Follow P") .. tostring(R.cam_mode)
+			end
+			local cam_label = build_cam_btn_label()
+			local cam_sample_w, cam_th = BarUI.measure_text(gui, ui.is_chinese and "公共视角" or "Follow P13")
+			local cam_w = mmax(floor(58 * bs), floor(cam_sample_w + 12 * bs))
+			local cam_x = light_x - floor(6 * bs) - cam_w
+
 			-- 中间轨道区（压低波形 + 关键时刻倒三角 + 播放头，全部容纳在 40 设计高内不越界）
 			local track_x = time_x + time_w + floor(10 * bs)
-			local track_w = mmax(100, light_x - floor(10 * bs) - track_x)
+			local track_w = mmax(100, cam_x - floor(10 * bs) - track_x)
 			local half_wave = mmax(6, floor(bar_h * 0.24))
 			local mid_y = bar_y + floor(bar_h * 0.42)
 			local mark_tip_y = mid_y + half_wave + mmax(2, floor(2 * bs))
@@ -6194,6 +6609,7 @@ do
 
 			-- 悬停命中判定
 			local h_play = has_mouse and BarUI.point_in_rect(mx, my, play_x, btn_y, play_w, btn_h)
+			local h_cam = has_mouse and BarUI.point_in_rect(mx, my, cam_x, btn_y, cam_w, btn_h)
 			local h_light = has_mouse and BarUI.point_in_rect(mx, my, light_x, btn_y, light_w, btn_h)
 			local h_spd = has_mouse and BarUI.point_in_rect(mx, my, spd_x, btn_y, spd_w, btn_h)
 			local h_exit = has_mouse and BarUI.point_in_rect(mx, my, exit_x, btn_y, exit_w, btn_h)
@@ -6224,9 +6640,12 @@ do
 				return floor(f * dur + 0.5)
 			end
 
-			if just_pressed and has_mouse then
+			if just_pressed and has_mouse and not hovered_hud then
 				if h_play then
 					BarUI.toggle_pause(p)
+				elseif h_cam then
+					BarUI.toggle_cam_mode("底栏按钮")
+					cam_label = build_cam_btn_label()
 				elseif h_light then
 					BarUI.toggle_light()
 					if ui.is_chinese then
@@ -6290,7 +6709,19 @@ do
 				layer + 2, hud_text_color(), nil
 			)
 
-			-- 3) 右侧开灯按钮 + 倍速按钮 + 退出回放按钮
+			-- 3) 右侧视角按钮 + 开灯按钮 + 倍速按钮 + 退出回放按钮
+			BarUI.draw_box_bordered(
+				gui, cam_x, btn_y, cam_w, btn_h, layer + 1,
+				h_cam and hud_panel_color(230) or hud_panel_color(90)
+			)
+			local act_cam_w = BarUI.measure_text(gui, cam_label)
+			BarUI.draw_text_px(
+				gui, cam_label,
+				floor(cam_x + (cam_w - act_cam_w) * 0.5),
+				floor(btn_y + btn_h * 0.5 - cam_th * 0.34),
+				layer + 2, (h_cam or R.cam_mode == 0) and y_col or hud_text_color(), nil
+			)
+
 			BarUI.draw_box_bordered(
 				gui, light_x, btn_y, light_w, btn_h, layer + 1,
 				h_light and hud_panel_color(230) or hud_panel_color(90)
@@ -6451,17 +6882,27 @@ do
 				end
 			end
 
-			-- 悬停玩家 HUD 面板高亮框（提示可直接左键切换视角）
-			if hovered_hud and not R.hud_hidden then
-				local hx, hy, hw, hh = floor(hovered_hud.x), floor(hovered_hud.y), floor(hovered_hud.w), floor(hovered_hud.h)
-				local bcol = (R.cam_mode == hovered_hud.slot)
-					and Color(235, 255, 225, 90)
-					or Color(210, 255, 190, 17)
-				local bw = mmax(2, floor(2 * bs))
-				BarUI.draw_rect_px(gui, hx - bw, hy - bw, hw + bw * 2, bw, layer + 1, bcol)
-				BarUI.draw_rect_px(gui, hx - bw, hy + hh, hw + bw * 2, bw, layer + 1, bcol)
-				BarUI.draw_rect_px(gui, hx - bw, hy, bw, hh, layer + 1, bcol)
-				BarUI.draw_rect_px(gui, hx + hw, hy, bw, hh, layer + 1, bcol)
+			-- 玩家 HUD 面板边框：跟随模式下常驻细黄框标出当前跟随玩家，悬停任意卡片显示高亮框提示可左键切换
+			if not R.hud_hidden then
+				local function draw_hud_outline(rect, bw, bcol, z_off)
+					local hx, hy, hw, hh = floor(rect.x), floor(rect.y), floor(rect.w), floor(rect.h)
+					BarUI.draw_rect_px(gui, hx - bw, hy - bw, hw + bw * 2, bw, layer + z_off, bcol)
+					BarUI.draw_rect_px(gui, hx - bw, hy + hh, hw + bw * 2, bw, layer + z_off, bcol)
+					BarUI.draw_rect_px(gui, hx - bw, hy, bw, hh, layer + z_off, bcol)
+					BarUI.draw_rect_px(gui, hx + hw, hy, bw, hh, layer + z_off, bcol)
+				end
+				if R.cam_mode >= 1 then
+					local active_rect = R.hud_panel_rects[R.cam_mode]
+					if active_rect and (not hovered_hud or hovered_hud.slot ~= active_rect.slot) then
+						draw_hud_outline(active_rect, mmax(1, floor(1.5 * bs)), Color(165, 255, 190, 17), 0.8)
+					end
+				end
+				if hovered_hud then
+					local bcol = (R.cam_mode == hovered_hud.slot)
+						and Color(245, 255, 230, 110)
+						or Color(225, 255, 190, 17)
+					draw_hud_outline(hovered_hud, mmax(2, floor(2 * bs)), bcol, 1.0)
+				end
 			end
 
 			-- 中央播放/暂停大图标（进度条收起时平滑淡出，不与进度条重叠）
@@ -6569,24 +7010,20 @@ do
 			local sp = p:step_speed(1)
 			log_msg(sformat("回放倍速 -> %.2fx", sp), "INFO")
 		end
-		if key_pressed(k.cam_next) or key_pressed(k.cam_alt) then
+		if key_pressed(k.cam_toggle) then
+			BarUI.toggle_cam_mode("V键")
+		elseif key_pressed(k.cam_next) or key_pressed(k.cam_alt) then
 			local slots = CoreUtil.collect_cam_slots(R.nrec and R.nrec.roster, R.state_game and R.state_game.players)
-			R.cam_mode = CoreUtil.next_cam_slot(R.cam_mode, slots)
-			R.cam_follow_av = nil
-			R.cam_snap_pending = true
-			update_cam_label()
-			log_msg("回放镜头切换 -> " .. R.cam_label, "INFO")
+			local nxt = CoreUtil.next_cam_slot(R.cam_mode, slots)
+			BarUI.set_cam_mode(nxt, "数字键")
 		else
 			local dir = 0
 			if key_pressed(k.cam_w) or key_pressed(k.cam_a) then dir = dir - 1 end
 			if key_pressed(k.cam_s) or key_pressed(k.cam_d) then dir = dir + 1 end
 			if dir ~= 0 then
 				local slots = CoreUtil.collect_cam_slots(R.nrec and R.nrec.roster, R.state_game and R.state_game.players)
-				R.cam_mode = CoreUtil.step_cam_slot(R.cam_mode, slots, dir)
-				R.cam_follow_av = nil
-				R.cam_snap_pending = true
-				update_cam_label()
-				log_msg("回放镜头切换(WASD) -> " .. R.cam_label, "INFO")
+				local nxt = CoreUtil.step_cam_slot(R.cam_mode, slots, dir)
+				BarUI.set_cam_mode(nxt, "WASD")
 			end
 		end
 	end
@@ -6637,18 +7074,14 @@ do
 						log_msg(sformat("命令设定倍速 -> %.2fx", p.speed), "INFO")
 					end
 				elseif cam_arg then
-					if cam_arg == "all" or cam_arg == "0" then
-						R.cam_mode = 0
+					if cam_arg == "all" or cam_arg == "0" or cam_arg == "shared" then
+						BarUI.set_cam_mode(0, "命令")
 					else
 						local slot = tonumber(smatch(cam_arg, "(%d+)"))
 						if slot and slot >= 1 and slot <= CFG.MP8_MAX_PLAYERS then
-							R.cam_mode = slot
+							BarUI.set_cam_mode(slot, "命令")
 						end
 					end
-					R.cam_follow_av = nil
-					R.cam_snap_pending = true
-					update_cam_label()
-					log_msg("命令切换镜头 -> " .. R.cam_label, "INFO")
 				elseif low == "stop" or low == "exit" then
 					exit_replay_to_ship("cmd:stop")
 					return
@@ -7242,6 +7675,8 @@ do
 							R.snapped_first_char = false
 							R.cam_follow_av = nil
 							R.cam_snap_pending = true
+							R.shared_cam_dist = nil
+							R.shared_cam_submode = nil
 							R.logged_cam_follow_fix = false
 							R.logged_cam_follow_mul = false
 							R.light_on = false
@@ -7363,8 +7798,8 @@ do
 								BarUI.detect_locale_only()
 								BarUI.show_toast(
 									R.ui.is_chinese
-										and "Tab 隐藏界面 · 回车 消息记录 · L 开灯 · 按两下 ESC 退出"
-										or "Tab: Hide HUD | Enter: Chat | L: Light | 2x ESC: Exit",
+										and "点角色状态栏/WASD跟随 · V切公共视角 · Tab藏界面 · L开灯 · 双击ESC退出"
+										or "Click HUD/WASD: Follow | V: Shared | Tab: HUD | L: Light | 2x ESC: Exit",
 									CFG.START_HINT_SEC
 								)
 								log_msg("观战首帧淡入已触发", "INFO")
@@ -7567,18 +8002,19 @@ do
 					local next_targets = {}
 					local has_target = false
 					local want_snap = false
+					local want_dist = nil
 
 					if R.cam_mode >= 1 and R.cam_mode <= CFG.MP8_MAX_PLAYERS then
-						local av = find_player_avatar_by_slot(R.cam_mode)
-						if av and Unit.alive(av) then
-							-- 第一次找到要跟的人、或换了人、或复活/拖进度后换了新身体：这一帧直接到位到原版跟随取景
-							if av ~= R.cam_follow_av or R.cam_snap_pending then
-								R.cam_follow_av = av
+						local focus_u = find_player_camera_unit_by_slot(R.cam_mode)
+						if focus_u and Unit.alive(focus_u) then
+							-- 第一次找到要跟的人、或换了人、或上下载具/复活/拖进度后换了新身体：这一帧直接到位到原版跟随取景
+							if focus_u ~= R.cam_follow_av or R.cam_snap_pending then
+								R.cam_follow_av = focus_u
 								R.cam_snap_pending = true
 								want_snap = true
 							end
-							-- 原版 targets 的值是 {look_ahead, bias} 表，不能填 true
-							next_targets = { [av] = saved_targets[av] or { look_ahead = 0, bias = 1 } }
+							-- 过滤 CameraCTRL peer_modes 写入的倒车暗号，避免单人跟随反向抖动
+							next_targets = { [focus_u] = sanitize_target_props(saved_targets[focus_u]) }
 							has_target = true
 						else
 							-- 跟着的人阵亡或暂未出生：清空 targets 原地等待（不跳去全队），等他有身体时再直接到位
@@ -7586,11 +8022,33 @@ do
 							has_target = false
 						end
 					else
-						-- ALL 模式（cam_mode == 0）：换成当前所有活着玩家的身体；全灭时 targets={} 原地不动
-						local all_t, cnt = collect_live_player_avatars(saved_targets)
-						if cnt > 0 then
-							next_targets = all_t
+						-- 公共视角（cam_mode == 0）：
+						--   1) 原版同屏 / 部分分屏：复用原版 saved_targets（camera_target.active==true 的队友、载具、空投、撤离机）
+						--   2) 全员分屏（saved_targets 为空）：优先锚定录像拥有者 / 1号位，近距队友自动同屏并轻度拉高镜头；全员分散按原逻辑跟锚点
+						local vt = {}
+						for u, props in pairs(saved_targets) do
+							if not CoreUtil.is_peer_mode_wire(props) then
+								local x, y = safe_unit_xy(u)
+								if x and y then
+									vt[#vt + 1] = { unit = u, x = x, y = y, props = props }
+								end
+							end
+						end
+						local lu = collect_live_player_units(saved_targets)
+						local anchor = (R.default_cam_slot and R.default_cam_slot >= 1) and R.default_cam_slot or 1
+						local plan = CoreUtil.compute_shared_cam_plan(vt, lu, anchor)
+						if plan and #plan.targets > 0 then
+							for i = 1, #plan.targets do
+								local item = plan.targets[i]
+								next_targets[item.unit] = sanitize_target_props(item.props)
+							end
 							has_target = true
+							want_dist = plan.want_dist
+							if R.shared_cam_submode ~= plan.mode then
+								R.shared_cam_submode = plan.mode
+								log_msg(sformat("公共视角策略 -> %s (targets=%d, span=%.1fm, dist=%s)",
+									tostring(plan.mode), #plan.targets, plan.span or 0, tostring(want_dist or "vanilla")), "INFO")
+							end
 							if R.cam_snap_pending then
 								want_snap = true
 							end
@@ -7601,7 +8059,7 @@ do
 					end
 
 					-- 进 StateGame 时原版把镜头设成 "static"（state_game.lua:688/719），仅在本地角色/特定战备激活 camera_target 时切回 "follow"；
-					-- 回放中本地 0 玩家，这里在真有身体可跟（单人或 ALL 模式）时主动切回 "follow"。
+					-- 回放中本地 0 玩家，这里在真有身体可跟（单人或公共模式）时主动切回 "follow"。
 					-- 没有身体时不切：follow 且 0 个目标时原版不更新朝向（camera_manager.lua 只在有目标或 static 分支里算 rotation），
 					-- 开场第一个身体出现前若已切 follow，镜头会保持 init 时的单位朝向（看向地平线）；保持 static 则朝向正确、位置不动。
 					if has_target and self.state ~= "follow" and raw_type(self.set_state) == "function" then
@@ -7619,7 +8077,29 @@ do
 					end
 
 					local saved_interp = self.follow_position_interp
+					local saved_min_dist = self.min_follow_distance
+					local saved_max_dist = self.max_follow_distance
 					local call_dt = raw_type(dt) == "number" and dt or 0
+
+					-- 公共视角动态拉远平滑：非拉远态平滑回落至原版距离，避免高度突跳
+					local base_dist = raw_type(saved_min_dist) == "number" and saved_min_dist or CFG.SHARED_ZOOM_BASE_DIST
+					local target_dist = (R.cam_mode == 0 and raw_type(want_dist) == "number") and want_dist or base_dist
+					if R.cam_mode ~= 0 or want_snap then
+						R.shared_cam_dist = target_dist
+					else
+						local cur_d = raw_type(R.shared_cam_dist) == "number" and R.shared_cam_dist or base_dist
+						if call_dt > 0 then
+							local alpha = mmin(1, call_dt * CFG.SHARED_ZOOM_INTERP)
+							cur_d = cur_d + (target_dist - cur_d) * alpha
+						end
+						if abs(cur_d - target_dist) < 0.05 then cur_d = target_dist end
+						R.shared_cam_dist = cur_d
+					end
+					if R.cam_mode == 0 and raw_type(R.shared_cam_dist) == "number" and abs(R.shared_cam_dist - base_dist) > 0.05 then
+						self.min_follow_distance = R.shared_cam_dist
+						self.max_follow_distance = R.shared_cam_dist
+					end
+
 					if has_target and want_snap and call_dt > 0 then
 						local eff_dt = mmax(CFG.CAM_SNAP_MIN_DT, call_dt)
 						self.follow_position_interp = 1 / eff_dt
@@ -7639,6 +8119,8 @@ do
 					local ok, r1, r2 = pcall(orig_cam_upd, self, dt, ...)
 					self.targets = saved_targets
 					self.follow_position_interp = saved_interp
+					self.min_follow_distance = saved_min_dist
+					self.max_follow_distance = saved_max_dist
 					if ok then return r1, r2 end
 					if not R.logged_cam_upd_err then
 						R.logged_cam_upd_err = true
@@ -7649,9 +8131,8 @@ do
 			end
 		end
 
-		-- Hud：挂载 Hud.update（每帧仅执行一次，支持 Tab 隐藏/显示原版 HUD 且保留 hd_gui 进度条）
-		-- 以及 Hud.draw_hud / Hud.draw_hud_background 记录每个玩家状态栏的真实屏幕像素矩形（供点击切视角）
-		-- 【源码】lua__hud__hud.lua:587-593, 785-805, 925-990, 1281-1435
+		-- Hud：挂载 Hud.update（支持 Tab 隐藏/显示原版 HUD 且保留 hd_gui 进度条；玩家状态栏点击区改为在 BarUI 中直读 hud_info 计算）
+		-- 【源码】lua__hud__hud.lua:587-593, 925-990
 		local hud = rawget(_G, "Hud")
 		if raw_type(hud) == "table" and not R.hooked.Hud then
 			R.hooked.Hud = true
@@ -7659,8 +8140,6 @@ do
 			if raw_type(orig_hud_upd) == "function" then
 				hud.update = function(self, ...)
 					if R.active and R.in_game then
-						R.hud_panel_rects = {}
-						R.cur_hud_slot = nil
 						if R.hud_hidden then
 							self.hidden = true
 							R.hud_was_hidden_by_us = true
@@ -7679,53 +8158,6 @@ do
 						if not ok_b then bar_diag_once("hud_err", "Hud 路径出错: " .. tostring(err_b)) end
 					end
 					return r1, r2
-				end
-			end
-			local orig_draw_hud = hud.draw_hud
-			if raw_type(orig_draw_hud) == "function" then
-				hud.draw_hud = function(self, dt, unit, vp, slot_i, pos, health, inv, char, p, ...)
-					if not (R.active and R.in_game) then
-						return orig_draw_hud(self, dt, unit, vp, slot_i, pos, health, inv, char, p, ...)
-					end
-					local prev_slot = R.cur_hud_slot
-					local real_slot = slot_i
-					if raw_type(p) == "table" and p.player_go and raw_type(p.player_go.exists) == "function" then
-						local ok_e, ex = pcall(p.player_go.exists, p.player_go)
-						if ok_e and ex and raw_type(p.player_go.get) == "function" then
-							local ok_i, idx = pcall(p.player_go.get, p.player_go, "index")
-							if ok_i and raw_type(idx) == "number" and idx >= 1 then
-								real_slot = idx
-							end
-						end
-					end
-					R.cur_hud_slot = real_slot
-					local ok_d, r1, r2 = pcall(orig_draw_hud, self, dt, unit, vp, slot_i, pos, health, inv, char, p, ...)
-					R.cur_hud_slot = prev_slot
-					if not ok_d then error(r1, 0) end
-					return r1, r2
-				end
-			end
-			local orig_draw_bg = hud.draw_hud_background
-			if raw_type(orig_draw_bg) == "function" then
-				hud.draw_hud_background = function(self, info, is_main, unit, health, height, width, pos, layer, force, ...)
-					if R.active and R.in_game and not R.hud_hidden and R.cur_hud_slot then
-						local gui = self.hd_gui
-						if gui and pos and raw_type(width) == "number" and raw_type(height) == "number" then
-							local sc = gui.ui_scale or 1
-							local rx = (pos.x or 0) * sc + (gui.resolution_offset_x or 0)
-							local ry = (pos.y or 0) * sc + (gui.resolution_offset_y or 0)
-							local rw = width * sc
-							local rh = (height + 29) * sc
-							R.hud_panel_rects[R.cur_hud_slot] = {
-								slot = R.cur_hud_slot,
-								x = rx,
-								y = ry,
-								w = rw,
-								h = rh,
-							}
-						end
-					end
-					return orig_draw_bg(self, info, is_main, unit, health, height, width, pos, layer, force, ...)
 				end
 			end
 		end

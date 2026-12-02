@@ -92,14 +92,22 @@ do
 	local function publish_obj_lobby(text)
 		text = text or ""
 
-		if G.pub_obj == text then
-			return
-		end
-
 		local ng = rawget(_G, "NetworkGlobal")
 		local lobby = type(ng) == "table" and ng.lobby
 
 		if type(lobby) ~= "table" or not lobby.lobby then
+			G.pub_lobby = nil
+			G.pub_obj = nil
+
+			return
+		end
+
+		if G.pub_lobby ~= lobby.lobby then
+			G.pub_lobby = lobby.lobby
+			G.pub_obj = nil
+		end
+
+		if G.pub_obj == text then
 			return
 		end
 
