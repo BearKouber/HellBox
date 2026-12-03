@@ -97,12 +97,13 @@ def copy_public_support(target, compiler, app=None):
 
 
 def copy_private(target):
-    """开发者全数据版（--dev / --full）：把仓库外的 4 个私有文件放进包里的 private\（运行时由 mod/private_overlay.py 叠上去）。
+    """开发者全数据版（--dev / --full）：把仓库外的 4 个私有文件放进包里的 private 文件夹（运行时由 mod/private_overlay.py 叠上去）。
     找不到私有文件夹就停下来，免得打出一个「开发者版」其实是公开数据的包。"""
     sys.path.insert(0, os.path.join(ROOT, "mod"))
     import private_overlay
     src = private_overlay.folder()
-    assert src and os.path.abspath(src) != os.path.abspath(os.path.join(ROOT, "private")),         "开发者全数据版要用私有文件：没找到 HellBox-private 文件夹（或用环境变量 HELLBOX_PRIVATE 指定）"
+    assert src and os.path.abspath(src) != os.path.abspath(os.path.join(ROOT, "private")), \
+        "开发者全数据版要用私有文件：没找到 HellBox-private 文件夹（或用环境变量 HELLBOX_PRIVATE 指定）"
     for rel in private_overlay.FILES:
         if rel.startswith("tools/"):
             continue
