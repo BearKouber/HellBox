@@ -119,10 +119,8 @@ def table(game_dir):
             return None
         try:
             os.makedirs(os.path.dirname(CACHE), exist_ok=True)
-            tmp = CACHE + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump({"key": key, "fonts": fonts}, f)
-            os.replace(tmp, CACHE)
+            import safe_write
+            safe_write.write_text(CACHE, json.dumps({"key": key, "fonts": fonts}))
         except OSError:
             pass
         return fonts

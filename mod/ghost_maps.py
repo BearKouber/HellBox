@@ -14,12 +14,13 @@ import hashlib
 import os
 import struct
 
+import places
 import safe_write
 from bundle import compress, decompress, murmur64a
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "ghost_shading.bin")
-GAME_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "Arrowhead", "Helldivers", "hellbox")
+GAME_DIR = places.HB_DIR
 BACKUP_DIR = os.path.join(GAME_DIR, "backup", "maps")
 LIST = os.path.join(GAME_DIR, "ghost-maps.txt")
 SE = murmur64a(b"shading_environment")

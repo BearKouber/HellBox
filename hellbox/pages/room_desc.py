@@ -6,8 +6,10 @@ import os
 import time
 
 import paths
+import places
+import safe_write
 
-HB_DIR = os.path.join(os.environ.get("APPDATA", ""), "Arrowhead", "Helldivers", "hellbox")
+HB_DIR = places.HB_DIR
 FILE = os.path.join(HB_DIR, "room-desc.txt")
 DATA_LIVE = os.path.join(HB_DIR, "data-live.txt")
 WORDS = os.path.join(paths.ROOT, "ai", "room_words.json")
@@ -291,10 +293,7 @@ def refresh(en=None):
         if _read(FILE) == new:
             return False
         os.makedirs(HB_DIR, exist_ok=True)
-        tmp = FILE + ".tmp"
-        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-            f.write(new)
-        os.replace(tmp, FILE)
+        safe_write.write_text(FILE, new)
         return True
     except (OSError, ImportError, ValueError, TypeError):
         return False

@@ -9,12 +9,12 @@ import functools
 import hashlib
 import json
 import math
-import os
 import struct
 import zlib
 from pathlib import Path
 
 import paths
+import safe_write
 from pages import play_modes as pm
 
 try:
@@ -2040,9 +2040,7 @@ def load_library(path=None):
 def save_library(items, path=None):
     fp = Path(path) if path else FILE
     fp.parent.mkdir(parents=True, exist_ok=True)
-    tmp = fp.with_suffix(".tmp")
-    tmp.write_text(json.dumps({"version": 1, "items": items[:MAX_ITEMS]}, ensure_ascii=False, indent=1), encoding="utf-8")
-    os.replace(tmp, fp)
+    safe_write.write_text(fp, json.dumps({"version": 1, "items": items[:MAX_ITEMS]}, ensure_ascii=False, indent=1), crlf=True)
 
 
 def active_payloads(path=None):

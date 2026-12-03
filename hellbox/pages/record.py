@@ -6,12 +6,10 @@
 - 开着时可以在「战绩」里点开一局按「回放」重看；这些录像也是训练 AI 队友的数据（用户要求说明里写上，请玩家留着）。
 - 2026-11-28 用户要求录像文件夹可选：默认还是原来的位置（更新后也找得到旧录像、可以自己删），可以换到别的盘；
   选的文件夹写进 hellbox\\netrec-dir.txt（netrec_index.set_netrec_dir），游戏录制和战绩回放都跟着走。
-- find_pid 留在这里：netrec_index.is_game_running 用它判断游戏有没有开（发布版不带 pymem，用 ctypes）。
+- 游戏开没开着：mod/gameproc.py（2026-12-03 整理，原来这里的 find_pid 搬过去了）。
 """
-import ctypes
 import os
 import sys
-from ctypes import wintypes
 
 import netrec_index
 import ui
@@ -38,36 +36,6 @@ ASK_TEXT = ("作者正在做潜兵 AI（会自己打的队友），需要真人�
 # 2026-11-28 用户：「录下每局」里的解释文字都删掉（打开开关时弹的提示保留）；说明改放悬停底栏
 
 
-# ---------------------------------------------------------------- 找游戏进程（netrec_index.is_game_running 用）
-class PROCESSENTRY32W(ctypes.Structure):
-    _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD),
-                ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", wintypes.DWORD),
-                ("cntThreads", wintypes.DWORD), ("th32ParentProcessID", wintypes.DWORD),
-                ("pcPriClassBase", ctypes.c_long), ("dwFlags", wintypes.DWORD),
-                ("szExeFile", ctypes.c_wchar * 260)]
-
-
-def find_pid(name):
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
-    k32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
-    k32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
-    k32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
-    k32.CloseHandle.argtypes = [wintypes.HANDLE]
-    snap = k32.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
-    if not snap or snap == wintypes.HANDLE(-1).value:
-        return None
-    try:
-        e = PROCESSENTRY32W()
-        e.dwSize = ctypes.sizeof(e)
-        ok = k32.Process32FirstW(snap, ctypes.byref(e))
-        while ok:
-            if e.szExeFile.lower() == name.lower():
-                return e.th32ProcessID
-            ok = k32.Process32NextW(snap, ctypes.byref(e))
-    finally:
-        k32.CloseHandle(snap)
-    return None
 
 
 def _recordings(folder=None):

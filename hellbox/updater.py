@@ -19,12 +19,14 @@ import tempfile
 import urllib.request
 import zipfile
 
+import places
+
 REPO = "BearKouber/HellBox"
 API = f"https://api.github.com/repos/{REPO}/releases/latest"
 PAGE = f"https://github.com/{REPO}/releases/latest"
 AGENT = "HellBox-updater"
 TIMEOUT = 15
-STATE_DIR = os.path.join(os.environ.get("APPDATA", ""), "Arrowhead", "Helldivers", "hellbox")
+STATE_DIR = places.HB_DIR
 RESULT_FILE = os.path.join(STATE_DIR, "update-result.txt")
 WORK = os.path.join(tempfile.gettempdir(), "HellBox-update")
 

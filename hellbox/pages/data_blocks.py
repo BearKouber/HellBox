@@ -3,10 +3,11 @@
 """
 import copy
 import json
-import os
 from pathlib import Path
 
 import paths
+import places
+import safe_write
 try:
     from i18n import T, tr
 except ImportError:
@@ -18,7 +19,7 @@ except ImportError:
 
 COUNT = 8
 FILE = Path(paths.MOD) / "data_blocks.json"
-GAME_DIR = Path(os.environ.get("APPDATA", "")) / "Arrowhead" / "Helldivers" / "hellbox"
+GAME_DIR = Path(places.HB_DIR)
 LIVE = GAME_DIR / "data-live.txt"
 ACK = GAME_DIR / "data-live-ack.txt"
 RACES = ("bugs", "cyborgs", "illuminates")
@@ -450,9 +451,7 @@ def save(data):
     to_save = dict(data)
     to_save["mods"] = mr.mods_diff(data.get("mods"))
     to_save["bindings"] = mr.clean_bindings(data.get("bindings"))
-    tmp = FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(to_save, ensure_ascii=False, indent=1), encoding="utf-8")
-    os.replace(tmp, FILE)
+    safe_write.write_text(FILE, json.dumps(to_save, ensure_ascii=False, indent=1), crlf=True)
 
 
 # ---------------------------------------------------------------- 块 -> 命令
@@ -574,9 +573,7 @@ def live_text(data, custom_merged=None, custom_sync_code=None):
 def write_live(data, custom_merged=None):
     data["seq"] = int(data.get("seq") or 0) + 1
     GAME_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = LIVE.with_suffix(".tmp")
-    tmp.write_text(live_text(data, custom_merged=custom_merged), encoding="utf-8")
-    os.replace(tmp, LIVE)
+    safe_write.write_text(LIVE, live_text(data, custom_merged=custom_merged), crlf=True)
     save(data)
 
 

@@ -22,10 +22,8 @@ keep_on_exit = False  # 以管理员身份重开自己时设成 True：新的那
 def _write(value):
     try:
         os.makedirs(os.path.dirname(PATH), exist_ok=True)
-        tmp = PATH + ".tmp"
-        with open(tmp, "w", encoding="ascii", newline="\n") as f:
-            f.write("%d\n" % value)
-        os.replace(tmp, PATH)
+        import safe_write  # 心跳在找到 mod 文件夹之后才开始写（alive.start 在 main() 里）
+        safe_write.write_text(PATH, "%d\n" % value)
     except OSError:
         pass
 

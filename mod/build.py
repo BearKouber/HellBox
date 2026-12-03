@@ -18,7 +18,9 @@ from bundle import LUA, compress, decompress, murmur64a, parse
 import hellbox_options
 import safe_write
 import hellbox_hop
+import gameproc
 import hellbox_perf
+import places
 import private_overlay
 try:
     from i18n import T, tr  # HellBox 里跑时有中英文切换
@@ -40,8 +42,7 @@ OUT = os.path.join(HERE, "out", BUNDLE_NAME)
 OUT_PATCH = OUT + ".patch"
 # 所有 HellBox（自用版、发行版、不同文件夹的测试版）共用的原版备份（2026-11-14）：
 # 各自文件夹里的备份别的 HellBox 看不到，换一份 HellBox 就「无法识别」；放这里大家都找得到。只放核对过是原版的文件。
-SHARED_BACKUP = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "Arrowhead", "Helldivers", "hellbox",
-                             "backup", BUNDLE_NAME)
+SHARED_BACKUP = places.hb("backup", BUNDLE_NAME)
 _LOCAL_LUAJIT = os.path.join(HERE, "..", "tools", "luajit-2.0", "src", "luajit.exe")
 _SIBLING_LUAJIT = os.path.join(HERE, "..", "..", "Helldivers", "tools", "luajit-2.0", "src", "luajit.exe")
 LUAJIT = _LOCAL_LUAJIT if os.path.exists(_LOCAL_LUAJIT) else _SIBLING_LUAJIT
@@ -247,8 +248,7 @@ def patches():
     return out
 
 
-NAMES_LIVE = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")),
-                          "Arrowhead", "Helldivers", "hellbox", "names.txt")
+NAMES_LIVE = places.hb("names.txt")
 
 
 def write_live_names():
@@ -1007,9 +1007,8 @@ def build():
 
 
 def game_running():
-    r = subprocess.run(["tasklist", "/FI", "IMAGENAME eq helldivers.exe", "/NH"],
-                       capture_output=True, text=True, errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    return "helldivers.exe" in r.stdout.lower()
+    """游戏开没开着（gameproc.py，全 HellBox 只这一份）。"""
+    return gameproc.game_running()
 
 
 def only_patched_differ(game):
@@ -1242,11 +1241,10 @@ def install():
 
 def drop_room_status():
     """删掉游戏回报的房间状态 room-status.txt（只这一个文件）：脚本换回原版后没人再更新它，留着下次开游戏会被当成真房间名。"""
-    appdata = os.environ.get("APPDATA")
-    if not appdata:
+    if not os.environ.get("APPDATA"):
         return
     try:
-        os.remove(os.path.join(appdata, "Arrowhead", "Helldivers", "hellbox", "room-status.txt"))
+        os.remove(places.hb("room-status.txt"))
     except OSError:
         pass
 

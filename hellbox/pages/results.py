@@ -18,6 +18,8 @@ from PySide6.QtWidgets import QFileDialog
 import build
 import loadout_data
 import netrec_index
+import places
+import safe_write
 import ui
 from pages.base import Page
 try:
@@ -32,7 +34,7 @@ except ImportError:
 FOLDER = Path(os.getenv("LOCALAPPDATA") or Path.home()) / "HellBox"
 FILE = FOLDER / "results.json"
 DELETED_FILE = FOLDER / "deleted_results.json"
-FEED = Path(os.getenv("APPDATA") or Path.home()) / "Arrowhead" / "Helldivers" / "hellbox-results-feed.txt"
+FEED = Path(places.GAME_DATA) / "hellbox-results-feed.txt"
 SHARE_FORMAT = "hellbox-match"
 SHARE_VERSION = 1
 LIST_RIGHT_PAD = 74
@@ -107,9 +109,7 @@ def parse_line(line):
 
 def _write_json_atomic(path, obj):
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(obj, ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp, path)
+    safe_write.write_text(path, json.dumps(obj, ensure_ascii=False))
 
 
 def load_deleted():

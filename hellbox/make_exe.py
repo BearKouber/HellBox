@@ -19,7 +19,7 @@ WORK = os.path.join(ROOT, ".work", "hellbox-build")
 DIST = os.path.join(ROOT, "bin")
 
 # mod 代码在磁盘上，不打进 exe
-FROM_DISK = ["build", "bundle", "cursor_mod", "cursor_patch", "texture", "room_name_live", "hellbox_options", "hellbox_hop", "hellbox_perf", "drill_spec", "ghost_maps", "patch_files", "obsidian_compat", "camera_stack", "safe_write", "private_overlay", "eight_players", "glyphs", "ljbc", "better_icons"]
+FROM_DISK = ["build", "bundle", "cursor_mod", "cursor_patch", "texture", "room_name_live", "hellbox_options", "hellbox_hop", "hellbox_perf", "drill_spec", "ghost_maps", "patch_files", "obsidian_compat", "camera_stack", "safe_write", "places", "gameproc", "private_overlay", "eight_players", "glyphs", "ljbc", "better_icons"]
 
 # mod 代码用到、界面本身没用到的模块（以及延迟导入的 V1.20.0 工坊子模块）
 HIDDEN = ["hashlib", "functools", "copy", "random", "re", "shutil", "struct", "subprocess", "zlib", "winreg", "json", "time", "math", "base64", "bisect",
@@ -47,7 +47,7 @@ PRUNE = ["translations", "opengl32sw.dll", "Qt6Network.dll", "Qt6Svg.dll", "plug
 PUBLIC_MOD_FILES = ("build.py", "bundle.py", "cursor_mod.py", "cursor_patch.py", "texture.py",
                     "room_name_live.py", "hellbox_options.py", "hellbox_hop.py", "hellbox_perf.py",
                     "ghost_maps.py", "ghost_shading.bin",
-                    "patch_files.py", "obsidian_compat.py", "safe_write.py", "private_overlay.py",
+                    "patch_files.py", "obsidian_compat.py", "safe_write.py", "places.py", "gameproc.py", "private_overlay.py",
                     "camera_stack.py", "eight_players.py", "ljbc.py",
                     "glyphs.py", "better_icons.py")  # better_icons.py + assets/icons/*.dds：「更好的战略配备」自定义图标补丁
 PUBLIC_DATA = ("drill_spec.py", "drill_monsters.json", "loadout_items.json", "room_words.json", "enemy_settings.json", "enemy_fields.json", "weapon_fields.json", "strat_fields.json", "spawn_tables.json")

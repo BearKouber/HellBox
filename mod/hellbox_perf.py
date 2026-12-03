@@ -9,13 +9,13 @@
     之后可按需单独关闭任意单项；再次关闭总开关即一键全关恢复原版。
 """
 import json
-import os
 from pathlib import Path
 
+import places
 import safe_write
 
 FILE = Path(__file__).with_name("hellbox_perf.json")
-LIVE = Path(os.environ.get("APPDATA", "")) / "Arrowhead" / "Helldivers" / "hellbox" / "perf.txt"
+LIVE = Path(places.hb("perf.txt"))
 
 # (键, 默认值) — 默认全关（原版），页眉总开关一键全开 / 全关
 SPEC = [

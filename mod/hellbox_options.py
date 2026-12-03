@@ -5,9 +5,9 @@
 2026-11-21 HD1-038 用户定：来自 QoL Mod 的六项（手柄改键保护、降级退点、延迟数字、禁用求救信标、过场加速、暂停星球进度）删了。
 """
 import json
-import os
 from pathlib import Path
 
+import places
 import safe_write
 
 FILE = Path(__file__).with_name("hellbox_options.json")
@@ -99,7 +99,7 @@ def lua_options(quote):
     return "{" + ",".join(fields) + "}"
 
 
-LIVE = Path(os.environ.get("APPDATA", "")) / "Arrowhead" / "Helldivers" / "hellbox" / "options.txt"
+LIVE = Path(places.hb("options.txt"))
 
 
 def live_text(carry=True, extra=None):

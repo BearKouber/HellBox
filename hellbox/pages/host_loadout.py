@@ -5,8 +5,10 @@ import json
 import os
 
 import paths
+import places
+import safe_write
 
-HB_DIR = os.path.join(os.environ.get("APPDATA", ""), "Arrowhead", "Helldivers", "hellbox")
+HB_DIR = places.HB_DIR
 RULE = os.path.join(HB_DIR, "host-loadout.txt")
 STATUS = os.path.join(HB_DIR, "host-loadout-status.txt")
 ITEMS = os.path.join(HB_DIR, "loadout-items.json")
@@ -80,10 +82,7 @@ def save(cfg):
     os.makedirs(HB_DIR, exist_ok=True)
     keys = ["on", *SLOTS, *("name." + k for k in SLOTS)]
     text = "HBLO1\n" + "".join(f"{k}={cfg.get(k, '')}\n" for k in keys)
-    tmp = RULE + ".tmp"
-    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-        f.write(text)
-    os.replace(tmp, RULE)
+    safe_write.write_text(RULE, text)
 
 
 def locked_count(cfg, slots=SLOTS):
@@ -119,10 +118,7 @@ def save_items(items):
     if not (items["perk"] and items["primary"] and items["strat"]):
         return
     os.makedirs(HB_DIR, exist_ok=True)
-    tmp = ITEMS + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(items, f, ensure_ascii=False)
-    os.replace(tmp, ITEMS)
+    safe_write.write_text(ITEMS, json.dumps(items, ensure_ascii=False))
 
 
 def builtin_items():

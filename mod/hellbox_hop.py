@@ -9,13 +9,13 @@
 所有值在游戏那边都是字符串：开关 "1" / "0"，数字照写，选项写键名。
 """
 import json
-import os
 from pathlib import Path
 
+import places
 import safe_write
 
 FILE = Path(__file__).with_name("hellbox_hop.json")
-LIVE = Path(os.environ.get("APPDATA", "")) / "Arrowhead" / "Helldivers" / "hellbox" / "hop.txt"
+LIVE = Path(places.hb("hop.txt"))
 # 2026-12-03（HalfSugar 的 PR #5）：「简化 HUD」另存一份在 APPDATA，换程序目录（新版解压到别的文件夹）后还记得上次的选择。
 # 没有这份（第一次用新版）时照旧读 mod/hellbox_hop.json。
 HUD_CACHE = LIVE.with_name("simple-hud.json")

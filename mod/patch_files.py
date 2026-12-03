@@ -20,9 +20,10 @@ import re
 import struct
 
 from bundle import compress, decompress
+import places
 import safe_write
 
-GAME_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "Arrowhead", "Helldivers", "hellbox")
+GAME_DIR = places.HB_DIR
 RECORD = os.path.join(GAME_DIR, "patches.json")
 PATCH_RE = re.compile(r"^([0-9a-f]{16})\.patch_(\d+)$")
 
@@ -125,10 +126,7 @@ def load_record():
 
 def _save_record(rec):
     os.makedirs(GAME_DIR, exist_ok=True)
-    tmp = RECORD + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(rec, f, ensure_ascii=False, indent=1)
-    os.replace(tmp, RECORD)
+    safe_write.write_text(RECORD, json.dumps(rec, ensure_ascii=False, indent=1), crlf=True)
 
 
 def path_of(contents, bundle, slot):

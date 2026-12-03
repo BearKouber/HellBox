@@ -9,7 +9,7 @@
 3. 战绩行匹配：mission_seed == row["seed"]，且 录像开始时间 + 录像时长 落在 row["epoch"]
    前后 3 分钟以内；多个符合取时间最接近的。
 4. 触发回放：把 .nrec 完整路径原子写入 netplay.txt（先 .tmp 再 os.replace），
-   复用 pages.record.find_pid 判断游戏是否运行，没开则通过 steam://rungameid/394510 启动。
+   用 mod/gameproc.py 判断游戏是否运行，没开则通过 steam://rungameid/394510 启动。
 5. 旧录像清理：录像目录按修改时间最多保留最近 100 个 .nrec，修改时间在 1 分钟以内的不删。
 """
 
@@ -54,7 +54,8 @@ MAX_FALLBACK_DURATION_SEC = 4 * 3600.0
 
 
 def default_hellbox_dir() -> Path:
-    return Path(os.getenv("APPDATA") or Path.home()) / "Arrowhead" / "Helldivers" / "hellbox"
+    import places  # 这里在找到 mod 文件夹之后才调（app.py 顶上就导入本模块，所以不放在文件开头）
+    return Path(places.HB_DIR)
 
 
 NETREC_DIR_FILE = "netrec-dir.txt"   # 2026-11-28 用户选的录像文件夹（系统 ANSI 编码，游戏里 Lua 的 io.open 用的就是它）
@@ -121,9 +122,8 @@ def set_netrec_dir(folder: Path | str | None, hellbox_dir: Path | str | None = N
     if why:
         raise OSError(why)
     path = os.path.abspath(str(folder))
-    tmp = target.with_name(target.name + ".tmp")
-    tmp.write_bytes(path.encode("mbcs") + b"\r\n")
-    os.replace(tmp, target)
+    import safe_write  # 本模块在找到 mod 文件夹之前就被 app.py 导入，所以在用的时候才导入
+    safe_write.write_bytes(target, path.encode("mbcs") + b"\r\n")
     return Path(path)
 
 
@@ -149,10 +149,8 @@ def move_recordings(src: Path | str, dst: Path | str, protect_recent_sec: float 
 
 def _atomic_write_text(path: Path, text: str, encoding: str = "utf-8") -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = Path(str(path) + ".tmp")
-    with open(tmp, "w", encoding=encoding, newline="\n") as f:
-        f.write(text)
-    os.replace(tmp, path)
+    import safe_write
+    safe_write.write_bytes(path, text.encode(encoding))
 
 
 # ---------------------------------------------------------------- 录制开关
@@ -719,9 +717,9 @@ def write_netplay_trigger(nrec_path: Path | str, hellbox_dir: Path | str | None 
 
 
 def is_game_running() -> bool:
-    """复用 hellbox/pages/record.py 里基于 ctypes 的进程检查，判断游戏是否在运行。"""
-    from pages.record import find_pid
-    return bool(find_pid(GAME_EXE))
+    """游戏开没开着（mod/gameproc.py）。"""
+    import gameproc
+    return bool(gameproc.find_pid(GAME_EXE))
 
 
 def launch_game() -> None:

@@ -22,6 +22,7 @@ import os
 import shutil
 
 import cursor_patch as cp
+import places
 import texture
 try:
     from i18n import T, tr  # HellBox 里跑时有中英文切换
@@ -44,7 +45,7 @@ VANILLA_SHA256 = {
     "95b2365a6369ee36": "3df815b6b005ff4732c3f923de28e193f1e8cf7ff2493b76c6718b8799062649",
 }
 # 原版备份放在所有 HellBox 共用的地方（和脚本备份同一个文件夹，build.SHARED_BACKUP 旁边）
-SHARED_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "Arrowhead", "Helldivers", "hellbox", "backup")
+SHARED_DIR = places.hb("backup")
 _hash_cache = {}
 
 PRESETS = {

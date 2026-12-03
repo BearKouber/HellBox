@@ -13,6 +13,8 @@ import struct
 import time
 from ctypes import wintypes
 
+import gameproc
+
 MAGIC = struct.pack("<4d", 27182818.5, -577215.75, 1618.03125, 549755813888.375)  # room_name.lua
 MAGIC_SELF = struct.pack("<4d", 16777216.5, -299792.375, 3141.5625, 17179869184.25)  # self_name.lua
 MAGIC_P2 = struct.pack("<4d", 31415926.5, -141421.25, 2236.0625, 274877906944.625)  # p2_name.lua
@@ -74,14 +76,8 @@ _cache = {}  # (pid, 魔数) -> 表地址（同一次游戏里不用每次都扫
 
 
 def find_pid(name="helldivers.exe"):
-    import subprocess
-    r = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {name}", "/FO", "CSV", "/NH"], capture_output=True,
-                       text=True, errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    for line in r.stdout.splitlines():
-        cells = [c.strip('"') for c in line.split('","')]
-        if len(cells) > 1 and cells[0].lower() == name:
-            return int(cells[1])
-    return None
+    """游戏进程号（gameproc.py，全 HellBox 只这一份）。"""
+    return gameproc.find_pid(name)
 
 
 def _read(h, addr, n):

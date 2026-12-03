@@ -14,6 +14,7 @@ HellBox 里重复的功能让出来（2026-11-20 HD1-036，用户定：和 Obsid
 import os
 
 from bundle import LUA, murmur64a
+import places
 
 try:
     from i18n import T, tr  # HellBox 里跑时有中英文切换（提醒是给人看的）
@@ -24,8 +25,7 @@ except ImportError:
     def T(template, *args, **kw):
         return template.format(*args, **kw)
 
-SETTINGS = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "Arrowhead", "Helldivers",
-                        "ObsidianLauncher", "settings.txt")
+SETTINGS = os.path.join(places.GAME_DATA, "ObsidianLauncher", "settings.txt")
 LOADER_BUNDLE = "9cf71054ea26dddf"
 LOADER_RES = (LUA, murmur64a(b"foundation/lua/build_date_information"))
 

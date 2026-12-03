@@ -6,10 +6,11 @@ import os
 import random
 import uuid
 
+import places
 import private_overlay
 import safe_write
 
-HB_DIR = os.path.join(os.environ.get("APPDATA", ""), "Arrowhead", "Helldivers", "hellbox")
+HB_DIR = places.HB_DIR
 PLAY = os.path.join(HB_DIR, "play.txt")
 STATUS = os.path.join(HB_DIR, "play-status.txt")
 

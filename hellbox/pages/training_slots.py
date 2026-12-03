@@ -2,7 +2,6 @@
 训练模式的 8 个存档：每格存一份地图和出怪设置，文件是 mod/training_slots.json。
 """
 import json
-import os
 from pathlib import Path
 
 import paths
@@ -23,6 +22,5 @@ def load():
 
 
 def save(slots):
-    tmp = FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(list(slots)[:COUNT], ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp, FILE)
+    import safe_write
+    safe_write.write_text(FILE, json.dumps(list(slots)[:COUNT], ensure_ascii=False, indent=2), crlf=True)

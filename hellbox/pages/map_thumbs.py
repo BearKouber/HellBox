@@ -10,10 +10,13 @@ from PySide6.QtCore import QPointF, QRect, QRectF, Qt
 from PySide6.QtGui import QColor, QImage, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
+import places
+import safe_write
+
 import ui
 from i18n import tr
 
-DIR = os.path.join(os.environ.get("APPDATA", ""), "Arrowhead", "Helldivers", "hellbox")
+DIR = places.HB_DIR
 MAPS = os.path.join(DIR, "maps3")
 TILES = os.path.join(DIR, "tiles3")
 REQUESTS = os.path.join(DIR, "map-requests.txt")
@@ -57,10 +60,7 @@ def request(seeds, owner="main"):
     lines = list(dict.fromkeys(_line(s) for k in order for s in _wanted[k]))
     try:
         os.makedirs(MAPS, exist_ok=True)
-        tmp = REQUESTS + ".tmp"
-        with open(tmp, "w", encoding="ascii") as f:
-            f.write("".join(f"{s}\n" for s in lines))
-        os.replace(tmp, REQUESTS)
+        safe_write.write_text(REQUESTS, "".join(f"{s}\n" for s in lines), crlf=True)
     except OSError:
         pass
 

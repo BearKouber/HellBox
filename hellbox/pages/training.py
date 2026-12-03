@@ -8,9 +8,11 @@ from pathlib import Path
 
 import build
 import drill_spec
+import places
+import safe_write
 from room_name_live import MAGIC_DRILL, MAGIC_SPAWN, find_pid, live_set
 
-LOADOUT_FLAG = os.path.join(os.environ.get("APPDATA", ""), "Arrowhead", "Helldivers", "hellbox", "training-loadout.txt")
+LOADOUT_FLAG = places.hb("training-loadout.txt")
 
 
 def mark_loadout():
@@ -63,10 +65,8 @@ def start_in_game(cfg, drop_play_trial=None):
     except OSError:
         pass
     mark_loadout()
-    tmp = START_REQ + ".tmp"
-    with open(tmp, "w", encoding="ascii") as f:
-        f.write(f"HBSTART1\nid={rid}\ntime={int(time.time())}\nseed={int(cfg['seed'])}\nmode=auto\n" + strong_lines(cfg) + objectives_lines(cfg))
-    os.replace(tmp, START_REQ)
+    safe_write.write_text(START_REQ, f"HBSTART1\nid={rid}\ntime={int(time.time())}\nseed={int(cfg['seed'])}\nmode=auto\n"
+                          + strong_lines(cfg) + objectives_lines(cfg), crlf=True)
     end = time.monotonic() + START_WAIT
     result = None
     while time.monotonic() < end:
@@ -116,10 +116,8 @@ def launch_online(cfg, drop_play_trial=None):
     except OSError:
         pass
     mark_loadout()
-    tmp = START_REQ + ".tmp"
-    with open(tmp, "w", encoding="ascii") as f:
-        f.write(f"HBSTART1\nid={uuid.uuid4().hex[:12]}\ntime={int(time.time())}\nseed={int(cfg['seed'])}\nmode=auto\nwait=1\n" + strong_lines(cfg) + objectives_lines(cfg))
-    os.replace(tmp, START_REQ)
+    safe_write.write_text(START_REQ, f"HBSTART1\nid={uuid.uuid4().hex[:12]}\ntime={int(time.time())}\nseed={int(cfg['seed'])}\nmode=auto\nwait=1\n"
+                          + strong_lines(cfg) + objectives_lines(cfg), crlf=True)
     subprocess.Popen([str(steam), "-applaunch", build.STEAM_APP_ID],
                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
