@@ -21,7 +21,6 @@ from bundle import compress, decompress, murmur64a
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "ghost_shading.bin")
 GAME_DIR = places.HB_DIR
-BACKUP_DIR = os.path.join(GAME_DIR, "backup", "maps")
 LIST = os.path.join(GAME_DIR, "ghost-maps.txt")
 SE = murmur64a(b"shading_environment")
 
@@ -119,10 +118,16 @@ def _is_vanilla_backup(bak, size, sha):
         return False
 
 
+def _bak(fn):
+    """地图包原版备份（2026-12-03 挪到游戏文件夹，见 build.shared_backup）。"""
+    import build as script_build
+    return script_build.shared_backup("maps", fn)
+
+
 def has_backup():
     """公共备份里有没有地图包的原版（有任何一个就算：装过并选了备份）。"""
     _ses, bundles = load()
-    return any(os.path.exists(os.path.join(BACKUP_DIR, fn)) for fn, _pkg, _size, _sha2 in bundles)
+    return any(os.path.exists(_bak(fn)) for fn, _pkg, _size, _sha2 in bundles)
 
 
 def build_patch(path, ses):
@@ -178,7 +183,7 @@ def install(contents, still_ok=lambda: True, say=print, backup=None, progress=No
         if cur_size == size and _sha(path) == sha:  # 原版
             data = build_patch(path, ses)
         elif fn in old and old[fn] == cur_size and fn not in rec:  # 以前整份换过的
-            bak = os.path.join(BACKUP_DIR, fn)
+            bak = _bak(fn)
             if not _is_vanilla_backup(bak, size, sha):
                 done.append((pkg, fn))  # 没备份：整份换过的包留着，鬼城照样有
                 continue
@@ -243,7 +248,7 @@ def restore(contents):
     for fn, _pkg, size, sha in bundles:
         if fn not in ours or fn in rec:  # 没换过 / 是补丁装法（原文件本来就是原版）
             continue
-        path, bak = os.path.join(contents, fn), os.path.join(BACKUP_DIR, fn)
+        path, bak = os.path.join(contents, fn), _bak(fn)
         try:
             if os.path.getsize(path) == size and _sha(path) == sha:
                 continue  # 本来就是原版

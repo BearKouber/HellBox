@@ -5712,5 +5712,7 @@
 "暂不": "Not now",
 "不再提醒": "Don't remind me",
 "打完 5 分钟以上的一局（训练场不算）后，匿名上报这局开着的修正参数卡、功能开关和人数，参与社区玩法热度排行；不传玩家名，断网自动跳过，可随时关闭。": "After each match of 5 minutes or longer (not the training ground), anonymously reports the modifier cards, feature toggles and player count of that match to the community popularity board. No player names are sent; it skips when offline. You can turn it off any time.",
-"更多修正参数": "More modifiers"
+"更多修正参数": "More modifiers",
+"原版备份已搬到游戏文件夹（{0} 个文件）。": "Original-file backups moved to the game folder ({0} files).",
+"正在把原版备份从 C 盘搬到游戏文件夹…": "Moving original-file backups from drive C to the game folder…"
 }

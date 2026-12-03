@@ -169,7 +169,26 @@ class App(QWidget):
             self._telemetry.start()
             if hub_telemetry.should_prompt():
                 self.after(800, self._ask_telemetry)
+            self.after(0, self._migrate_backup)
         self._poll_game()
+
+    def _migrate_backup(self):
+        """2026-12-03 用户定：原版备份从 C 盘（APPDATA）搬到游戏文件夹。走 self.run，搬的时候别的安装 / 自动更新会等它。"""
+        try:
+            import build
+            import places
+            if not os.path.isdir(places.hb("backup")):
+                return
+            if os.path.normcase(os.path.abspath(build.backup_root())) == os.path.normcase(os.path.abspath(places.hb("backup"))):
+                return
+        except Exception as e:
+            logbook.warn("HellBox", f"backup migrate check failed: {e!r}")
+            return
+
+        def work():
+            n = build.migrate_backup()
+            return T("原版备份已搬到游戏文件夹（{0} 个文件）。", n)
+        self.run(work, working="正在把原版备份从 C 盘搬到游戏文件夹…")
 
     def _ask_telemetry(self):
         """2026-12-03 用户定：没开上传就每次启动提醒一次，左下角可勾「不再提醒」。"""

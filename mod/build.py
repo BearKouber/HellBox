@@ -10,6 +10,7 @@ import functools
 import hashlib
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -42,7 +43,6 @@ OUT = os.path.join(HERE, "out", BUNDLE_NAME)
 OUT_PATCH = OUT + ".patch"
 # 所有 HellBox（自用版、发行版、不同文件夹的测试版）共用的原版备份（2026-11-14）：
 # 各自文件夹里的备份别的 HellBox 看不到，换一份 HellBox 就「无法识别」；放这里大家都找得到。只放核对过是原版的文件。
-SHARED_BACKUP = places.hb("backup", BUNDLE_NAME)
 _LOCAL_LUAJIT = os.path.join(HERE, "..", "tools", "luajit-2.0", "src", "luajit.exe")
 _SIBLING_LUAJIT = os.path.join(HERE, "..", "..", "Helldivers", "tools", "luajit-2.0", "src", "luajit.exe")
 LUAJIT = _LOCAL_LUAJIT if os.path.exists(_LOCAL_LUAJIT) else _SIBLING_LUAJIT
@@ -519,6 +519,65 @@ def game_dir():
         if os.path.exists(os.path.join(path, "contents", BUNDLE_NAME)):
             return path
     raise RuntimeError("没有找到 Helldivers 的安装目录（在 Steam 各个库里都没找到）。")
+
+
+def backup_root():
+    """原版备份放哪（2026-12-03 用户定：放游戏文件夹里，不占 C 盘）：<游戏>/hellbox_backup。
+    Steam 校验完整性就算清掉它，游戏也已经是原版了，下次装核心再从游戏里备份（只收核对过是原版的）。
+    找不到游戏才退回旧位置 %APPDATA%/Arrowhead/Helldivers/hellbox/backup。"""
+    try:
+        return os.path.join(game_dir(), "hellbox_backup")
+    except RuntimeError:
+        return places.hb("backup")
+
+
+def shared_backup(*parts):
+    """所有 HellBox 共用的原版备份里的一个文件。新位置有就用新位置；没有而旧位置（APPDATA）有，
+    先用旧的（后台 migrate_backup 正在搬）；都没有返回新位置（写进新位置）。"""
+    new = os.path.join(backup_root(), *parts)
+    if os.path.exists(new):
+        return new
+    old = places.hb("backup", *parts)
+    if os.path.exists(old):
+        return old
+    return new
+
+
+def migrate_backup():
+    """把旧位置（APPDATA）的原版备份搬到游戏文件夹：先复制成 .tmp、核对大小一样再换名，
+    最后才删旧文件；新位置已有同样大小的就只删旧的。中途出错就停，旧文件留着。返回搬了几个。"""
+    old_root = places.hb("backup")
+    try:
+        new_root = backup_root()
+    except Exception:
+        return 0
+    if not os.path.isdir(old_root) or os.path.normcase(os.path.abspath(old_root)) == os.path.normcase(os.path.abspath(new_root)):
+        return 0
+    moved = 0
+    for dirpath, _dirs, files in os.walk(old_root):
+        for name in files:
+            src = os.path.join(dirpath, name)
+            dst = os.path.join(new_root, os.path.relpath(src, old_root))
+            try:
+                size = os.path.getsize(src)
+                if not (os.path.exists(dst) and os.path.getsize(dst) == size):
+                    os.makedirs(os.path.dirname(dst), exist_ok=True)
+                    tmp = dst + ".tmp"
+                    shutil.copyfile(src, tmp)
+                    if os.path.getsize(tmp) != size:
+                        os.remove(tmp)
+                        return moved
+                    os.replace(tmp, dst)
+                os.remove(src)
+                moved += 1
+            except OSError:
+                return moved
+    for dirpath, _dirs, _files in sorted(os.walk(old_root), key=lambda t: len(t[0]), reverse=True):
+        try:
+            os.rmdir(dirpath)  # 只删空文件夹
+        except OSError:
+            pass
+    return moved
 
 
 def game_bundle():
@@ -1038,12 +1097,13 @@ def is_vanilla(path):
 def share_backup():
     """本地备份和共用备份互相补齐（只搬核对过是原版的）。返回有没有可用的原版备份。"""
     try:
-        if not os.path.exists(BACKUP) and is_vanilla(SHARED_BACKUP):
+        shared = shared_backup(BUNDLE_NAME)
+        if not os.path.exists(BACKUP) and is_vanilla(shared):
             os.makedirs(os.path.dirname(BACKUP), exist_ok=True)
-            safe_copy(SHARED_BACKUP, BACKUP)
-        if os.path.exists(BACKUP) and not os.path.exists(SHARED_BACKUP) and is_vanilla(BACKUP):
-            os.makedirs(os.path.dirname(SHARED_BACKUP), exist_ok=True)
-            safe_copy(BACKUP, SHARED_BACKUP)
+            safe_copy(shared, BACKUP)
+        if os.path.exists(BACKUP) and not os.path.exists(shared) and is_vanilla(BACKUP):
+            os.makedirs(os.path.dirname(shared), exist_ok=True)
+            safe_copy(BACKUP, shared)
     except (OSError, RuntimeError):
         pass
     return os.path.exists(BACKUP) and is_vanilla(BACKUP)

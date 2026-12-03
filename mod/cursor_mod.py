@@ -44,8 +44,7 @@ VANILLA_SHA256 = {
     "750d99512279ecd0": "53af84f0424016ec51fee1cd39f929008d542f135966edcd7768c05fba52581c",
     "95b2365a6369ee36": "3df815b6b005ff4732c3f923de28e193f1e8cf7ff2493b76c6718b8799062649",
 }
-# 原版备份放在所有 HellBox 共用的地方（和脚本备份同一个文件夹，build.SHARED_BACKUP 旁边）
-SHARED_DIR = places.hb("backup")
+# 原版备份放在所有 HellBox 共用的地方（和脚本备份同一个文件夹，build.shared_backup，2026-12-03 起在游戏文件夹的 hellbox_backup 里）
 _hash_cache = {}
 
 PRESETS = {
@@ -69,7 +68,8 @@ _cache = None  # {资源名: (宽, 高, 头, 像素)}，原版
 
 
 def backup_path(bundle):
-    return os.path.join(SHARED_DIR, bundle)
+    import build as script_build  # 2026-12-03 原版备份挪到游戏文件夹（build.shared_backup）
+    return script_build.shared_backup(bundle)
 
 
 def _legacy_backup(bundle):
@@ -101,7 +101,7 @@ def ensure_backup(bundle):
         return True
     for src in (_legacy_backup(bundle), game_bundle_path(bundle)):
         if os.path.exists(src) and is_vanilla(src, bundle):
-            os.makedirs(SHARED_DIR, exist_ok=True)
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
             script_build.safe_copy(src, dst)
             return True
     return False
