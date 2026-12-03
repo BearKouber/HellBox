@@ -5701,5 +5701,10 @@
 "{0} 根": "{0}",
 "始终保留最近 100 局": "Keeps latest 100 matches",
 "这局录像有 {0} 个玩家位置，但现在是 4 人模式，直接播会闪退。\n\n怎么解决：\n1. 先关闭游戏；\n2. 到「联机」页打开「13 人房间」；\n3. 打开游戏后再点回放。": "This replay has {0} player slots, but the game is in 4-player mode and will crash if played directly.\n\nHow to fix:\n1. Close the game;\n2. Enable '13-Player Room' on the 'Co-op' page;\n3. Relaunch the game and click Replay again.",
-"已存到我的卡片库：「{0}」。": "Saved to your card library: '{0}'."
+"已存到我的卡片库：「{0}」。": "Saved to your card library: '{0}'.",
+"玩法热度排行": "Gameplay popularity board",
+"查看榜单": "View board",
+"打完一局（≥60 秒且非训练场）后异步匿名上报本局启用的修正参数分享码与人数，参与社区玩法热度排行；含防重发熔断保护，断网静默跳过，可随时关闭。": "After each match (60 s or longer, not the training ground), anonymously reports the modifier share codes used and the player count to the community popularity board. Duplicate-send protection is built in; offline it simply skips. You can turn it off any time.",
+"已开启匿名玩法热度统计。": "Anonymous gameplay popularity stats are on.",
+"已关闭玩法热度统计，并清空本地待传队列。": "Gameplay popularity stats are off and the local upload queue was cleared."
 }
