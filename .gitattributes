@@ -1,0 +1,17 @@
+# Line endings (2026-12-03): text files are LF in the repository and in the working tree.
+# .bat / .cmd stay CRLF (cmd.exe needs it). Binary files are never converted.
+* text=auto eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.png binary
+*.dds binary
+*.ico binary
+*.ttf binary
+*.luac binary
+*.ljbc binary
+*.bin binary
+*.exe binary
+*.dll binary
+*.zip binary
+*.nrec binary
+*.xlsx binary
