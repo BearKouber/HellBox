@@ -25,7 +25,6 @@ OCT = "来自 Oct0pu5"
 DOGGO_OCT = "来自 SomeDoggo & Oct0pu5"
 DH_YIELD = "此项已由 DH 提供"
 QOL_BASED = "借鉴 QoL Mod"  # 2026-11-23 用户：过场加速写回来，「标注是借鉴qol并需要给跟qol兼容」
-SPEED_OPTIONS = [(n, f"×{n}") for n in options.SPEEDS]
 
 # 2026-11-23 V1.06：解锁战线三选一（build.FRONT_MODES）；保卫超级地球再选种族
 FRONT_OPTIONS = [("", "关"), ("1", "普通星区"), ("home", "进攻母星"), ("se", "保卫超级地球")]
@@ -84,13 +83,11 @@ class ModPage(Page):
         self.drop_key = ui.Var(cfg["drop_key"] if cfg["drop_key"] in options.DROP_KEYS else "x")
         self.seg_drop = self._ctl(ui.Segmented(None, DROP_KEYS, self.drop_key, command=self.set_drop_key,
                                                font=ui.f_zh(9, True), padx=7, pady=2, shadow=2))
-        self._row(mission, "丢支援装备", "丢下支援武器或背包：键盘按右边选的键，手柄按住交互键（A）0.6 秒。丢下的东西队友也能捡。",
-                  extras=(self.seg_drop,), flag="drop")
         self.drop_first = ui.Var(cfg["drop_first"] if cfg["drop_first"] in options.DROP_FIRST else "")
-        self.seg_drop_first = self._ctl(ui.Segmented(None, DROP_FIRST, self.drop_first, command=self.set_drop_first,
-                                                     font=ui.f_zh(9, True), padx=7, pady=2, shadow=2))
-        self._row(mission, "先丢哪个", "看手上：优先丢手持装备。",
-                  extras=(self.seg_drop_first,))
+        self.drop_first_drop = self._ctl(ui.Dropdown(None, DROP_FIRST, self.drop_first, command=self.set_drop_first,
+                                                     width=7, font=ui.f_zh(9, True), shadow=2))
+        self._row(mission, "丢支援装备", "丢下支援武器或背包：键盘按选好的键，手柄按住交互键（A）0.6 秒。丢下的东西队友也能捡；右边下拉选同时有武器和背包时先丢哪个。",
+                  extras=(self.seg_drop, self.drop_first_drop), flag="drop")
         self.supply_key = ui.Var(cfg["supply_key"] if cfg["supply_key"] in options.SUPPLY_KEYS else "5")
         self.seg_supply = self._ctl(ui.Segmented(None, SUPPLY_KEYS, self.supply_key, command=self.set_supply_key,
                                                  font=ui.f_zh(9, True), padx=7, pady=2, shadow=2))
@@ -123,11 +120,8 @@ class ModPage(Page):
                                                  font=ui.f_zh(9, True), padx=7, pady=2, shadow=2))
         self._row(ship, "报复关数量", "每颗星球固定带几个报复关（母星 / 超级地球这种事件星的 5 关也算，难度 3 那关不会是报复关）。只影响之后新出的星球，想马上生效就刷新星球。原版：难度 4 以上每颗 33% 带 1 个。",
                   extras=(self.seg_strike,))
-        self.speed = ui.Var(cfg["speed_factor"] if cfg["speed_factor"] in options.SPEEDS else 3)
-        self.seg_speed = self._ctl(ui.Segmented(None, SPEED_OPTIONS, self.speed, command=self.set_speed,
-                                                font=ui.f_zh(9, True), padx=7, pady=2, shadow=2))
-        self._row(ship, "过场加速", "加速结算、进图、星球扫描等过场动画速度，跳过游戏片头。",
-                  extras=(self.seg_speed,), flag="speed", credit=QOL_BASED)
+        self._row(ship, "过场加速", "结算、进图、星球扫描等过场按 5 倍速播放，跳过片头。",
+                  note=ui.Label("×5", font=ui.f_mono(9, True), fg=ui.MUTED), flag="speed", credit=QOL_BASED)
         # 2026-11-22 用户定：解锁其他战线发布版也有（以前只有自用版）
         mode = build.get_front_mode()
         self.front_mode = ui.Var("se" if mode.startswith("se") else mode)
@@ -227,9 +221,6 @@ class ModPage(Page):
 
     def set_supply_key(self, value):
         apply(self.app, {"supply_key": value})
-
-    def set_speed(self, value):
-        apply(self.app, {"speed_factor": int(value)})
 
     def refresh_now(self):
         from room_name_live import MAGIC_REFRESH, live_set
@@ -379,8 +370,7 @@ class ModPage(Page):
             if var.get() != cfg[key]:
                 var.set(cfg[key])
         for var, val in ((self.carry_on, build.get_carry_vehicle()), (self.cf_on, build.get_commend_friends()),
-                         (self.strike, _strike_value()),
-                         (self.speed, cfg["speed_factor"] if cfg["speed_factor"] in options.SPEEDS else 3)):
+                         (self.strike, _strike_value())):
             if var.get() != val:
                 var.set(val)
         mode = build.get_front_mode()
@@ -396,7 +386,7 @@ class ModPage(Page):
         drop_first = cfg["drop_first"] if cfg["drop_first"] in options.DROP_FIRST else ""
         if self.drop_first.get() != drop_first:
             self.drop_first.set(drop_first)
-        self.seg_drop_first.set_enabled(live and cfg["drop"])
+        self.drop_first_drop.set_enabled(live and cfg["drop"])
         supply_key = cfg["supply_key"] if cfg["supply_key"] in options.SUPPLY_KEYS else "5"
         if self.supply_key.get() != supply_key:
             self.supply_key.set(supply_key)
@@ -415,7 +405,6 @@ class ModPage(Page):
             if note.text() != text:
                 note.config(text=text)
                 note.setVisible(bool(text))
-        self.seg_speed.set_enabled(live and cfg["speed"])
         if self.live_actions is None:
             hint = ""
         elif cfg["action"] not in self.live_actions:

@@ -34,9 +34,9 @@ SPEC = [
     ("beacon_light_percent", "number", 30, (10, 100, 10)),
     ("vehicle_light", "toggle", True, None),                   # 2026-11-29 用户：鬼城载具车灯（APC/HAV/堡垒/摩托），默认开启
     ("vehicle_light_percent", "number", 100, (10, 100, 10)),
-    # ── 显示：本机潜兵调亮（src/hellbox_self_bright.lua 读；2026-11-26 用户要：只调亮不发光、拖动条、热修改）──
+    # ── 显示：本机潜兵调亮（src/hellbox_self_bright.lua 读；2026-12-03 决定固定 200%，只留开关）──
     ("self_bright", "toggle", False, None),
-    ("self_bright_percent", "number", 30, (5, 200, 5)),  # 2026-11-27 上限 200%
+    ("self_bright_percent", "number", 200, (5, 200, 5)),
     # ── 显示：网络冲突显示（src/hellbox_net_conflict.lua 读；2026-11-29 用户要：掉出房间时直接显示与哪位玩家断开连接）──
     ("net_conflict_show", "toggle", True, None),
     # ── 显示：简化 HUD（src/hellbox_8p.lua 读；2026-12-01 用户要：默认关闭即常驻显示所有人完整 HUD，开启后仅显示自己与右上角阵亡队友、按 Tab 展开全部）──
@@ -79,7 +79,16 @@ def load():
         cached = None
     if isinstance(cached, dict) and isinstance(cached.get("simple_hud"), bool):
         data["simple_hud"] = cached["simple_hud"]
-    return {key: _clean(key, data.get(key, DEFAULT[key])) for key in DEFAULT}
+    out = {key: _clean(key, data.get(key, DEFAULT[key])) for key in DEFAULT}
+    # 2026-12-03 决定：潜兵调亮固定 200%，鬼城三盏灯固定默认亮度（80/30/100）并随鬼城开
+    out["self_bright_percent"] = 200
+    out["drone_light"] = True
+    out["drone_light_percent"] = 80
+    out["beacon_light"] = True
+    out["beacon_light_percent"] = 30
+    out["vehicle_light"] = True
+    out["vehicle_light_percent"] = 100
+    return out
 
 
 def save(changes):

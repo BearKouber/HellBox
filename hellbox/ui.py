@@ -491,6 +491,158 @@ class TrashButton(Clickable):
             self.command()
 
 
+class ShareButton(Clickable):
+    """分享图标：和 TrashButton 同画法（compact：平时灰色，悬停出天蓝底框），箭头从盒子往上出去。"""
+
+    def __init__(self, parent=None, command=None, *, size=24, tip="复制这张卡的分享码"):
+        super().__init__(parent)
+        self.command = command
+        self._down = False
+        self.setFixedSize(size, size)
+        if tip:
+            self.setToolTip(_tr(tip))
+
+    def paintEvent(self, _e):
+        with painter(self) as p:
+            if not self.enabled:
+                r = self.rect()
+                fg = MUTED
+            elif self.hovered or self._down:
+                r = paint_box(p, self.width(), self.height(), SKY, 1, 0)
+                fg = INK
+            else:
+                r = self.rect()
+                fg = MUTED
+            ox = 1 if self._down else 0
+            oy = 1 if self._down else 0
+            cx = r.left() + (r.width() - 12) // 2 + ox
+            cy = r.top() + (r.height() - 13) // 2 + oy
+            col = qc(fg)
+            p.fillRect(cx + 5, cy, 2, 2, col)        # 箭头尖
+            p.fillRect(cx + 3, cy + 2, 6, 2, col)    # 箭头翼
+            p.fillRect(cx + 5, cy + 4, 2, 5, col)    # 箭杆
+            p.fillRect(cx, cy + 6, 2, 7, col)        # 盒子左壁
+            p.fillRect(cx + 10, cy + 6, 2, 7, col)   # 盒子右壁
+            p.fillRect(cx, cy + 11, 12, 2, col)      # 盒子底
+
+    def leaveEvent(self, e):
+        self._down = False
+        super().leaveEvent(e)
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton and self.enabled:
+            self._down = True
+            self.update()
+            e.accept()
+
+    def mouseReleaseEvent(self, e):
+        if e.button() != Qt.MouseButton.LeftButton or not self._down:
+            return
+        self._down = False
+        self.update()
+        e.accept()
+        if self.rect().contains(e.position().toPoint()) and self.enabled and self.command:
+            self.command()
+
+
+class SaveButton(Clickable):
+    """「下载导入」图标：和 ShareButton 同画法，箭头朝下进盒子；悬停出薄荷绿底框。"""
+
+    def __init__(self, parent=None, command=None, *, size=24, tip="下载导入这张卡"):
+        super().__init__(parent)
+        self.command = command
+        self._down = False
+        self.setFixedSize(size, size)
+        if tip:
+            self.setToolTip(_tr(tip))
+
+    def paintEvent(self, _e):
+        with painter(self) as p:
+            if not self.enabled:
+                r = self.rect()
+                fg = MUTED
+            elif self.hovered or self._down:
+                r = paint_box(p, self.width(), self.height(), MINT, 1, 0)
+                fg = INK
+            else:
+                r = self.rect()
+                fg = INK
+            ox = 1 if self._down else 0
+            oy = 1 if self._down else 0
+            cx = r.left() + (r.width() - 12) // 2 + ox
+            cy = r.top() + (r.height() - 13) // 2 + oy
+            col = qc(fg)
+            p.fillRect(cx + 5, cy, 2, 5, col)        # 箭杆
+            p.fillRect(cx + 3, cy + 5, 6, 2, col)    # 箭头翼
+            p.fillRect(cx + 5, cy + 7, 2, 2, col)    # 箭头尖
+            p.fillRect(cx, cy + 6, 2, 7, col)        # 盒子左壁
+            p.fillRect(cx + 10, cy + 6, 2, 7, col)   # 盒子右壁
+            p.fillRect(cx, cy + 11, 12, 2, col)      # 盒子底
+
+    def leaveEvent(self, e):
+        self._down = False
+        super().leaveEvent(e)
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton and self.enabled:
+            self._down = True
+            self.update()
+            e.accept()
+
+    def mouseReleaseEvent(self, e):
+        if e.button() != Qt.MouseButton.LeftButton or not self._down:
+            return
+        self._down = False
+        self.update()
+        e.accept()
+        if self.rect().contains(e.position().toPoint()) and self.enabled and self.command:
+            self.command()
+
+
+class FlowGrid(QWidget):
+    """卡片自适应网格：宽窗口一行最多 4 张，窄窗口自动缩列，等宽对齐不溢出。"""
+
+    def __init__(self, cards=(), *, min_w=130, gap=10, max_cols=4, parent=None):
+        super().__init__(parent)
+        from PySide6.QtWidgets import QGridLayout
+        self.min_w, self.gap, self.max_cols = min_w, gap, max_cols
+        self.cards = list(cards)
+        self.cols = 0
+        self.lay = QGridLayout(self)
+        self.lay.setContentsMargins(0, 0, 0, 0)
+        self.lay.setHorizontalSpacing(gap)
+        self.lay.setVerticalSpacing(gap)
+        self._place(max_cols)
+
+    def set_cards(self, cards):
+        for c in self.cards:
+            self.lay.removeWidget(c)
+        self.cards = list(cards)
+        cols = self.cols or self.max_cols
+        self.cols = 0
+        self._place(cols)
+
+    def _place(self, cols):
+        cols = max(1, min(self.max_cols, cols))
+        if cols == self.cols:
+            return
+        self.cols = cols
+        for c in self.cards:
+            self.lay.removeWidget(c)
+        for i in range(self.lay.columnCount()):
+            self.lay.setColumnStretch(i, 0)
+        for i, c in enumerate(self.cards):
+            self.lay.addWidget(c, i // cols, i % cols)
+        for i in range(cols):
+            self.lay.setColumnStretch(i, 1)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        w = e.size().width()
+        if w > 0:
+            self._place((w + self.gap) // (self.min_w + self.gap))
+
+
 # ---------------------------------------------------------------- 开关
 class Toggle(Clickable):
 

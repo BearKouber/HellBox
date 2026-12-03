@@ -41,8 +41,8 @@ DEFAULT = {
     "supply": False, "supply_key": "5",  # 2026-11-19 补给背包热键（Lhgrzr）
     "hide_samples": False,  # 2026-11-19 隐藏样本描边（Lhgrzr）
     "ime_fix": True,  # 2026-11-19 聊天输入法防闪退（HalfSugar），修闪退的默认开
-    # 2026-11-23 用户要回来：过场加速（借鉴 QoL Mod，照 V1.02 那版写；能和 QoL 一起装）
-    "speed": False, "speed_factor": 3,
+    # 2026-11-23 用户要回来：过场加速（借鉴 QoL Mod，照 V1.02 那版写；能和 QoL 一起装）；2026-12-03 固定 ×5
+    "speed": False, "speed_factor": 5,
     "strat_nostep": False,  # 2026-11-26 战备输入优化：键盘输完战备最后一下不再走一步（src/hellbox_qol.lua），默认关 = 原版
     "spawn_inside": False,  # 2026-11-26 出生地优化：刷怪点和复活不出图（src/hellbox_qol.lua），默认关 = 原版
     "seat_exit_fix": True,  # 2026-11-30 下车防穿地：脚下有实心地面时将低于地表的下车点抬回地面，悬崖外无地面仍照原版掉出（src/hellbox_seat_exit_fix.lua）
@@ -53,7 +53,7 @@ DEFAULT = {
 
 ROOM_ORDERS = {"tag": "[HellBox] 名字", "name": "名字 [HellBox]"}
 PING_WINDOWS = (3, 5, 10)  # HUD 延迟显示：最近几次取平均（Dive Harder 原版就这三档）
-SPEEDS = (2, 3, 4, 5)  # 过场加速倍数
+SPEEDS = (5,)  # 过场加速固定 ×5（2026-12-03 决定，键名不变）
 INT_CHOICES = {"ping_window": PING_WINDOWS, "speed_factor": SPEEDS}
 
 
@@ -76,7 +76,9 @@ def load():
         data = {}
     if not isinstance(data, dict):
         raise ValueError("HellBox 设置应为 JSON 对象。")
-    return DEFAULT | {key: data[key] for key in DEFAULT if key in data}
+    out = DEFAULT | {key: data[key] for key in DEFAULT if key in data}
+    out["speed_factor"] = 5
+    return out
 
 
 def save(changes):

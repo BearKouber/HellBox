@@ -4,9 +4,10 @@
 import build
 import hellbox_hop as hop
 import hellbox_options as options
+import hellbox_perf as perf
 import ui
 from pages.base import Page
-from pages.hop_rows import HopRows, numbers
+from pages.hop_rows import HopRows
 from pages.options_widgets import apply
 try:
     from i18n import T, tr
@@ -20,7 +21,6 @@ except ImportError:
 LHGRZR = "来自 Lhgrzr"
 OCT = "来自 Oct0pu5"
 DH_YIELD = "此项已由 DH 提供"
-PING_WINDOWS = [(n, T("{0} 次", n)) for n in options.PING_WINDOWS]
 
 
 class DisplayPage(Page):
@@ -40,17 +40,18 @@ class DisplayPage(Page):
                  "加载页、结算页、ESC 菜单里会变成乱码或问号。开着时这段名字改用聊天框的字体画，原版能显示的字不变；名字太长被截短时也按整个字截。")
         self.view.row(names)
 
-        # ---- 自己（2026-11-26 用户要：本机潜兵更亮；拖动条；热修改。盔甲着色器没有底色亮度，用户选「边缘反光加强」）
-        #      2026-11-27 用户：拖动条上限 100% → 200%
+        # ---- 自己（2026-12-03 决定：潜兵调亮固定 200%，只留开关）
         me = ui.Card(self.view, "ME", "自己", fill=ui.MINT)
-        bright = h.steps("self_bright_percent", numbers(5, 200, 5, "%"), needs="self_bright", width=200)
         h.toggle(me, "self_bright", "潜兵调亮",
-                 "把你自己的潜兵调亮一些（本机所有玩家都算，键盘和手柄都包括），在一群人里更好找。"
-                 "做法是加强盔甲的边缘反光，轮廓和侧面更亮；拖动条调强弱，游戏开着也能调。只影响你自己的画面。",
-                 extras=(bright,))
+                 "把你自己的潜兵轮廓调亮（固定 200%），人多时好找。只影响你自己的画面。",
+                 note="200%")
+        self.no_shake = ui.Var(perf.load()["no_shake"])
+        self.no_shake_toggle = ui.Toggle(None, self.no_shake, command=self._toggle_no_shake)
+        me.row("去除镜头晃动", self.no_shake_toggle,
+               help="爆炸、炮击、重武器开火、空投舱和重型敌人引起的屏幕抖动全部去掉，瞄准更稳（不影响手柄震动）。")
         self.view.row(me)
 
-        # ---- 任务画面（2026-11-26 用户：「隐藏样本描边」「HUD 显示延迟」从「功能」页挪过来；设置还是 options 那两项，热生效）
+        # ---- 任务画面
         cfg = options.load()
         hud = ui.Card(self.view, "HUD", "任务画面", fill=ui.SALMON)
         self.samples = ui.Var(cfg["hide_samples"])
@@ -58,13 +59,9 @@ class DisplayPage(Page):
         hud.row("隐藏样本描边", self.samples_toggle, help="样本发光轮廓不显示。", credit=LHGRZR)
         self.ping = ui.Var(cfg["dh_ping"])
         self.ping_toggle = ui.Toggle(None, self.ping, command=lambda: self._flag("dh_ping", self.ping))
-        self.ping_window = ui.Var(cfg["ping_window"] if cfg["ping_window"] in options.PING_WINDOWS else 5)
-        self.seg_ping = ui.Segmented(None, PING_WINDOWS, self.ping_window,
-                                     command=lambda v: apply(self.app, {"ping_window": int(v)}),
-                                     font=ui.f_zh(9, True), padx=7, pady=2, shadow=2)
         self.ping_note = ui.Label("", font=ui.f_zh(9), fg=ui.MUTED)
         self.ping_note.setVisible(False)
-        hud.row("HUD 显示延迟", self.seg_ping, 6, self.ping_toggle, help="在队友的状态卡片下标注延迟，右边选取最近几次的平均。",
+        hud.row("HUD 显示延迟", self.ping_toggle, help="在队友状态卡下面标出延迟（最近 5 次平均）。",
                 sub=self.ping_note, credit=OCT)
         h.toggle(hud, "simple_hud", "简化 HUD",
                  "关闭（默认）时任务中常驻显示所有队友的完整状态栏（4×4 板型，自己固定在左下第 1 格）；"
@@ -76,6 +73,20 @@ class DisplayPage(Page):
     def _flag(self, key, var):
         apply(self.app, {key: bool(var.get())})
 
+    def _toggle_no_shake(self):
+        want = bool(self.no_shake.get())
+
+        def action():
+            perf.save({"no_shake": want})
+            build.write_live_options()
+            if build.game_running():
+                return "已生效（游戏内立即按新设置运行）。"
+            if build.status() in ("on", "old"):
+                return "已保存，下次进游戏生效。"
+            return "已保存，打开「核心」开关时一起装。"
+
+        self.app.run(action)
+
     def sync(self):
         live = not self.app.busy
         self.sync_core()
@@ -83,14 +94,15 @@ class DisplayPage(Page):
         if self.app.busy:
             return
         cfg = options.load()
+        pcfg = perf.load()
         dh = build.dive_harder_on()  # 装了 Dive Harder 时延迟显示由它自己提供
         for var, val in ((self.samples, cfg["hide_samples"]), (self.ping, cfg["dh_ping"]),
-                         (self.ping_window, cfg["ping_window"] if cfg["ping_window"] in options.PING_WINDOWS else 5)):
+                         (self.no_shake, bool(pcfg["no_shake"]))):
             if var.get() != val:
                 var.set(val)
         self.samples_toggle.set_enabled(live)
+        self.no_shake_toggle.set_enabled(live)
         self.ping_toggle.set_enabled(live and not dh)
-        self.seg_ping.set_enabled(live and cfg["dh_ping"] and not dh)
         text = tr(DH_YIELD) if dh else ""
         if self.ping_note.text() != text:
             self.ping_note.config(text=text)
