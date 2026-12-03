@@ -204,7 +204,8 @@ def is_recording_enabled(hellbox_dir: Path | str | None = None) -> bool:
 
 
 def ensure_default_recording(hellbox_dir: Path | str | None = None) -> bool:
-    """启动时调用：录制默认始终开启，确保存在 netrec-on.txt 与固定录像目录（并迁回旧版遗留的 netrec-off.txt）。
+    """启动时调用：第一次（两个开关文件都没有）默认开启录制，并确保固定录像目录存在。
+    2026-12-03 用户定：录像开关放回「关于」页，玩家关了就尊重，不再强制改回开启。
 
     返回是否新建或重新启用了 netrec-on.txt。
     """
@@ -212,10 +213,7 @@ def ensure_default_recording(hellbox_dir: Path | str | None = None) -> bool:
     on_file, off_file = _flag_paths(base)
     builtin_netrec_dir(base).mkdir(parents=True, exist_ok=True)
     changed = False
-    if off_file.is_file():
-        os.replace(off_file, on_file)
-        changed = True
-    elif not on_file.is_file():
+    if not on_file.is_file() and not off_file.is_file():
         _atomic_write_text(on_file, "on\n", encoding="ascii")
         changed = True
     return changed

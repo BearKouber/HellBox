@@ -109,7 +109,10 @@ class AboutPage(Page):
         )
         self.view.row(s)
 
-        up = ui.Card(self.view, "UPLOAD", "上传回放给作者", fill=ui.SKY)
+        up = ui.Card(self.view, "REC", "录像", fill=ui.SKY)
+        self.rec_var = ui.Var(netrec_index.is_recording_enabled())
+        up.row("每局自动录像", ui.Toggle(None, self.rec_var, command=self._rec_flip),
+               help="每局对局自动录成回放（游戏数据，不是视频），在「战绩」页点回放就能看。只保留最近 100 局，更早的连同战绩自动删掉。")
         ubox = ui.Box(None, fill=ui.INSET, border=2, shadow=0, pad=(8, 3, 8, 3), vertical=False)
         ubox.lay.addWidget(ui.ElideLabel(UPLOAD_URL, font=ui.f_mono(9), fg=ui.INK), 1)
         ubox.setMinimumWidth(240)
@@ -220,6 +223,16 @@ class AboutPage(Page):
     def _open_source(self):
         import webbrowser
         webbrowser.open(SOURCE_URL)
+
+    def _rec_flip(self):
+        on = bool(self.rec_var.get())
+        try:
+            netrec_index.set_recording_enabled(on)
+        except OSError as e:
+            self.app.say(T("录像开关没改成：{0}", e), "err")
+            self.rec_var.set(netrec_index.is_recording_enabled())
+            return
+        self.app.say("已开启每局自动录像，下一局生效。" if on else "已关闭每局自动录像，下一局生效。", "ok")
 
     def _open_hub(self):
         import webbrowser

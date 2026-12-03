@@ -5714,5 +5714,13 @@
 "打完 5 分钟以上的一局（训练场不算）后，匿名上报这局开着的修正参数卡、功能开关和人数，参与社区玩法热度排行；不传玩家名，断网自动跳过，可随时关闭。": "After each match of 5 minutes or longer (not the training ground), anonymously reports the modifier cards, feature toggles and player count of that match to the community popularity board. No player names are sent; it skips when offline. You can turn it off any time.",
 "更多修正参数": "More modifiers",
 "原版备份已搬到游戏文件夹（{0} 个文件）。": "Original-file backups moved to the game folder ({0} files).",
-"正在把原版备份从 C 盘搬到游戏文件夹…": "Moving original-file backups from drive C to the game folder…"
+"正在把原版备份从 C 盘搬到游戏文件夹…": "Moving original-file backups from drive C to the game folder…",
+"HellBox 会自动把每局对局录成回放（游戏数据，不是视频），只保留最近 100 局，在「战绩」页点回放就能看。不想录可以在「关于」页关掉「每局自动录像」。": "HellBox automatically records every match as a replay (game data, not video) and keeps the latest 100; watch them from the Results page. If you don't want this, turn off \"Record every match\" on the About page.",
+"知道了": "Got it",
+"自动录像": "Automatic recording",
+"每局自动录像": "Record every match",
+"每局对局自动录成回放（游戏数据，不是视频），在「战绩」页点回放就能看。只保留最近 100 局，更早的连同战绩自动删掉。": "Every match is recorded as a replay (game data, not video); watch it from the Results page. Only the latest 100 are kept; older ones are deleted together with their results.",
+"已开启每局自动录像，下一局生效。": "Recording every match is on, from the next match.",
+"已关闭每局自动录像，下一局生效。": "Recording every match is off, from the next match.",
+"录像开关没改成：{0}": "Could not change the recording switch: {0}"
 }

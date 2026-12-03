@@ -170,6 +170,7 @@ class App(QWidget):
             if hub_telemetry.should_prompt():
                 self.after(800, self._ask_telemetry)
             self.after(0, self._migrate_backup)
+            self.after(1200, self._rec_notice)
         self._poll_game()
 
     def _migrate_backup(self):
@@ -189,6 +190,28 @@ class App(QWidget):
             n = build.migrate_backup()
             return T("原版备份已搬到游戏文件夹（{0} 个文件）。", n)
         self.run(work, working="正在把原版备份从 C 盘搬到游戏文件夹…")
+
+    def _rec_notice(self):
+        """2026-12-03 用户定：打开 HellBox 时提醒一下会自动录像、可以在「关于」里关；勾「不再提醒」就不再弹。"""
+        try:
+            flag = os.path.join(netrec_index.default_hellbox_dir(), "rec-notice-off.txt")
+            if os.path.exists(flag) or not netrec_index.is_recording_enabled():
+                return
+        except Exception as e:
+            logbook.warn("HellBox", f"rec notice check failed: {e!r}")
+            return
+        d = ui.MessageDialog(
+            self,
+            "HellBox 会自动把每局对局录成回放（游戏数据，不是视频），只保留最近 100 局，在「战绩」页点回放就能看。"
+            "不想录可以在「关于」页关掉「每局自动录像」。",
+            "info", "知道了", check="不再提醒", title="自动录像")
+        d.exec()
+        if d.check_var.get():
+            try:
+                with open(flag, "w", encoding="ascii") as f:
+                    f.write("1\n")
+            except OSError as e:
+                logbook.warn("HellBox", f"rec notice flag save failed: {e!r}")
 
     def _ask_telemetry(self):
         """2026-12-03 用户定：没开上传就每次启动提醒一次，左下角可勾「不再提醒」。"""
