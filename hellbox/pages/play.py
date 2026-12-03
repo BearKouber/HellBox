@@ -439,9 +439,76 @@ class PlayPage(Page):
                 out.append({"id": oid, "name": spec[1], "desc": spec[2], "code": ""})
         return out
 
+    def _guest_owns_card(self, card):
+        from pages import custom_modifiers as cm
+        local_ids = {it["id"] for it in self.cm_items}
+        cid = card.get("id") or ""
+        if cid and cid in local_ids:
+            return True
+        code = (card.get("code") or "").strip()
+        if code:
+            if any((it.get("code") or "").strip() == code for it in self.cm_items):
+                return True
+            try:
+                meta, payload = cm.decode_code(code)
+                built = cm.make_item(meta, payload, code=code, enabled=False)
+                if built["id"] in local_ids:
+                    return True
+            except Exception:
+                pass
+        return False
+
     def _guest_card_on_save(self, card):
-        # 扩展点：Step 3「Host cards」在此返回下载导入回调；Batch 5 先保持只读
+        from pages import custom_modifiers as cm
+        if self._guest_owns_card(card):
+            return None
+        cid = card.get("id") or ""
+        code = (card.get("code") or "").strip()
+        if cid in cm.OFFICIAL_BY_ID or code:
+            return lambda c=dict(card): self._guest_import_host_card(c)
         return None
+
+    def _guest_import_host_card(self, card):
+        from pages import custom_modifiers as cm
+        if self._guest_owns_card(card):
+            self._guest_sig = None
+            self.sync()
+            return
+        if len(self.cm_items) >= cm.MAX_ITEMS:
+            self.app.say(T("最多保存 {0} 条自定义修正参数，请先删掉不用的卡片再导入。", cm.MAX_ITEMS), "warn")
+            return
+        cid = card.get("id") or ""
+        code = (card.get("code") or "").strip()
+        if cid in cm.OFFICIAL_BY_ID:
+            spec = cm.OFFICIAL_BY_ID[cid]
+            item = cm.make_item({"name": spec[1], "desc": spec[2], "color_idx": spec[3]}, spec[4], enabled=False)
+            item["id"] = cid
+            item["official"] = True
+        else:
+            try:
+                meta, payload = cm.decode_code(code)
+            except Exception as e:
+                self.app.say(T("导入失败：{0}", e), "err")
+                return
+            merged_meta = {
+                "name": (card.get("name") or meta.get("name") or "").strip(),
+                "desc": (card.get("desc") or meta.get("desc") or "").strip(),
+                "color_idx": meta.get("color_idx", 0),
+            }
+            item = cm.make_item(merged_meta, payload, code=code, enabled=False)
+            if cid and cid not in {x["id"] for x in self.cm_items}:
+                item["id"] = cid
+        self.cm_items.append(item)
+        try:
+            cm.save_library(self.cm_items)
+        except OSError as e:
+            self.cm_items.pop()
+            self.app.say(T("导入保存失败：{0}", e), "err")
+            return
+        self._cm_rebuild()
+        self._guest_sig = None
+        self.sync()
+        self.app.say(T("已存到我的卡片库：「{0}」。", tr(item["name"])), "ok")
 
     def _rebuild_guest_cards(self, ginfo):
         cards = self._guest_host_cards(ginfo)

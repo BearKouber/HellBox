@@ -5700,5 +5700,6 @@
 "原版 {0} 根": "{0} vanilla",
 "{0} 根": "{0}",
 "始终保留最近 100 局": "Keeps latest 100 matches",
-"这局录像有 {0} 个玩家位置，但现在是 4 人模式，直接播会闪退。\n\n怎么解决：\n1. 先关闭游戏；\n2. 到「联机」页打开「13 人房间」；\n3. 打开游戏后再点回放。": "This replay has {0} player slots, but the game is in 4-player mode and will crash if played directly.\n\nHow to fix:\n1. Close the game;\n2. Enable '13-Player Room' on the 'Co-op' page;\n3. Relaunch the game and click Replay again."
+"这局录像有 {0} 个玩家位置，但现在是 4 人模式，直接播会闪退。\n\n怎么解决：\n1. 先关闭游戏；\n2. 到「联机」页打开「13 人房间」；\n3. 打开游戏后再点回放。": "This replay has {0} player slots, but the game is in 4-player mode and will crash if played directly.\n\nHow to fix:\n1. Close the game;\n2. Enable '13-Player Room' on the 'Co-op' page;\n3. Relaunch the game and click Replay again.",
+"已存到我的卡片库：「{0}」。": "Saved to your card library: '{0}'."
 }
