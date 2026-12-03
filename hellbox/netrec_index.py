@@ -789,6 +789,8 @@ def prune_old_recordings(
         for entry in it:
             if not entry.name.lower().endswith(".nrec"):
                 continue
+            if entry.name.lower().startswith("shared_"):
+                continue  # 别人分享的回放不占 100 局名额，也不删
             try:
                 if not entry.is_file():
                     continue
@@ -804,8 +806,6 @@ def prune_old_recordings(
     deleted: list[Path] = []
     for mtime, name, path in items[keep:]:
         if cur_now - mtime < protect_recent_sec:
-            continue
-        if name.lower().startswith("shared_"):
             continue
         try:
             os.remove(path)
