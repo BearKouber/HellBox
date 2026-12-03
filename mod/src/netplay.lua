@@ -5,9 +5,9 @@
 -- 未放置 %APPDATA%\Arrowhead\Helldivers\hellbox\netplay.txt 时完全休眠。
 -- =============================================================================
 
-if _G._HELLBOX_NETPLAY_LOADED then
-	return
-end
+-- 2026-12-03 整理：以前这里是「已经加载过就 return」。本文件是拼进 character_state_machine 中间的（build.PATCHES），
+-- 这段脚本要是被执行第二次，顶层 return 会让整段到此为止，排在后面的 40 多个 HellBox 模块全被跳过。改成只跳过本文件自己。
+if not _G._HELLBOX_NETPLAY_LOADED then
 _G._HELLBOX_NETPLAY_LOADED = true
 
 do
@@ -8321,3 +8321,4 @@ do
 		end
 	end
 end
+end -- if not _G._HELLBOX_NETPLAY_LOADED
