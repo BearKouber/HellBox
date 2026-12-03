@@ -7,6 +7,7 @@ import time
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QGuiApplication
 
+import hub_telemetry
 import logbook
 import netrec_index
 import paths
@@ -97,6 +98,15 @@ class AboutPage(Page):
         self.where = ui.Label("", font=ui.f_mono(9), fg=ui.MUTED)
         self.btn_open = ui.Button(None, "打开文件夹", self._open_game, font=ui.f_zh(9, True), padx=9, pady=2, shadow=2)
         s.row("游戏位置", self.btn_open, sub=self.where, help="HellBox 自己找到的游戏文件夹。")
+        self.hub_var = ui.Var(hub_telemetry.is_enabled())
+        s.row(
+            "玩法热度排行",
+            ui.Toggle(None, self.hub_var, command=self._hub_flip),
+            8,
+            ui.Button(None, "查看榜单", self._open_hub, font=ui.f_zh(9, True), padx=9, pady=2, shadow=2),
+            sub=hub_telemetry.HUB_URL,
+            help="打完一局（≥60 秒且非训练场）后异步匿名上报本局启用的修正参数分享码与人数，参与社区玩法热度排行；含防重发熔断保护，断网静默跳过，可随时关闭。",
+        )
         self.view.row(s)
 
         up = ui.Card(self.view, "UPLOAD", "上传回放给作者", fill=ui.SKY)
@@ -210,6 +220,19 @@ class AboutPage(Page):
     def _open_source(self):
         import webbrowser
         webbrowser.open(SOURCE_URL)
+
+    def _open_hub(self):
+        import webbrowser
+        webbrowser.open(hub_telemetry.HUB_URL)
+
+    def _hub_flip(self):
+        on = bool(self.hub_var.get())
+        try:
+            hub_telemetry.set_enabled(on)
+        except OSError as e:
+            self.app.say(T("保存失败：{0}", e), "err")
+            return
+        self.app.say("已开启匿名玩法热度统计。" if on else "已关闭玩法热度统计，并清空本地待传队列。", "ok")
 
     # ---------------------------------------------------------------- 检查更新（2026-11-26 用户要）
     def _app_dir(self):
