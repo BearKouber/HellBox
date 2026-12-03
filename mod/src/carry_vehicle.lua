@@ -12,8 +12,20 @@ local box_mod_restore_carry_after_exit = false
 -- 2026-11-14 V0.91：带箱子上车热切换。这个脚本一直装着，开关看全局 HellBoxCarryOn
 -- （hellbox_qol.lua 每秒从 HellBox 写的 options.txt 读；没读到 = 开）。关着时每处都照原版走。
 -- 2026-11-23 V1.07 联机限制：当客机时只在有 MOD 的房间生效（hellbox_room_gate.lua 的 HellBoxRoomGate.ok）
+-- 2026-12-03 跟随房主：房主发了 hellbox_follow 时以房主的 carry 开关为准（客机不能自己开关）
 local function box_mod_on()
-	if HellBoxCarryOn == false then
+	local local_on = HellBoxCarryOn ~= false
+	local fl = rawget(_G, "HellBoxFollow")
+
+	if type(fl) == "table" and type(fl.get) == "function" then
+		local v, from_host = fl.get("carry", local_on)
+
+		if from_host then
+			return v == true
+		end
+	end
+
+	if not local_on then
 		return false
 	end
 

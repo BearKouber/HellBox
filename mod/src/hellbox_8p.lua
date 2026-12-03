@@ -109,22 +109,74 @@ do
 			rawset(_G, "favorite_loadout_index", { 1, 2, 3, 4 })
 		end
 
-		local function hb_alive()
+		local function app_alive()
 			local a = rawget(_G, "HellBoxAlive")
 
 			if type(a) == "table" and type(a.on) == "function" and a.on() ~= true then
 				return false
 			end
 
-			-- 2026-11-30：多人拓展改为热切换，读取 HellBoxOptions.eight_players（关着时按原版 4 人运行）
-			local opts = rawget(_G, "HellBoxOptions")
+			return true
+		end
 
-			if type(opts) == "table" and opts.eight_players ~= true then
+		local function legacy_host_mp()
+			local ng = rawget(_G, "NetworkGlobal")
+			local lobby = type(ng) == "table" and ng.lobby
+
+			if type(lobby) ~= "table" or type(lobby.data_table) ~= "table" or type(lobby.data) ~= "table" then
 				return false
 			end
 
-			return true
+			if type(lobby.is_valid) ~= "function" or type(lobby.is_host) ~= "function" then
+				return false
+			end
+
+			local ok_v, valid = pcall(lobby.is_valid, lobby)
+
+			if not (ok_v and valid) then
+				return false
+			end
+
+			local ok_h, host = pcall(lobby.is_host, lobby)
+
+			if not ok_h or host then
+				return false
+			end
+
+			local s13 = lobby.data_table.hb13
+			local s8 = lobby.data_table.hb8
+
+			return (s13 ~= nil and lobby.data[s13] == "1") or (s8 ~= nil and lobby.data[s8] == "1")
 		end
+
+		local function hb_alive()
+			if not app_alive() then
+				return false
+			end
+
+			-- 2026-11-30：多人拓展改为热切换，读取 HellBoxOptions.eight_players（关着时按原版 4 人运行）
+			-- 2026-12-03：跟随房主（HellBoxFollow.get("eight_players", local_on)）；客机进老版 8/13 人房时也兼容跟随
+			local opts = rawget(_G, "HellBoxOptions")
+			local local_on = type(opts) ~= "table" or opts.eight_players == true
+			local fl = rawget(_G, "HellBoxFollow")
+
+			if type(fl) == "table" and type(fl.get) == "function" then
+				local v, from_host = fl.get("eight_players", local_on)
+
+				if from_host then
+					return v == true
+				end
+
+				if type(fl.is_guest) == "function" and fl.is_guest() then
+					return legacy_host_mp()
+				end
+			end
+
+			return local_on
+		end
+
+		G.effective = hb_alive
+		G.app_alive = app_alive
 
 		local function strip_engine_sig(eh)
 			if type(eh) ~= "string" then
@@ -157,7 +209,8 @@ do
 				G.base_engine_hash = strip_engine_sig(eh)
 			end
 
-			local want = hb_alive() and (G.base_engine_hash .. SIG .. SIG13) or G.base_engine_hash
+			-- 只要本机开着 HellBox 且装了 13 人核心，就带 |hb8|hb13 声明自己能进 13 人房（客机不用自己先开 13 人开关就能进房主的 13 人房）
+			local want = app_alive() and (G.base_engine_hash .. SIG .. SIG13) or G.base_engine_hash
 
 			if eh ~= want then
 				rawset(_G, "BUILD_ENGINE_HASH", want)
@@ -1734,7 +1787,7 @@ do
 		--   房主在房间数据末尾依次写 hb8=1、hb8p=所有>=8p玩家末6位、hb13=1、hb13p=所有>=13p玩家末6位；
 		--   原版只认前 21 格，老版 8 人认到 hb8 / hb8p，新版认到 hb13 / hb13p，三代版本互不干扰。
 		local function room_max(room)
-			if not hb_alive() then
+			if not app_alive() then
 				return OLD_MAX
 			end
 
@@ -2024,7 +2077,7 @@ do
 					local cap = ok and room_cap_from_table(t) or OLD_MAX
 
 					room._hb8_cap = cap
-					room["#MAX_PLAYERS"] = hb_alive() and cap or OLD_MAX
+					room["#MAX_PLAYERS"] = app_alive() and cap or OLD_MAX
 				end
 
 				return room
@@ -2038,7 +2091,7 @@ do
 					local cap = room_cap_from_table(info)
 
 					room._hb8_cap = cap
-					room["#MAX_PLAYERS"] = hb_alive() and cap or OLD_MAX
+					room["#MAX_PLAYERS"] = app_alive() and cap or OLD_MAX
 				end
 
 				return room
@@ -2046,7 +2099,7 @@ do
 
 			-- 画之前补齐：每个房间都要有上限（那条指令直接读它，缺了会显示空）；同时随 HellBox 开关切换 4 / 8 / 13
 			cls.draw_rooms_info = function(self, ...)
-				local alive = hb_alive()
+				local alive = app_alive()
 
 				if type(self.displayable_rooms) == "table" then
 					for _, room in ipairs(self.displayable_rooms) do

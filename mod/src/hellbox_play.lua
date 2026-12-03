@@ -191,7 +191,7 @@ do
 
 		local parts = { "HBPLAYST1" }
 
-		for _, k in ipairs({ "trial", "state", "why", "events", "role", "follow", "host_state", "host" }) do
+		for _, k in ipairs({ "trial", "state", "why", "events", "role", "follow", "host_state", "host", "host_cmod_cards" }) do
 			parts[#parts + 1] = k .. "=" .. tostring(fields[k] or "")
 		end
 
@@ -511,6 +511,7 @@ do
 	-- V1.20.0：自定义修正参数与 hellbox_play 联动辅助（收进单表避免增加顶层 local）
 	local CMOD = {
 		KEY = "hellbox_cmod",
+		CARDS_KEY = "hellbox_cmod_cards",
 		RACES = { "bugs", "cyborgs", "illuminates" },
 		WEAPON_FILTER = {
 			specialistweapon = "specialistweapon",
@@ -903,13 +904,13 @@ do
 		end
 
 		if not lobby or not ok_host then
-			G.role, G.eff, G.host_state, G.host_raw, G.published = "none", nil, nil, nil, nil
+			G.role, G.eff, G.host_state, G.host_raw, G.host_cmod_cards, G.published, G.published_cmod_cards = "none", nil, nil, nil, "", nil, nil
 
 			return
 		end
 
 		if is_host then
-			G.role, G.eff, G.host_state, G.host_raw, G.host_cmod_hash = "host", nil, nil, nil, ""
+			G.role, G.eff, G.host_state, G.host_raw, G.host_cmod_hash, G.host_cmod_cards = "host", nil, nil, nil, "", ""
 
 			if name then
 				local c = live()
@@ -933,18 +934,21 @@ do
 				local cm = rawget(_G, "CustomModifiersMod")
 				local scode = (not G.off and type(cm) == "table" and type(cm.sync_code) == "string") and cm.sync_code or ""
 				local chash = CMOD.hash(scode)
+				local ccards = (not G.off and type(cm) == "table" and type(cm.cards_str) == "string") and cm.cards_str or ""
 				local now = Application.time_since_launch()
 
-				if text ~= G.published or chash ~= G.published_cmod or now >= (G.pub_at or 0) then
+				if text ~= G.published or chash ~= G.published_cmod or ccards ~= G.published_cmod_cards or now >= (G.pub_at or 0) then
 					local api = lobby_api(lobby)
 
 					if api and type(api.set_data) == "function" then
 						pcall(api.set_data, lobby.lobby, KEY, text)
 						pcall(api.set_data, lobby.lobby, CMOD.KEY, chash)
+						pcall(api.set_data, lobby.lobby, CMOD.CARDS_KEY, ccards)
 					end
 
 					G.published = text
 					G.published_cmod = chash
+					G.published_cmod_cards = ccards
 					G.pub_at = now + 30
 				end
 			end
@@ -952,14 +956,16 @@ do
 			return
 		end
 
-		G.role, G.published, G.published_cmod = "guest", nil, nil
+		G.role, G.published, G.published_cmod, G.published_cmod_cards = "guest", nil, nil, nil
 
 		local raw, why = lobby_read(lobby, KEY)
 		local parsed = raw and parse_play(raw)
 		local ch, _ = lobby_read(lobby, CMOD.KEY)
+		local cc, _ = lobby_read(lobby, CMOD.CARDS_KEY)
 
 		G.host_raw = raw or ""
 		G.host_cmod_hash = type(ch) == "string" and ch or ""
+		G.host_cmod_cards = type(cc) == "string" and cc or ""
 
 		if why then
 			G.host_state = "err"
@@ -2337,10 +2343,42 @@ do
 		return c.custom == true and type(c.events) == "table" and c.events.better_loadout == true
 	end
 
+	-- 2026-12-03：供 HellBoxFollow 在当房主时读取本机分头行动开关（任务中沿用 G.frozen，下一关生效）
+	function G.own_split_on()
+		if G.off then
+			return false
+		end
+
+		local c = live()
+		local boot = rawget(_G, "Boot")
+		local sm = type(boot) == "table" and boot.state_machine
+
+		if type(sm) == "table" and sm.current_state_name == "game" and type(sm.state) == "table"
+			and G.frozen and G.frozen.gl == sm.state.generated_level then
+			c = G.frozen
+		end
+
+		return c.custom == true and type(c.events) == "table" and c.events.split == true
+	end
+
 	-- 2026-12-02 用户定：分屏改成玩法「修正参数」里的「分头行动」，跟随房主（客机自己开不了）。
-	-- camera_link.lua 每秒问一次：房主 / 一个人 = 自己的设置；客机 = 房主房间数据里的；HellBox 关了 = 关。
-	-- 和别的修正参数一样按这一关定下来的（G.frozen）：房主中途开关，下一关全队一起变。
+	-- 2026-12-03：改走 HellBoxFollow.get("split", ...)；若房主是老版 HellBox（没发 hellbox_follow），退回读 hellbox_play 里的 split。
 	function G.split_on()
+		if G.off then
+			return false
+		end
+
+		local own = G.own_split_on()
+		local fl = rawget(_G, "HellBoxFollow")
+
+		if type(fl) == "table" and type(fl.get) == "function" then
+			local v, from_host = fl.get("split", own)
+
+			if from_host then
+				return v == true
+			end
+		end
+
 		local c = eff()
 
 		return c.custom == true and type(c.events) == "table" and c.events.split == true
@@ -3282,6 +3320,7 @@ do
 		st.follow = G.cfg.follow ~= false and "1" or "0"
 		st.host_state = G.host_state or ""
 		st.host = G.host_raw or ""
+		st.host_cmod_cards = G.host_cmod_cards or ""
 
 		write_status(st)
 	end

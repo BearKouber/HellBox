@@ -8,10 +8,14 @@
 --   倍率：HellBox 固定写 4 = "分开几个人就几份、同屏按原版"（作者的倍率是全场份数的封顶，HD1 最多 4 人）。
 -- 请求格式照 CameraCTRL 的 lib.rs（CAM2），会话号直接读桥接放在全局的 CameraCTRLBridge.session。
 -- 队友有没有开分屏是桥接自己通过联机数据知道的，和这里无关。没装分屏模块（自用版）时这里什么都不做。
--- 2026-12-02 用户定：分屏页删掉，改成「玩法」页修正参数里的「分头行动」，跟随房主（客机自己开不了）。
---   开不开问 hellbox_play.lua 的 HellBoxPlay.split_on()（房主 / 一个人 = 自己的设置；客机 = 房主房间数据里的；
---   HellBox 关了 = 关）；开 = 掩码 7（视角 + 位置 + 房主刷怪扩展），关 = 0。hellbox-split.txt 不再读，画面比例固定跟随游戏。
---   以前「普通模式一律关」的 dev.txt 判断去掉：普通模式看不到玩法页，玩法设置会被清回原版，分头行动自然是关。
+-- 2026-12-02 用户定：分屏改成「玩法」页修正参数里的「分头行动」，跟随房主（客机自己开不了）。
+--   开不开问 hellbox_play.lua 的 HellBoxPlay.split_on()（内部走 HellBoxFollow.get("split", ...)）；
+--   开 = 掩码 7（视角 + 位置 + 房主刷怪扩展），关 = 0。hellbox-split.txt 不再读，画面比例固定跟随游戏。
+-- 2026-12-03 用户定（「全部分屏」+「人质保护也看房主」）：
+--   1) 房主只开了单独版 CameraCTRL、没开 HellBox 分头行动时，客机从 HellBoxRoomGate.host_camera_mode() 读到房主的分屏模式
+--      （1 = 仅解视角，3 = 视角 + 位置），自动跟着房主开分屏；房主关掉后客机跟着关。
+--   2) 分屏模块 runtime.luac 里的人质保护（escort.tick 挂在 NpcEscortComponent.update_derived_master）原本只要有任何队友开分屏就保护人质；
+--      现在在外面包一层门控：只有当房主（或本机单人）自己开着分屏时才放行，房主没开分屏时直接走原版函数。
 do
 	local G = HellBoxCameraLink or {}
 
@@ -34,6 +38,20 @@ do
 		return not (type(gate) == "table" and type(gate.ok) == "function") or gate.ok()
 	end
 
+	local function host_standalone_cam_mode()
+		local gate = rawget(_G, "HellBoxRoomGate")
+
+		if type(gate) == "table" and type(gate.host_camera_mode) == "function" then
+			local ok, m = pcall(gate.host_camera_mode)
+
+			if ok and (m == 1 or m == 3) then
+				return m
+			end
+		end
+
+		return 0
+	end
+
 	local function read_settings()
 		local a = rawget(_G, "HellBoxAlive")
 
@@ -44,12 +62,86 @@ do
 		local play = rawget(_G, "HellBoxPlay")
 		local on = type(play) == "table" and type(play.split_on) == "function" and play.split_on()
 
-		if not on or not room_ok() then
-			return 0, 4, 4, 0
+		if on and room_ok() then
+			return 7, 4, 4, 0
 		end
 
-		return 7, 4, 4, 0
+		-- 全部分屏：房主没开 HellBox 分头行动、但开着单独版 CameraCTRL 分屏时，客机也跟着房主的分屏模式走
+		local cam_mode = host_standalone_cam_mode()
+
+		if cam_mode > 0 then
+			return cam_mode, 4, 4, 0
+		end
+
+		return 0, 4, 4, 0
 	end
+
+	-- ---------------------------------------------------------------- 人质保护看房主
+	-- NpcEscortComponent.update_derived_master 只在房主 / 单机端（master）执行。
+	-- runtime.luac 的 escort.tick 在进入任务时会替换它；这里在任务外记住原版函数，进任务后在 runtime.luac 的包装外再包一层：
+	-- 房主开着分屏（read_settings() 返回 mask > 0）才放行保护；房主没开分屏时直接跑原版函数；离开任务还原原版，防止多局叠层。
+	local function in_game_now()
+		local boot = rawget(_G, "Boot")
+		local sm = type(boot) == "table" and boot.state_machine
+
+		return type(sm) == "table" and sm.current_state_name == "game"
+	end
+
+	local function escort_allowed()
+		local mask = read_settings()
+
+		return (tonumber(mask) or 0) > 0
+	end
+
+	local function sync_escort_gate()
+		local cls = rawget(_G, "NpcEscortComponent")
+
+		if type(cls) ~= "table" or type(cls.update_derived_master) ~= "function" then
+			return
+		end
+
+		local cur = cls.update_derived_master
+		local in_game = in_game_now()
+
+		if G.escort_class ~= cls then
+			G.escort_class = cls
+			G.escort_native = not in_game and cur or nil
+			G.escort_wrapped = nil
+			G.escort_gate = nil
+		end
+
+		if not in_game then
+			if G.escort_gate and cur == G.escort_gate and G.escort_native then
+				cls.update_derived_master = G.escort_native
+			elseif cur ~= G.escort_gate then
+				G.escort_native = cur
+			end
+
+			G.escort_wrapped = nil
+
+			return
+		end
+
+		if not G.escort_native then
+			return
+		end
+
+		if cur ~= G.escort_native and cur ~= G.escort_gate then
+			G.escort_wrapped = cur
+			G.escort_gate = function(controller, unit, context, dt, full, ...)
+				if escort_allowed() and type(G.escort_wrapped) == "function" then
+					return G.escort_wrapped(controller, unit, context, dt, full, ...)
+				end
+
+				return G.escort_native(controller, unit, context, dt, full, ...)
+			end
+			cls.update_derived_master = G.escort_gate
+		end
+	end
+
+	G.read_settings = read_settings
+	G.sync_escort_gate = sync_escort_gate
+	pcall(sync_escort_gate)
 
 	local function send()
 		local bridge = rawget(_G, "CameraCTRLBridge")
@@ -101,6 +193,8 @@ do
 		local orig = wm.update
 
 		G.wrapped = function(self, dt, ...)
+			pcall(sync_escort_gate)
+
 			local now = Application.time_since_launch()
 
 			if now - G.last >= 1 then

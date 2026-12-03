@@ -75,6 +75,7 @@ PATCHES = {
         "src/netplay.lua",  # 2026-11-27 HD1-042：原版回放端（假装房主游戏当队友，需 hellbox/netplay.txt 触发），要在 netrec 后面
         "src/hb_probe.lua",  # 2026-11-19：闪退探针（一直写 hellbox/logs/game-probe.txt 现在在干什么；没正常退出 = 可能闪退），要在 hb_log 后面
         "src/hellbox_alive.lua",  # 2026-11-25：HellBox 开没开着（心跳 hellbox-alive.txt）；关了数据 / 玩法 / 配装 / 变强按原版，要在用它的脚本前面
+        "src/hellbox_follow.lua",  # 2026-12-03：联机跟随房主（房间数据 hellbox_follow），要在用到它的脚本（8p / room_gate / qol / dh / camera_link / play）前面
         "src/hellbox_8p.lua",  # 2026-11-26 HD1-039：8 人房间的规则（「多人」页开关；关着时什么都不做），要在 hb_log 后面
         "src/hellbox_room_gate.lua",  # 2026-11-23 V1.07：联机限制（当客机时只在有 MOD 的房间开几项功能），要在用它的脚本前面
         "src/recap_guard.lua",  # 2026-10-18：开机战役回顾服务器回 0 张快照时不再闪退（parent:exit 为 nil）

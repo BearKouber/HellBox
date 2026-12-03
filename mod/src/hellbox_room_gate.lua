@@ -42,7 +42,30 @@ do
 	end
 
 	-- 房主角色的分屏暗号：look_ahead 8～15（整数）、is_reverse = true、active = false，每 0.5 秒换一档，连着往前走两步才算
+	-- 偶数 = 模式 1（仅解除视角），奇数 = 模式 3（视角 + 位置）；用于「全部分屏」客机跟随单独版 CameraCTRL 房主。
 	local obs = {}
+
+	local function reset_host_cam()
+		obs = {}
+		G.host_cam_mode = 0
+		G.host_cam_game = nil
+		G.host_cam_lobby = nil
+		G.host_cam_t = -100
+	end
+
+	local function avatar_dead(game, unit)
+		local hs = EntityAux.state(unit, "health")
+
+		if type(hs) == "table" and hs.is_dead == true then
+			return true
+		end
+
+		local groups = game.entity_manager and game.entity_manager.component_name_to_contexts
+		local hgrp = type(groups) == "table" and groups.health
+		local slave = type(hgrp) == "table" and type(hgrp.slave) == "table" and hgrp.slave[unit]
+
+		return type(slave) == "table" and type(slave.state) == "table" and slave.state.is_dead == true
+	end
 
 	local function watch_camera(lobby)
 		local boot = rawget(_G, "Boot")
@@ -50,7 +73,15 @@ do
 		local game = type(sm) == "table" and sm.current_state_name == "game" and sm.state
 
 		if type(game) ~= "table" or type(game.entity_manager) ~= "table" then
+			reset_host_cam()
+
 			return
+		end
+
+		if G.host_cam_lobby ~= lobby.lobby or G.host_cam_game ~= game then
+			reset_host_cam()
+			G.host_cam_lobby = lobby.lobby
+			G.host_cam_game = game
 		end
 
 		local okh, host = pcall(lobby.lobby_host, lobby)
@@ -66,37 +97,70 @@ do
 			return
 		end
 
+		local t = now()
+		local saw_host_alive = false
+		local saw_host_active = false
+		local confirmed_mode = 0
+
 		for _, player in ipairs(game.players or {}) do
 			local go = player.player_go
 			local unit = go and go:exists() and not go:owned() and go:get("avatar_unit")
 
 			if unit and Unit.alive(unit) and EntityAux.owner(unit) == host then
+				if not avatar_dead(game, unit) then
+					saw_host_alive = true
+				end
+
 				local context = group.slave[unit]
 				local state = context and context.state
 				local value = state and state.look_ahead
+
+				if state and state.active == true and not avatar_dead(game, unit) then
+					saw_host_active = true
+				end
 
 				if not state or state.active ~= false or state.is_reverse ~= true or type(value) ~= "number"
 					or value < 8 or value > 15 or math.abs(value - math.floor(value + 0.5)) > 0.04 then
 					obs[unit] = nil
 				else
-					local phase = math.floor((math.floor(value + 0.5) - 8) / 2)
-					local t = now()
+					local iv = math.floor(value + 0.5)
+					local phase = math.floor((iv - 8) / 2)
+					local mode = (iv % 2 == 1) and 3 or 1
 					local p = obs[unit]
 
 					if not p or p.state ~= state or t - p.changed > 2 then
-						obs[unit] = { state = state, phase = phase, changed = t, steps = 0 }
-					elseif phase ~= p.phase then
-						local advance = (phase - p.phase) % 4
+						obs[unit] = { state = state, phase = phase, changed = t, steps = 0, mode = mode }
+					else
+						if phase ~= p.phase then
+							local advance = (phase - p.phase) % 4
 
-						p.steps = (advance == 1 or advance == 2) and math.min(2, p.steps + 1) or 0
-						p.phase, p.changed = phase, t
+							p.steps = (advance == 1 or advance == 2) and math.min(2, p.steps + 1) or 0
+							p.phase, p.changed = phase, t
+						end
+
+						p.mode = mode
 
 						if p.steps >= 2 then
 							G.cam_lobby = lobby.lobby
+
+							if mode > confirmed_mode then
+								confirmed_mode = mode
+							end
 						end
 					end
 				end
 			end
+		end
+
+		if confirmed_mode > 0 then
+			G.host_cam_mode = confirmed_mode
+			G.host_cam_t = t
+		elseif saw_host_active then
+			-- 房主活着且 camera_target 回到 active=true（团队共享视角）：房主已经关掉单独版分屏
+			G.host_cam_mode = 0
+		elseif saw_host_alive and (G.host_cam_mode or 0) > 0 and t - (G.host_cam_t or -100) > 4 then
+			-- 房主活着但持续超过 4 秒没有暗号（也没在死亡重生）：视为已关掉分屏
+			G.host_cam_mode = 0
 		end
 	end
 
@@ -113,7 +177,7 @@ do
 			return "solo"
 		elseif is_host then
 			return "host"
-		elseif lobby_has(lobby, "hellbox_play") or lobby_has(lobby, "hellbox") then
+		elseif lobby_has(lobby, "hellbox_follow") or lobby_has(lobby, "hellbox_play") or lobby_has(lobby, "hellbox") then
 			return "hellbox"
 		elseif G.cam_lobby ~= nil and G.cam_lobby == lobby.lobby then
 			return "camera"
@@ -121,6 +185,33 @@ do
 
 		return "vanilla"
 	end
+
+	-- 客机查询房主当前通过单独版 CameraCTRL 广播的实时分屏模式（0 = 关 / 未检测到，1 = 解视角，3 = 解视角 + 解位置）
+	function G.host_camera_mode()
+		local lobby = lobby_now()
+
+		if not lobby or lobby.lobby ~= G.host_cam_lobby then
+			return 0
+		end
+
+		local okh, is_host = pcall(lobby.is_host, lobby)
+
+		if not okh or is_host then
+			return 0
+		end
+
+		local boot = rawget(_G, "Boot")
+		local sm = type(boot) == "table" and boot.state_machine
+		local game = type(sm) == "table" and sm.current_state_name == "game" and sm.state
+
+		if not game or game ~= G.host_cam_game then
+			return 0
+		end
+
+		return G.host_cam_mode or 0
+	end
+
+	G.watch_camera = watch_camera
 
 	function G.ok()
 		local t = now()
@@ -158,9 +249,19 @@ do
 				pcall(function()
 					local lobby = lobby_now()
 
-					-- 只在「普通房间的客机」时看（G.why 由 ok() 每秒更新，分屏脚本每秒都会调 ok()）
-					if lobby and G.why == "vanilla" and G.cam_lobby ~= lobby.lobby then
+					if not lobby then
+						reset_host_cam()
+
+						return
+					end
+
+					local okh, is_host = pcall(lobby.is_host, lobby)
+
+					-- 只要当客机，持续观察房主角色上的单独版 CameraCTRL 分屏暗号（不管房主装没装 HellBox）
+					if okh and not is_host then
 						watch_camera(lobby)
+					else
+						reset_host_cam()
 					end
 				end)
 			end

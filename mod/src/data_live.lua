@@ -204,7 +204,7 @@ do
 
 		if guest and not cmod_match then
 			data.weapon, data.player = "reset", "reset"
-			data.mech, data.world, data.mods, data.bindings, data.rules, data.cmod_sync = "reset", "reset", "reset", "reset", "reset", ""
+			data.mech, data.world, data.mods, data.bindings, data.rules, data.cmod_sync, data.cmod_cards = "reset", "reset", "reset", "reset", "reset", "", ""
 
 			for _, cat in ipairs(STRAT_CATS) do
 				data["strat." .. cat] = "reset"
@@ -340,6 +340,13 @@ do
 			if type(cmod.apply_sync) == "function" and scode ~= G.cmod_sync then
 				pcall(cmod.apply_sync, scode)
 				G.cmod_sync = scode
+			end
+
+			local ccards = data.cmod_cards or ""
+
+			if type(cmod.apply_cards) == "function" and ccards ~= G.cmod_cards then
+				pcall(cmod.apply_cards, ccards)
+				G.cmod_cards = ccards
 			end
 		end
 

@@ -488,7 +488,7 @@ def _merge_dict_block(base, extra):
     return out
 
 
-def live_text(data, custom_merged=None, custom_sync_code=None):
+def live_text(data, custom_merged=None, custom_sync_code=None, custom_cards_sync=None):
     from pages import custom_modifiers as cm
     from pages import spawn
     lines = ["HBDATA1", f"seq={data['seq']}"]
@@ -567,6 +567,12 @@ def live_text(data, custom_merged=None, custom_sync_code=None):
         else:
             custom_sync_code = ""
     lines.append("cmod_sync=" + (custom_sync_code or ""))
+    if custom_cards_sync is None:
+        try:
+            custom_cards_sync = cm.active_cards_sync()
+        except Exception:
+            custom_cards_sync = ""
+    lines.append("cmod_cards=" + (custom_cards_sync or ""))
     return "\n".join(lines) + "\n"
 
 

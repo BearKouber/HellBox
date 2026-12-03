@@ -9,6 +9,7 @@ import functools
 import hashlib
 import json
 import math
+import re
 import struct
 import zlib
 from pathlib import Path
@@ -2050,3 +2051,87 @@ def active_payloads(path=None):
 
 def active_merged(path=None):
     return merge_payloads(active_payloads(path))
+
+
+# ---------------------------------------------------------------- 房主活跃卡片同步串（hellbox_cmod_cards）
+# 格式：HBC1|<id>^<name>^<desc>^<code>|<id>^<name>^<desc>^<code>
+# 供游戏写进 Steam 房间数据 hellbox_cmod_cards，客机界面展示房主开着的卡（即使客机本地没有该卡）。
+# 预算策略：总 UTF-8 字节不超过 budget（默认 3500，远低于 Steam 单值 8192 上限）；
+# 优先保证所有启用卡的 id / name / desc 完整发出，再在剩余预算内逐张填入分享码 code（超长则省略 code）。
+CARDS_SYNC_PREFIX = "HBC1|"
+CARDS_SYNC_BUDGET = 3500
+
+
+def _esc_card_field(s):
+    out = str(s or "")
+    for ch, rep in (("%", "%25"), ("|", "%7C"), ("^", "%5E"), ("\r", "%0D"), ("\n", "%0A")):
+        out = out.replace(ch, rep)
+    return out
+
+
+def _unesc_card_field(s):
+    return re.sub(r"%([0-9A-Fa-f]{2})", lambda m: chr(int(m.group(1), 16)), str(s or ""))
+
+
+def encode_cards_sync(items, budget=CARDS_SYNC_BUDGET):
+    enabled = [it for it in (items or []) if isinstance(it, dict) and it.get("enabled")]
+    if not enabled:
+        return ""
+    budget = max(64, int(budget or CARDS_SYNC_BUDGET))
+    prefix_bytes = len(CARDS_SYNC_PREFIX.encode("utf-8"))
+
+    # 第一轮：优先塞进所有卡的 id / name / desc（不含 code）
+    bases = []
+    codes = []
+    used = prefix_bytes
+    for it in enabled:
+        cid = _esc_card_field((it.get("id") or "")[:32])
+        name = _esc_card_field((it.get("name") or "")[:24])
+        desc = _esc_card_field((it.get("desc") or "")[:64])
+        base = f"{cid}^{name}^{desc}^"
+        sep = 1 if bases else 0
+        need = sep + len(base.encode("utf-8"))
+        if used + need > budget:
+            break
+        bases.append(base)
+        codes.append(_esc_card_field((it.get("code") or "").strip()))
+        used += need
+
+    if not bases:
+        return ""
+
+    # 第二轮：剩余预算依次填入每张卡的分享码（单张放不下就省略，不影响其他较短的卡）
+    parts = []
+    for base, code in zip(bases, codes):
+        if code:
+            cbytes = len(code.encode("utf-8"))
+            if used + cbytes <= budget:
+                parts.append(base + code)
+                used += cbytes
+                continue
+        parts.append(base)
+    return CARDS_SYNC_PREFIX + "|".join(parts)
+
+
+def decode_cards_sync(text):
+    if not isinstance(text, str) or not text.startswith(CARDS_SYNC_PREFIX):
+        return []
+    body = text[len(CARDS_SYNC_PREFIX):]
+    if not body:
+        return []
+    out = []
+    for chunk in body.split("|"):
+        fields = chunk.split("^")
+        if len(fields) < 3:
+            continue
+        out.append({
+            "id": _unesc_card_field(fields[0]),
+            "name": _unesc_card_field(fields[1]),
+            "desc": _unesc_card_field(fields[2]),
+            "code": _unesc_card_field(fields[3]) if len(fields) >= 4 else "",
+        })
+    return out
+
+
+def active_cards_sync(path=None, budget=CARDS_SYNC_BUDGET):
+    return encode_cards_sync(load_library(path), budget=budget)

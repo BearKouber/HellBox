@@ -265,11 +265,23 @@ else
 		end
 		local orig = lvl.get_data
 		lvl.get_data = function(...)
-			-- 2026-11-23 V1.07 联机限制：当客机时只在有 MOD 的房间显示（hellbox_room_gate.lua）
-			local gate = rawget(_G, "HellBoxRoomGate")
-			if select(2, ...) == "objective_hidden_data" and on("dh_hidden")
-				and (not (type(gate) == "table" and type(gate.ok) == "function") or gate.ok()) then
-				return nil
+			-- 2026-11-23 V1.07 联机限制；2026-12-03 跟随房主（dh_hidden 走 hellbox_follow）
+			if select(2, ...) == "objective_hidden_data" then
+				local local_on = on("dh_hidden")
+				local fl = rawget(_G, "HellBoxFollow")
+				if type(fl) == "table" and type(fl.get) == "function" then
+					local v, from_host = fl.get("dh_hidden", local_on)
+					if from_host then
+						if v == true then
+							return nil
+						end
+						return orig(...)
+					end
+				end
+				local gate = rawget(_G, "HellBoxRoomGate")
+				if local_on and (not (type(gate) == "table" and type(gate.ok) == "function") or gate.ok()) then
+					return nil
+				end
 			end
 			return orig(...)
 		end

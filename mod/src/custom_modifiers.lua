@@ -16,6 +16,7 @@ do
 	G.bindings = G.bindings or {}
 	G.rules = G.rules or {}
 	G.sync_code = G.sync_code or ""
+	G.cards_str = G.cards_str or ""
 
 	-- 运行期状态
 	G.rule_cd = G.rule_cd or {}
@@ -1188,6 +1189,11 @@ do
 
 	function G.apply_sync(code)
 		G.sync_code = type(code) == "string" and code or ""
+		return "ok"
+	end
+
+	function G.apply_cards(s)
+		G.cards_str = type(s) == "string" and s or ""
 		return "ok"
 	end
 

@@ -211,9 +211,20 @@ do
     end
 
     -- 2026-11-13：没有「QoL 增强」总开关了，MOD 装着就按各自的开关
-    -- 2026-11-23 V1.07 联机限制：这两项当客机时只在有 MOD 的房间生效（hellbox_room_gate.lua）
+    -- 2026-11-23 V1.07 联机限制：这几项当客机时只在有 MOD 的房间生效（hellbox_room_gate.lua）
+    -- 2026-12-03 跟随房主：drop（只跟随开/关，按键和顺序仍由客机自选）与 supply 跟随房主的 hellbox_follow
+    local FOLLOWED = {drop = true, supply = true}
     local GATED = {drop = true, supply = true, spawn_inside = true}  -- 2026-11-26 出生地优化也一样
     local function enabled(key)
+        if FOLLOWED[key] then
+            local fl = rawget(_G, "HellBoxFollow")
+            if type(fl) == "table" and type(fl.get) == "function" then
+                local v, from_host = fl.get(key, cfg[key] == true)
+                if from_host then
+                    return v == true
+                end
+            end
+        end
         if GATED[key] and cfg[key] then
             local gate = rawget(_G, "HellBoxRoomGate")
             return not (type(gate) == "table" and type(gate.ok) == "function") or gate.ok()
