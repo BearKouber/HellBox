@@ -8,11 +8,14 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QGuiApplication
 
 import logbook
+import netrec_index
 import paths
 import ui
 import updater
 from pages import data_blocks as db
 from pages.base import Page
+from pages.record import UPLOAD_URL
+from PySide6.QtWidgets import QSizePolicy
 try:
     from i18n import T, tr
 except ImportError:
@@ -87,9 +90,6 @@ class AboutPage(Page):
         a.after(1500, self._update_result)
 
         s = ui.Card(self.view, "SET", "设置", fill=ui.MINT)
-        self.kon_var = ui.Var(a.kon)
-        s.row("K-ON!增强UI定制版", ui.Toggle(None, self.kon_var, command=self._kon_flip),
-              help="开启后自动关闭开发者模式，左侧只保留「功能」「玩法」「增强」「指针」「录制」「关于」六页，并在「增强」页提供坦克出兵增强、增加坦克基数、班长和军团增强、敌人可更密集；关闭后恢复原样。")
         self.dev_var = ui.Var(a.dev)
         self.dev_row = s.row("开发者模式", ui.Toggle(None, self.dev_var, command=self._dev_flip),
                              help="开发者版专属：开启完整「数据（修正参数工坊）」与「日志」，可细改潜兵/怪物/出怪/武器/战备/战场机制/触发规则，并导出分享码给发行版玩家。")
@@ -98,6 +98,19 @@ class AboutPage(Page):
         self.btn_open = ui.Button(None, "打开文件夹", self._open_game, font=ui.f_zh(9, True), padx=9, pady=2, shadow=2)
         s.row("游戏位置", self.btn_open, sub=self.where, help="HellBox 自己找到的游戏文件夹。")
         self.view.row(s)
+
+        up = ui.Card(self.view, "UPLOAD", "上传回放给作者", fill=ui.SKY)
+        ubox = ui.Box(None, fill=ui.INSET, border=2, shadow=0, pad=(8, 3, 8, 3), vertical=False)
+        ubox.lay.addWidget(ui.ElideLabel(UPLOAD_URL, font=ui.f_mono(9), fg=ui.INK), 1)
+        ubox.setMinimumWidth(240)
+        ubox.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        up.row("上传地址", ubox, 8,
+               ui.Button(None, "复制地址", self._copy_upload_url, font=ui.f_zh(9, True), padx=9, pady=2, shadow=2), 6,
+               ui.Button(None, "打开上传页", self._open_upload, kind="primary", font=ui.f_zh(9, True), padx=9, pady=2, shadow=2),
+               help="作者在做潜兵 AI，需要真人对局录像。点「打开上传页」会打开录像文件夹和上传表单，登录 Google 后把录像（.nrec 文件）拖进去。录像是游戏数据（不是视频），里面有同局玩家的游戏名，传不传由你决定。")
+        up.add(ui.text(up.body, "对局默认自动录制并保留最近 100 局。作者在做潜兵 AI，需要真人对局录像；传不传完全由你决定。",
+                       muted=True, size=9), top=6)
+        self.view.row(up)
 
         h = ui.Card(self.view, "HELP", "出问题了", fill=ui.SALMON)
         h.row("发给作者", ui.Button(None, "复制诊断信息", self._copy_diag, kind="accent", font=ui.f_zh(9, True),
@@ -143,10 +156,6 @@ class AboutPage(Page):
         now = time.monotonic()
         self.taps = self.taps + 1 if now - self.last_tap <= TAP_GAP else 1
         self.last_tap = now
-        if self.app.kon:
-            if self.taps >= 3:
-                self.app.say("K-ON!增强UI定制版已开启，请先关闭定制版再开启开发者模式。", "info")
-            return
         if self.app.dev:
             if self.taps >= 3:
                 self.app.say("开发者模式已开启（可在「设置」中关闭）。", "info")
@@ -168,15 +177,30 @@ class AboutPage(Page):
         self.dev_row.setVisible(True)
         self.app.say("开发者模式已开启：开放完整「数据（修正参数工坊）」与「日志」。" if self.app.dev else "已切换为发行版视图（数据编辑器与日志已隐藏）。", "ok")
 
-    def _kon_flip(self):
-        on = bool(self.kon_var.get())
-        self.app.set_kon(on)
-        self.app.say("K-ON!增强UI定制版已开启：已关闭开发者模式，左侧只保留「功能」「玩法」「增强」「指针」「录制」「关于」。" if on else "K-ON!增强UI定制版已关闭。", "ok")
-
     def set_dev(self, on):
         if self.dev_var.get() != on:
             self.dev_var.set(on)
         self.dev_row.setVisible(bool(getattr(self.app, "dev_build", False)))
+
+    # ---------------------------------------------------------------- 上传回放
+    def _copy_upload_url(self):
+        QGuiApplication.clipboard().setText(UPLOAD_URL)
+        self.app.say(tr("上传地址已复制。"), "ok")
+
+    def _open_upload(self):
+        import webbrowser
+        folder = netrec_index.default_netrec_dir()
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            os.startfile(str(folder))
+        except OSError as e:
+            self.app.say(T("打不开文件夹：{0}", e), "err")
+        try:
+            webbrowser.open(UPLOAD_URL)
+        except Exception as e:
+            self.app.say(T("打不开浏览器：{0}", e), "err")
+            return
+        self.app.say(tr("已打开录像文件夹和上传页：登录 Google 后把录像拖进表单。"), "ok")
 
     # ---------------------------------------------------------------- 其他
     def _open_home(self):

@@ -268,6 +268,14 @@ def save(cfg):
     safe_write.write_text(PLAY, text)
 
 
+def update_keys(updates):
+    cfg = load()
+    cfg.pop("_was_off", None)
+    cfg.update(updates)
+    save(cfg)
+    return cfg
+
+
 def clear_split():
     """2026-12-03 用户定（从 HalfSugar 的 PR #5 改过来）：「分头行动」只在这次 HellBox 开着时有效。
     HellBox 启动时和正常退出时把它从 play.txt 的 event 里去掉，其余设置一个字不动。

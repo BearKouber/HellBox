@@ -87,7 +87,6 @@ qapp.setStyleSheet(ui.TIP_STYLE)
 real_dev = paths.is_dev_build
 for mode in modes:
     paths.is_dev_build = (lambda: True) if mode == "dev" else real_dev
-    hb_app.load_kon = (lambda: True) if mode == "kon" else (lambda: False)
     d = os.path.join(out, mode)
     os.makedirs(d, exist_ok=True)
     try:
@@ -195,7 +194,7 @@ def main():
             return v
         return default
 
-    modes = opt("--modes", "public,dev,kon")
+    modes = opt("--modes", "public,dev")
     lang = opt("--lang", "")
     if len(args) == 2 and args[0] == "run":
         return run(args[1], modes, lang)

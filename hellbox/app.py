@@ -60,26 +60,6 @@ class _BgPool:
                 self._q.task_done()
 
 
-KON_FILE = os.path.join(os.environ.get("APPDATA", ""), "Arrowhead", "Helldivers", "hellbox", "kon.txt")
-
-
-def load_kon():
-    try:
-        with open(KON_FILE, encoding="ascii") as f:
-            return f.read().strip() == "1"
-    except (OSError, ValueError):
-        return False
-
-
-def save_kon(on):
-    try:
-        os.makedirs(os.path.dirname(KON_FILE), exist_ok=True)
-        with open(KON_FILE, "w", encoding="ascii") as f:
-            f.write("1" if on else "0")
-    except OSError:
-        pass
-
-
 UNKNOWN_HELP = ("HellBox 无法识别游戏脚本（可能装过别的 MOD，或其他版本的 HellBox），为安全起见不会修改。"
                 "点击右上角「恢复原版」：有原版备份就直接换回，没有就让 Steam 检查并修复游戏文件。")
 
@@ -125,9 +105,8 @@ class App(QWidget):
         panel = ui.Box(self, fill=ui.PANEL, border=3, shadow=7)
         outer.addWidget(panel)
         lay = panel.lay
-        self.kon = load_kon()
-        # V1.20.0：发行版不带开发者模式；开发者版默认直接开启全数据开发者模式（除非开了 K-ON）
-        self.dev = (not self.kon) if self.dev_build else False
+        # 开发者版默认直接开启全数据开发者模式；发行版无开发者模式（K-ON 模式已移除）
+        self.dev = bool(self.dev_build)
         lay.addWidget(self._build_header())
         lay.addWidget(ui.ink_line(3))
 
@@ -160,9 +139,8 @@ class App(QWidget):
             except OSError as e:
                 logbook.warn("HellBox", f"live options init failed: {e}")
 
-        from pages import DEV_ONLY, KON_PAGES, NAV, NAV_BOTTOM, PAGES
+        from pages import DEV_ONLY, NAV, NAV_BOTTOM, PAGES
         self.dev_only = DEV_ONLY
-        self.kon_pages = KON_PAGES
         self.pages = [P(self, self.stage) for P in PAGES]
         for p in self.pages:
             self.stage.addWidget(p.view)
@@ -194,11 +172,6 @@ class App(QWidget):
         self.dev_tag = ui.Tag(head, "DEV", fill=ui.SALMON, font=ui.f_pixel(8))
         ui.hover_help(self.dev_tag, "开发者模式", "开启：数据页可修改敌人和武器数据，新增「日志」")
         hl.addWidget(self.dev_tag, 0, VC)
-        hl.addSpacing(6)
-        self.kon_tag = ui.Tag(head, "K-ON!", fill=ui.SKY, font=ui.f_pixel(8))
-        ui.hover_help(self.kon_tag, "K-ON!增强UI定制版", "开启：关闭开发者模式，左边只有功能 / 玩法 / 增强 / 指针 / 关于")
-        hl.addWidget(self.kon_tag, 0, VC)
-        self.kon_tag.setVisible(self.kon)
         hl.addStretch(1)
         self.btn_vanilla_head = ui.Button(head, "恢复原版", self._restore_vanilla, kind="danger",
                                           font=ui.f_zh(9, True), padx=9, pady=2, shadow=2)
@@ -233,36 +206,20 @@ class App(QWidget):
 
     # ------------------------------------------------------------ 开发者模式
     def set_dev(self, on, quiet=False):
-        on = bool(on) and bool(getattr(self, "dev_build", False)) and not getattr(self, "kon", False)
+        on = bool(on) and bool(getattr(self, "dev_build", False))
         self.dev = on
         self.dev_tag.setVisible(self.dev)
         for p in self.pages:
             p.set_dev(self.dev)
         self._apply_nav()
 
-    def set_kon(self, on):
-        self.kon = bool(on)
-        save_kon(self.kon)
-        self.kon_tag.setVisible(self.kon)
-        if self.kon and self.dev:
-            self.set_dev(False)
-        for p in self.pages:
-            if hasattr(p, "set_kon"):
-                p.set_kon(self.kon)
-        self._apply_nav()
-
     def hidden_pages(self):
-        if getattr(self, "kon", False):
-            return {p.key for p in getattr(self, "pages", ()) if p.key not in self.kon_pages}
         return set() if self.dev else set(getattr(self, "dev_only", ()))
 
     def _apply_nav(self):
         hidden = self.hidden_pages()
         if getattr(self, "nav", None) is not None:
-            if getattr(self, "kon", False):
-                self.nav.set_labels({"改数据": "数据"}, {"data": "增强"})
-            else:
-                self.nav.set_labels()
+            self.nav.set_labels()
             self.nav.set_hidden(hidden)
         if self.current is not None and self.current.key in hidden:
             self.show_page("about")

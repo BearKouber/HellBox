@@ -24,6 +24,7 @@ PUBLIC_FILES = [
     "hellbox/pages/custom_modifiers.py",
     "hellbox/pages/data_blocks.py",
     "hellbox/pages/display.py",
+    "hellbox/pages/hard.py",
     "hellbox/pages/hop_rows.py",
     "hellbox/pages/map_picker.py",
     "hellbox/pages/mod.py",

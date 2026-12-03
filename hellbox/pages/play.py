@@ -175,25 +175,8 @@ class PlayPage(Page):
     def build(self):
         self.cfg = pm.load()
         self.status = {}
-        self.finished = False
-
-        top = ui.Card(self.view, "MODE", "模式", fill=ui.YELLOW)
-        self.view_var = ui.Var("custom")
-        self.seg_view = ui.Segmented(None, [("custom", "HellBox 版"), ("trial", "试炼场")],
-                                     self.view_var, command=self._switch, font=ui.f_zh(10, True), padx=12, pady=4, shadow=3)
-        self.custom_sub = ui.Label("", font=ui.f_zh(9), fg=ui.MUTED, wrap=True)
-        _card_sep(top)
-        r1 = ui.HoverRow("", None)
-        r1.lay.addWidget(self.seg_view, 0, Qt.AlignmentFlag.AlignVCenter)
-        r1.lay.addStretch(1)
-        top.blay.addWidget(r1)
-        top.blay.addWidget(self.custom_sub)
-        self.custom_sub.setContentsMargins(10, 0, 10, 6)
-        self.view_note = top.add(ui.text(top.body, "", muted=True, size=9), top=8)
-        self.view.row(top)
 
         self._build_custom()
-        # 2026-11-29 用户定：玩法一直开着；旧设置文件里存的「关」在启动时改写为 1（自检不碰真设置）
         migrated_cfg = self.cfg.pop("_was_off", None)
         migrated_lo = self.lo.pop("_was_off", None)
         if (migrated_cfg or migrated_lo) and "--check-ui" not in sys.argv:
@@ -202,9 +185,8 @@ class PlayPage(Page):
                 hl.save(self.lo)
             except OSError:
                 pass
-        self._build_trial()
-        self._switch(self.view_var.get())
         room_desc.refresh()
+        self.sync()
         self.app.after(500, self._tick)
 
     # ------------------------------------------------------------ HellBox 版
@@ -213,13 +195,14 @@ class PlayPage(Page):
         self.c_rows = []
         self.c_cond = [ModeCell("reload_surprise", "换弹惊喜", "每次换弹时枪随机换成另一把", self._pick_c_cond, self._hint_custom)]
         self.c_mod = [ModeCell(k, name, desc, self._pick_c_mod, self._hint_custom) for k, name, desc, _s in pm.CUSTOM_EVENTS
-                      if k != "better_loadout" and (k != "split" or build.camera_enabled())]
-        c2 = ui.Card(self.view, "EVENT", "修正参数", fill=ui.SKY)
+                      if k not in ("better_loadout", "split")]
+        c2 = ui.Card(self.view, "EVENT", "修正参数", fill=ui.SKY, note=" ")
         self.mod_card = c2
         VC = Qt.AlignmentFlag.AlignVCenter
         seg = dict(font=ui.f_zh(9, True), padx=7, pady=2, shadow=2)
         self.cm_btn_random = ui.Button(None, "随机玩法", self._cm_random, kind="primary", **seg)
         self.cm_btn_import = ui.Button(None, "导入修正参数", self._cm_import, kind="accent", **seg)
+        c2.head_lay.addSpacing(8)
         c2.head_lay.addWidget(self.cm_btn_random, 0, VC)
         c2.head_lay.addSpacing(6)
         c2.head_lay.addWidget(self.cm_btn_import, 0, VC)
@@ -290,9 +273,10 @@ class PlayPage(Page):
         if "--check-ui" in sys.argv:
             return
         synced = db.sync_live_from_disk()
-        data_page = next((p for p in getattr(self.app, "pages", ()) if getattr(p, "key", None) == "data"), None)
-        if data_page is not None and isinstance(getattr(data_page, "data", None), dict):
-            data_page.data["seq"] = synced["seq"]
+        for key in ("data", "hard"):
+            pg = next((p for p in getattr(self.app, "pages", ()) if getattr(p, "key", None) == key), None)
+            if pg is not None and isinstance(getattr(pg, "data", None), dict):
+                pg.data["seq"] = synced["seq"]
 
     def _cm_toggle(self, item_id):
         from pages import custom_modifiers as cm
@@ -710,7 +694,7 @@ class PlayPage(Page):
             return full + "\n" + T("不能和「{0}」一起开，请先取消「{0}」。", tr(pm.NAMES.get(other, other)))
         if cell.key == "boss_invasion":
             if not self._boss_allowed():
-                return full + "\n" + tr("当前未开启多人：请先到「多人」页打开 13 人房间后再选择。")
+                return full + "\n" + tr("当前未开启多人：请先到「联机」页打开 13 人房间后再选择。")
             return full + "\n" + tr("已开启多人：你当房主时，进入 ≥N12 关卡后主客机都会自动加载对应阵营 Boss 资源；不支持无 HellBox 玩家。")
         if cell.key == "split":
             return full + "\n" + tr("跟随房主：你当房主，开了就是全队（装了 HellBox 的队友）一起分头行动；你在别人房间里照房主的，自己开不了。")
@@ -735,7 +719,7 @@ class PlayPage(Page):
     def _pick_c_mod(self, key):
         evs = self._events()
         if key == "boss_invasion" and key not in evs and not self._boss_allowed():
-            self.app.say(tr("需要先在「多人」页打开 13 人房间，才能选择「Boss 入侵」。"), "warn")
+            self.app.say(tr("需要先在「联机」页打开 13 人房间，才能选择「Boss 入侵」。"), "warn")
             self.sync()
             return
         if key in evs:
@@ -753,159 +737,13 @@ class PlayPage(Page):
             self._lo_fill()
         self._save()
 
-    # ------------------------------------------------------------ 真训练场
-    def _build_trial(self):
-        m = ui.Card(self.view, "MAP", "地图", fill=ui.YELLOW)
-        self.v_race = ui.Var(self.cfg["race"])
-        self.v_tod = ui.Var(self.cfg["tod"])
-        self.v_diff = ui.Var(self.cfg["diff"])
-        seg = dict(font=ui.f_zh(9, True), padx=9, pady=2, shadow=2)
-        self.seg_race = ui.Segmented(None, pm.RACES, self.v_race, command=lambda v: self._set("race", v), **seg)
-        self.seg_tod = ui.Segmented(None, pm.TIMES, self.v_tod, command=lambda v: self._set("tod", v), **seg)
-        self.seg_diff = ui.Segmented(None, pm.DIFFS, self.v_diff, command=lambda v: self._set("diff", v), **seg)
-        m.row("种族", self.seg_race, help="打哪个种族。")
-        m.row("时间", self.seg_tod, help="黎明 / 白天 / 黄昏 / 夜晚。")
-        m.row("难度", self.seg_diff, help="试炼场只有三档：简单（难度 5）、中等（难度 9）、困难（难度 15）。有的规则在某些难度不能选。")
-        self.t_thumb = map_picker.ClickMap(120, self._pick_terrain)
-        m.row("地形", self.t_thumb, help="点击地图挑选地形（需游戏正在运行）。")
-        self._t_requested = None
-        self.t_chal = [ModeCell(k, name, desc, self._pick_t_chal, self._hint_trial)
-                       for k, name, desc in pm.CHALLENGES]
-        self.t_cond = [ModeCell(k, name, desc, self._pick_t_cond, self._hint_trial) for k, _g, name, desc, _s in pm.CONDITIONS]
-        self.t_mod = [ModeCell(k, name, desc, self._pick_t_mod, self._hint_trial) for k, name, desc, _s in pm.MODIFIERS]
-        c0 = ui.Card(self.view, "GOAL", "目标", fill=ui.TAN)
-        c0.add(grid(self.t_chal))
-        c1 = ui.Card(self.view, "RULE", "条件", fill=ui.SALMON)
-        c1.add(grid(self.t_cond))
-        c2 = ui.Card(self.view, "EVENT", "修正参数", fill=ui.SKY)
-        c2.add(grid(self.t_mod))
-
-        go = ui.Card(self.view, "GO", "出发", fill=ui.MINT)
-        self.btn_arm = ui.Button(None, "设为下一局", self._arm, kind="primary", font=ui.f_zh(11, True), padx=20, pady=5)
-        self.btn_cancel = ui.Button(None, "取消", self._cancel, font=ui.f_zh(10, True), padx=12, pady=4)
-        go.add(ui.line(self.btn_arm, 10, self.btn_cancel), align=ui.Qt.AlignmentFlag.AlignLeft)
-        self.trial_status = go.add(ui.text(go.body, "", size=10, bold=True), top=10)
-        self.t_rows = [self.view.row(c) for c in (m, c0, c1, c2, go)]
-
-    def _hint_trial(self, cell):
-        why = self._why_blocked(cell)
-        if not why:
-            return ""
-        item, who = why
-        return T("不能开：游戏规定「{0}」不能和「{1}」一起开。", tr(pm.NAMES.get(item, item)), tr(who))
-
-    def _why_blocked(self, cell):
-        c = self.cfg
-        diff, chal, cond, mod = c["diff"], c["chal"], c["pcond"], c["pmod"]
-        if cell in self.t_chal:
-            chal = cell.key
-        elif cell in self.t_cond:
-            cond = cell.key
-        else:
-            mod = cell.key
-        return pm.blocked(diff, chal, cond, mod)
-
-    def _set(self, key, value):
-        self.cfg[key] = value
-        self._save()
-
-    def _pick_t_chal(self, key):
-        self._set("chal", key)
-
-    def _pick_t_cond(self, key):
-        self._set("pcond", key)
-
-    def _pick_t_mod(self, key):
-        self._set("pmod", key)
-
-    def _trial_key(self, terrain=None):
-        c = self.cfg
-        t = int(c["terrain"]) // 10000000 if terrain is None else terrain
-        return mt.trial_key(c["race"], c["tod"], c["diff"], c["chal"], t)
-
-    def _trial_thumb(self):
-        key = self._trial_key()
-        if key != self._t_requested:
-            self._t_requested = key
-            mt.request([key], owner="play")
-        self.t_thumb.set_cells(mt.load(key))
-
-    def _pick_terrain(self):
-        c = self.cfg
-        cands = [self._trial_key(t) for t in range(pm.TERRAINS)]
-        names = dict(pm.RACES), dict(pm.TIMES), dict(pm.DIFFS), {k: n for k, n, _d in pm.CHALLENGES}
-        title = " · ".join(tr(x) for x in (T("试炼场"), names[0].get(c["race"], ""), names[1].get(c["tod"], ""),
-                                           names[2].get(c["diff"], ""), names[3].get(c["chal"], "")) if x)
-
-        def picked(key):
-            self._set("terrain", str(cands.index(key) * 10000000))
-            self._trial_thumb()
-
-        map_picker.MapPicker(self.view, self._trial_key(), cands, picked,
-                             lambda: bool(self.app.state.get("running")), title=title).exec()
-
-    def _arm(self):
-        c = self.cfg
-        bad = pm.blocked(c["diff"], c["chal"], c["pcond"], c["pmod"])
-        if bad:
-            item, who = bad
-            self.app.warn(T("这个组合游戏不让开：「{0}」不能和「{1}」一起。换一张再设。", tr(pm.NAMES.get(item, item)), tr(who)))
-            return
-        c["trial"] = pm.new_trial_id()
-        self.finished = False
-        self._save("已设为下一局：在飞船上当房主照常进出发舱就是这一关。" if self.app.state["running"]
-                   else "已设为下一局：开游戏进飞船后自动设好，照常进出发舱就是这一关。")
-
-    def _cancel(self):
-        self.cfg["trial"] = ""
-        self._save("已取消，下一局照常。")
-
-    def drop_hidden_settings(self, hidden):
-        """app._drop_hidden 调：普通模式这页看不到（2026-11-28 用户定），自己选的玩法按原版（总开关一直开着，进别人房间照样跟随房主）：
-        把 cond / event / env / trial 清空、武装配置六格清成自由。
-        鬼城三盏灯不动（2026-12-02 起跟随房主、只在鬼城亮；自己的鬼城清掉了，灯也就不亮）。
-        回开发者模式重新点。"""
-        if not hidden:
-            return
-        what = []
-        if self.cfg.get("cond") or self.cfg.get("event") or self.cfg.get("env") or self.cfg.get("trial"):
-            self.cfg["cond"] = ""
-            self.cfg["event"] = ""
-            self.cfg["env"] = ""
-            self.cfg["trial"] = ""
-            pm.save(self.cfg)
-            what.append(tr("HellBox 版玩法 / 训练场"))
-        if hl.locked_count(self.lo):
-            for slot in hl.SLOTS:
-                self.lo[slot] = ""
-                self.lo["name." + slot] = ""
-            self._lo_fill()
-            hl.save(self.lo)
-            what.append(tr("武装配置"))
-        if not what:
-            return
-        self._badge()
-        self.sync()
-        self.app.say(T("普通模式下你自己的玩法按原版（进别人房间照样跟随房主），已清掉：{0}。要用的话打开开发者模式重新设。",
-                       tr("、").join(what)), "info")
-
-    # ------------------------------------------------------------ 公共
-    def _switch(self, value):
-        for r in self.c_rows:
-            r.setVisible(value == "custom")
-        for r in self.t_rows:
-            r.setVisible(value == "trial")
-        self.custom_sub.setVisible(value == "custom")
-        self.guest_row.setVisible(value == "custom" and self._is_guest())
-        self.view_note.config(text=tr(
-            "任何关卡都能用；修正参数你当房主全队都有，其余只对安装了 HellBox 的玩家有效，房主说了算。"
-            if value == "custom" else
-            "开一局真正的试炼场：全队完整生效，队友无需安装 HellBox，外观固定是试炼场。"))
-        self.sync()
-
     def _save(self, msg=None):
         try:
-            pm.save(self.cfg)
+            self.cfg = pm.update_keys({
+                "cond": self.cfg.get("cond", ""),
+                "event": self.cfg.get("event", ""),
+                "env": self.cfg.get("env", ""),
+            })
         except OSError as e:
             self.app.say(T("保存失败：{0}", e), "err")
             return
@@ -919,11 +757,6 @@ class PlayPage(Page):
             self.status = pm.read_status()
         else:
             self.status = {}
-        st = self.status
-        if self.cfg["trial"] and st.get("state") == "done" and st.get("trial") == self.cfg["trial"]:
-            self.cfg["trial"] = ""
-            self.finished = True
-            self._save("试炼场这一局打完了，飞船已恢复正常。想再来就再点击「设为下一局」。")
         self._badge()
         room_desc.refresh()
         if self.app.current is self:
@@ -942,13 +775,15 @@ class PlayPage(Page):
                 parts.append(tr("自定义修正参数已开启"))
             if hl.locked_count(self.lo, self._lo_active_slots()):
                 parts.append(tr("武装配置已开启"))
-        if c["trial"] and self.status.get("state") != "done":
+        if c.get("trial") and self.status.get("state") != "done":
             parts.append(tr("下一局：试炼场"))
         footer = getattr(self.app, "footer", None)
         if footer is not None and hasattr(footer, "set_badge"):
             footer.set_badge(" · ".join(parts))
 
     def on_show(self):
+        self.cfg = pm.load()
+        self.cfg.pop("_was_off", None)
         self.sync()
 
     def sync(self):
@@ -960,7 +795,7 @@ class PlayPage(Page):
                 self._lo_fill()
         c = self.cfg
         guest = self._is_guest()
-        self.guest_row.setVisible(guest and self.view_var.get() == "custom")
+        self.guest_row.setVisible(guest)
         if guest:
             first, second = self._guest_text()
             self.guest_lab.config(text=first)
@@ -972,40 +807,15 @@ class PlayPage(Page):
             c["event"] = ",".join(e for e in pm.CUSTOM_KEYS if e in evs)
             if "--check-ui" not in sys.argv:
                 try:
-                    pm.save(c)
+                    pm.update_keys({"event": c["event"]})
                 except OSError:
                     pass
-        if guest:
-            sub = tr("在别人房间里：跟随房主的玩法")
-        else:
-            names = [pm.NAMES[k] for k in [c["cond"], *evs, self._env()] if k in pm.NAMES]
-            names += [it["name"] for it in getattr(self, "cm_items", ()) if it.get("enabled")]
-            sub = T("当前玩法：{0}", tr("、").join(tr(n) for n in names)) if names else tr("还没选玩法，和原版一样")
-            if "emp" in evs:
-                sub += tr("（电磁干扰只在虫族、生化人关卡有）")
-            if "boss_invasion" in evs:
-                sub += tr("（Boss 入侵在难度 ≥ N12 关卡每杀 200 敌人触发）")
-            from pages import custom_modifiers as _cm_chk
-            cm_active = [it for it in getattr(self, "cm_items", ()) if it.get("enabled")]
-            if cm_active:
-                cm_m = _cm_chk.merge_payloads([it["payload"] for it in cm_active])
-                cm_mods = cm_m.get("mods") or {}
-                cm_mech = cm_m.get("mechanics") or {}
-                dup_hints = []
-                if "emp" in evs and (cm_mods.get("emp_on") or cm_mech.get("emp_on")):
-                    dup_hints.append("电磁干扰")
-                if "marksman" in evs and (cm_mods.get("marksman_on") or cm_mech.get("marksman_on")):
-                    dup_hints.append("精确打击")
-                if "drop" in evs and (cm_mods.get("drop_on") or cm_mech.get("drop_on")):
-                    dup_hints.append("随机掉落")
-                if dup_hints:
-                    sub += T("（提示：「{0}」与自定义修正参数同时开启，建议只留一项）", tr("、").join(tr(h) for h in dup_hints))
-                if _cm_chk.needs_boss_multi(cm_m) and not boss_ok:
-                    sub += tr("（提示：已启用含 Boss 召唤的自定义修正参数，联机需开启多人拓展，单人可直接玩）")
-            running = [e for e in pm.split_list(self.status.get("events")) if e in pm.NAMES]
-            if running:
-                sub += "  " + T("这一关正在跑：{0}", tr("、").join(tr(pm.NAMES[e]) for e in running))
-        self.custom_sub.config(text=sub)
+        on_cnt = (int(c["cond"] == "reload_surprise")
+                  + sum(1 for cell in self.c_mod if cell.key in evs)
+                  + sum(1 for it in getattr(self, "cm_items", ()) if it.get("enabled")))
+        total_cnt = len(self.c_cond) + len(self.c_mod) + len(getattr(self, "cm_items", ()))
+        if self.mod_card.note_lab is not None:
+            self.mod_card.note_lab.config(text=T("开了 {0} 张 · 共 {1} 张", on_cnt, total_cnt))
         self._sync_lo_rows()
         self._lo_sync_vars()
         lo_text, lo_color = self._lo_text()
@@ -1022,49 +832,9 @@ class PlayPage(Page):
             cell.set_state(sel and enabled, enabled, tag)
         for cell in self.c_env:
             cell.set_state(cell.key == self._env(), True, TAG_TEXT["self"] if cell.key else "")
-        from pages import custom_modifiers as cm
         cm_by_id = {it["id"]: it for it in getattr(self, "cm_items", ())}
         for cell in getattr(self, "cm_cells", ()):
             it = cm_by_id.get(cell.key)
             if it:
                 cell.set_state(bool(it.get("enabled")), True, "")
         self._lo_refresh_unlocks()
-        for var, key in ((self.v_race, "race"), (self.v_tod, "tod"), (self.v_diff, "diff")):
-            if var.get() != c[key]:
-                var.set(c[key])
-        self._trial_thumb()
-        for cells, key in ((self.t_chal, "chal"), (self.t_cond, "pcond"), (self.t_mod, "pmod")):
-            for cell in cells:
-                cell.set_state(cell.key == c[key], self._why_blocked(cell) is None or cell.key == c[key], "")
-        bad = pm.blocked(c["diff"], c["chal"], c["pcond"], c["pmod"])
-        text, color = self._trial_text(bad)
-        self.trial_status.config(text=text, fg=color)
-        self.btn_cancel.set_enabled(bool(c["trial"]))
-
-    def _trial_text(self, bad):
-        c, st = self.cfg, self.status
-        if bad:
-            item, who = bad
-            return T("这个组合游戏不让开：「{0}」不能和「{1}」一起。", tr(pm.NAMES.get(item, item)), tr(who)), ui.BAD
-        if not c["trial"]:
-            if self.finished:
-                return tr("上一局试炼场打完了，已恢复正常。想再来就再点击「设为下一局」。"), ui.MUTED
-            return "", ui.MUTED
-        if not self.app.state.get("running"):
-            return tr("已设好，等待游戏启动。"), ui.WARN
-        if st.get("trial") != c["trial"]:
-            return tr("已设好，等游戏回应。"), ui.WARN
-        state = st.get("state")
-        if state == "armed":
-            return tr("游戏里已设好：在飞船上进出发舱就是这一关。"), ui.GOOD
-        if state == "used":
-            return tr("正在打这一关。打完回飞船自动恢复。"), ui.GOOD
-        if state == "done":
-            return tr("这一关打完了，已恢复正常。想再来一次就再点击「设为下一局」。"), ui.MUTED
-        if state == "not_host":
-            return tr("你在别人的房间里，只有房主能设。"), ui.BAD
-        if state == "bad":
-            return tr("游戏没认这个组合，换一张再设。"), ui.BAD
-        if st.get("why") == "busy":
-            return tr("飞船正在出发，等这一步结束后自动设上。"), ui.WARN
-        return tr("已设好，回到飞船后自动设上。"), ui.WARN

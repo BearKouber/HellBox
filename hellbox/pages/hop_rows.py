@@ -90,7 +90,7 @@ class HopRows:
                     var.set(cfg[key])
         given = hop.yielded()
         for key, (row, note) in self.rows.items():
-            if row.sub is not None:
+            if row.sub is not None and hasattr(row.sub, "config") and isinstance(note, str):
                 row.sub.config(text=T("已让给 Obsidian 的 {0}", given[key]) if key in given else note)
         mine = {w: k for k, w in self.toggles.items()}
         for w, needs in self.widgets:

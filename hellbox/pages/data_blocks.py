@@ -105,12 +105,14 @@ SIMPLE = [
     ]),
 ]
 SIMPLE_ROWS = {r[0]: r for _g, _t, _c, _n, rows in SIMPLE for r in rows}
-SIMPLE_SHOWN = [g for g in SIMPLE if g[0] in OPEN_GROUPS]
-if not FULL:
-    _er = next(g[4] for g in SIMPLE if g[0] == "enemy")
-    SIMPLE_SHOWN = [("enemy", "怪物属性", TYPE_COLOR["enemy"], "三个种族一起改", [r for r in _er if r[0].startswith("enemy.")]),
-                    ("spawn", "出怪逻辑", TYPE_COLOR["spawn"], "三个种族一起改", [r for r in _er if r[0].startswith("spawn.")])]
-SHOWN_ROWS = {r[0] for _g, _t, _c, _n, rows in SIMPLE_SHOWN for r in rows}
+_ER = next(g[4] for g in SIMPLE if g[0] == "enemy")
+HARD_GROUPS = [
+    ("enemy", "怪物属性", "#ec7a60", "三个种族一起改", [r for r in _ER if r[0].startswith("enemy.")]),
+    ("spawn", "出怪", "#e3b38c", "三个种族一起改", [r for r in _ER if r[0].startswith("spawn.")]),
+]
+HARD_ROWS = {r[0] for _g, _t, _c, _n, rows in HARD_GROUPS for r in rows}
+SIMPLE_SHOWN = list(HARD_GROUPS)
+SHOWN_ROWS = set(HARD_ROWS)
 
 
 VEH_RACE = "cyborgs"
@@ -317,7 +319,7 @@ def simple_veh(data):
 
 
 def shown_simple(data):
-    return {k: v for k, v in (data.get("simple") or {}).items() if k in SHOWN_ROWS}
+    return {k: v for k, v in (data.get("simple") or {}).items() if k in HARD_ROWS}
 
 
 def effective(data):

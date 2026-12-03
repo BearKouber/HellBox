@@ -7,29 +7,21 @@ from pages.character import CharacterPage
 from pages.cursor import CursorPage
 from pages.data_page import DataPage
 from pages.display import DisplayPage
+from pages.hard import HardPage
 from pages.logs import LogsPage
 from pages.mod import ModPage
 from pages.multi import MultiPage
 from pages.names import NamesPage
-from pages.perf import PerfPage
 from pages.play import PlayPage
 from pages.quick import QuickPage
-from pages.record import RecordPage
 from pages.results import ResultsPage
-from pages.voice import VoicePage
 
-PAGES = [ModPage, DisplayPage, PerfPage, VoicePage, QuickPage, PlayPage, MultiPage, DataPage, NamesPage, CharacterPage, CursorPage, ResultsPage, RecordPage, LogsPage]
-NAV = [("游戏里", ["mod", "display", "perf", "voice", "quick", "play", "multi"]),
-       ("改数据", ["data"]),
-       ("我的", ["names", "character", "cursor", "results", "record", "logs"])]
+PAGES = [QuickPage, PlayPage, HardPage, MultiPage, ModPage, DisplayPage, CursorPage, NamesPage, CharacterPage, ResultsPage, DataPage, LogsPage, AboutPage]
+NAV = [
+    ("出发前", ["quick", "play", "hard", "multi"]),
+    ("常驻", ["mod", "display", "cursor"]),
+    ("我的", ["names", "character", "results", "data", "logs"]),
+]
 NAV_BOTTOM = ["about"]
-# V1.20.0 双版本拆分：
-# - 发行版：取消开发者模式开关，全部玩家功能直接放表面（含玩法/自定义修正参数导入、选图、多人、分屏、昵称、潜兵等），仅隐藏底层「数据」编辑器与「日志」
-# - 开发者版：自留全数据版，默认开放完整「数据（修正参数工坊）」与「日志」
+# 发行版隐藏开发者工坊与日志；难度页对所有玩家公开
 DEV_ONLY = {"data", "logs"}
-KON_PAGES = {"mod", "play", "data", "cursor", "record", "about"}
-
-# 2026-12-02 用户定：「分屏」页删掉，改成「玩法」页修正参数里的「分头行动」（跟随房主）
-# 2026-12-03 整理：「陪玩」两页（arena / overlay，只在没有 public_release 的自用版出现，要配 AI 陪玩程序）删掉，陪玩在 Helldivers 仓库
-
-PAGES.append(AboutPage)

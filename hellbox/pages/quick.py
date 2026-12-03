@@ -13,11 +13,16 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QBoxLayout, QGridLayout, QVBoxLayout, QWidget
 
 import build
+import hellbox_options as options
 import paths
 import ui
 from pages.base import Page
 from pages import map_thumbs as mt
+from pages import play_modes as pm
+from pages import room_desc
 from pages import training_slots as slots
+from pages.options_widgets import apply as apply_opt
+from pages.play import ModeCell
 try:
     from i18n import T, tr
 except ImportError:
@@ -208,11 +213,25 @@ class SlotButton(ui.Clickable):
             self.command(self.index)
 
 
+FRONT_OPTIONS = [("", "关"), ("1", "普通星区"), ("home", "进攻母星"), ("se", "保卫超级地球")]
+SE_RACES = [("1", "虫族"), ("2", "生化人"), ("3", "光能者")]
+STRIKE_OPTIONS = [("", "原版"), ("0", "0 个"), ("33", "1 个"), ("66", "2 个"), ("100", "3 个")]
+REFRESH_KEYS = [(k, v) for k, v in options.ACTIONS.items()]
+
+
+def _strike_value():
+    g = build.get_genocide()
+    s = "" if g is None else str(g)
+    return s if s in dict(STRIKE_OPTIONS) else ""
+
+
 class QuickPage(Page):
     key = "quick"
     tab = "选图"
-    when = "下一关生效 · 单人在飞船上直接进入，有队友则设为下一局；游戏未运行时会自动启动游戏"
+    when = "下一关生效"
+    when_note = "单人在飞船上直接进关；有队友就设为下一局，大家照常走出发舱"
     when_color = ui.YELLOW
+    needs_core = True
 
     def build(self):
         self.cfg = ds.load_last()
@@ -225,6 +244,27 @@ class QuickPage(Page):
         self._race_built = None
         self._obj_key_built = None
         self._poll_timer = None
+        self.live_actions = None
+        self.reading_actions = False
+        self.trial_cfg = pm.load()
+        self.trial_cfg.pop("_was_off", None)
+        self.trial_status_data = {}
+        self.trial_finished = False
+        self._t_requested = None
+
+        # ---- 1. 星图卡（从原功能页迁入）
+        self.view.row(self._build_star_card())
+
+        # ---- 2. 模式切换条：直接选图 | 试炼场
+        self.view_mode = ui.Var("go")
+        mode_box = ui.Box(None, fill=ui.CARD, border=2, shadow=5, pad=(16, 10, 16, 10), vertical=False)
+        self.seg_mode = ui.Segmented(None, [("go", "直接选图"), ("trial", "试炼场")], self.view_mode,
+                                     command=self._switch_mode, font=ui.f_zh(10, True), padx=14, pady=4, shadow=3)
+        self.mode_note = ui.Label("", font=ui.f_zh(9), fg=ui.MUTED, wrap=True)
+        mode_box.lay.addWidget(self.seg_mode, 0, VC)
+        mode_box.lay.addSpacing(14)
+        mode_box.lay.addWidget(self.mode_note, 1, VC)
+        self.view.row(mode_box)
 
         d = ds.decode(self.cfg["seed"])
         self.v_mission = ui.Var(str(d["mission"]))
@@ -255,15 +295,18 @@ class QuickPage(Page):
 
         map_card = self._build_map()
         spawn_card = self._build_spawn()
+        self.go_rows = []
         if build.is_public():
             spawn_card.hide()
-            self.view.row(map_card)
-            self.view.row(self._build_train())
+            self.go_rows.append(self.view.row(map_card))
+            self.go_rows.append(self.view.row(self._build_train()))
             self.strong = StrongCard(self.view, self.cfg, self._save)  # 2026-11-25「变强」，在存档下面
-            self.view.row(self.strong.card)
+            self.go_rows.append(self.view.row(self.strong.card))
         else:
-            self.view.row(map_card, spawn_card)
-            self.view.row(self._build_run(), self._build_status())
+            self.go_rows.append(self.view.row(map_card, spawn_card))
+            self.go_rows.append(self.view.row(self._build_run(), self._build_status()))
+
+        self._build_trial()
         self._rebuild_units()
         self._sync_map_constraints()
         self._rebuild_objectives()
@@ -272,6 +315,320 @@ class QuickPage(Page):
             self._rebuild_scripts()
             self._attach_current()
         self._refresh_map_text()
+        self._switch_mode("go")
+        self.app.after(600, self._star_trial_tick)
+
+    # ------------------------------------------------------------ 星图卡
+    def _build_star_card(self):
+        cfg = options.load()
+        seg_kw = dict(font=ui.f_zh(9, True), padx=7, pady=2, shadow=2)
+        star = ui.Card(self.view, "STAR", "星图", fill=ui.YELLOW, note="你当房主时管用")
+        self.refresh_on = ui.Var(bool(cfg["refresh"]))
+        self.refresh_key = ui.Var(cfg["action"] if cfg["action"] in options.ACTIONS else "reload")
+        self.seg_refresh_key = ui.Segmented(None, REFRESH_KEYS, self.refresh_key, command=self._set_refresh_key, **seg_kw)
+        self.btn_refresh = ui.Button(None, "全部刷新", self._refresh_now, **seg_kw)
+        self.refresh_toggle = ui.Toggle(None, self.refresh_on, command=self._toggle_refresh)
+        self.key_hint = ui.Label("", font=ui.f_zh(9), fg=ui.BAD)
+        self.key_hint.setVisible(False)
+        star.row(
+            "刷新星球", self.seg_refresh_key, 6, self.btn_refresh, 6, self.refresh_toggle, sub=self.key_hint,
+            help="在选星球界面按选好的键换一批星球（要当房主）；光标在母星 / 超级地球上时只重抽这一颗。「全部刷新」三个阵营一起刷。",
+        )
+        self.strike = ui.Var(_strike_value())
+        self.seg_strike = ui.Segmented(None, STRIKE_OPTIONS, self.strike, command=self._set_strike, **seg_kw)
+        star.row(
+            "报复关数量", self.seg_strike, sub=ui.tags(ui.Scope("later", "新星球生效")),
+            help="每颗星球固定带几个报复关（母星 / 超级地球的 5 关也算）。只影响之后新出的星球，想马上生效就刷新星球。",
+        )
+        mode = build.get_front_mode()
+        self.front_mode = ui.Var("se" if mode.startswith("se") else mode)
+        self.se_race = ui.Var(mode[2:] if mode.startswith("se") else "1")
+        self.seg_front = ui.Segmented(None, FRONT_OPTIONS, self.front_mode, command=self._set_front, **seg_kw)
+        self.seg_se = ui.Segmented(None, SE_RACES, self.se_race, command=self._set_front, **seg_kw)
+        star.row(
+            "解锁其他战线", self.seg_front, sub=ui.tags(ui.Scope("later", "重进星图生效")),
+            help="未开放的战线也能选。进攻母星 / 保卫超级地球是本机任务，不算进银河战争。退出战役地图再进一次生效。",
+        )
+        self.se_race_row = star.row("保卫超级地球阵营", self.seg_se, help="保卫超级地球时选择哪个阵营。")
+        self.se_race_row.setVisible(mode.startswith("se"))
+        if self.se_race_row.sep is not None:
+            self.se_race_row.sep.setVisible(mode.startswith("se"))
+        return star
+
+    def _toggle_refresh(self):
+        apply_opt(self.app, {"refresh": bool(self.refresh_on.get())})
+
+    def _set_refresh_key(self, value):
+        apply_opt(self.app, {"action": value})
+
+    def _refresh_now(self):
+        from room_name_live import MAGIC_REFRESH, live_set
+
+        def action():
+            if not build.game_running():
+                raise RuntimeError("刷新星球需要在游戏运行时点击（在飞船中，未进入任务）。")
+            live_set("", magic=MAGIC_REFRESH)
+            return "已刷新：战役地图打开时立即更换一批新星球；未打开则下次打开地图时更换。"
+
+        self.app.run(action)
+
+    def _set_front(self, _value=None):
+        mode = self.front_mode.get()
+        if mode == "se":
+            mode = "se" + (self.se_race.get() or "1")
+        self._campaign(lambda: build.set_front_mode(mode))
+
+    def _set_strike(self, value):
+        self._campaign(lambda: build.set_genocide(int(value) if value else None))
+
+    def _campaign(self, update):
+        def action():
+            update()
+            build.write_live_options()
+            if build.game_running():
+                return "已改，游戏内热生效（战线需退出战役地图再进，报复关对之后新出的星球生效）。"
+            return "已改，下次开游戏生效。"
+
+        self.app.run(action)
+
+    def _read_actions(self):
+        from room_name_live import MAGIC_REFRESH, live_read
+        try:
+            sequence, text = live_read(MAGIC_REFRESH, tries=1)
+        except RuntimeError:
+            return None
+        if not sequence:
+            return None
+        return tuple(a for a in text.split(",") if a and a in options.ACTIONS) + ("",)
+
+    def _got_actions(self, ok, result):
+        self.reading_actions = False
+        if ok and result is not None:
+            self.live_actions = result
+        self._sync_star()
+
+    def _sync_star(self):
+        on = self.app.mod_on()
+        live = not self.app.busy
+        for w in (self.refresh_toggle, self.seg_strike, self.seg_front, self.seg_se):
+            w.set_enabled(live)
+        if self.app.busy:
+            return
+        cfg = options.load()
+        if self.refresh_on.get() != bool(cfg["refresh"]):
+            self.refresh_on.set(bool(cfg["refresh"]))
+        act = cfg["action"] if cfg["action"] in options.ACTIONS else "reload"
+        if self.refresh_key.get() != act:
+            self.refresh_key.set(act)
+        self.seg_refresh_key.allowed = self.live_actions if self.live_actions is not None else None
+        self.seg_refresh_key.set_enabled(live and bool(cfg["refresh"]))
+        self.seg_refresh_key.update()
+        self.btn_refresh.set_enabled(on and live and bool(self.app.state["running"]))
+        sv = _strike_value()
+        if self.strike.get() != sv:
+            self.strike.set(sv)
+        mode = build.get_front_mode()
+        fm = "se" if mode.startswith("se") else mode
+        if self.front_mode.get() != fm:
+            self.front_mode.set(fm)
+        if mode.startswith("se") and self.se_race.get() != mode[2:]:
+            self.se_race.set(mode[2:])
+        is_se = mode.startswith("se")
+        self.se_race_row.setVisible(is_se)
+        if self.se_race_row.sep is not None:
+            self.se_race_row.sep.setVisible(is_se)
+        self.seg_se.set_enabled(live and is_se)
+        if self.live_actions is None or not act:
+            hint = ""
+        elif act not in self.live_actions:
+            hint = "这个键在你用的键盘 / 手柄上用不了。"
+        else:
+            hint = ""
+        self.key_hint.config(text=hint)
+        self.key_hint.setVisible(bool(hint))
+
+    # ------------------------------------------------------------ 试炼场（从原玩法页迁入）
+    def _build_trial(self):
+        c = self.trial_cfg
+        m = ui.Card(self.view, "MAP", "地图", fill=ui.YELLOW)
+        self.tv_race = ui.Var(c["race"])
+        self.tv_tod = ui.Var(c["tod"])
+        self.tv_diff = ui.Var(c["diff"])
+        seg = dict(font=ui.f_zh(9, True), padx=7, pady=2, shadow=2)
+        m.row("种族", ui.Segmented(None, pm.RACES, self.tv_race, command=lambda v: self._t_set("race", v), **seg), help="打哪个种族。")
+        m.row("时间", ui.Segmented(None, pm.TIMES, self.tv_tod, command=lambda v: self._t_set("tod", v), **seg), help="黎明 / 白天 / 黄昏 / 夜晚。")
+        m.row("难度", ui.Segmented(None, pm.DIFFS, self.tv_diff, command=lambda v: self._t_set("diff", v), **seg),
+              help="试炼场只有三档：简单（难度 5）、中等（难度 9）、困难（难度 15）。有的规则在某些难度不能选。")
+        self.t_thumb = map_picker.ClickMap(120, self._pick_trial_terrain)
+        m.row("地形", self.t_thumb, help="点击地图挑选地形（需游戏正在运行）。")
+
+        self.t_chal = [ModeCell(k, name, desc, lambda v: self._t_set("chal", v), self._hint_trial)
+                       for k, name, desc in pm.CHALLENGES]
+        self.t_cond = [ModeCell(k, name, desc, lambda v: self._t_set("pcond", v), self._hint_trial)
+                       for k, _g, name, desc, _s in pm.CONDITIONS]
+        self.t_mod = [ModeCell(k, name, desc, lambda v: self._t_set("pmod", v), self._hint_trial)
+                      for k, name, desc, _s in pm.MODIFIERS]
+        c0 = ui.Card(self.view, "GOAL", "目标", fill=ui.TAN)
+        c0.add(ui.FlowGrid(self.t_chal))
+        c1 = ui.Card(self.view, "RULE", "条件", fill=ui.SALMON)
+        c1.add(ui.FlowGrid(self.t_cond))
+        c2 = ui.Card(self.view, "EVENT", "试炼场规则", fill=ui.SKY, note="游戏自带的试炼场条件，不是 HellBox 的修正参数")
+        c2.add(ui.FlowGrid(self.t_mod))
+        self.btn_t_arm = ui.Button(None, "设为下一局", self._t_arm, kind="primary", font=ui.f_zh(11, True), padx=18, pady=5)
+        self.btn_t_cancel = ui.Button(None, "取消", self._t_cancel, font=ui.f_zh(10, True), padx=12, pady=4)
+        c2.add(ui.line(self.btn_t_arm, 10, self.btn_t_cancel, "<>",
+                       ui.Label("打完自动恢复正常飞船", font=ui.f_zh(9), fg=ui.MUTED)), top=12)
+        self.trial_status = c2.add(ui.text(c2.body, "", size=10, bold=True), top=8)
+        self.t_rows = [self.view.row(c) for c in (m, c0, c1, c2)]
+
+    def _switch_mode(self, mode):
+        for r in self.go_rows:
+            r.setVisible(mode == "go")
+        for r in self.t_rows:
+            r.setVisible(mode == "trial")
+        self.mode_note.config(text=tr(
+            "开一局真正的试炼场：队友不用装 HellBox，全队完整生效。" if mode == "trial" else
+            "挑一张图直接去打，打完照常结算、记经验。"
+        ))
+        self._sync_trial()
+
+    def _hint_trial(self, cell):
+        why = self._why_trial_blocked(cell)
+        if not why:
+            return ""
+        item, who = why
+        return T("不能开：游戏规定「{0}」不能和「{1}」一起开。", tr(pm.NAMES.get(item, item)), tr(who))
+
+    def _why_trial_blocked(self, cell):
+        c = self.trial_cfg
+        diff, chal, cond, mod = c["diff"], c["chal"], c["pcond"], c["pmod"]
+        if cell in self.t_chal:
+            chal = cell.key
+        elif cell in self.t_cond:
+            cond = cell.key
+        else:
+            mod = cell.key
+        return pm.blocked(diff, chal, cond, mod)
+
+    def _t_save(self, updates, msg=None):
+        try:
+            self.trial_cfg = pm.update_keys(updates)
+        except OSError as e:
+            self.app.say(T("保存失败：{0}", e), "err")
+            return
+        play = next((p for p in getattr(self.app, "pages", ()) if p.key == "play"), None)
+        if play is not None and isinstance(getattr(play, "cfg", None), dict):
+            play.cfg.update(updates)
+            if hasattr(play, "_badge"):
+                play._badge()
+        room_desc.refresh()
+        if msg:
+            self.app.say(msg, "ok")
+        self._sync_trial()
+
+    def _t_set(self, key, value):
+        self._t_save({key: value})
+
+    def _trial_key(self, terrain=None):
+        c = self.trial_cfg
+        t = int(c["terrain"]) // 10000000 if terrain is None else terrain
+        return mt.trial_key(c["race"], c["tod"], c["diff"], c["chal"], t)
+
+    def _trial_thumb(self):
+        key = self._trial_key()
+        if key != self._t_requested:
+            self._t_requested = key
+            mt.request([key], owner="play")
+        self.t_thumb.set_cells(mt.load(key))
+
+    def _pick_trial_terrain(self):
+        c = self.trial_cfg
+        cands = [self._trial_key(t) for t in range(pm.TERRAINS)]
+        names = dict(pm.RACES), dict(pm.TIMES), dict(pm.DIFFS), {k: n for k, n, _d in pm.CHALLENGES}
+        title = " · ".join(tr(x) for x in (T("试炼场"), names[0].get(c["race"], ""), names[1].get(c["tod"], ""),
+                                           names[2].get(c["diff"], ""), names[3].get(c["chal"], "")) if x)
+
+        def picked(key):
+            self._t_set("terrain", str(cands.index(key) * 10000000))
+            self._trial_thumb()
+
+        map_picker.MapPicker(self.view, self._trial_key(), cands, picked,
+                             lambda: bool(self.app.state.get("running")), title=title).exec()
+
+    def _t_arm(self):
+        c = self.trial_cfg
+        bad = pm.blocked(c["diff"], c["chal"], c["pcond"], c["pmod"])
+        if bad:
+            item, who = bad
+            self.app.warn(T("这个组合游戏不让开：「{0}」不能和「{1}」一起。换一张再设。", tr(pm.NAMES.get(item, item)), tr(who)))
+            return
+        self.trial_finished = False
+        self._t_save({"trial": pm.new_trial_id()},
+                     "已设为下一局：在飞船上当房主照常进出发舱就是这一关。" if self.app.state["running"]
+                     else "已设为下一局：开游戏进飞船后自动设好，照常进出发舱就是这一关。")
+
+    def _t_cancel(self):
+        self._t_save({"trial": ""}, "已取消，下一局照常。")
+
+    def _trial_text(self, bad):
+        c, st = self.trial_cfg, self.trial_status_data
+        if bad:
+            item, who = bad
+            return T("这个组合游戏不让开：「{0}」不能和「{1}」一起。", tr(pm.NAMES.get(item, item)), tr(who)), ui.BAD
+        if not c["trial"]:
+            if self.trial_finished:
+                return tr("上一局试炼场打完了，已恢复正常。想再来就再点击「设为下一局」。"), ui.MUTED
+            return "", ui.MUTED
+        if not self.app.state.get("running"):
+            return tr("已设好，等待游戏启动。"), ui.WARN
+        if st.get("trial") != c["trial"]:
+            return tr("已设好，等游戏回应。"), ui.WARN
+        state = st.get("state")
+        if state == "armed":
+            return tr("游戏里已设好：在飞船上进出发舱就是这一关。"), ui.GOOD
+        if state == "used":
+            return tr("正在打这一关。打完回飞船自动恢复。"), ui.GOOD
+        if state == "done":
+            return tr("这一关打完了，已恢复正常。想再来一次就再点击「设为下一局」。"), ui.MUTED
+        if state == "not_host":
+            return tr("你在别人的房间里，只有房主能设。"), ui.BAD
+        if state == "bad":
+            return tr("游戏没认这个组合，换一张再设。"), ui.BAD
+        if st.get("why") == "busy":
+            return tr("飞船正在出发，等这一步结束后自动设上。"), ui.WARN
+        return tr("已设好，回到飞船后自动设上。"), ui.WARN
+
+    def _sync_trial(self):
+        c = self.trial_cfg
+        for var, key in ((self.tv_race, "race"), (self.tv_tod, "tod"), (self.tv_diff, "diff")):
+            if var.get() != c[key]:
+                var.set(c[key])
+        if self.view_mode.get() == "trial":
+            self._trial_thumb()
+        for cells, key in ((self.t_chal, "chal"), (self.t_cond, "pcond"), (self.t_mod, "pmod")):
+            for cell in cells:
+                cell.set_state(cell.key == c[key], self._why_trial_blocked(cell) is None or cell.key == c[key], "")
+        bad = pm.blocked(c["diff"], c["chal"], c["pcond"], c["pmod"])
+        text, color = self._trial_text(bad)
+        self.trial_status.config(text=text, fg=color)
+        self.btn_t_cancel.set_enabled(bool(c["trial"]))
+
+    def _star_trial_tick(self):
+        running = bool(self.app.state.get("running"))
+        if running:
+            self.trial_status_data = pm.read_status()
+        else:
+            self.trial_status_data = {}
+        st = self.trial_status_data
+        if self.trial_cfg.get("trial") and st.get("state") == "done" and st.get("trial") == self.trial_cfg["trial"]:
+            self.trial_finished = True
+            self._t_save({"trial": ""}, "试炼场这一局打完了，飞船已恢复正常。想再来就再点击「设为下一局」。")
+        if self.app.current is self and running and not self.reading_actions:
+            self.reading_actions = True
+            self.app.bg(self._read_actions, self._got_actions)
+        if self.app.current is self:
+            self._sync_trial()
+        self.app.after(1500, self._star_trial_tick)
 
     # ------------------------------------------------------------ 训练存档
     def _build_train(self):
@@ -992,12 +1349,11 @@ class QuickPage(Page):
         self.app.run(action, working="正在进入关卡…")
 
     def _drop_play_trial(self):
-        from pages import play_modes as pm
         cfg = pm.load()
         if not cfg.get("trial"):
             return False
-        cfg["trial"] = ""
-        pm.save(cfg)
+        pm.update_keys({"trial": ""})
+        self.trial_cfg["trial"] = ""
         for page in self.app.pages:
             if page.key == "play" and isinstance(getattr(page, "cfg", None), dict):
                 page.cfg["trial"] = ""
@@ -1112,6 +1468,9 @@ class QuickPage(Page):
         self.btn_open.set_enabled(bool(self.run_dir))
 
     def sync(self):
+        self.sync_core()
+        self._sync_star()
+        self._sync_trial()
         if build.is_public():
             self.btn_start.set_enabled(not self.app.busy and self.app.state["running"] is not None and self.app.mod_on())
             return
@@ -1125,12 +1484,14 @@ class QuickPage(Page):
         elif self.app.busy:
             hint = "别的页正在改游戏文件，等它做完。"
         elif script not in (None, "on"):
-            hint, warn = "游戏内的 MOD 不是最新版：请先在「关于」页开启「核心」开关，出怪设置才会生效。", True
+            hint, warn = "游戏内的 MOD 不是最新版：请先打开右上角「核心」开关，出怪设置才会生效。", True
         else:
             hint = "点击「开始」会先关掉正在运行的游戏，再按这里的设置开游戏、直接进训练关（不碰战役进度）。"
         self.start_hint.config(text=hint, fg=ui.WARN if warn else ui.MUTED)
 
     def on_show(self):
+        self.trial_cfg = pm.load()
+        self.trial_cfg.pop("_was_off", None)
         if not build.is_public() and not self.running():
             self._rebuild_scripts()
         self.sync()

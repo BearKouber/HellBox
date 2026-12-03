@@ -1,17 +1,18 @@
 """
-多人页（HD1-039，2026-11-26 用户定：单独一页、只在开发者模式显示；2026-11-29 删掉「只看自己」和「左右两列」、新增「省略显示」；
-同日将「只让 HellBox 玩家进」默认合并进多人开关：开启后自动禁止无 MOD 玩家进房，并弹窗询问是否同时开启分屏；
-2026-12-02 分屏页删掉，这里问的改成「玩法」页修正参数里的「分头行动」）：
-多人房间开关 + 状态栏摆法。
-开关存在 mod/eight_players.txt，状态栏存在 mod/eight_players_hud.txt
-（摆法 rows / small 二选一 + 省略显示 compact 开关，如 small / compact / small+compact，空 = 两排 + 完整显示），
-装核心时一起装（mod/eight_players.py 改原版脚本 + mod/src/hellbox_8p.lua 管规则），所以要在游戏关着时切换。
+联机页：收进 13 人房间、分头行动、状态栏（简化 HUD / 显示延迟 / 网络冲突显示）、好友（给好友点赞 / 自动刷新）、快捷语音。
 """
 import build
+import hellbox_options as options
 import ui
 from pages import play_modes as pm
+from pages import profile_feed
 from pages import room_desc
 from pages.base import Page
+from pages.hop_rows import HopRows
+from pages.options_widgets import apply
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QGridLayout, QWidget
+
 try:
     from i18n import T, tr
 except ImportError:
@@ -21,15 +22,21 @@ except ImportError:
     def T(template, *args, **kw):
         return template.format(*args, **kw)
 
+POLL_MS = 2000
+OCT = "来自 Oct0pu5"
+DH_YIELD = "此项已由 DH 提供"
+VOICE_OPTIONS = list(options.VOICE.items())
+VOICE_KEYS = (("voice5", "F5", "↑"), ("voice6", "F6", "↓"), ("voice7", "F7", "←"), ("voice8", "F8", "→"))
+
 SPLIT_ASK = (
     "13 人房间要打开了。要不要同时打开「分头行动」？\n\n"
     "开了以后镜头只跟着自己、能走出队伍画面，人多时不用挤在同一个画面里，玩起来更舒服。"
-    "队友照你这个房主的设置一起开。以后也可以在「玩法」页的修正参数里开关。"
+    "队友照你这个房主的设置一起开。以后也可以在本页的「对局规则」里开关。"
 )
 
 RULES = [
     "默认只让开了多人拓展的 HellBox 玩家进你的房间（原版无 MOD 玩家进不来）；房里有老版 8 人玩家限 8 人，全员新版 13 人可进满 13 人。",
-    "任务里默认常驻显示全部队友的完整状态栏（4×4 共 16 格板型，自己固定在左下第 1 格，兼容无 MOD 原版房）；按 Tab 时地图半透明居中显示；可在「显示」页开启「简化 HUD」改为平时只显示自己与右上角阵亡队友、按 Tab 展开全部。",
+    "任务里默认常驻显示全部队友的完整状态栏（4×4 共 16 格板型，自己固定在左下第 1 格，兼容无 MOD 原版房）；按 Tab 时地图半透明居中显示；可在下面「状态栏」开启「简化 HUD」改为平时只显示自己与右上角阵亡队友、按 Tab 展开全部。",
     "出发舱按人数自适应：1～4 人每舱 1 人，5～8 人每舱 2 人，9～12 人每舱 3 人，13 人每舱 4 人；全员进舱后倒计时 3 秒出发。",
     "第 5～8 人颜色为红、白、青、粉，第 9～13 人为紫、莱姆绿、琥珀、靛蓝、珊瑚；遭遇战刷怪按原版规律随人数递增。",
     "救援一次最多复活 4 人，先救死得早的，没复活的等下一次救援。",
@@ -41,26 +48,127 @@ RULES = [
 
 class MultiPage(Page):
     key = "multi"
-    tab = "多人"
-    when = "立即生效 · 游戏运行时也能修改"
+    tab = "联机"
+    when = "立即生效"
+    when_note = "房间和对局规则跟随房主；状态栏、好友、语音只影响自己"
+    needs_core = True
 
     def build(self):
-        room = ui.Card(self.view, "ROOM", "13 人房间", fill=ui.SKY)
+        cfg = options.load()
+        self.reading_cf = False
+        seg_btn = dict(font=ui.f_zh(9, True), padx=7, pady=2, shadow=2)
+
+        # ---- 第 1 行：房间 + 对局规则
+        room = ui.Card(self.view, "ROOM", "房间", fill=ui.SKY)
         self.eight = ui.Var(build.get_eight_players())
-        self.toggle = ui.Toggle(None, self.eight, command=self.apply)
+        self.toggle = ui.Toggle(None, self.eight, command=self.apply_eight)
         self.toggle.blocked = self._blocked
-        w, lay = ui.hbox()
-        lay.addWidget(self.toggle, 0, ui.Qt.AlignmentFlag.AlignVCenter)
-        lay.addSpacing(14)
-        lay.addWidget(ui.text(None, "房间最多 13 人\n开启后其他无 MOD 玩家不能进你的房间，同样开了新版的玩家可当第 9～13 人", bold=True), 1)
-        room.add(w)
-        self.hint = room.add(ui.text(room.body, "", muted=True, size=9), top=12)
+        room.row("13 人房间", self.toggle, sub=ui.tags("host"),
+                 help="房间最多 13 人；只有开了 HellBox 的玩家能进。")
+        room.add(ui.text(room.body, "· 只让开了 HellBox 的玩家进；房里有老版 8 人玩家时限 8 人。\n· 状态栏照下面「状态栏」的设置摆。",
+                         muted=True, size=9), top=6)
+        self.hint = room.add(ui.text(room.body, "", muted=True, size=9), top=4)
+        self.hint.setVisible(False)
+        room.add(ui.line(ui.Button(None, "全部规则（8 条）…", self._show_rules, **seg_btn)), top=8)
 
-        rules = ui.Card(self.view, "RULES", "怎么算", fill=ui.YELLOW)
-        for i, line in enumerate(RULES):
-            rules.add(ui.text(rules.body, "· " + tr(line), size=9), top=0 if i == 0 else 6)
+        rule = ui.Card(self.view, "RULE", "对局规则", fill=ui.YELLOW)
+        self.split_var = ui.Var(self._read_split())
+        self.split_toggle = ui.Toggle(None, self.split_var, command=self._toggle_split)
+        rule.row("分头行动", self.split_toggle, sub=ui.tags("host"),
+                 help="镜头只跟着自己，全队能各自走开。死后按 W / A 看上一位、S / D 看下一位。画面比例跟游戏设置走。")
+        rule.add(ui.text(rule.body, "「玩法」「难度」两页也是跟随房主。你当房主时全队照你的来。",
+                         muted=True, size=9), top=6)
+        self.view.row(room, rule)
 
-        self.view.row(room, rules)
+        # ---- 第 2 行：状态栏 + 好友
+        h = self.hop = HopRows(self)
+        hud = ui.Card(self.view, "HUD", "状态栏", fill=ui.MINT, note="只影响自己")
+        h.toggle(hud, "simple_hud", "简化 HUD",
+                 "平时只显示自己和阵亡队友，按住 Tab 再展开全部队友的完整状态栏。")
+        self.ping_var = ui.Var(cfg["dh_ping"])
+        self.ping_toggle = ui.Toggle(None, self.ping_var, command=lambda: apply(self.app, {"dh_ping": bool(self.ping_var.get())}))
+        self.ping_note = ui.Label("", font=ui.f_zh(9), fg=ui.MUTED)
+        self.ping_note.setVisible(False)
+        hud.row("显示延迟", self.ping_toggle, sub=self.ping_note, credit=OCT,
+                help="在队友状态卡下面标出延迟（最近 5 次平均）。")
+        h.toggle(hud, "net_conflict_show", "网络冲突显示",
+                 "掉线、进房冲突时直接写出是和哪位玩家断开连接的。")
+
+        fr = ui.Card(self.view, "FRIEND", "好友", fill=ui.TAN, note="只影响自己")
+        self.cf_on = ui.Var(build.get_commend_friends())
+        self.cf_toggle = ui.Toggle(None, self.cf_on, command=self.apply_commend)
+        self.cf_left = ui.Label("", font=ui.f_zh(9), fg=ui.MUTED)
+        fr.row("给好友点赞", self.cf_toggle, sub=self.cf_left,
+               help="游戏里右键 Steam 好友也能点赞。每周 10 次。")
+        self.friends_var = ui.Var(cfg["dh_friends"])
+        self.friends_toggle = ui.Toggle(None, self.friends_var,
+                                        command=lambda: apply(self.app, {"dh_friends": bool(self.friends_var.get())}))
+        self.friends_note = ui.Label("", font=ui.f_zh(9), fg=ui.MUTED)
+        self.friends_note.setVisible(False)
+        fr.row("好友列表自动刷新", self.friends_toggle, sub=self.friends_note, credit=OCT,
+               help="多人界面切到「好友」马上刷新一次。")
+        self.view.row(hud, fr)
+
+        # ---- 第 3 行：快捷语音
+        v = ui.Card(self.view, "VOICE", "快捷语音", fill=ui.SALMON, note="只影响自己")
+        self.voice_on = ui.Var(cfg["voice"])
+        self.voice_toggle = ui.Toggle(None, self.voice_on, command=lambda: apply(self.app, {"voice": bool(self.voice_on.get())}))
+        v.row("快捷语音", self.voice_toggle, sub="键鼠 F5～F8，手柄长按十字键",
+              help="键鼠按 F5～F8、手柄按住十字键半秒，播放下面设置好的语音。F1～F4 和十字键单击仍是原版。")
+        self.voice_vars, self.voice_boxes = {}, {}
+        keys_w = QWidget()
+        gl = QGridLayout(keys_w)
+        gl.setContentsMargins(8, 6, 8, 0)
+        gl.setHorizontalSpacing(14)
+        gl.setVerticalSpacing(8)
+        for i, (key, klabel, pad) in enumerate(VOICE_KEYS):
+            var = ui.Var(cfg[key])
+            box = ui.Dropdown(None, VOICE_OPTIONS, var, width=9, font=ui.f_zh(9, True), shadow=2,
+                              command=lambda value, k=key: apply(self.app, {k: value}))
+            ui.hover_help(box, f"{klabel} / {pad}", T("键鼠按 {0}，或手柄按住十字键 {1} 半秒，喊这一句。", klabel, pad))
+            self.voice_vars[key], self.voice_boxes[key] = var, box
+            gl.addWidget(ui.Label(f"{klabel} / {pad}", font=ui.f_mono(10, True)), i // 2, (i % 2) * 2)
+            gl.addWidget(box, i // 2, (i % 2) * 2 + 1)
+        gl.setColumnStretch(1, 1)
+        gl.setColumnStretch(3, 1)
+        v.add(keys_w)
+        self.view.row(v)
+
+        self.app.after(400, self._tick)
+
+    def _show_rules(self):
+        ui.message(self.app, "\n\n".join("· " + tr(r) for r in RULES), kind="info", ok="确定")
+
+    def _read_split(self):
+        play = next((p for p in getattr(self.app, "pages", ()) if p.key == "play"), None)
+        cfg = play.cfg if (play is not None and isinstance(getattr(play, "cfg", None), dict)) else pm.load()
+        return "split" in pm.split_list(cfg.get("event"))
+
+    def _set_split_value(self, on):
+        play = next((p for p in getattr(self.app, "pages", ()) if p.key == "play"), None)
+        cfg = pm.load()
+        evs = pm.split_list(cfg.get("event"))
+        if on and "split" not in evs:
+            evs.append("split")
+        elif not on and "split" in evs:
+            evs = [e for e in evs if e != "split"]
+        new_event = ",".join(e for e in pm.CUSTOM_KEYS if e in evs)
+        pm.update_keys({"event": new_event})
+        if play is not None and isinstance(getattr(play, "cfg", None), dict):
+            play.cfg["event"] = new_event
+            play.sync()
+        room_desc.refresh()
+
+    def _toggle_split(self):
+        on = bool(self.split_var.get())
+        try:
+            self._set_split_value(on)
+        except OSError as e:
+            self.app.say(T("「分头行动」保存失败：{0}", e), "err")
+            self.sync()
+            return
+        self.app.say(tr("「分头行动」已打开。") if on else tr("「分头行动」已关闭。"), "ok")
+        self.sync()
 
     def _reason(self):
         if self.app.busy:
@@ -74,36 +182,30 @@ class MultiPage(Page):
         if reason:
             self.app.say(reason, "warn")
 
-    def apply(self):
+    def apply_eight(self):
         on = bool(self.eight.get())
         opened_split = False
-        if on and build.camera_enabled():
-            # 改玩法页手里那份设置（它自己存盘时会整份写回，不能绕过它直接改文件）
-            play = next((p for p in self.app.pages if p.key == "play"), None)
-            cfg = play.cfg if play is not None else pm.load()
-            evs = pm.split_list(cfg.get("event"))
-            if "split" not in evs and self.app.ask(SPLIT_ASK):
-                evs.append("split")
-                cfg["event"] = ",".join(e for e in pm.CUSTOM_KEYS if e in evs)
-                try:
-                    pm.save(cfg)
-                    opened_split = True
-                    room_desc.refresh()
-                    if play is not None:
-                        play.sync()
-                except OSError as e:
-                    self.app.say(T("「分头行动」保存失败：{0}", e), "err")
+        if on and build.camera_enabled() and not self._read_split() and self.app.ask(SPLIT_ASK):
+            try:
+                self._set_split_value(True)
+                self.split_var.set(True)
+                opened_split = True
+            except OSError as e:
+                self.app.say(T("「分头行动」保存失败：{0}", e), "err")
 
         def _clear_boss_invasion():
             cfg = pm.load()
             evs = pm.split_list(cfg.get("event"))
             if "boss_invasion" not in evs:
                 return False
-            cfg["event"] = ",".join(e for e in pm.CUSTOM_KEYS if e in evs and e != "boss_invasion")
+            new_event = ",".join(e for e in pm.CUSTOM_KEYS if e in evs and e != "boss_invasion")
             try:
-                pm.save(cfg)
+                pm.update_keys({"event": new_event})
             except OSError:
                 return False
+            play = next((p for p in getattr(self.app, "pages", ()) if p.key == "play"), None)
+            if play is not None and isinstance(getattr(play, "cfg", None), dict):
+                play.cfg["event"] = new_event
             room_desc.refresh()
             return True
 
@@ -124,17 +226,82 @@ class MultiPage(Page):
 
         self.app.run(action)
 
+    def apply_commend(self):
+        on = bool(self.cf_on.get())
+
+        def action():
+            build.set_commend_friends(on)
+            build.write_live_options()
+            word = tr("打开") if on else tr("关闭")
+            if build.game_running():
+                return T('好友点赞已{0}，下次打开右键菜单生效。', word)
+            return T('好友点赞已{0}，下次开游戏生效。', word)
+
+        self.app.run(action)
+
+    def _tick(self):
+        running = self.app.state["running"]
+        if self.app.current is self and running and not self.reading_cf:
+            self.reading_cf = True
+            self.app.bg(profile_feed.read, self._got_cf)
+        elif not running:
+            self._show_cf(None)
+        self.app.after(POLL_MS, self._tick)
+
+    def on_show(self):
+        if self.app.state["running"] and not self.reading_cf:
+            self.reading_cf = True
+            self.app.bg(profile_feed.read, self._got_cf)
+        self.sync()
+
+    def _got_cf(self, ok, st):
+        self.reading_cf = False
+        self._show_cf(st if ok else None)
+
+    def _show_cf(self, st):
+        if st and st["ok"]:
+            self.cf_left.config(text=T('本周还剩 {0} 次。', st['cl']), fg=ui.MUTED if st["cl"] > 0 else ui.BAD)
+        else:
+            self.cf_left.config(text="", fg=ui.MUTED)
+
     def sync(self):
+        live = not self.app.busy
+        self.sync_core()
+        self.hop.sync(live)
         reason = self._reason()
         self.toggle.set_enabled(not reason)
+        self.split_toggle.set_enabled(live and build.camera_enabled())
         if not self.app.busy:
             on = build.get_eight_players()
             if self.eight.get() != on:
                 self.eight.set(on)
-        if not self.app.mod_on():
-            text = "核心没开：开关会记住，打开核心后生效。"
-        elif not build.eight_capable_now():
-            text = "当前游戏脚本被其他 MOD（如 QoL / Dive Harder）改过，13 人拓展不可用。"
+            sp = self._read_split()
+            if self.split_var.get() != sp:
+                self.split_var.set(sp)
+            cf = build.get_commend_friends()
+            if self.cf_on.get() != cf:
+                self.cf_on.set(cf)
+            cfg = options.load()
+            for var, val in ((self.ping_var, cfg["dh_ping"]), (self.friends_var, cfg["dh_friends"]),
+                             (self.voice_on, cfg["voice"])):
+                if var.get() != val:
+                    var.set(val)
+            for key, box in self.voice_boxes.items():
+                if self.voice_vars[key].get() != cfg[key]:
+                    self.voice_vars[key].set(cfg[key])
+                box.set_enabled(live and cfg["voice"])
+            dh = build.dive_harder_on()
+            self.ping_toggle.set_enabled(live and not dh)
+            self.friends_toggle.set_enabled(live and not dh)
+            dh_txt = tr(DH_YIELD) if dh else ""
+            for lbl in (self.ping_note, self.friends_note):
+                if lbl.text() != dh_txt:
+                    lbl.config(text=dh_txt)
+                    lbl.setVisible(bool(dh_txt))
+        self.cf_toggle.set_enabled(live)
+        self.voice_toggle.set_enabled(live)
+        if self.app.mod_on() and not build.eight_capable_now():
+            self.hint.config(text=tr("当前游戏脚本被其他 MOD（如 QoL / Dive Harder）改过，13 人拓展不可用。"))
+            self.hint.setVisible(True)
         else:
-            text = "支持热切换：游戏运行时也能随时开关（已在 5～13 人局里关闭不会踢出已有队友）。"
-        self.hint.config(text=tr(text))
+            self.hint.setVisible(False)
