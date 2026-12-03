@@ -19,7 +19,7 @@ WORK = os.path.join(ROOT, ".work", "hellbox-build")
 DIST = os.path.join(ROOT, "bin")
 
 # mod 代码在磁盘上，不打进 exe
-FROM_DISK = ["build", "bundle", "cursor_mod", "cursor_patch", "texture", "room_name_live", "hellbox_options", "hellbox_hop", "hellbox_perf", "bridge", "drill_spec", "ghost_maps", "patch_files", "obsidian_compat", "camera_stack", "safe_write", "eight_players", "glyphs", "ljbc", "better_icons", "mech_feed", "blackbox", "recorder", "rec_score"]
+FROM_DISK = ["build", "bundle", "cursor_mod", "cursor_patch", "texture", "room_name_live", "hellbox_options", "hellbox_hop", "hellbox_perf", "bridge", "drill_spec", "ghost_maps", "patch_files", "obsidian_compat", "camera_stack", "safe_write", "private_overlay", "eight_players", "glyphs", "ljbc", "better_icons", "mech_feed", "blackbox", "recorder", "rec_score"]
 
 # mod 代码用到、界面本身没用到的模块（以及延迟导入的 V1.20.0 工坊子模块）
 HIDDEN = ["hashlib", "functools", "copy", "random", "re", "shutil", "struct", "subprocess", "zlib", "winreg", "json", "time", "math", "base64", "bisect",
@@ -47,7 +47,7 @@ PRUNE = ["translations", "opengl32sw.dll", "Qt6Network.dll", "Qt6Svg.dll", "plug
 PUBLIC_MOD_FILES = ("build.py", "bundle.py", "cursor_mod.py", "cursor_patch.py", "texture.py",
                     "room_name_live.py", "hellbox_options.py", "hellbox_hop.py", "hellbox_perf.py",
                     "ghost_maps.py", "ghost_shading.bin",
-                    "patch_files.py", "obsidian_compat.py", "safe_write.py",
+                    "patch_files.py", "obsidian_compat.py", "safe_write.py", "private_overlay.py",
                     "camera_stack.py", "eight_players.py", "ljbc.py",
                     "glyphs.py", "better_icons.py")  # better_icons.py + assets/icons/*.dds：「更好的战略配备」自定义图标补丁
 PUBLIC_DATA = ("drill_spec.py", "drill_monsters.json", "loadout_items.json", "room_words.json", "enemy_settings.json", "enemy_fields.json", "weapon_fields.json", "strat_fields.json", "spawn_tables.json",
@@ -94,6 +94,30 @@ def copy_public_support(target, compiler, app=None):
     shutil.copytree(os.path.join(compiler, "src", "jit"), os.path.join(src, "jit"), dirs_exist_ok=True,
                     ignore=shutil.ignore_patterns("*.obj", "*.o", "*.dll", "*.lib", "*.exp"))
     shutil.copy2(os.path.join(compiler, "COPYRIGHT"), lua)
+
+
+def copy_private(target):
+    """开发者全数据版（--dev / --full）：把仓库外的 4 个私有文件放进包里的 private\（运行时由 mod/private_overlay.py 叠上去）。
+    找不到私有文件夹就停下来，免得打出一个「开发者版」其实是公开数据的包。"""
+    sys.path.insert(0, os.path.join(ROOT, "mod"))
+    import private_overlay
+    src = private_overlay.folder()
+    assert src and os.path.abspath(src) != os.path.abspath(os.path.join(ROOT, "private")),         "开发者全数据版要用私有文件：没找到 HellBox-private 文件夹（或用环境变量 HELLBOX_PRIVATE 指定）"
+    for rel in private_overlay.FILES:
+        if rel.startswith("tools/"):
+            continue
+        s = os.path.join(src, *rel.split("/"))
+        assert os.path.isfile(s), f"私有文件缺了：{s}"
+        d = os.path.join(target, "private", *rel.split("/"))
+        os.makedirs(os.path.dirname(d), exist_ok=True)
+        shutil.copy2(s, d)
+    print(f"已放入私有全数据文件：{os.path.join(target, 'private')}")
+
+
+def leak_check(target):
+    """发行版打完：查私有内容有没有漏进包里（tools/private_leak_check.py）。"""
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "private_leak_check.py"), target])
+    assert r.returncode == 0, f"发行包里发现私有内容，不能发：{target}"
 
 
 def compiler_dir():
@@ -158,7 +182,10 @@ def main():
                 f.write("HellBox developer full-data build\n")
             with open(os.path.join(app, "mod", "data_full"), "w", encoding="ascii") as f:
                 f.write("")
+            copy_private(app)
         make_portable.compile_app(target, app)
+        if not ("--dev" in sys.argv or "--full" in sys.argv):
+            leak_check(target)
         print(f"发行测试包：{target}" + ("（开发者全数据版）" if ("--dev" in sys.argv or "--full" in sys.argv) else "（发行版）"))
         return
     sep = os.pathsep
@@ -205,6 +232,9 @@ def main():
                 f.write("HellBox developer full-data build\n")
             with open(os.path.join(target, "mod", "data_full"), "w", encoding="ascii") as f:
                 f.write("")
+            copy_private(target)
+        else:
+            leak_check(target)
         print(f"发行测试包：{target}" + ("（开发者全数据版）" if ("--dev" in sys.argv or "--full" in sys.argv) else "（发行版）"))
         return
     if dist != DIST:

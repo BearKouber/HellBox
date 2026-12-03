@@ -821,7 +821,9 @@ def _dicts():
     # 4. Strats & paths
     strat_keys, strat_paths = [], set()
     try:
-        sd = json.loads((ai_dir / "strat_fields.json").read_text(encoding="utf-8"))
+        import private_overlay
+        with open(private_overlay.path("ai/strat_fields.json"), encoding="utf-8") as f:
+            sd = json.load(f)
         strats = sd.get("strats") or {}
         strat_keys = sorted(strats.keys())
         for c in sd.get("common") or []:

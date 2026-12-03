@@ -155,7 +155,8 @@ def load_catalog() -> dict[str, Any]:
         ai_dir = _ROOT / "ai"
         lo = _load_json(ai_dir / "loadout_items.json")
         wf = _load_json(ai_dir / "weapon_fields.json")
-        sf = _load_json(ai_dir / "strat_fields.json")
+        import private_overlay
+        sf = _load_json(Path(private_overlay.path("ai/strat_fields.json")))
 
         # 1. Perks: 1..15（顺序严格与 LoadoutSettings.perks 一致）
         perk_id_to_key: dict[int, str] = {}

@@ -3,11 +3,10 @@
 """
 import copy
 import math
-import os
 
 from PySide6.QtCore import Qt
 
-import paths
+import private_overlay
 import ui
 from pages.edit_util import (NUMERIC_KINDS, ParamList, PickGrid, ValueSlider, eff_key, is_num, load_json, num,
                              small_button, styled_combo, swap_combo, open_popup, COMBO_W)
@@ -21,7 +20,7 @@ except ImportError:
     def T(template, *args, **kw):
         return template.format(*args, **kw)
 
-FIELDS = os.path.join(paths.ROOT, "ai", "strat_fields.json")
+FIELDS = private_overlay.path("ai/strat_fields.json")
 VC = Qt.AlignmentFlag.AlignVCenter
 LEFT_VC = Qt.AlignmentFlag.AlignLeft | VC
 

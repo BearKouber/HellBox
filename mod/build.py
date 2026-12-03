@@ -19,6 +19,7 @@ import hellbox_options
 import safe_write
 import hellbox_hop
 import hellbox_perf
+import private_overlay
 try:
     from i18n import T, tr  # HellBox 里跑时有中英文切换
 except ImportError:
@@ -466,7 +467,7 @@ def read_text(path):
 
 def source_files(paths):
     """清单里真正在磁盘上的源文件（去掉 vanilla: 那几项），绝对路径。"""
-    return [os.path.join(HERE, p) for p in paths if not p.startswith(VANILLA)]
+    return [private_overlay.path("mod/" + p) for p in paths if not p.startswith(VANILLA)]
 
 
 # 录制器打包（ai/make_recorder.py）设成核对过的原版包（解压后）：录制核心只认原版，不看这台电脑游戏里装了什么
@@ -522,7 +523,7 @@ def source_text(path):
     """清单里一项的 Lua 文本：vanilla: = 原版（见 vanilla_source），其余读 mod 目录下的文件（去掉 BOM）。"""
     if path.startswith(VANILLA):
         return vanilla_source(path[len(VANILLA):])
-    return read_text(os.path.join(HERE, path)).lstrip("﻿")
+    return read_text(private_overlay.path("mod/" + path)).lstrip("﻿")
 
 
 def steam_roots():

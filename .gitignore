@@ -20,3 +20,6 @@ mod/*.json
 /*.zip
 /*.xlsx
 /哑铃人增强/
+
+# 开发者全数据版的私有文件（mod/private_overlay.py），永远不进仓库
+/private/

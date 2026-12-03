@@ -6,7 +6,7 @@ import os
 import random
 import uuid
 
-import paths
+import private_overlay
 import safe_write
 
 HB_DIR = os.path.join(os.environ.get("APPDATA", ""), "Arrowhead", "Helldivers", "hellbox")
@@ -88,7 +88,7 @@ DROP_BAN = {
     "stratagem_reinforce": "增援落下来要带上扔它的人（游戏发复活消息时用），随机落的没有，可能出错。",
     "stratagem_emergency_beacon": "求救信标一落就会把房间改成公开，不让随机落。",
 }
-STRAT_FIELDS = os.path.join(paths.ROOT, "ai", "strat_fields.json")
+STRAT_FIELDS = private_overlay.path("ai/strat_fields.json")
 
 
 def drop_pool():

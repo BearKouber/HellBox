@@ -1,4 +1,8 @@
 import build
+import private_overlay
+
+# 开发者版：私有的战备编辑器（全数据）先于公开的导入，见 mod/private_overlay.py
+private_overlay.extend_pages(__path__)
 from pages.about import AboutPage
 from pages.character import CharacterPage
 from pages.cursor import CursorPage
