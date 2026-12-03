@@ -910,9 +910,11 @@ do
 
 	-- 3) 真·隐身系统（烟雾弹 + 「我很神秘」统一入口）& 手持烟雾手雷 3 秒持续时间（到期同步销毁烟雾粒子特效与隐藏区域模型）
 	local GRENADE_SMOKE_DUR = 3.0
+	local GRENADE_SMOKE_REEMIT_INTERVAL = 1.0
+	local GRENADE_SMOKE_FADE_TAIL = 1.4
 	local smoke_areas = setmetatable({}, { __mode = "k" }) -- smoke_unit -> radius
 	local grenade_smoke_ttl = setmetatable({}, { __mode = "k" }) -- 手持烟雾雷生成的 smoke_unit -> { rem = 秒, stopped = bool }（兜底）
-	local grenade_smoke_vfx = {} -- { { world = w, pid = pid, rem = 秒 } } 手持烟雾雷生成的 wep_handgrenade_smoke 粒子句柄
+	local grenade_smoke_vfx = {} -- { { world, effect, x, y, z, pids = {}, elapsed, next_emit, active_end, cleanup_end, stopped } }
 	local recent_smoke_grenades = {} -- { x, y, t }（仅用于区分手持烟雾雷与烟雾炮击）
 
 	local function get_smoke_radius(sunit)
@@ -1050,22 +1052,61 @@ do
 		local wp = type(state) == "table" and state.world_proxy
 		local cur_world = wp and type(wp.get_world) == "function" and wp:get_world() or nil
 
-		-- 驱动手持烟雾手雷 3 秒烟雾视觉粒子倒计时（到期立即销毁粒子，避免残留 12 秒视觉烟雾）
+		-- 驱动手持烟雾手雷 3 秒全程浓烟视觉：
+		--   0 ~ 3.1s 有效期内按间隔分段续播 wep_handgrenade_smoke 维持浓烟不提前变淡；
+		--   3.1s 有效期满后停止续播并调用 stop_spawning_particles，让消散阶段发生在 3s 之后自然淡出（最晚 4.5s 兜底销毁）
 		if type(dt) == "number" and dt > 0 and #grenade_smoke_vfx > 0 then
 			for i = #grenade_smoke_vfx, 1, -1 do
 				local rec = grenade_smoke_vfx[i]
 
-				rec.rem = rec.rem - dt
+				rec.elapsed = (rec.elapsed or 0) + dt
 
-				if rec.rem <= 0 then
-					if cur_world and rec.world == cur_world and rec.pid then
+				if cur_world and rec.world == cur_world then
+					if not rec.stopped and rec.elapsed < (rec.active_end - 0.35) and rec.elapsed >= rec.next_emit then
+						rec.next_emit = rec.next_emit + GRENADE_SMOKE_REEMIT_INTERVAL
+
 						pcall(function()
-							if not World.are_particles_playing or World.are_particles_playing(cur_world, rec.pid) then
-								World.destroy_particles(cur_world, rec.pid)
+							local ang = math.random() * math.pi * 2
+							local pos = Vector3(rec.x, rec.y, rec.z)
+							local rot = Quaternion(Vector3.up(), ang)
+							local pid = World.create_particles(cur_world, rec.effect, pos, rot)
+
+							if pid then
+								rec.pids[#rec.pids + 1] = pid
 							end
 						end)
 					end
 
+					if not rec.stopped and rec.elapsed >= rec.active_end then
+						rec.stopped = true
+
+						if type(World.stop_spawning_particles) == "function" then
+							for j = 1, #rec.pids do
+								local pid = rec.pids[j]
+
+								pcall(function()
+									if not World.are_particles_playing or World.are_particles_playing(cur_world, pid) then
+										World.stop_spawning_particles(cur_world, pid)
+									end
+								end)
+							end
+						end
+					end
+
+					if rec.elapsed >= rec.cleanup_end then
+						for j = 1, #rec.pids do
+							local pid = rec.pids[j]
+
+							pcall(function()
+								if not World.are_particles_playing or World.are_particles_playing(cur_world, pid) then
+									World.destroy_particles(cur_world, pid)
+								end
+							end)
+						end
+
+						table.remove(grenade_smoke_vfx, i)
+					end
+				elseif rec.elapsed >= rec.cleanup_end then
 					table.remove(grenade_smoke_vfx, i)
 				end
 			end
@@ -1417,8 +1458,16 @@ do
 						if pid then
 							grenade_smoke_vfx[#grenade_smoke_vfx + 1] = {
 								world = world,
-								pid = pid,
-								rem = 0.1 + GRENADE_SMOKE_DUR,
+								effect = arg.effect,
+								x = pos.x,
+								y = pos.y,
+								z = pos.z,
+								pids = { pid },
+								elapsed = 0,
+								next_emit = GRENADE_SMOKE_REEMIT_INTERVAL,
+								active_end = 0.1 + GRENADE_SMOKE_DUR,
+								cleanup_end = 0.1 + GRENADE_SMOKE_DUR + GRENADE_SMOKE_FADE_TAIL,
+								stopped = false,
 							}
 						end
 
@@ -2132,11 +2181,16 @@ do
 			CharacterStateDownedSwitchWeapon = true,
 		}
 
-		local quick_saber_return = setmetatable({}, { __mode = "k" }) -- char_unit -> { weapon = smg_u }
+		local quick_saber_return = setmetatable({}, { __mode = "k" }) -- char_unit -> { weapon = primary_u }
+		local smg_fast_switch = setmetatable({}, { __mode = "k" }) -- char_unit -> true（标记冲锋枪<->副武器两段快切）
 
 		function BG._clear_smg_quick_saber()
 			for k in pairs(quick_saber_return) do
 				quick_saber_return[k] = nil
+			end
+
+			for k in pairs(smg_fast_switch) do
+				smg_fast_switch[k] = nil
 			end
 		end
 
@@ -2146,6 +2200,45 @@ do
 
 		local function is_saber_unit(wunit)
 			return wunit ~= nil and Unit.alive(wunit) and unit_path_of(wunit):find("wep_saber") ~= nil
+		end
+
+		local function has_bayonet(wunit)
+			if not wunit or not Unit.alive(wunit) then
+				return false
+			end
+
+			if EntityAux.has_component(wunit, "melee") then
+				local mst = EntityAux.state(wunit, "melee")
+
+				if type(mst) == "table" and type(mst.melee_info) == "table" then
+					if mst.melee_info.bayonet == true then
+						return true
+					end
+				end
+			end
+
+			local ok, s = pcall(function()
+				return LoadoutSettings.get_upgraded_settings(wunit)
+			end)
+
+			return ok and type(s) == "table" and type(s.melee_info) == "table" and s.melee_info.bayonet == true
+		end
+
+		-- 副武器装备太刀时，任意无刺刀主武器枪械均可触发近战瞬切太刀挥砍
+		local function can_quick_saber_from(wunit, inv)
+			if not wunit or not Unit.alive(wunit) or type(inv) ~= "table" then
+				return false
+			end
+
+			if inv.primary_weapon and wunit ~= inv.primary_weapon then
+				return false
+			end
+
+			if is_saber_unit(wunit) or has_bayonet(wunit) then
+				return false
+			end
+
+			return true
 		end
 
 		local function is_char_alive_standing(unit, cst, inv)
@@ -2239,8 +2332,8 @@ do
 
 		function BG._hook_smg_quick_saber()
 			-- A) Hook CharacterStateMelee.on_enter / on_exit：
-			--    此时上一状态的 on_exit 已使用原冲锋枪安全执行完毕，再瞬切军刀并挥砍；
-			--    近战结束退出时在 on_exit 自动无 CD 切回原冲锋枪。
+			--    任意无刺刀主武器枪械在副武器携带太刀时，按近战键直接无 CD 瞬切太刀挥砍，
+			--    近战结束退出时在 on_exit 自动无 CD 切回原主武器。
 			local cs_melee = rawget(_G, "CharacterStateMelee")
 
 			if type(cs_melee) == "table" and type(cs_melee.on_enter) == "function" and not rawget(cs_melee, "_hb_bg_smg_qsaber") then
@@ -2256,7 +2349,7 @@ do
 						local primary = cst.current_weapon or inv.current_weapon
 						local sidearm = inv.sidearm_weapon
 
-						if is_smg_unit(primary) and is_saber_unit(sidearm) and EntityAux.owned(sidearm) then
+						if can_quick_saber_from(primary, inv) and is_saber_unit(sidearm) and EntityAux.owned(sidearm) then
 							if instant_equip_weapon(unit, inv, sidearm) then
 								cst.current_weapon = sidearm
 								quick_saber_return[unit] = { weapon = primary }
@@ -2283,10 +2376,45 @@ do
 				cs_melee._hb_bg_smg_qsaber = true
 			end
 
+			-- A2) Hook CharacterStateCarry.update（提箱子方案 A）：
+			--     提箱子期间手持太刀按近战或开火键时，直接切入 CharacterStateMelee：
+			--     自动走原版 Carry.on_exit 丢下箱子并恢复完整持刀姿态，正常播放太刀挥砍动画与伤害，零穿模/无模型异常。
+			local cs_carry = rawget(_G, "CharacterStateCarry")
+
+			if type(cs_carry) == "table" and type(cs_carry.update) == "function" and not rawget(cs_carry, "_hb_bg_carry_saber") then
+				local orig_carry_update = cs_carry.update
+
+				cs_carry.update = function(unit, ctx, dt, comp, ...)
+					if active() and unit and Unit.alive(unit) and type(ctx) == "table" and type(ctx.state) == "table" then
+						local cst = ctx.state
+						local hst = EntityAux.has_component(unit, "health") and EntityAux.state(unit, "health") or nil
+						local alive_ok = not (type(hst) == "table" and (hst.is_dead or hst.is_downed))
+
+						if alive_ok and Unit.alive(cst.current_carry_unit)
+								and not cst.is_dropping and not cst.carry_is_map and not cst.carry_is_switching_weapon
+								and is_saber_unit(cst.current_weapon)
+								and type(cst.input) == "table" and (cst.input.melee == true or cst.input.fire == true) then
+							local melee_st = rawget(_G, "CharacterStateMelee")
+							local csm_t = rawget(_G, "CharacterStateMachine")
+
+							if type(melee_st) == "table" and type(csm_t) == "table" and type(csm_t.change_state) == "function" then
+								csm_t.change_state(unit, ctx, melee_st)
+
+								return
+							end
+						end
+					end
+
+					return orig_carry_update(unit, ctx, dt, comp, ...)
+				end
+				cs_carry._hb_bg_carry_saber = true
+			end
+
 			-- B) Hook CharacterStateMachine.update：
-			--    1. 冲锋枪与副武器互切极速切枪（0.04s）
-			--    2. 开火态按近战键直接打断并进入 CharacterStateMelee（触发瞬切军刀）
-			--    3. 兜底清理异常退出近战态时的切回状态
+			--    1. 冲锋枪与副武器互切极速切枪（收枪+掏枪两段均压缩，合计 ~0.04s）
+			--    2. 开火态按近战键直接打断并进入 CharacterStateMelee（无刺刀主武器瞬切太刀）
+			--    3. 开火态（含换弹结束帧）按切枪键直接打断进入 CharacterStateSwitchWeapon（不单独限制蓄力武器，保留搞笑彩蛋且保证不崩）
+			--    4. 兜底清理异常退出近战态时的切回状态
 			local csm = rawget(_G, "CharacterStateMachine")
 
 			if type(csm) ~= "table" or type(csm.update) ~= "function" or rawget(csm, "_hb_bg_smg_qsaber") then
@@ -2302,17 +2430,24 @@ do
 				local cur_st = type(cst) == "table" and cst.current_state or nil
 				local st_name = type(cur_st) == "table" and cur_st.name or nil
 				local want_fire_melee = false
+				local want_switch_cmd = nil
 
 				if active() and is_char_alive_standing(unit, cst, inv) then
-					-- 1) 冲锋枪与副武器互切：极速切枪（0.04s）
-					if st_name == "CharacterStateSwitchWeapon" and type(inv.switch_weapon_time) == "number" and inv.switch_weapon_time > 0.04 then
+					-- 1) 冲锋枪与副武器互切：收枪（cw ~= lw）与掏枪（cw == lw）两段均加速，合计 ~0.04s
+					if st_name == "CharacterStateSwitchWeapon" then
 						local cw = inv.current_weapon
 						local lw = inv.last_weapon
 						local sa = inv.sidearm_weapon
 
-						if sa and ((cw == sa and is_smg_unit(lw)) or (lw == sa and is_smg_unit(cw))) then
-							inv.switch_weapon_time = 0.04
+						if sa and cw ~= lw and ((cw == sa and is_smg_unit(lw)) or (lw == sa and is_smg_unit(cw))) then
+							smg_fast_switch[unit] = true
 						end
+
+						if smg_fast_switch[unit] and type(inv.switch_weapon_time) == "number" and inv.switch_weapon_time > 0.02 then
+							inv.switch_weapon_time = 0.02
+						end
+					else
+						smg_fast_switch[unit] = nil
 					end
 
 					-- 2) 开火态按近战键：记录意图，等本帧 orig_update 安全结束后直接转入 CharacterStateMelee
@@ -2320,15 +2455,28 @@ do
 						local primary = cst.current_weapon or inv.current_weapon
 						local sidearm = inv.sidearm_weapon
 
-						if is_smg_unit(primary) and is_saber_unit(sidearm) and EntityAux.owned(sidearm) then
+						if can_quick_saber_from(primary, inv) and is_saber_unit(sidearm) and EntityAux.owned(sidearm) then
 							want_fire_melee = true
 						end
 					end
+
+					-- 3) 开火态或换弹态按切枪键：记录切枪命令，防止被 FIRE_STATES 或换弹完成帧吞掉
+					if not want_fire_melee and st_name and (FIRE_STATES[st_name] or st_name == "CharacterStateReload")
+							and type(cst.input) == "table" and cst.input.switch_weapon then
+						local inv_check = cst.inventory_state or inv
+						local ok_sw, can_sw = pcall(InventoryComponent.can_switch_weapon, cst.input.switch_weapon, inv_check)
+
+						if ok_sw and can_sw then
+							want_switch_cmd = cst.input.switch_weapon
+						end
+					end
+				else
+					smg_fast_switch[unit] = nil
 				end
 
 				local res = { orig_update(unit, ctx, dt, comp, ...) }
 
-				-- 若在开火态按下近战键且本帧结束后仍处于正常站立非近战态，安全执行状态切换进入军刀挥砍
+				-- 若在开火态按下近战键且本帧结束后仍处于正常站立非近战态，安全执行状态切换进入太刀挥砍
 				if want_fire_melee and active() and is_char_alive_standing(unit, cst, inv) and cst.new_state == nil then
 					local after_st = cst.current_state
 					local melee_st = rawget(_G, "CharacterStateMelee")
@@ -2348,9 +2496,39 @@ do
 							end
 						end
 					end
+				elseif want_switch_cmd and active() and is_char_alive_standing(unit, cst, inv) and cst.new_state == nil then
+					-- 若在开火态（或换弹结束帧）按了切枪且本帧未能进入切枪态，直接停火并转入 CharacterStateSwitchWeapon
+					local after_st = cst.current_state
+					local sw_st = rawget(_G, "CharacterStateSwitchWeapon")
+
+					if type(after_st) == "table" and after_st ~= sw_st and type(sw_st) == "table" then
+						local after_name = after_st.name
+						local sw_time = tonumber(inv.switch_weapon_time) or 0
+
+						if sw_time <= 0 and not (after_name and NO_RETURN_STATES[after_name]) then
+							local inv_check = cst.inventory_state or inv
+							local ok_sw, can_sw = pcall(InventoryComponent.can_switch_weapon, want_switch_cmd, inv_check)
+
+							if ok_sw and can_sw then
+								if type(cst.input) == "table" and not cst.input.switch_weapon then
+									cst.input.switch_weapon = want_switch_cmd
+								end
+
+								if type(after_st.on_exit) == "function" then
+									pcall(after_st.on_exit, unit, ctx, sw_st, comp)
+								end
+
+								cst.current_state = sw_st
+
+								if type(sw_st.on_enter) == "function" then
+									pcall(sw_st.on_enter, unit, ctx, after_st, nil, comp)
+								end
+							end
+						end
+					end
 				end
 
-				-- 兜底：若已不在近战态但仍有残留的切回记录，立刻切回冲锋枪
+				-- 兜底：若已不在近战态但仍有残留的切回记录，立刻切回原主武器
 				if quick_saber_return[unit] and type(cst) == "table" then
 					local after_st = cst.current_state
 					local after_name = type(after_st) == "table" and after_st.name or nil
@@ -2957,8 +3135,54 @@ do
 		sg._hb_bg_exit = true
 	end
 
-	-- 15) NUX-223 地狱火炸弹（Hellbomb）：开启激活（is_armed）之后不能被打坏成哑弹，被打坏直接引爆
+	-- 15) NUX-223 地狱火炸弹（Hellbomb）：开启激活（is_armed）之后不能被打坏成哑弹，被打爆直接引爆
+	--     关键修复：在 HealthComponent.on_damage_taken_master 扣血致命前即刻锁血（不让 health.is_dead 变真）
+	--     并同步置 has_exploded = true，彻底根除第 N 帧 health.is_dead 抢先触发 close 打断 on_explode 的竞态，
+	--     且纯原版未装 Mod 的联机客机也能收到纯净的 has_exploded = true（血量 > 0）完整引爆。
 	local function hook_hellbomb_armed_explode()
+		local hc = rawget(_G, "HealthComponent")
+
+		if type(hc) == "table" and type(hc.on_damage_taken_master) == "function" and not rawget(hc, "_hb_bg_hb_dmg") then
+			local orig_odtm = hc.on_damage_taken_master
+
+			hc.on_damage_taken_master = function(self, unit, ctx, dmg, ...)
+				if active() and unit and Unit.alive(unit) and type(ctx) == "table" and type(ctx.state) == "table"
+						and type(dmg) == "number" and dmg > 0 and not ctx.state.invincible
+						and EntityAux.has_component_master and EntityAux.has_component_master(unit, "hellbomb") then
+					local hbst = EntityAux.state_master(unit, "hellbomb")
+
+					if type(hbst) == "table" and hbst.is_armed and not hbst.has_exploded and not hbst.was_dead then
+						local hst = ctx.state
+						local cons = tonumber(hst.constitution) or 0
+						local cur_hp = tonumber(hst.hitpoints_real) or tonumber(hst.hitpoints) or 0
+
+						if (cur_hp - dmg) <= cons then
+							-- 锁在 1 HP 并置无敌，彻底阻止进入 health.is_dead -> close/拆actor 路径
+							pcall(function()
+								if type(self.set_protected) == "function" then
+									self:set_protected(hst, "hitpoints_real", cons + 1)
+								else
+									hst.hitpoints_real = cons + 1
+								end
+							end)
+							hst.hitpoints = math.ceil(cons + 1)
+							hst.invincible = true
+							hst.dirty = true
+
+							hbst.has_exploded = true
+							hbst.detonation_timer = 0
+							hbst.dirty = true
+
+							return
+						end
+					end
+				end
+
+				return orig_odtm(self, unit, ctx, dmg, ...)
+			end
+			hc._hb_bg_hb_dmg = true
+		end
+
 		local hb = rawget(_G, "HellbombComponent")
 
 		if type(hb) ~= "table" or rawget(hb, "_hb_bg_hb_arm") then
@@ -2976,9 +3200,17 @@ do
 						if u and Unit.alive(u) and type(st) == "table"
 								and st.is_armed and not st.has_exploded and not st.was_dead
 								and EntityAux.has_component(u, "health") then
+							local hmst = EntityAux.has_component_master and EntityAux.has_component_master(u, "health")
+								and EntityAux.state_master(u, "health") or nil
 							local hst = EntityAux.state(u, "health")
+							local master_dead = type(hmst) == "table"
+								and (tonumber(hmst.hitpoints_real) or 1) <= (tonumber(hmst.constitution) or 0)
+							local slave_dead = type(hst) == "table" and hst.is_dead == true
 
-							if type(hst) == "table" and hst.is_dead then
+							if master_dead or slave_dead then
+								-- 兜底（如经 set_hitpoints 或坠落致死绕过 on_damage_taken_master）：拉起血量并立即起爆
+								pcall(EntityAux.queue_command_master, u, "health", "set_invincible", true)
+								pcall(EntityAux.queue_command_master, u, "health", "reset")
 								st.has_exploded = true
 								st.detonation_timer = 0
 								st.dirty = true
@@ -2999,7 +3231,7 @@ do
 					for u, ctx in pairs(entities) do
 						local st = type(ctx) == "table" and ctx.state
 
-						-- 已触发爆炸的地狱火提前置 was_dead = true：原版 update_slaves 仍会先执行 on_explode，随后跳过 close 避免打断爆炸
+						-- 最后一层兜底：已触发爆炸的地狱火提前置 was_dead = true，跳过 close 避免打断爆炸
 						if u and Unit.alive(u) and type(st) == "table" and st.has_exploded and not st.was_dead then
 							st.was_dead = true
 						end
