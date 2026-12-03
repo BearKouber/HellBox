@@ -105,7 +105,7 @@ class AboutPage(Page):
             8,
             ui.Button(None, "查看榜单", self._open_hub, font=ui.f_zh(9, True), padx=9, pady=2, shadow=2),
             sub=hub_telemetry.HUB_URL,
-            help="打完一局（≥60 秒且非训练场）后异步匿名上报本局启用的修正参数分享码与人数，参与社区玩法热度排行；含防重发熔断保护，断网静默跳过，可随时关闭。",
+            help="打完 5 分钟以上的一局（训练场不算）后，匿名上报这局开着的修正参数卡、功能开关和人数，参与社区玩法热度排行；不传玩家名，断网自动跳过，可随时关闭。",
         )
         self.view.row(s)
 

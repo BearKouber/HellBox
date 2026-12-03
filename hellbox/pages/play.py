@@ -207,6 +207,12 @@ class PlayPage(Page):
         self.app.after(500, self._tick)
 
     # ------------------------------------------------------------ 玩法页主体
+    def _cm_more(self):
+        """玩法热度排行网站，用默认浏览器打开。"""
+        import webbrowser
+        import hub_telemetry
+        webbrowser.open(hub_telemetry.HUB_URL)
+
     def _build_custom(self):
         self.guest_banner = ui.banner("", ui.SKY)
         self.guest_row = self.view.row(self.guest_banner)
@@ -221,6 +227,9 @@ class PlayPage(Page):
         c2.head_lay.addWidget(self.cm_btn_random, 0, VC)
         c2.head_lay.addSpacing(6)
         c2.head_lay.addWidget(self.cm_btn_import, 0, VC)
+        self.cm_btn_more = ui.Button(None, "更多修正参数", self._cm_more, **seg)
+        c2.head_lay.addSpacing(6)
+        c2.head_lay.addWidget(self.cm_btn_more, 0, VC)
 
         # 房主卡片区
         self.cm_box, self.cm_lay = ui.vbox(spacing=6)

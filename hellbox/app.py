@@ -167,7 +167,24 @@ class App(QWidget):
                 is_game_running=lambda: bool(self.state.get("running")),
             )
             self._telemetry.start()
+            if hub_telemetry.should_prompt():
+                self.after(800, self._ask_telemetry)
         self._poll_game()
+
+    def _ask_telemetry(self):
+        """2026-12-03 用户定：没开上传就每次启动提醒一次，左下角可勾「不再提醒」。"""
+        ok, no_more = ui.ask_with_check(
+            self,
+            "HellBox 可以在你打完 5 分钟以上的一局后（训练场不算），匿名上传这局开着的修正参数卡、功能开关和人数，"
+            "用来做社区「玩法热度排行」。不传玩家名，断网自动跳过。以后可以在「关于」页随时开关。",
+            "开启上传", "暂不", "不再提醒", title="玩法热度排行")
+        try:
+            if ok:
+                hub_telemetry.set_enabled(True)
+            if no_more:
+                hub_telemetry.set_no_remind(True)
+        except Exception as e:
+            logbook.warn("HellBox", f"hub_telemetry consent save failed: {e!r}")
 
     # ------------------------------------------------------------ 顶栏
     def _build_header(self):

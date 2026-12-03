@@ -1,7 +1,7 @@
 """HellBox 社区热度排行榜匿名自动上报模块（事件驱动 + 5 层防重发熔断保护）。
 
 职责：
-1. 每打完一局正常对局（非训练场、时长 >= 60s、非中断/导入战绩），自动抓取当场启用的
+1. 每打完一局正常对局（非训练场、时长 >= 5 分钟、非中断/导入战绩），自动抓取当场启用的
    修正参数卡片（房主读取本地启用卡；客机读取同步到的房主卡）与开启的内置功能开关，
    生成全队一致的 match_fingerprint，加入本地持久化队列。
 2. 后台单飞守护线程异步上报到 https://hellbox.auroraascent.cyou/api/telemetry/report：
@@ -36,7 +36,7 @@ DEFAULT_ENDPOINT = f"{HUB_URL}/api/telemetry/report"
 STATE_DIR = Path(os.getenv("LOCALAPPDATA") or Path.home()) / "HellBox"
 STATE_FILE = STATE_DIR / "hub_telemetry.json"
 
-MIN_MATCH_SECONDS = 60
+MIN_MATCH_SECONDS = 300  # 2026-12-03 用户定：5 分钟以上的对局才上传
 MAX_QUEUE_ITEMS = 20
 MAX_BATCH_SIZE = 10
 MAX_SEEN_IDS = 300
@@ -53,7 +53,8 @@ _SEND_LOCK = threading.Lock()
 
 def _default_state() -> dict[str, Any]:
     return {
-        "enabled": True,
+        "enabled": False,  # 2026-12-03 用户定：玩家在启动弹窗或关于页点开之前不上传
+        "no_remind": False,
         "endpoint": DEFAULT_ENDPOINT,
         "baseline_epoch": 0,
         "seen_ids": [],
@@ -92,7 +93,21 @@ def save_state(st: dict[str, Any], path: Path | None = None) -> None:
 
 def is_enabled(path: Path | None = None) -> bool:
     with _STATE_LOCK:
-        return bool(load_state(path).get("enabled", True))
+        return bool(load_state(path).get("enabled", False))
+
+
+def should_prompt(path: Path | None = None) -> bool:
+    """启动时要不要弹窗问玩家：没开上传、也没勾「不再提醒」。"""
+    with _STATE_LOCK:
+        st = load_state(path)
+        return not st.get("enabled", False) and not st.get("no_remind", False)
+
+
+def set_no_remind(on: bool, path: Path | None = None) -> None:
+    with _STATE_LOCK:
+        st = load_state(path)
+        st["no_remind"] = bool(on)
+        save_state(st, path)
 
 
 def set_enabled(on: bool, path: Path | None = None) -> None:
@@ -250,7 +265,7 @@ def collect_active_features() -> list[dict[str, str]]:
 
 
 def is_eligible_match(row: dict[str, Any]) -> bool:
-    """过滤训练场、闪退/中断局、导入战绩、以及不足 60 秒的无效局。"""
+    """过滤训练场、闪退/中断局、导入战绩、以及不足 5 分钟的局。"""
     if not isinstance(row, dict):
         return False
     if row.get("lost") or row.get("shared"):
@@ -288,7 +303,7 @@ def enqueue_new_matches(
     cur_now = time.time() if now is None else float(now)
     with _STATE_LOCK:
         st = load_state(path)
-        if not st.get("enabled", True):
+        if not st.get("enabled", False):
             return 0
 
         # 首次初始化：记录当前已有战绩的最大时间戳，不倒灌历史旧局
@@ -389,7 +404,7 @@ def flush_queue(
         cur_now = time.time() if now is None else float(now)
         with _STATE_LOCK:
             st = load_state(path)
-            if not st.get("enabled", True):
+            if not st.get("enabled", False):
                 return {"skipped": "disabled"}
 
             # 清理过期（> 48h）或超次（>= MAX_ATTEMPTS）的陈旧条目

@@ -1849,7 +1849,7 @@ class MessageDialog(QDialog):
     TITLES = {"ask": "确认", "warn": "注意", "error": "没有完成", "info": "提示"}
     COLORS = {"ask": YELLOW, "warn": YELLOW, "error": SALMON, "info": SKY}
 
-    def __init__(self, parent, text, kind="info", ok="确定", cancel=None, second=None):
+    def __init__(self, parent, text, kind="info", ok="确定", cancel=None, second=None, check=None, title=None):
         super().__init__(parent)
         self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
@@ -1861,7 +1861,7 @@ class MessageDialog(QDialog):
         box = Box(self, fill=CARD, border=2, shadow=6, pad=(20, 16, 20, 16))
         outer.addWidget(box)
         head, hl = hbox()
-        hl.addWidget(Label(self.TITLES.get(kind, "提示"), font=f_zh(12, True)), 0, Qt.AlignmentFlag.AlignVCenter)
+        hl.addWidget(Label(_tr(title) if title else self.TITLES.get(kind, "提示"), font=f_zh(12, True)), 0, Qt.AlignmentFlag.AlignVCenter)
         hl.addStretch(1)
         box.lay.addWidget(head)
         box.lay.addSpacing(12)
@@ -1871,6 +1871,9 @@ class MessageDialog(QDialog):
         box.lay.addWidget(msg)
         box.lay.addSpacing(18)
         row, rl = hbox(spacing=10)
+        self.check_var = Var(False)
+        if check:
+            rl.addWidget(CheckBox(None, check, self.check_var, font=f_zh(9)), 0, Qt.AlignmentFlag.AlignVCenter)
         rl.addStretch(1)
         self.btn_ok = Button(None, ok, self._ok, kind="danger" if kind == "error" and not cancel else "accent")
         rl.addWidget(self.btn_ok)
@@ -1909,6 +1912,13 @@ def message(parent, text, kind="info", ok="确定", cancel=None):
     d = MessageDialog(parent, text, kind, ok, cancel)
     d.exec()
     return d.result_ok
+
+
+def ask_with_check(parent, text, ok, cancel, check, title=None, kind="ask"):
+    """两个按钮 + 左下角一个勾选框。返回 (点了 ok, 勾选框状态)。"""
+    d = MessageDialog(parent, text, kind, ok, cancel, check=check, title=title)
+    d.exec()
+    return d.result_ok, bool(d.check_var.get())
 
 
 def choose(parent, text, first, second, cancel="取消", kind="ask"):
