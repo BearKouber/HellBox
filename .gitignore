@@ -15,3 +15,8 @@ tools/luajit-2.0/
 mod/*.txt
 mod/*.json
 !mod/package.json
+
+# 本机的发行包、对比表、别的工具（不进仓库）
+/*.zip
+/*.xlsx
+/哑铃人增强/
