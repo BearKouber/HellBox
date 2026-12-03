@@ -220,6 +220,100 @@ KON_PATROL_PRESETS = {
 }
 
 
+# ---------------------------------------------------------------- 虫族 / 光能者阵营增强（难度页）
+ILLUMINATE_SHIELD_UNITS = (
+    "illuminate_tripod",
+    "illuminate_tripod_elite",
+    "illuminate_hunter_elite",
+    "illuminate_observer_elite",
+    "illuminate_observer_obsidian",
+    "illuminate_obelisk",
+    "illuminate_illusionist",
+    "illuminate_illusionist_assassinate",
+)
+
+# 每项：(key, race, name, values, default, units, path, mode, fmt_kind, help_text)
+# mode: "set"（绝对值）| "mult"（按原值乘 *val）
+# fmt_kind: "ratio" | "sec" | "tentacle" | "mult"
+FACTION_SPECS = (
+    # ---- 虫族（4 项）
+    ("bug_rush_speed", "bugs", "冲锋虫冲锋速度", (8, 10, 12, 14, 16), 8,
+     ("bug_tank", "bug_tank_heavy"), "enemy_info.rush_movement_speed", "set", "ratio",
+     "冲锋虫和巨兽冲起来有多快。原版 8。"),
+    ("bug_rush_turn", "bugs", "冲锋虫冲锋转向", (0.4, 0.8, 1.2, 1.6, 2.0), 0.4,
+     ("bug_tank", "bug_tank_heavy"), "enemy_info.rush_turn_speed", "set", "ratio",
+     "冲的过程中能拐多急。调高后侧闪很难躲开。"),
+    ("bug_rush_cd", "bugs", "冲锋虫冲锋间隔", (6, 4, 3, 2, 1), 6,
+     ("bug_tank", "bug_tank_heavy"), "enemy_info.rush_cooldown", "set", "sec",
+     "冲完一次要等多久才能再冲。"),
+    ("bug_impaler_tentacles", "bugs", "刺钉虫触手数量", (3, 4, 5, 6), 3,
+     ("bug_impaler",), "enemy_info.burrow_num_tentacles", "set", "tentacle",
+     "刺钉虫钻地后放出的触手数量。原版 3 根。"),
+    # ---- 光能者（6 项）
+    ("ill_wall_cd", "illuminates", "奥贝利斯盾墙间隔", (4, 3, 2, 1), 4,
+     ("illuminate_obelisk",), "enemy_info.shield_wall_cooldown", "set", "sec",
+     "奥贝利斯收起能量盾墙后，隔多久就能再立下一道。"),
+    ("ill_tp_cd", "illuminates", "幻光与决策者瞬移", (2.0, 1.5, 1.0, 0.5), 2.0,
+     ("illuminate_illusionist", "illuminate_illusionist_assassinate"), "enemy_info.teleport_cooldown", "set", "sec",
+     "幻光大师和光能决策者两次瞬移之间隔多久。"),
+    ("ill_avoid_cd", "illuminates", "学徒和光弃者闪避", (2.0, 1.5, 1.0, 0.5), 2.0,
+     ("illuminate_apprentice", "illuminate_trickster"), "enemy_info.avoid_cooldown", "set", "sec",
+     "光能学徒和光弃者躲避瞄准的侧闪冷却时间。"),
+    ("ill_shoot_cd", "illuminates", "光能学徒扔光弹", (10, 8, 6, 4, 2), 10,
+     ("illuminate_apprentice",), "enemy_info.shoot_cooldown", "set", "sec",
+     "光能学徒两次扔光弹之间的间隔，越短压制越密。"),
+    ("ill_shield_regen", "illuminates", "光能护盾更快回满", (1.0, 0.75, 0.5, 0.25), 1.0,
+     ILLUMINATE_SHIELD_UNITS, "shield_info.shield_regen_delay", "mult", "mult",
+     "所有带蓝盾的光能单位破盾后开始回盾的等待时间倍率，越小越快开始回盾。"),
+    ("ill_confuse_cd", "illuminates", "决策者精神干扰间隔", (20, 12, 8, 5), 20,
+     ("illuminate_illusionist_assassinate",), "enemy_info.confuse_cooldown", "set", "sec",
+     "光能决策者释放范围精神干扰（操作反转）的间隔。"),
+)
+FACTION_BY_KEY = {s[0]: s for s in FACTION_SPECS}
+
+
+def _match_step(val, values, default):
+    try:
+        fv = float(val)
+    except (TypeError, ValueError):
+        return default
+    for opt in values:
+        if abs(fv - float(opt)) < 1e-6:
+            return opt
+    return default
+
+
+def faction_is_default(spec, val):
+    return abs(float(val) - float(spec[4])) < 1e-6
+
+
+def faction_val_label(spec, val):
+    _key, _race, _name, _vals, default, _units, _path, _mode, fmt_kind, _help = spec
+    is_def = abs(float(val) - float(default)) < 1e-6
+    if fmt_kind == "ratio":
+        if is_def:
+            return tr("原版")
+        return f"×{float(val) / float(default):g}"
+    if fmt_kind == "mult":
+        base = f"×{float(val):g}"
+        return T("原版 {0}", base) if is_def else base
+    if fmt_kind == "sec":
+        s = f"{float(val):g}"
+        return T("原版 {0} 秒", s) if is_def else T("{0} 秒", s)
+    if fmt_kind == "tentacle":
+        n = int(val)
+        return T("原版 {0} 根", n) if is_def else T("{0} 根", n)
+    return str(val)
+
+
+def faction_active_counts(k):
+    k = clean_kon(k)
+    bugs = sum(1 for s in FACTION_SPECS if s[1] == "bugs" and not faction_is_default(s, k[s[0]]))
+    ills = sum(1 for s in FACTION_SPECS if s[1] == "illuminates" and not faction_is_default(s, k[s[0]]))
+    cyb = int(bool(k["tank"])) + int(bool(k["tank_base"])) + int(k["patrol"] != "vanilla")
+    return {"bugs": bugs, "cyborgs": cyb, "illuminates": ills}
+
+
 def kon_tank_cd_label(val, mark=" 默认"):
     v = int(val)
     if v == -1:
@@ -241,24 +335,31 @@ def clean_kon(k):
     if cd not in KON_TANK_CD_VALUES:
         cd = KON_TANK_CD_DEFAULT
     patrol = k.get("patrol") if k.get("patrol") in KON_PATROL_KEYS else "vanilla"
-    return {
+    out = {
         "tank": bool(k.get("tank")),
         "tank_cd": cd,
         "tank_base": bool(k.get("tank_base")),
         "patrol": patrol,
         "dense": bool(k.get("dense")),
     }
+    for spec in FACTION_SPECS:
+        key, _race, _name, values, default = spec[:5]
+        out[key] = _match_step(k.get(key, default), values, default)
+    return out
 
 
 def has_kon(data):
     k = clean_kon((data or {}).get("kon"))
-    return k["tank"] or k["tank_base"] or k["patrol"] != "vanilla" or k["dense"]
+    if k["tank"] or k["tank_base"] or k["patrol"] != "vanilla" or k["dense"]:
+        return True
+    return any(not faction_is_default(s, k[s[0]]) for s in FACTION_SPECS)
 
 
 def _with_kon_enemy(d, data):
     d = copy.deepcopy(d or {})
     k = clean_kon((data or {}).get("kon"))
-    if not (k["dense"] or k["tank"] or k["patrol"] != "vanilla"):
+    active_factions = [s for s in FACTION_SPECS if not faction_is_default(s, k[s[0]])]
+    if not (k["dense"] or k["tank"] or k["patrol"] != "vanilla" or active_factions):
         return d
     ov = copy.deepcopy(d.get("ov") or {})
     if k["dense"]:
@@ -292,6 +393,12 @@ def _with_kon_enemy(d, data):
                 uf[path] = val
             for path, val in preset.items():
                 uf[path] = val
+    for spec in active_factions:
+        key, _race, _name, _vals, _def, units, path, mode, _fmt, _help = spec
+        val = k[key]
+        written = f"*{float(val):g}" if mode == "mult" else val
+        for u in units:
+            ov.setdefault(u, {})[path] = written
     d["ov"] = ov
     return d
 

@@ -38,6 +38,7 @@ class HardPage(Page):
         self.data = db.load()
         self.kon_data = db.clean_kon(self.data.get("kon"))
         self.sliders = {}
+        self.faction_sliders = {}
         self.cur_race = ui.Var("cyborgs")
 
         self.btn_reset_all = _small("全部恢复原版", self.reset_all)
@@ -129,16 +130,48 @@ class HardPage(Page):
         c.add(cyb)
         self.race_panels["cyborgs"] = cyb
 
-        # ---- 虫族 / 光能者（第 3 步 Difficulty factions: 补全全部增强项）
+        # ---- 虫族 / 光能者
         for rk in ("bugs", "illuminates"):
             w = QWidget()
             wl = QVBoxLayout(w)
-            wl.setContentsMargins(8, 10, 8, 4)
+            wl.setContentsMargins(0, 0, 0, 0)
             wl.setSpacing(0)
-            wl.addWidget(ui.text(None, "该阵营的专属增强项即将在此开放，当前按原版运行。", muted=True, size=9))
+            self._build_faction_sliders(wl, rk)
             c.add(w)
             self.race_panels[rk] = w
         return c
+
+    def _build_faction_sliders(self, lay, race):
+        for spec in db.FACTION_SPECS:
+            key, r, name, values, default, _units, _path, _mode, _fmt, help_text = spec
+            if r != race:
+                continue
+            var = ui.Var(self.kon_data[key])
+            options = [(v, db.faction_val_label(spec, v)) for v in values]
+            s = ui.StepSlider(None, options, var, width=220, text_width=90)
+            s.changed = not db.faction_is_default(spec, var.get())
+            rs = _small("还原", None)
+            sp = rs.sizePolicy()
+            sp.setRetainSizeWhenHidden(True)
+            rs.setSizePolicy(sp)
+            rs.setVisible(s.changed)
+
+            def done(val, spc=spec, k=key, nm=name, opts=options, sl=s, btn=rs):
+                self.kon_data[k] = val
+                sl.changed = not db.faction_is_default(spc, val)
+                sl.update()
+                btn.setVisible(sl.changed)
+                lbl = dict(opts).get(val, str(val))
+                self._save_kon(T("{0}：{1}", tr(nm), lbl))
+
+            def reset(d=default, v=var, fn=done):
+                v.set(d)
+                fn(d)
+
+            s.command = done
+            rs.command = reset
+            self._add_panel_row(lay, name, s, 6, rs, help=help_text)
+            self.faction_sliders[key] = (var, spec, s, rs)
 
     def _add_panel_row(self, layout, name, *controls, help=None):
         sep = QWidget()
@@ -204,9 +237,7 @@ class HardPage(Page):
             w.setVisible(rk == race)
 
     def _faction_counts(self):
-        k = self.kon_data
-        cyb = int(bool(k["tank"])) + int(bool(k["tank_base"])) + int(k["patrol"] != "vanilla")
-        return {"bugs": 0, "cyborgs": cyb, "illuminates": 0}
+        return db.faction_active_counts(self.kon_data)
 
     def _update_faction_note(self):
         if self.faction_card.note_lab is None:
@@ -297,6 +328,13 @@ class HardPage(Page):
         self.sl_tank_cd.update()
         self.btn_tank_cd.setVisible(self.sl_tank_cd.changed)
         self.btn_patrol.setVisible(k["patrol"] != "vanilla")
+        for key, (var, spec, s, rs) in self.faction_sliders.items():
+            val = k[key]
+            if var.get() != val:
+                var.set(val)
+            s.changed = not db.faction_is_default(spec, val)
+            s.update()
+            rs.setVisible(s.changed)
         self._update_faction_note()
 
     def _reload_base(self):
