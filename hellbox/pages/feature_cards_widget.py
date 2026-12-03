@@ -2,7 +2,7 @@
 三层折叠特性卡片渲染器（V1.20.0）：
 - 第 1 层（关闭态）：仅占一行，显示标题 + 联机徽章（共享 / 需全队）+ 简述 + 改动数
 - 第 2 层（展开态）：展示常用核心旋钮（开关 / 滑条 / 下拉）
-- 第 3 层（专家态）：点击「⚙ 更多」展开精细专家参数
+- 第 3 层（专家态）：点击「更多专家参数」展开精细专家参数
 - 支持跨分类中文/拼音模糊搜索与「只看已修改」过滤
 """
 from PySide6.QtCore import Qt
@@ -13,6 +13,25 @@ from pages import mod_registry as mr
 from pages.edit_util import ParamList, small_button
 
 VC = Qt.AlignmentFlag.AlignVCenter
+
+# 多项合并卡片内的父开关 → 子参数映射：父开关关闭且子参数保持默认时自动折叠隐藏
+SUB_OF = {
+    "lives_pool": "lives_pool_on",
+    "hit_ammo_mode": "hit_ammo_on",
+    "hit_ammo_mag": "hit_ammo_on",
+    "marksman_crit": "marksman_on",
+    "marksman_body": "marksman_on",
+    "drop_interval": "drop_on",
+    "drop_pool": "drop_on",
+    "emp_interval": "emp_on",
+    "jugg_scale": "juggernaut_mode",
+    "jugg_hp_mult": "juggernaut_mode",
+    "jugg_vampire_pct": "juggernaut_mode",
+    "boots_dmg_taken": "boots_on",
+    "ghost_drone_pct": "ghost_drone_light",
+    "ghost_beacon_pct": "ghost_beacon_light",
+    "ghost_veh_pct": "ghost_veh_light",
+}
 
 
 class FeatureCardList:
@@ -98,9 +117,15 @@ class FeatureCardList:
 
         for card in cards:
             cid = card["id"]
+            master_key = card.get("master")
+            master_p = next((p for p in card["params"] if p[1] == master_key), None) if master_key else None
+            master_on = bool(state.get(master_key, master_p[3])) if master_p else False
             changed_keys = [p[1] for p in card["params"] if p[1] in diff]
             is_mod = bool(changed_keys)
-            is_open = (cid not in self.collapsed) and ((cid in self.expanded) or is_mod or bool(q))
+            if master_p is not None:
+                is_open = master_on and (cid not in self.collapsed)
+            else:
+                is_open = (cid not in self.collapsed) and ((cid in self.expanded) or is_mod or bool(q))
 
             fill = ui.PANEL if not is_mod else ui.WHITE
             box = ui.Box(None, fill=fill, border=2, shadow=3 if is_mod else 2, pad=(10, 8, 10, 8))
@@ -114,7 +139,7 @@ class FeatureCardList:
             else:
                 scope_zh, scope_col = "客机也要装", ui.SKY
             badge = ui.Tag(None, scope_zh, fill=scope_col, font=ui.f_zh(8, True))
-            title_lbl = ui.Label(card["title"], font=ui.f_zh(10, True), fg=ui.INK)
+            title_lbl = ui.ElideLabel(card["title"], font=ui.f_zh(10, True), fg=ui.INK)
             head_items = [badge, 8, title_lbl]
             if q:
                 head_items += [6, ui.Tag(None, mr.CAT_NAME.get(card["cat"], ""), fill=ui.CARD, font=ui.f_zh(8))]
@@ -123,8 +148,40 @@ class FeatureCardList:
             head_items += ["<>"]
             if is_mod:
                 head_items += [small_button("还原", lambda c=card: self._reset_card(c)), 6]
-            head_items.append(small_button("收起" if is_open else "展开", lambda c=cid, op=is_open: self._toggle_expand(c, op, rerender)))
-            box.lay.addWidget(ui.line(*head_items))
+            if master_p is not None:
+                m_var = ui.Var(master_on)
+                m_lbl = master_p[4]
+
+                def _on_master(v=m_var, k=master_key, c=cid, lb=m_lbl):
+                    on = bool(v.get())
+                    if on:
+                        self.collapsed.discard(c)
+                        self.expanded.add(c)
+                    else:
+                        self.expanded.discard(c)
+                        self.collapsed.add(c)
+                    self._set_val(k, on, c, f"{tr(lb)}：{tr('开') if on else tr('关')}", rebuild=True)
+
+                m_tog = ui.Toggle(None, m_var, command=_on_master)
+                if mr.is_param_unavailable(master_key):
+                    m_tog.set_enabled(False)
+                if master_on:
+                    head_items += [small_button("收起" if is_open else "展开", lambda c=cid, op=is_open: self._toggle_expand(c, op, rerender)), 6]
+                head_items.append(m_tog)
+            else:
+                head_items.append(small_button("收起" if is_open else "展开", lambda c=cid, op=is_open: self._toggle_expand(c, op, rerender)))
+            hw, hl = ui.hbox()
+            hl.addWidget(badge, 0, VC)
+            hl.addSpacing(8)
+            hl.addWidget(title_lbl, 1, VC)
+            for item in head_items[3:]:
+                if item == "<>":
+                    continue
+                elif isinstance(item, int):
+                    hl.addSpacing(item)
+                else:
+                    hl.addWidget(item, 0, VC)
+            box.lay.addWidget(hw)
 
             desc_lbl = ui.Label(card["desc"], font=ui.f_zh(8), fg=ui.MUTED, wrap=True)
             box.lay.addWidget(desc_lbl)
@@ -132,11 +189,15 @@ class FeatureCardList:
             if is_open:
                 box.lay.addSpacing(4)
                 plist = ParamList(box.lay, mr.CAT_COLOR.get(card["cat"], ui.SKY))
-                has_expert = any(len(p) > 7 and p[7] for p in card["params"])
+                body_params = [p for p in card["params"] if p[1] != master_key]
+                has_expert = any(len(p) > 7 and p[7] for p in body_params)
                 show_exp = cid in self.expert_open
 
-                for p in card["params"]:
+                for p in body_params:
                     pid, key, typ, default, label, opts, help_txt = p[:7]
+                    parent_key = SUB_OF.get(key)
+                    if parent_key and not bool(state.get(parent_key, mr.DEFAULT_MODS.get(parent_key))) and key not in diff:
+                        continue
                     expert = p[7] if len(p) > 7 else False
                     if expert and not show_exp and key not in diff:
                         continue

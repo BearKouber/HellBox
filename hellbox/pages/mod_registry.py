@@ -56,6 +56,7 @@ FEATURE_CARDS = [
     # ==================== 1. 潜兵身体 ====================
     {
         "id": "player_scale",
+        "master": "p_scale_on",
         "cat": "player",
         "sub": "体型与物理",
         "title": "潜兵体型缩放（迷你 / 巨人 · 可指定作用目标）",
@@ -90,6 +91,7 @@ FEATURE_CARDS = [
     # ==================== 2. 动作畸变 ====================
     {
         "id": "dive_magplask",
+        "master": "dive_boom_on",
         "cat": "action",
         "sub": "鱼跃畸变",
         "title": "人肉炸弹鱼跃（官方隐藏 magplask）",
@@ -106,6 +108,7 @@ FEATURE_CARDS = [
     },
     {
         "id": "dive_bowling",
+        "master": "dive_bowling_on",
         "cat": "action",
         "sub": "鱼跃畸变",
         "title": "鱼跃保龄球 & 超远飞扑",
@@ -148,6 +151,7 @@ FEATURE_CARDS = [
     # ==================== 3. 武器与弹道 ====================
     {
         "id": "all_shotgun",
+        "master": "shotgun_on",
         "cat": "weapon",
         "sub": "弹道畸变",
         "title": "万物皆霰弹",
@@ -347,6 +351,7 @@ FEATURE_CARDS = [
     },
     {
         "id": "boss_invasion_pro",
+        "master": "boss_on",
         "cat": "spawn",
         "sub": "Boss 入侵 & 连战",
         "title": "Boss 入侵 & Boss Rush 车轮战",
@@ -404,6 +409,7 @@ FEATURE_CARDS = [
     },
     {
         "id": "vip_system",
+        "master": "vip_mode",
         "cat": "squad",
         "sub": "VIP 总统自由定制（支持与变大/变小/血量/核爆合体）",
         "title": "VIP 模式深度定制（选人 / 血量 / 体型 / 移速 / 阵亡后果）",
