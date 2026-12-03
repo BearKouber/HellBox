@@ -68,8 +68,6 @@ PATCHES = {
     "lua/character_states/character_state_machine": [
         VANILLA + "lua/character_states/character_state_machine",
         "src/ai_bridge.lua",
-        "src/ai_terrain.lua",  # HD1-007 第 2 步：地形表（地面高度、坠落区、火山），陪玩的地形闸门用
-        "src/ai_menu.lua",  # HD1-009（2026-10-12）：界面表（最上层状态、菜单、光标、结算），挂 WorldManager.update
         "src/ai_mech.lua",  # HD1-012（2026-10-13）：机制表（输入、状态计时、发射器连发、出膛 / 爆炸 / 近战 / 挨打事件），录实机操作用
         "src/hb_log.lua",  # 2026-11-14：HellBox 日志本（HellBoxLog 写 hellbox/logs/game.log），要在用它的脚本前面
         "src/netrec.lua",  # 2026-11-27 HD1-042：联机数据录制器（原版回放第 1 步，自用，需 hellbox/netrec-on.txt 触发），要在 hb_log 后面
@@ -93,8 +91,6 @@ PATCHES = {
         "src/hellbox_results.lua",
         "src/planet_refresh.lua",  # 2026-10-22：刷新星球（窗口按钮热发请求，下次打开战役地图重新生成）
         "src/profile_tool.lua",  # 2026-11-08：HellBox「角色」「队友」页：研究点、披风、游戏内右键给好友点赞（commend_friends.txt），状态每秒写回信箱表
-        "src/ai_test.lua",  # HD1-021（2026-10-23）：自动测试开关（换种子、训练模式、放弃任务），信箱表热发命令，回显在界面表
-        "src/ai_calibration.lua",  # 2026-10-30: opt-in no-enemy training calibration only
         # src/ai_tank_drill.lua（2026-11-01，-tank_drill N）2026-11-07 起不再打包：ai_drill.lua 认同一个老参数，两个一起装会互相抢
         "src/ai_drill.lua",  # 2026-11-07：HellBox 快速开局的出怪练习（-drill_mode only / seq，选中的怪、场上上限、节奏 1,2,…），训练关才生效
         "src/spawn_rules.lua",  # 2026-11-10 HD1-032：HellBox「出怪」页，警报/巡逻/报复关出什么怪热切换（信箱表 MAGIC_SPAWN）
@@ -105,8 +101,6 @@ PATCHES = {
         "src/custom_modifiers.lua",  # 2026-12-02 V1.20.0：自定义修正参数（参数化战场机制 + ECA 触发规则引擎）
         "src/data_live.lua",  # 2026-11-14 V0.91：「数据修改」页，每秒读 hellbox/data-live.txt 交给上面几个模块（要在它们后面）
         "src/ai_start_wave.lua",  # 2026-11-04：启动参数 -start_wave N 的训练关第一波就是第 N 波（冲锋虫第 5 波起才刷）
-        "src/ai_clock.lua",  # 2026-11-05 HD1-028：报复关击杀数上方显示日志时间（gt）和剩余命数，看录像好对日志
-        "src/ai_overlay.lua",  # 2026-11-11 HD1-030：游戏画面左边的半透明决策框（陪玩程序 ai\overlay.py 写信箱表 MAGIC_OVERLAY）
         "src/camera_link.lua",  # 2026-11-14：分屏（CameraCTRL）在游戏里自己发控制信号，不用开着 HellBox；没装分屏模块时什么都不做
         "src/hellbox_jump_fix.lua",  # 2026-11-29：跳包修复（分屏个人镜头视锥体判定 + 射线防重发 + 斜坡高度容差）
         "src/hellbox_seat_exit_fix.lua",  # 2026-11-30：下车防穿地修复（仅脚下有地面却穿地时抬回地表，悬崖外无地面仍照原版掉出）
@@ -160,7 +154,6 @@ COMMEND_FRIENDS_FILE = os.path.join(HERE, "commend_friends.txt")
 
 # 带箱子上车（2026-11-13 用户要 HellBox「MOD 开关」页能单独开关）："0" = 关（搬箱子脚本用原版），空 / 没有文件 = 开
 CARRY_VEHICLE_FILE = os.path.join(HERE, "carry_vehicle.txt")
-CARRY_RES = "lua/character_states/character_state_carry"
 
 # 8 人房间（2026-11-26 HD1-039，「多人」页）："1" = 开，空 / 没有文件 = 关（原版 4 人）。
 #   开着时编译填 src/hellbox_8p.lua 的 "@HELLBOX_8P@"，并把原版几个脚本里玩家数的 4 改成 8（eight_players.py）。改了要在游戏关着时重装
@@ -168,13 +161,6 @@ EIGHT_PLAYERS_FILE = os.path.join(HERE, "eight_players.txt")
 # 只让 HellBox 玩家进（2026-11-29 用户定：默认合并进多人开关，开启多人拓展时自动禁止无 MOD 玩家进房）。
 #   保留 get_eight_only / set_eight_only 兼容旧调用；编译时只要 eight_on() 为真，"@HELLBOX_8P_ONLY@" 恒为 "1"。
 EIGHT_ONLY_FILE = os.path.join(HERE, "eight_players_only.txt")
-# 8 人房间的状态栏（2026-11-29 用户定：删掉「只看自己」和「左右两列」，新增「省略显示」，「多人」页选）：
-# 摆法 rows 两排（默认）/ small 小一号一排，二选一；另有开关 compact 省略显示（只留名字那一排，按住呼叫支援/打开地图照常展开）。
-# 文件里一行，新格式：""（空 = 两排 + 完整显示）/ "small" / "compact" / "small+compact"。
-# 兼容老文件（不自动改写）："sides" 按 "rows" 读，"solo" / "nosolo" 直接忽略，老文件没有 "compact" → 关；下次改设置按新格式写。
-# 编译时填 src/hellbox_8p.lua 的 "@HELLBOX_8P_HUD@"
-EIGHT_HUD_FILE = os.path.join(HERE, "eight_players_hud.txt")
-EIGHT_HUD_LAYOUTS = ("rows", "small")
 
 # 瞄准指针 mod 的设置（cursor_mod.py 读写），变了要重编 src/cursor_color.lua
 CURSOR_SETTINGS_FILE = os.path.join(HERE, "cursor_settings.json")
@@ -213,25 +199,6 @@ def set_eight_only(on):
     _set_line(EIGHT_ONLY_FILE, "1" if on else "", "开关", 1)
 
 
-def get_eight_hud():
-    """(摆法 rows / small, 省略显示 True / False)；宽容读老文件（sides→rows，solo/nosolo 忽略）。"""
-    parts = _get_line(EIGHT_HUD_FILE).split("+")
-    layout = "small" if "small" in parts else "rows"
-    return layout, "compact" in parts
-
-
-def set_eight_hud(layout, compact):
-    if layout not in EIGHT_HUD_LAYOUTS:
-        raise ValueError(T("状态栏摆法只能是 {0}。", " / ".join(EIGHT_HUD_LAYOUTS)))
-    parts = ([] if layout == "rows" else [layout]) + (["compact"] if compact else [])
-    _set_line(EIGHT_HUD_FILE, "+".join(parts), "状态栏设置", 16)
-
-
-def eight_hud_text():
-    layout, compact = get_eight_hud()
-    return layout + ("+compact" if compact else "")
-
-
 def get_carry_vehicle():
     return _get_line(CARRY_VEHICLE_FILE) != "0"
 
@@ -239,11 +206,6 @@ def get_carry_vehicle():
 def set_carry_vehicle(on):
     _set_line(CARRY_VEHICLE_FILE, "" if on else "0", "开关", 1)
 
-
-PRIVATE_SCRIPTS = {
-    "ai_bridge.lua", "ai_terrain.lua", "ai_menu.lua", "ai_mech.lua", "ai_test.lua",
-    "ai_calibration.lua", "ai_clock.lua", "ai_overlay.lua",  # netrec.lua 不列自用：平时休眠（要 netrec-on.txt），公开打包也带上才能在测试包里录（2026-11-27 HD1-042）
-}
 
 
 def is_public():
@@ -259,14 +221,8 @@ def config_paths():
 
 CSM_RES = "lua/character_states/character_state_machine"
 # HD1-034（2026-11-19）录制接口：发行版也带 ai_bridge（眼睛）和 ai_mech（机制表），前后包一层休眠开关，
-# 录制器开着（心跳文件新鲜）才采集；ai_mech 的锁血在 rec_gate_post 里关死。自用版不装这两个开关，陪玩照常一直采。
-REC_SCRIPTS = ("ai_bridge.lua", "ai_mech.lua")
+# 录制器开着（心跳文件新鲜）才采集；ai_mech 的锁血在 rec_gate_post 里关死。
 REC_GATE_PRE, REC_GATE_POST = "src/rec_gate_pre.lua", "src/rec_gate_post.lua"
-
-
-def is_recorder_core():
-    """录制器单独装的核心：只有原版状态机 + 录制接口，HellBox 别的功能一样都不带。"""
-    return os.path.isfile(os.path.join(HERE, "recorder_core"))
 
 
 def _with_rec_gate(paths):
@@ -282,17 +238,12 @@ def _with_rec_gate(paths):
 
 
 def patches():
-    """这次要换掉的脚本。"""
-    if is_recorder_core():
-        return {CSM_RES: _with_rec_gate([p for p in PATCHES[CSM_RES]
-                                         if p.startswith(VANILLA) or os.path.basename(p) in REC_SCRIPTS])}
+    """这次要换掉的脚本。character_state_machine 里的 ai_bridge / ai_mech（录制接口）前后包一层休眠开关。
+    2026-12-03 整理：自用 AI 脚本（ai_terrain / ai_menu / ai_test …）早就不在这个仓库里，「自用版不包开关」和
+    「录制器单独核心」两种情况去掉了；发行版编出来的东西和以前一样（tools/core_compile_check.py 核对过）。
+    2026-11-14 V0.91：带箱子上车改成热切换，搬箱子脚本一直装着（开关写在 options.txt，脚本里看 HellBoxCarryOn）。"""
     out = dict(PATCHES)
-    if is_public():
-        for key, paths in out.items():
-            paths = [path for path in paths
-                     if os.path.basename(path) not in PRIVATE_SCRIPTS or os.path.basename(path) in REC_SCRIPTS]
-            out[key] = _with_rec_gate(paths) if key == CSM_RES else paths
-    # 2026-11-14 V0.91：带箱子上车改成热切换，搬箱子脚本一直装着（开关写在 options.txt，脚本里看 HellBoxCarryOn）
+    out[CSM_RES] = _with_rec_gate(out[CSM_RES])
     return out
 
 
@@ -376,14 +327,6 @@ def set_pn_name(n, name):
 def pn_mail():
     """热改名发给游戏的内容："2P名字\\n3P名字\\n4P名字"（src/p2_name.lua 认这个格式）。"""
     return "\n".join(get_pn_name(n) for n in (2, 3, 4))
-
-
-def get_p2_name():
-    return get_pn_name(2)
-
-
-def set_p2_name(name):
-    set_pn_name(2, name)
 
 
 def get_commend_friends():
@@ -470,7 +413,7 @@ def source_files(paths):
     return [private_overlay.path("mod/" + p) for p in paths if not p.startswith(VANILLA)]
 
 
-# 录制器打包（ai/make_recorder.py）设成核对过的原版包（解压后）：录制核心只认原版，不看这台电脑游戏里装了什么
+# 设成核对过的原版包（解压后）时，编译不看这台电脑游戏里装了什么（tools/core_compile_check.py 用）
 BASE_RAW_OVERRIDE = None
 _raw_cache = {}
 
@@ -685,14 +628,12 @@ EIGHT_CAPABLE_FILE = os.path.join(HERE, "out", "eight_capable.txt")
 
 
 def eight_on():
-    """多人拓展用户开关当前是否打开（录制器核心不带）。"""
-    return get_eight_players() and not is_recorder_core()
+    """多人拓展用户开关当前是否打开。"""
+    return get_eight_players()
 
 
 def eight_capable_now():
     """当前装好的核心是否包含 13 人字节码（若与 QoL / Dive Harder 冲突则自动降级跳过）。"""
-    if is_recorder_core():
-        return False
     try:
         return read_text(EIGHT_CAPABLE_FILE).strip() == "1"
     except OSError:
@@ -705,8 +646,6 @@ EIGHT_FILES = [os.path.join(HERE, "eight_players.py"), os.path.join(HERE, "ljbc.
 def eight_replacements(raw):
     """2026-11-30：多人拓展改为热切换 —— 安装核心时默认尝试打入 13 人字节码（关闭开关时 hellbox_8p.lua 按原版 4 人运行）。
     如果这几个原版脚本被别的 MOD（QoL / Dive Harder）改过，优雅降级跳过，不阻断核心安装。返回 (replace_dict, capable_bool)。"""
-    if is_recorder_core():
-        return {}, False
     import eight_players
     try:
         return eight_players.replacements(raw), True
@@ -829,16 +768,6 @@ def base_matches():
         return False
     st = base_state()
     return text == [st["bundle"], st["sha"] or ""]
-
-
-def base_kind(st=None):
-    """给人看的：现在 HellBox 接在什么上面。"""
-    st = st or base_state()
-    if st["bundle"] != BUNDLE_NAME:
-        return "Dive Harder" if st["bundle"] == "%016x" % murmur64a(DIVE_HARDER_BOOT.encode()) else tr("别的 MOD 的启动包")
-    if st["sha"] == VANILLA_BUNDLE_SHA256:
-        return tr("原版")
-    return tr("改过的启动包（比如 QoL）")
 
 
 def dive_harder_on():
@@ -1062,10 +991,8 @@ def build():
     with open(EIGHT_CAPABLE_FILE, "w", encoding="ascii", newline="\n") as f:
         f.write("1\n" if eight_ok else "0\n")
     replace.update({murmur64a(res.encode()): compile_lua(res, srcs, eight_capable=eight_ok) for res, srcs in patches().items()})
-    raw_replace = {}
-    if not is_recorder_core():
-        import better_icons
-        raw_replace.update(better_icons.package_replacements(raw[:size]))
+    import better_icons
+    raw_replace = better_icons.package_replacements(raw[:size])
     new_raw = rebuild(raw[:size], replace, raw_replace)
     if camera_enabled():
         new_raw = stack_camera(new_raw)
@@ -1189,10 +1116,9 @@ def status():
     import ghost_maps
     if ghost_maps.stale(contents):
         return "old"
-    if not is_recorder_core():
-        import better_icons
-        if better_icons.stale(contents):
-            return "old"
+    import better_icons
+    if better_icons.stale(contents):
+        return "old"
     return "on"
 
 
@@ -1202,8 +1128,7 @@ def code_is_stale():
         return False
     t = os.path.getmtime(OUT)
     srcs = [s for paths in patches().values() for s in source_files(paths)] + EIGHT_FILES
-    if not is_recorder_core():
-        srcs.append(os.path.join(HERE, "better_icons.py"))
+    srcs.append(os.path.join(HERE, "better_icons.py"))
     # 2026-11-19：分屏换了新的（作者新版 / 我们改镜头；2026-11-21 起看 runtime.luac 和 camera_stack.py）也算旧版，否则一直显示已装好、游戏里还是旧分屏
     if camera_enabled():
         srcs += [CAMERA_LUAC, camera_stack.__file__]
@@ -1215,8 +1140,7 @@ def out_is_stale():
         return True
     t = os.path.getmtime(OUT)
     srcs = [s for paths in patches().values() for s in source_files(paths)] + [os.path.abspath(__file__)] + EIGHT_FILES
-    if not is_recorder_core():
-        srcs.append(os.path.join(HERE, "better_icons.py"))
+    srcs.append(os.path.join(HERE, "better_icons.py"))
     if camera_enabled():
         srcs += [CAMERA_LUAC, camera_stack.__file__]
     srcs += config_paths()
@@ -1306,9 +1230,8 @@ def install():
     import ghost_maps
     ghost_maps.install(contents, still_ok=lambda: not game_running(), progress=PROGRESS)
     # 「更好的战略配备」自定义天赋/手雷图标补丁（3be0bb8b566a8fe0 / 21f858a58ab6cce7，仅约 41KB）
-    if not is_recorder_core():
-        import better_icons
-        better_icons.install_icons(contents, still_ok=lambda: not game_running())
+    import better_icons
+    better_icons.install_icons(contents, still_ok=lambda: not game_running())
     patch_files.tidy_all(contents)
     try:
         write_live_options()

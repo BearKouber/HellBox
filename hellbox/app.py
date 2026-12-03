@@ -58,18 +58,7 @@ class _BgPool:
                 logbook.exception("HellBox 后台", e)
             finally:
                 self._q.task_done()
-MASTER_HELP = ("核心：HellBox 总开关\n打开 = 安装 HellBox；关闭 = 游戏换回原版文件"
-               "\n调整时游戏不能启动")
-DEV_FILE = os.path.join(os.environ.get("APPDATA", ""), "Arrowhead", "Helldivers", "hellbox", "dev.txt")
 
-
-def load_dev():
-    """开发者模式存在 %APPDATA%\\Arrowhead\\Helldivers\\hellbox\\dev.txt（"1" = 开）。"""
-    try:
-        with open(DEV_FILE, encoding="ascii") as f:
-            return f.read().strip() == "1"
-    except (OSError, ValueError):
-        return False
 
 KON_FILE = os.path.join(os.environ.get("APPDATA", ""), "Arrowhead", "Helldivers", "hellbox", "kon.txt")
 
@@ -91,28 +80,8 @@ def save_kon(on):
         pass
 
 
-def save_dev(on):
-    try:
-        os.makedirs(os.path.dirname(DEV_FILE), exist_ok=True)
-        with open(DEV_FILE, "w", encoding="ascii") as f:
-            f.write("1" if on else "0")
-    except OSError:
-        pass
-
-SCRIPT_TEXT = {
-    "on": ("已开启", ui.MINT),
-    "old": ("待更新", ui.YELLOW),
-    "off": ("原版", ui.DISABLED),
-    "unknown": ("无法识别", ui.SALMON),
-}
 UNKNOWN_HELP = ("HellBox 无法识别游戏脚本（可能装过别的 MOD，或其他版本的 HellBox），为安全起见不会修改。"
                 "点击「核心」开关旁边的「恢复原版」：有原版备份就直接换回，没有就让 Steam 检查并修复游戏文件。")
-CURSOR_TEXT = {
-    "on": ("替换", ui.MINT),
-    "old": ("待更新", ui.YELLOW),
-    "off": ("原版", ui.DISABLED),
-    "unknown": ("无法识别", ui.SALMON),
-}
 
 
 class App(QWidget):
@@ -255,8 +224,6 @@ class App(QWidget):
     def set_dev(self, on, quiet=False):
         on = bool(on) and bool(getattr(self, "dev_build", False)) and not getattr(self, "kon", False)
         self.dev = on
-        if not quiet and getattr(self, "dev_build", False):
-            save_dev(self.dev)
         self.dev_tag.setVisible(self.dev)
         for p in self.pages:
             p.set_dev(self.dev)

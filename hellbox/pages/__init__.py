@@ -1,4 +1,3 @@
-import build
 import private_overlay
 
 # 开发者版：私有的战备编辑器（全数据）先于公开的导入，见 mod/private_overlay.py
@@ -31,11 +30,6 @@ DEV_ONLY = {"data", "logs"}
 KON_PAGES = {"mod", "play", "data", "cursor", "record", "about"}
 
 # 2026-12-02 用户定：「分屏」页删掉，改成「玩法」页修正参数里的「分头行动」（跟随房主）
-if not build.is_public():
-    from pages.arena import ArenaPage
-    from pages.overlay import OverlayPage
-
-    PAGES.extend([ArenaPage, OverlayPage])
-    NAV.append(("陪玩", ["arena", "overlay"]))
+# 2026-12-03 整理：「陪玩」两页（arena / overlay，只在没有 public_release 的自用版出现，要配 AI 陪玩程序）删掉，陪玩在 Helldivers 仓库
 
 PAGES.append(AboutPage)

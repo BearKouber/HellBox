@@ -19,7 +19,7 @@ WORK = os.path.join(ROOT, ".work", "hellbox-build")
 DIST = os.path.join(ROOT, "bin")
 
 # mod 代码在磁盘上，不打进 exe
-FROM_DISK = ["build", "bundle", "cursor_mod", "cursor_patch", "texture", "room_name_live", "hellbox_options", "hellbox_hop", "hellbox_perf", "bridge", "drill_spec", "ghost_maps", "patch_files", "obsidian_compat", "camera_stack", "safe_write", "private_overlay", "eight_players", "glyphs", "ljbc", "better_icons", "mech_feed", "blackbox", "recorder", "rec_score"]
+FROM_DISK = ["build", "bundle", "cursor_mod", "cursor_patch", "texture", "room_name_live", "hellbox_options", "hellbox_hop", "hellbox_perf", "drill_spec", "ghost_maps", "patch_files", "obsidian_compat", "camera_stack", "safe_write", "private_overlay", "eight_players", "glyphs", "ljbc", "better_icons"]
 
 # mod 代码用到、界面本身没用到的模块（以及延迟导入的 V1.20.0 工坊子模块）
 HIDDEN = ["hashlib", "functools", "copy", "random", "re", "shutil", "struct", "subprocess", "zlib", "winreg", "json", "time", "math", "base64", "bisect",
@@ -50,8 +50,7 @@ PUBLIC_MOD_FILES = ("build.py", "bundle.py", "cursor_mod.py", "cursor_patch.py",
                     "patch_files.py", "obsidian_compat.py", "safe_write.py", "private_overlay.py",
                     "camera_stack.py", "eight_players.py", "ljbc.py",
                     "glyphs.py", "better_icons.py")  # better_icons.py + assets/icons/*.dds：「更好的战略配备」自定义图标补丁
-PUBLIC_DATA = ("drill_spec.py", "drill_monsters.json", "loadout_items.json", "room_words.json", "enemy_settings.json", "enemy_fields.json", "weapon_fields.json", "strat_fields.json", "spawn_tables.json",
-               "bridge.py", "mech_feed.py", "blackbox.py", "recorder.py", "rec_score.py")  # 录制页（pages/record.py）
+PUBLIC_DATA = ("drill_spec.py", "drill_monsters.json", "loadout_items.json", "room_words.json", "enemy_settings.json", "enemy_fields.json", "weapon_fields.json", "strat_fields.json", "spawn_tables.json")
 
 
 def copy_public_support(target, compiler, app=None):
@@ -66,10 +65,7 @@ def copy_public_support(target, compiler, app=None):
         shutil.copy2(os.path.join(ROOT, "mod", name), mod)
     with open(os.path.join(mod, "public_release"), "w", encoding="ascii") as f:
         f.write("HellBox public build\n")
-    sources = {file for files in build.PATCHES.values() for file in files
-               if not file.startswith(build.VANILLA)
-               and (os.path.basename(file) not in build.PRIVATE_SCRIPTS or os.path.basename(file) in build.REC_SCRIPTS)}
-    sources |= {build.REC_GATE_PRE, build.REC_GATE_POST}
+    sources = {file for files in build.patches().values() for file in files if not file.startswith(build.VANILLA)}
     for file in sources:
         dst = os.path.join(mod, file)
         os.makedirs(os.path.dirname(dst), exist_ok=True)
