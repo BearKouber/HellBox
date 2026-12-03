@@ -28,7 +28,6 @@ from pathlib import Path
 from typing import Any
 
 import logbook
-import safe_write
 
 HUB_URL = "https://hellbox.auroraascent.cyou"
 DEFAULT_ENDPOINT = f"{HUB_URL}/api/telemetry/report"
@@ -88,6 +87,7 @@ def save_state(st: dict[str, Any], path: Path | None = None) -> None:
     # Enforce hard caps before writing
     st["seen_ids"] = list(dict.fromkeys(str(x) for x in st.get("seen_ids") or []))[-MAX_SEEN_IDS:]
     st["queue"] = list(st.get("queue") or [])[-MAX_QUEUE_ITEMS:]
+    import safe_write  # 在 mod 文件夹里：app.py 顶部导入本模块时 paths.setup() 还没把 mod 加进 sys.path，只能用到时再导
     safe_write.write_text(p, json.dumps(st, ensure_ascii=False, indent=2) + "\n")
 
 

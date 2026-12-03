@@ -164,6 +164,8 @@ def main():
     dist = os.path.join(ROOT, ".work", "hellbox-public") if public else DIST
     if "--dist" in sys.argv:
         dist = os.path.abspath(sys.argv[sys.argv.index("--dist") + 1])
+    # 2026-12-03：app.py 顶部导入的模块不能在 paths.setup() 之前用到 mod 文件夹（exe 里没有 mod，会打不开）
+    subprocess.run([sys.executable, os.path.join(ROOT, "tools", "import_order_check.py")], check=True)
     subprocess.run([sys.executable, os.path.join(HERE, "make_icon.py")], check=True)
     if public and "--portable" in sys.argv:
         import make_portable
