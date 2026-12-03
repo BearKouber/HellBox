@@ -156,7 +156,11 @@ class App(QWidget):
         self.show_page(self.pages[0].key)
         self.refresh_status()
         if "--check-ui" not in sys.argv:
-            self.bg(netrec_index.prune_old_recordings)
+            def _startup_records():
+                netrec_index.migrate_custom_netrec_dir()
+                from pages import results as results_mod
+                results_mod.prune_startup()
+            self.bg(_startup_records)
         self._poll_game()
 
     # ------------------------------------------------------------ 顶栏

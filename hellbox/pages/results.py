@@ -67,7 +67,8 @@ def in_filter(row, f):
     if f == CUSTOM:
         return is_custom(row)
     return mission_kind(row) == f
-SHOW_MAX = 60
+SHOW_MAX = 100
+MAX_MATCHES = 100
 
 
 def parse_line(line):
@@ -265,6 +266,115 @@ def add_lost(rows, recs, now=None):
         saved.update(keep)
         _write_json_atomic(FILE, saved)
     return out
+
+
+# ---------------------------------------------------------------- 超过 100 局自动清理（战绩 + 对应录像一起删）
+def prune_excess_matches(
+    rows,
+    recs=None,
+    *,
+    keep=MAX_MATCHES,
+    results_file=None,
+    deleted_file=None,
+    netrec_dir=None,
+    protect_recent_sec=netrec_index.PROTECT_RECENT_SEC,
+    now=None,
+):
+    """超过 keep（默认 100）局时，自动删掉最旧的战绩和对应 .nrec 录像，始终保留最近 keep 局。
+    导入的他人战绩（shared）与正在写入的录像（protect_recent_sec 内）受保护不删。
+    返回 (pruned_rows, removed_match_count, removed_rec_count)。
+    """
+    keep = max(1, int(keep))
+    cur_now = time.time() if now is None else float(now)
+    rfile = Path(results_file) if results_file is not None else FILE
+    dfile = Path(deleted_file) if deleted_file is not None else DELETED_FILE
+    ndir = Path(netrec_dir) if netrec_dir is not None else netrec_index.builtin_netrec_dir()
+
+    if recs is None:
+        recs = netrec_index.NetrecIndex(ndir).scan()
+
+    own_items = []
+    out = dict(rows or {})
+    for ident, row in out.items():
+        if not isinstance(row, dict):
+            continue
+        if row.get("shared"):
+            continue
+        rname = str(row.get("rec") or "")
+        if rname.lower().startswith("shared_"):
+            continue
+        own_items.append((int(row.get("epoch") or 0), str(ident), row))
+
+    removed_matches = 0
+    removed_recs = 0
+    if len(own_items) > keep:
+        own_items.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        excess = own_items[keep:]
+
+        try:
+            raw_del = json.loads(dfile.read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError, OSError):
+            raw_del = {}
+        if not isinstance(raw_del, dict):
+            raw_del = {}
+        del_ids = set(str(x) for x in (raw_del.get("ids") or []) if x)
+        del_recs = set(str(x) for x in (raw_del.get("recs") or []) if x)
+
+        try:
+            saved = json.loads(rfile.read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError, OSError):
+            saved = {}
+        if not isinstance(saved, dict):
+            saved = {}
+
+        saved_changed = False
+        del_changed = False
+        for _epoch, ident, row in excess:
+            rec = rec_for(row, recs)
+            rec_name = (rec.filename if rec is not None else None) or row.get("rec")
+            if rec is not None and rec.path.is_file():
+                if not rec.filename.lower().startswith("shared_") and (cur_now - rec.mtime >= protect_recent_sec):
+                    try:
+                        os.remove(rec.path)
+                        removed_recs += 1
+                    except OSError:
+                        pass
+            if ident not in del_ids:
+                del_ids.add(ident)
+                del_changed = True
+            if rec_name:
+                rn = str(rec_name)
+                if rn not in del_recs:
+                    del_recs.add(rn)
+                    del_changed = True
+                lost_k = LOST_PREFIX + rn
+                if lost_k not in del_ids:
+                    del_ids.add(lost_k)
+                    del_changed = True
+            if ident in saved:
+                del saved[ident]
+                saved_changed = True
+            if ident in out:
+                del out[ident]
+                removed_matches += 1
+
+        if del_changed:
+            _write_json_atomic(dfile, {"ids": sorted(del_ids), "recs": sorted(del_recs)})
+        if saved_changed:
+            _write_json_atomic(rfile, saved)
+
+    orphan_deleted = netrec_index.prune_old_recordings(
+        ndir, keep=keep, protect_recent_sec=protect_recent_sec, now=cur_now
+    )
+    removed_recs += len(orphan_deleted)
+    return out, removed_matches, removed_recs
+
+
+def prune_startup():
+    """启动时清理超出 100 局的历史战绩与录像（在迁移旧自定义录像目录后运行）。"""
+    recs = netrec_index.NetrecIndex().scan()
+    rows = add_lost(read(), recs)
+    prune_excess_matches(rows, recs)
 
 
 # ---------------------------------------------------------------- 删除、导出分享、导入他人回放
@@ -1159,7 +1269,7 @@ class ResultsPage(Page):
         self._hover_pos = None
 
         # ---- 列表
-        self.list_card = ui.Card(self.view, "RESULTS", "最近的战斗", fill=ui.MINT)
+        self.list_card = ui.Card(self.view, "RESULTS", "最近的战斗", fill=ui.MINT, note="始终保留最近 100 局")
         self.filter = ui.Var(-1)
         self.seg = ui.Segmented(None, FILTERS, self.filter, command=lambda _v: self.refresh(), padx=9, pady=4, shadow=3)
         self.btn_import = ui.Button(None, "导入战绩 / 回放", self._import_files, kind="accent", font=ui.f_zh(9, True), padx=10, pady=3, shadow=3)
@@ -1239,7 +1349,11 @@ class ResultsPage(Page):
     # ------------------------------------------------------------ 读记录
     def _load_all(self):
         recs = self.rec_index.scan()
-        return add_lost(read(), recs), recs
+        rows = add_lost(read(), recs)
+        rows, rm_m, rm_r = prune_excess_matches(rows, recs)
+        if rm_m or rm_r:
+            recs = self.rec_index.scan()
+        return rows, recs
 
     def _tick(self):
         if not self.reading:

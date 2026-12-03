@@ -83,48 +83,83 @@ def custom_netrec_dir(hellbox_dir: Path | str | None = None) -> Path | None:
 
 
 def default_netrec_dir(hellbox_dir: Path | str | None = None) -> Path:
-    """现在用的录像文件夹：用户选过就用选的，没选就是原来的默认位置。录制、战绩、清理都走这里。"""
-    return custom_netrec_dir(hellbox_dir) or builtin_netrec_dir(hellbox_dir)
+    """录像固定存在 HellBox 数据目录下的 netrec 文件夹，不再支持自定义路径。"""
+    return builtin_netrec_dir(hellbox_dir)
 
 
-def check_netrec_dir(folder: Path | str) -> str:
-    """能不能当录像文件夹：返回空字符串 = 可以，否则是给用户看的原因。"""
-    path = os.path.abspath(str(folder))
-    try:
-        path.encode("mbcs", errors="strict")
-    except (UnicodeEncodeError, LookupError):
-        return "路径里有游戏读不了的字符（比如生僻字或表情），换一个只有中文、英文和数字的文件夹"
-    try:
-        os.makedirs(path, exist_ok=True)
-        probe = os.path.join(path, ".hellbox-write-test")
-        with open(probe, "wb") as f:
-            f.write(b"ok")
-        os.remove(probe)
-    except OSError as e:
-        return f"这个文件夹写不进去：{e}"
-    return ""
+def migrate_custom_netrec_dir(
+    hellbox_dir: Path | str | None = None,
+    *,
+    protect_recent_sec: float = PROTECT_RECENT_SEC,
+) -> tuple[int, int, Path | None]:
+    """迁移老玩家通过 netrec-dir.txt 设置的自定义录像目录到固定目录 builtin_netrec_dir()。
+
+    搬不动的 .nrec（占用、同名冲突、1 分钟内正在写、IO 失败）留在原地并记日志，绝不删除玩家文件。
+    返回 (moved, skipped, old_dir_or_None)。
+    """
+    base = Path(hellbox_dir) if hellbox_dir is not None else default_hellbox_dir()
+    cfg_file = base / NETREC_DIR_FILE
+    old_dir = custom_netrec_dir(base)
+    if old_dir is None:
+        return 0, 0, None
+
+    builtin = builtin_netrec_dir(base)
+    builtin.mkdir(parents=True, exist_ok=True)
+    same = os.path.normcase(os.path.abspath(str(old_dir))) == os.path.normcase(os.path.abspath(str(builtin)))
+    moved = skipped = 0
+
+    def _log(level: str, msg: str) -> None:
+        try:
+            import logbook
+            getattr(logbook, level, logbook.info)("NetrecMigrate", msg)
+        except Exception:
+            pass
+
+    if not same and old_dir.is_dir():
+        now = time.time()
+        try:
+            nrecs = sorted(old_dir.glob("*.nrec"))
+        except OSError as e:
+            _log("warn", f"cannot list old netrec dir {old_dir}: {e}")
+            nrecs = []
+        for p in nrecs:
+            try:
+                if not p.is_file():
+                    continue
+                if now - p.stat().st_mtime < protect_recent_sec:
+                    skipped += 1
+                    _log("warn", f"kept recent recording in place (still writing): {p}")
+                    continue
+                dst = builtin / p.name
+                if dst.exists():
+                    skipped += 1
+                    _log("warn", f"kept recording in place (target already exists): {p}")
+                    continue
+                shutil.move(str(p), str(dst))
+                moved += 1
+            except OSError as e:
+                skipped += 1
+                _log("warn", f"failed to move recording, kept in place: {p} ({e})")
+        _log("info", f"migrated recordings from {old_dir} -> {builtin}: moved={moved}, kept_in_place={skipped}")
+    elif not same:
+        _log("warn", f"old custom netrec dir not found, switching to builtin: {old_dir}")
+
+    # 停用旧的 netrec-dir.txt（改名留底，避免游戏或旧工具再往旧目录写）
+    if cfg_file.is_file():
+        archived = base / "netrec-dir.migrated.txt"
+        try:
+            os.replace(cfg_file, archived)
+        except OSError as e:
+            _log("warn", f"could not archive {cfg_file}: {e}")
+    return moved, skipped, old_dir
 
 
 def set_netrec_dir(folder: Path | str | None, hellbox_dir: Path | str | None = None) -> Path:
-    """换录像文件夹；folder 为 None 或等于原来的默认位置 = 恢复默认。返回之后用的文件夹。"""
-    base = Path(hellbox_dir) if hellbox_dir is not None else default_hellbox_dir()
-    base.mkdir(parents=True, exist_ok=True)
-    target = base / NETREC_DIR_FILE
-    builtin = builtin_netrec_dir(base)
-    if folder is None or os.path.normcase(os.path.abspath(str(folder))) == os.path.normcase(os.path.abspath(str(builtin))):
-        try:
-            os.remove(target)
-        except FileNotFoundError:
-            pass
-        builtin.mkdir(parents=True, exist_ok=True)
-        return builtin
-    why = check_netrec_dir(folder)
-    if why:
-        raise OSError(why)
-    path = os.path.abspath(str(folder))
-    import safe_write  # 本模块在找到 mod 文件夹之前就被 app.py 导入，所以在用的时候才导入
-    safe_write.write_bytes(target, path.encode("mbcs") + b"\r\n")
-    return Path(path)
+    """录像路径已固定为 builtin_netrec_dir()，不再写入 netrec-dir.txt。"""
+    _ = folder
+    builtin = builtin_netrec_dir(hellbox_dir)
+    builtin.mkdir(parents=True, exist_ok=True)
+    return builtin
 
 
 def move_recordings(src: Path | str, dst: Path | str, protect_recent_sec: float = PROTECT_RECENT_SEC) -> tuple[int, int]:
@@ -169,19 +204,21 @@ def is_recording_enabled(hellbox_dir: Path | str | None = None) -> bool:
 
 
 def ensure_default_recording(hellbox_dir: Path | str | None = None) -> bool:
-    """启动时调用：netrec-on.txt 与 netrec-off.txt 都不存在时默认建 netrec-on.txt。
+    """启动时调用：录制默认始终开启，确保存在 netrec-on.txt 与固定录像目录（并迁回旧版遗留的 netrec-off.txt）。
 
-    返回是否新建了 netrec-on.txt。
+    返回是否新建或重新启用了 netrec-on.txt。
     """
     base = Path(hellbox_dir) if hellbox_dir is not None else default_hellbox_dir()
     on_file, off_file = _flag_paths(base)
-    if not on_file.is_file() and not off_file.is_file():
+    builtin_netrec_dir(base).mkdir(parents=True, exist_ok=True)
+    changed = False
+    if off_file.is_file():
+        os.replace(off_file, on_file)
+        changed = True
+    elif not on_file.is_file():
         _atomic_write_text(on_file, "on\n", encoding="ascii")
-        default_netrec_dir(base).mkdir(parents=True, exist_ok=True)
-        return True
-    if on_file.is_file() and not off_file.is_file():
-        default_netrec_dir(base).mkdir(parents=True, exist_ok=True)
-    return False
+        changed = True
+    return changed
 
 
 def set_recording_enabled(enabled: bool, hellbox_dir: Path | str | None = None) -> bool:
@@ -361,8 +398,8 @@ def check_replay_capacity(
                 "这局录像有 {0} 个玩家位置，但现在是 4 人模式，直接播会闪退。\n\n"
                 "怎么解决：\n"
                 "1. 先关闭游戏；\n"
-                "2. 在「关于」页打开「开发者模式」，再到「多人」页打开「13 人房间」（会自动重装核心）；\n"
-                "3. 装完后重新打开游戏，再点回放。",
+                "2. 到「联机」页打开「13 人房间」；\n"
+                "3. 打开游戏后再点回放。",
                 need,
             ),
             T("这局需要 {0} 人位置，需先开启「13 人房间」", need),
@@ -779,6 +816,7 @@ def prune_old_recordings(
 
 
 def startup_init(hellbox_dir: Path | str | None = None) -> list[Path]:
-    """HellBox 启动时一次性初始化：默认开启录制 + 清理旧录像。"""
+    """HellBox 启动时一次性初始化：迁移旧自定义目录 + 默认开启录制 + 清理旧录像。"""
+    migrate_custom_netrec_dir(hellbox_dir)
     ensure_default_recording(hellbox_dir)
-    return prune_old_recordings(default_netrec_dir(hellbox_dir))
+    return prune_old_recordings(builtin_netrec_dir(hellbox_dir))
