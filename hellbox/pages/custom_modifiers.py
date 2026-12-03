@@ -28,7 +28,7 @@ except ImportError:
         return template.format(*args, **kw)
 
 FILE = Path(paths.MOD) / "custom_modifiers.json"
-MAX_ITEMS = 32
+MAX_ITEMS = 64
 MAX_RULES = 12
 
 # 卡片配色选项（与 ui.py 调色板一致）
@@ -1987,6 +1987,134 @@ def merge_payloads(payloads):
     return out
 
 
+# ---------------------------------------------------------------- 官方内置修正参数卡（UI Batch 5）
+# (id, name_zh, desc_zh, color_idx, payload, legacy_src)
+# legacy_src: ("env"|"cond"|"event", legacy_key) | None，用于老玩家首次升级时一次性从 play.txt 迁移启用状态。
+OFFICIAL_SPECS = [
+    ("off_ghost_town", "鬼城", "深夜作战，只剩手电、探照灯和车灯", 0,
+     {"mechanics": {"env_mode": "ghost_town"}}, ("env", "ghost_town")),
+    ("off_drop", "超级地球支援", "隔一阵在队友身边落一个战略配备", 1,
+     {"mechanics": {"drop_on": True}}, ("event", "drop")),
+    ("off_emp", "电磁干扰", "每 55 秒遭到 15 秒电磁干扰", 0,
+     {"mechanics": {"emp_on": True}}, ("event", "emp")),
+    ("off_reload_surprise", "换弹惊喜", "每次换弹，手里的枪随机换一把", 2,
+     {"mechanics": {"reload_surprise": True}}, ("cond", "reload_surprise")),
+    ("off_hit_ammo", "命中补给", "打中敌人回子弹，但弹匣只有一半", 1,
+     {"mechanics": {"hit_ammo_on": True}}, ("event", "get_ammo_from_hits_double_reload_time")),
+    ("off_marksman", "精确打击", "只有打中弱点才有伤害，打中加倍", 3,
+     {"mechanics": {"marksman_on": True}}, ("event", "marksman")),
+    ("off_boots", "侦察兵", "自带心肺加速器，但受到伤害 +50%", 2,
+     {"mechanics": {"boots_on": True}}, ("event", "super_boots")),
+    ("off_wga", "以牙还牙", "你打到队友的伤害，同样打回你自己", 3,
+     {"mechanics": {"wga_on": True}}, ("event", "what_goes_around")),
+    ("off_saber", "军刀", "把副武器替换为军刀", 4,
+     {"mechanics": {"sidearm": "saber"}}, ("event", "sidearm_saber")),
+    ("off_boss_invasion", "Boss 入侵", "≥N12 关卡每杀 200 敌人出现阵营 Boss", 3,
+     {"mechanics": {"boss_on": True}}, ("event", "boss_invasion")),
+    ("off_blackout", "周期停电", "每 60 秒全图停电 20 秒", 4,
+     {"mechanics": {"env_mode": "blackout"}}, None),
+]
+OFFICIAL_IDS = {row[0] for row in OFFICIAL_SPECS}
+OFFICIAL_BY_ID = {row[0]: row for row in OFFICIAL_SPECS}
+LEGACY_TO_OFFICIAL = {row[5]: row[0] for row in OFFICIAL_SPECS if row[5] is not None}
+MIGRATED_LEGACY_EVENTS = {row[5][1] for row in OFFICIAL_SPECS if row[5] and row[5][0] == "event"}
+
+
+def official_cards(enabled_ids=None):
+    on_set = set(enabled_ids or ())
+    out = []
+    for oid, name, desc, cidx, payload, _legacy in OFFICIAL_SPECS:
+        it = make_item({"name": name, "desc": desc, "color_idx": cidx}, payload, enabled=(oid in on_set))
+        it["id"] = oid
+        it["official"] = True
+        out.append(it)
+    return out
+
+
+def restore_official_cards(items):
+    existing = {it["id"]: it for it in (items or []) if isinstance(it, dict) and it.get("id")}
+    added = 0
+    officials = []
+    for card in official_cards():
+        oid = card["id"]
+        if oid in existing:
+            cur = dict(existing[oid])
+            cur["official"] = True
+            officials.append(cur)
+        else:
+            officials.append(card)
+            added += 1
+    customs = [it for it in (items or []) if isinstance(it, dict) and it.get("id") not in OFFICIAL_IDS]
+    return (officials + customs)[:MAX_ITEMS], added
+
+
+def _legacy_enabled_from_play():
+    cfg = pm.load()
+    on_ids = set()
+    if cfg.get("env") == "ghost_town":
+        on_ids.add("off_ghost_town")
+    if cfg.get("cond") == "reload_surprise":
+        on_ids.add("off_reload_surprise")
+    for ev in pm.split_list(cfg.get("event")):
+        oid = LEGACY_TO_OFFICIAL.get(("event", ev))
+        if oid:
+            on_ids.add(oid)
+    return cfg, on_ids
+
+
+def ensure_official_cards(path=None, migrate_play=True, write=True):
+    """首次升级时生成官方卡并一次性把 play.txt 旧内置玩法迁到官方卡（保留备份；不碰 split 与 better_loadout）。"""
+    fp = Path(path) if path else FILE
+    raw = None
+    try:
+        raw = json.loads(fp.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raw = None
+    if isinstance(raw, dict) and raw.get("official_init"):
+        return load_library(fp), False
+
+    existing = load_library(fp)
+    on_ids = set()
+    cfg = None
+    if migrate_play and path is None:
+        cfg, on_ids = _legacy_enabled_from_play()
+
+    cards = official_cards(on_ids)
+    seen = {c["id"] for c in cards}
+    for it in existing:
+        if it["id"] not in seen:
+            seen.add(it["id"])
+            cards.append(it)
+    cards = cards[:MAX_ITEMS]
+
+    if write:
+        try:
+            save_library(cards, fp)
+        except OSError:
+            return cards, False
+        if migrate_play and path is None and cfg is not None and on_ids:
+            # 备份旧 play.txt（只留一次，不覆盖已有备份）
+            try:
+                play_fp = Path(pm.PLAY)
+                bak_fp = Path(pm.PLAY + ".pre_cards.bak")
+                if play_fp.exists() and not bak_fp.exists():
+                    safe_write.write_text(bak_fp, play_fp.read_text(encoding="utf-8"))
+            except OSError:
+                pass
+            # 清掉已迁移走的内置 event / cond / env，保留 split、better_loadout 和试炼场参数
+            kept_evs = [e for e in pm.split_list(cfg.get("event")) if e not in MIGRATED_LEGACY_EVENTS]
+            updates = {"event": ",".join(kept_evs)}
+            if cfg.get("cond") == "reload_surprise":
+                updates["cond"] = ""
+            if cfg.get("env") == "ghost_town":
+                updates["env"] = ""
+            try:
+                pm.update_keys(updates)
+            except OSError:
+                pass
+    return cards, True
+
+
 # ---------------------------------------------------------------- 持久化库（mod/custom_modifiers.json）
 def make_item(meta, payload, code="", enabled=False):
     p = normalize_payload(payload)
@@ -2030,6 +2158,8 @@ def load_library(path=None):
             built = make_item(meta, p, code=item.get("code", ""), enabled=bool(item.get("enabled")))
             if isinstance(item.get("id"), str) and item["id"]:
                 built["id"] = item["id"]
+            if item.get("official") or built["id"] in OFFICIAL_IDS:
+                built["official"] = True
             if built["id"] in seen_ids:
                 continue
             seen_ids.add(built["id"])
@@ -2042,7 +2172,11 @@ def load_library(path=None):
 def save_library(items, path=None):
     fp = Path(path) if path else FILE
     fp.parent.mkdir(parents=True, exist_ok=True)
-    safe_write.write_text(fp, json.dumps({"version": 1, "items": items[:MAX_ITEMS]}, ensure_ascii=False, indent=1), crlf=True)
+    safe_write.write_text(
+        fp,
+        json.dumps({"version": 1, "official_init": True, "items": items[:MAX_ITEMS]}, ensure_ascii=False, indent=1),
+        crlf=True,
+    )
 
 
 def active_payloads(path=None):

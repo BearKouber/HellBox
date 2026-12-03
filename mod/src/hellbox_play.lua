@@ -191,7 +191,7 @@ do
 
 		local parts = { "HBPLAYST1" }
 
-		for _, k in ipairs({ "trial", "state", "why", "events", "role", "follow", "host_state", "host", "host_cmod_cards" }) do
+		for _, k in ipairs({ "trial", "state", "why", "events", "role", "follow", "host_state", "host", "host_cmod_cards", "host_name", "host_follow" }) do
 			parts[#parts + 1] = k .. "=" .. tostring(fields[k] or "")
 		end
 
@@ -826,18 +826,29 @@ do
 	-- 2026-12-02 用户定：鬼城三盏灯（无人机探照灯 / 战备信标更亮 / 载具车灯）跟随房主，客机不能自己选；默认 80% / 30% / 100%。
 	-- 房主 / 一个人：读自己的 hop.txt（HellBoxHop.config）；客机：读房主房间数据第 6 段。
 	local LIGHT_KEYS = {
-		{ "drone_light", "drone_light_percent", 80 },
-		{ "beacon_light", "beacon_light_percent", 30 },
-		{ "vehicle_light", "vehicle_light_percent", 100 }
+		{ "drone_light", "drone_light_percent", 80, "ghost_drone_light", "ghost_drone_pct" },
+		{ "beacon_light", "beacon_light_percent", 30, "ghost_beacon_light", "ghost_beacon_pct" },
+		{ "vehicle_light", "vehicle_light_percent", 100, "ghost_veh_light", "ghost_veh_pct" }
 	}
 
 	local function own_lights()
 		local hop = rawget(_G, "HellBoxHop")
 		local c = type(hop) == "table" and type(hop.config) == "table" and hop.config or {}
+		local cm = rawget(_G, "CustomModifiersMod")
+		local cmods = type(cm) == "table" and type(cm.mods) == "table" and cm.mods or nil
 		local out = {}
 
 		for i, k in ipairs(LIGHT_KEYS) do
-			if c[k[1]] == "0" then
+			local cm_on = cmods and cmods[k[4]]
+			local cm_pct = cmods and cmods[k[5]]
+
+			if cm_on == false then
+				out[i] = 0
+			elseif cm_pct ~= nil then
+				local p = tonumber(cm_pct) or k[3]
+
+				out[i] = math.max(10, math.min(100, math.floor(p)))
+			elseif c[k[1]] == "0" then
 				out[i] = 0
 			else
 				local p = tonumber(c[k[2]]) or k[3]
@@ -904,13 +915,13 @@ do
 		end
 
 		if not lobby or not ok_host then
-			G.role, G.eff, G.host_state, G.host_raw, G.host_cmod_cards, G.published, G.published_cmod_cards = "none", nil, nil, nil, "", nil, nil
+			G.role, G.eff, G.host_state, G.host_raw, G.host_cmod_cards, G.host_name, G.published, G.published_cmod_cards = "none", nil, nil, nil, "", "", nil, nil
 
 			return
 		end
 
 		if is_host then
-			G.role, G.eff, G.host_state, G.host_raw, G.host_cmod_hash, G.host_cmod_cards = "host", nil, nil, nil, "", ""
+			G.role, G.eff, G.host_state, G.host_raw, G.host_cmod_hash, G.host_cmod_cards, G.host_name = "host", nil, nil, nil, "", "", ""
 
 			if name then
 				local c = live()
@@ -962,10 +973,18 @@ do
 		local parsed = raw and parse_play(raw)
 		local ch, _ = lobby_read(lobby, CMOD.KEY)
 		local cc, _ = lobby_read(lobby, CMOD.CARDS_KEY)
+		local rn, _ = lobby_read(lobby, "name")
+
+		if type(rn) ~= "string" or rn == "" then
+			local nc = rawget(_G, "HellBoxNetConflict")
+
+			rn = type(nc) == "table" and type(nc.host_name) == "string" and nc.host_name or ""
+		end
 
 		G.host_raw = raw or ""
 		G.host_cmod_hash = type(ch) == "string" and ch or ""
 		G.host_cmod_cards = type(cc) == "string" and cc or ""
+		G.host_name = tostring(rn or ""):gsub("[\r\n]+", " "):match("^%s*(.-)%s*$") or ""
 
 		if why then
 			G.host_state = "err"
@@ -1091,13 +1110,17 @@ do
 		local pgc = rawget(_G, "ProvinggroundsConditions")
 
 		if c.events and c.events.drop then
-			for _, name in ipairs(c.drop_list or {}) do
-				add(name)
+			-- V1.20.0：自定义修正参数开启 drop_on 时按 drop_pool 填充默认掉落池；仅当 play.txt 自身也开了 drop 时才叠加旧 drop_list
+			local cm = rawget(_G, "CustomModifiersMod")
+			local cm_drop = type(cm) == "table" and type(cm.param_on) == "function" and cm.param_on("drop_on")
+
+			if not cm_drop or (type(G.cfg) == "table" and type(G.cfg.events) == "table" and G.cfg.events.drop) then
+				for _, name in ipairs(c.drop_list or {}) do
+					add(name)
+				end
 			end
 
-			-- V1.20.0：自定义修正参数开启 drop_on 时按 drop_pool 填充默认掉落池
-			local cm = rawget(_G, "CustomModifiersMod")
-			if type(cm) == "table" and type(cm.param_on) == "function" and cm.param_on("drop_on") and pgc then
+			if cm_drop and pgc then
 				local pool = tostring(cm.param("drop_pool", "red"))
 				if pool == "red" or pool == "mixed" then
 					for _, name in ipairs(pgc.get_all_stratagems_by_subtypes("strike") or {}) do add(name) end
@@ -3321,6 +3344,11 @@ do
 		st.host_state = G.host_state or ""
 		st.host = G.host_raw or ""
 		st.host_cmod_cards = G.host_cmod_cards or ""
+		st.host_name = G.host_name or ""
+
+		local hf = rawget(_G, "HellBoxFollow")
+
+		st.host_follow = (G.role == "guest" and type(hf) == "table" and type(hf.host_raw) == "string") and hf.host_raw or ""
 
 		write_status(st)
 	end

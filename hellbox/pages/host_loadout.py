@@ -168,3 +168,23 @@ def load_items():
 
 def kind_of(slot):
     return slot if slot in ("perk", "primary", "sidearm", "grenade") else "strat"
+
+
+def parse_rule(raw):
+    """解析 host-loadout-status.txt 里的 host_rule（1|perk|primary|s5|s6|s7|s8[|sidearm|grenade]）。"""
+    if not isinstance(raw, str) or not raw.startswith("1|"):
+        return None
+    parts = raw.split("|")
+    if len(parts) < 7:
+        return None
+    out = {
+        "perk": parts[1],
+        "primary": parts[2],
+        "s5": parts[3],
+        "s6": parts[4],
+        "s7": parts[5],
+        "s8": parts[6],
+        "sidearm": parts[7] if len(parts) >= 8 else "",
+        "grenade": parts[8] if len(parts) >= 9 else "",
+    }
+    return out if any(out.values()) else None

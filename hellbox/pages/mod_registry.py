@@ -500,6 +500,23 @@ FEATURE_CARDS = [
         ],
     },
     {
+        "id": "ghost_lights",
+        "cat": "world",
+        "sub": "鬼城灯光（仅开发者工坊）",
+        "title": "鬼城三盏灯开关与亮度",
+        "desc": "调整鬼城模式下的无人机探照灯、战备信标补光与载具车灯（普通玩家固定默认值，房主广播给全队）。",
+        "scope": "self",
+        "tags": "guicheng dengguang ghost light drone beacon vehicle 鬼城 灯光 探照灯 信标 车灯",
+        "params": [
+            (720, "ghost_drone_light", "bool", True, "无人机探照灯", None, "鬼城下给无人机开探照灯（默认开）。"),
+            (721, "ghost_drone_pct", "int", 80, "无人机灯亮度（%）", [20, 40, 60, 80, 100], "默认 80%。"),
+            (722, "ghost_beacon_light", "bool", True, "战备信标补光", None, "鬼城下给落下的战备信标加光柱（默认开）。"),
+            (723, "ghost_beacon_pct", "int", 30, "信标亮度（%）", [10, 20, 30, 50, 80, 100], "默认 30%。"),
+            (724, "ghost_veh_light", "bool", True, "载具车灯", None, "鬼城下给载具开前照车灯（默认开）。"),
+            (725, "ghost_veh_pct", "int", 100, "载具车灯亮度（%）", [20, 40, 60, 80, 100], "默认 100%。"),
+        ],
+    },
+    {
         "id": "survival_pressure",
         "cat": "world",
         "sub": "生存限制（怒火/鲨鱼/岩浆）",

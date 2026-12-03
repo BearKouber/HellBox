@@ -58,12 +58,19 @@ class MultiPage(Page):
         self.reading_cf = False
         seg_btn = dict(font=ui.f_zh(9, True), padx=7, pady=2, shadow=2)
 
+        # ---- 客机提示条
+        self.guest_banner = ui.banner("", ui.SKY)
+        self.guest_row = self.view.row(self.guest_banner)
+        self.guest_row.setVisible(False)
+
         # ---- 第 1 行：房间 + 对局规则
         room = ui.Card(self.view, "ROOM", "房间", fill=ui.SKY)
         self.eight = ui.Var(build.get_eight_players())
         self.toggle = ui.Toggle(None, self.eight, command=self.apply_eight)
         self.toggle.blocked = self._blocked
-        room.row("13 人房间", self.toggle, sub=ui.tags("host"),
+        self.eight_follow = ui.Follow("房主：关")
+        self.eight_follow.setVisible(False)
+        room.row("13 人房间", self.toggle, self.eight_follow, sub=ui.tags("host"),
                  help="房间最多 13 人；只有开了 HellBox 的玩家能进。")
         room.add(ui.text(room.body, "· 只让开了 HellBox 的玩家进；房里有老版 8 人玩家时限 8 人。\n· 状态栏照下面「状态栏」的设置摆。",
                          muted=True, size=9), top=6)
@@ -74,7 +81,9 @@ class MultiPage(Page):
         rule = ui.Card(self.view, "RULE", "对局规则", fill=ui.YELLOW)
         self.split_var = ui.Var(self._read_split())
         self.split_toggle = ui.Toggle(None, self.split_var, command=self._toggle_split)
-        rule.row("分头行动", self.split_toggle, sub=ui.tags("host"),
+        self.split_follow = ui.Follow("房主：关")
+        self.split_follow.setVisible(False)
+        rule.row("分头行动", self.split_toggle, self.split_follow, sub=ui.tags("host"),
                  help="镜头只跟着自己，全队能各自走开。死后按 W / A 看上一位、S / D 看下一位。画面比例跟游戏设置走。")
         rule.add(ui.text(rule.body, "「玩法」「难度」两页也是跟随房主。你当房主时全队照你的来。",
                          muted=True, size=9), top=6)
@@ -194,20 +203,40 @@ class MultiPage(Page):
                 self.app.say(T("「分头行动」保存失败：{0}", e), "err")
 
         def _clear_boss_invasion():
+            from pages import custom_modifiers as cm
+            from pages import data_blocks as db
+            cleared = False
             cfg = pm.load()
             evs = pm.split_list(cfg.get("event"))
-            if "boss_invasion" not in evs:
-                return False
-            new_event = ",".join(e for e in pm.CUSTOM_KEYS if e in evs and e != "boss_invasion")
-            try:
-                pm.update_keys({"event": new_event})
-            except OSError:
-                return False
-            play = next((p for p in getattr(self.app, "pages", ()) if p.key == "play"), None)
-            if play is not None and isinstance(getattr(play, "cfg", None), dict):
-                play.cfg["event"] = new_event
-            room_desc.refresh()
-            return True
+            if "boss_invasion" in evs:
+                new_event = ",".join(e for e in pm.CUSTOM_KEYS if e in evs and e != "boss_invasion")
+                try:
+                    pm.update_keys({"event": new_event})
+                    cleared = True
+                except OSError:
+                    pass
+                play = next((p for p in getattr(self.app, "pages", ()) if p.key == "play"), None)
+                if play is not None and isinstance(getattr(play, "cfg", None), dict):
+                    play.cfg["event"] = new_event
+            items = cm.load_library()
+            cm_changed = False
+            for it in items:
+                if it.get("enabled") and cm.needs_boss_multi(it["payload"]):
+                    it["enabled"] = False
+                    cm_changed = True
+            if cm_changed:
+                try:
+                    cm.save_library(items)
+                    db.sync_live_from_disk()
+                    cleared = True
+                except OSError:
+                    pass
+                play = next((p for p in getattr(self.app, "pages", ()) if p.key == "play"), None)
+                if play is not None and hasattr(play, "reload_custom_modifiers"):
+                    self.app.after(0, play.reload_custom_modifiers)
+            if cleared:
+                room_desc.refresh()
+            return cleared
 
         def action():
             build.set_eight_players(on)
@@ -241,10 +270,12 @@ class MultiPage(Page):
 
     def _tick(self):
         running = self.app.state["running"]
-        if self.app.current is self and running and not self.reading_cf:
-            self.reading_cf = True
-            self.app.bg(profile_feed.read, self._got_cf)
-        elif not running:
+        if self.app.current is self:
+            if running and not self.reading_cf:
+                self.reading_cf = True
+                self.app.bg(profile_feed.read, self._got_cf)
+            self.sync()
+        if not running:
             self._show_cf(None)
         self.app.after(POLL_MS, self._tick)
 
@@ -268,6 +299,37 @@ class MultiPage(Page):
         live = not self.app.busy
         self.sync_core()
         self.hop.sync(live)
+
+        ginfo = pm.guest_info(running=bool(self.app.state.get("running")))
+        guest = ginfo["guest"]
+        self.guest_row.setVisible(guest)
+        if guest:
+            hname = ginfo["host_name"]
+            if ginfo["host_hb"]:
+                if hname:
+                    txt = T("你在「{0}」的房间（房主装了 HellBox）：标着「跟随房主」的照房主的来，这里只能看。房主没装 HellBox 时，这些都按原版。", hname)
+                else:
+                    txt = tr("你在别人的房间（房主装了 HellBox）：标着「跟随房主」的照房主的来，这里只能看。房主没装 HellBox 时，这些都按原版。")
+                fl = ginfo["follow"]
+                hp = ginfo.get("host_play") or {}
+                on_8p = bool(fl.get("eight_players"))
+                on_sp = bool(fl["split"]) if "split" in fl else ("split" in (hp.get("events") or ()))
+                self.eight_follow.set_text(tr("房主：开") if on_8p else tr("房主：关"))
+                self.split_follow.set_text(tr("房主：开") if on_sp else tr("房主：关"))
+            else:
+                if hname:
+                    txt = T("你在「{0}」的房间（房主没装 HellBox）：标着「跟随房主」的项按原版运行。", hname)
+                else:
+                    txt = tr("你在别人的房间（房主没装 HellBox）：标着「跟随房主」的项按原版运行。")
+                self.eight_follow.set_text(tr("原版（关）"))
+                self.split_follow.set_text(tr("原版（关）"))
+            self.guest_banner.lab.config(text=txt)
+
+        self.toggle.setVisible(not guest)
+        self.eight_follow.setVisible(guest)
+        self.split_toggle.setVisible(not guest)
+        self.split_follow.setVisible(guest)
+
         reason = self._reason()
         self.toggle.set_enabled(not reason)
         self.split_toggle.set_enabled(live and build.camera_enabled())

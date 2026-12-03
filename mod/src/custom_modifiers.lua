@@ -257,6 +257,7 @@ do
 		vip_mode = true, vip_dive_boom = true, vip_aggro = true, vip_hud_mark = true,
 		potato_grow = true, juggernaut_mode = true,
 		sample_shop = true, hud_no_map = true, hud_minimal = true,
+		ghost_drone_light = true, ghost_beacon_light = true, ghost_veh_light = true,
 	}
 
 	local function log(msg)
@@ -2105,7 +2106,21 @@ do
 		if G.param_on("hit_ammo_on") and tostring(G.param("hit_ammo_mode", "vanilla")) ~= "kill_refill" then
 			evs.get_ammo_from_hits_double_reload_time = true
 		end
-		-- marksman_on 与 emp_on 由 custom_modifiers 自身 Hook 完整驱动，避免与原版/hellbox_play 双轨冲突
+		-- 标准精确打击（弱点×2、非弱点0）与标准 EMP（55s/15s）走 hellbox_play 原版同步链路，非默认数值由 custom_modifiers 独立驱动
+		if G.param_on("marksman_on") then
+			local mc = tonumber(G.param("marksman_crit", 2.0)) or 2.0
+			local mb = tonumber(G.param("marksman_body", 0.0)) or 0.0
+			if math.abs(mc - 2.0) < 0.01 and math.abs(mb - 0.0) < 0.01 then
+				evs.marksman = true
+			end
+		end
+		if G.param_on("emp_on") then
+			local ei = tonumber(G.param("emp_interval", 55)) or 55
+			local ed = tonumber(G.param("emp_duration", 15)) or 15
+			if ei == 55 and ed == 15 then
+				evs.emp = true
+			end
+		end
 		if G.param_on("boots_on") then evs.super_boots = true end
 		if G.param_on("wga_on") then evs.what_goes_around = true end
 		if G.param_on("sidearm_saber") or G.param("sidearm", "vanilla") == "saber" then evs.sidearm_saber = true end
@@ -2960,8 +2975,9 @@ do
 			end
 		end
 
-		-- 周期 EMP 禁战备计时器（读取自定义 emp_interval 与 emp_duration）
-		if G.param_on("emp_on") then
+		-- 周期 EMP 禁战备计时器（原生全队 EMP 球运行中则让出，避免双轨冲突；非默认周期或光能者关卡由此驱动）
+		local hp_emp_on = type(rawget(_G, "HellBoxPlay")) == "table" and rawget(_G, "HellBoxPlay").mgr_event == "emp"
+		if G.param_on("emp_on") and not hp_emp_on then
 			local ei = math.max(15, tonumber(G.param("emp_interval", 55)) or 55)
 			local edur = math.max(2, tonumber(G.param("emp_duration", 15)) or 15)
 			G.emp_acc = (G.emp_acc or 0) + dt
@@ -4700,8 +4716,10 @@ do
 										end
 									end
 
-									-- 精确打击（排除手雷/红战备爆炸误吃暴击，使用原版 WeaponUtility.CRITICAL_ANGLE）
-									if G.param_on("marksman_on") and not exp_kill_flag then
+									-- 精确打击（排除手雷/红战备爆炸误吃暴击，使用原版 WeaponUtility.CRITICAL_ANGLE；若原版 marksman 已生效则不重复乘算）
+									local hp_ref = rawget(_G, "HellBoxPlay")
+									local hp_mm = type(hp_ref) == "table" and type(hp_ref.self_on) == "function" and hp_ref.self_on("marksman")
+									if G.param_on("marksman_on") and not hp_mm and not exp_kill_flag then
 										local wu = rawget(_G, "WeaponUtility")
 										local crit_ang = (type(wu) == "table" and type(wu.CRITICAL_ANGLE) == "number") and wu.CRITICAL_ANGLE or math.rad(22.5)
 										local m_crit = clamp(tonumber(G.param("marksman_crit", 2.0)) or 2.0, 0.5, 8.0)

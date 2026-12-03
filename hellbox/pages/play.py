@@ -1,14 +1,11 @@
 """
-「玩法」页：训练场的特殊玩法（HellBox 版与真训练场）；模式和规则在 pages/play_modes.py，游戏端是 mod/src/hellbox_play.lua。
+「玩法」页：修正参数卡片（官方内置卡 + 导入的自定义卡）与武装配置；客机在别人房间里显示房主设置的只读视图。
 """
-import random
 import sys
 
 import build
 import ui
 from pages import host_loadout as hl
-from pages import map_picker
-from pages import map_thumbs as mt
 from pages import play_modes as pm
 from pages import profile_feed
 from pages import room_desc
@@ -28,8 +25,7 @@ except ImportError:
 
 POLL_MS = 1000
 COLS = 4
-
-TAG_TEXT = {"team": "全队（房主定）", "self": "客机也要装", "multi": "需 13 人房", None: "只有试炼场"}
+VC = Qt.AlignmentFlag.AlignVCenter
 
 
 def two_lines(text, font, width):
@@ -119,7 +115,7 @@ class ModeCell(ui.Clickable):
             tl = two_lines(tr(self.title), f, w)
             th = QFontMetrics(f).lineSpacing() + 2
             for i, t in enumerate(tl):
-                p.drawText(QRect(x, r.y() + 5 + i * th, w, th), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, t)
+                p.drawText(QRect(x, r.y() + 5 + i * th, w, th), Qt.AlignmentFlag.AlignLeft | VC, t)
             if self.show_desc:
                 dy = 5 + len(tl) * th + 2
                 f = ui.f_zh(8)
@@ -127,28 +123,24 @@ class ModeCell(ui.Clickable):
                 p.setPen(ui.qc(ui.MUTED if not self.selected else ui.INK))
                 lh = QFontMetrics(f).lineSpacing()
                 for i, s in enumerate(two_lines(tr(self.desc), f, w)):
-                    p.drawText(QRect(x, r.y() + dy + i * lh, w, lh), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, s)
+                    p.drawText(QRect(x, r.y() + dy + i * lh, w, lh), Qt.AlignmentFlag.AlignLeft | VC, s)
             if self.tag:
-                p.setFont(ui.f_zh(8, True))
                 tag_s = tr(self.tag)
+                tag_w = max(20, r.width() - 12 - len(self.icons) * 25)
+                tf = ui.f_zh(8, True)
+                if QFontMetrics(tf).horizontalAdvance(tag_s) > tag_w:
+                    tf = ui.f_zh(7, True)
+                p.setFont(tf)
                 p.setPen(ui.qc(ui.BAD if self.tag == "需 13 人房" else ink))
-                p.drawText(QRect(x, r.bottom() - 18, max(20, r.width() - 16 - len(self.icons) * 26), 16),
-                           Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, tag_s)
+                p.drawText(QRect(x, r.bottom() - 18, tag_w, 16),
+                           Qt.AlignmentFlag.AlignLeft | VC,
+                           QFontMetrics(tf).elidedText(tag_s, Qt.TextElideMode.ElideRight, tag_w))
 
     def mouseReleaseEvent(self, e):
         if self.locked:
             return
         if e.button() == Qt.MouseButton.LeftButton and self.enabled and self.command and self.rect().contains(e.position().toPoint()):
             self.command(self.key)
-
-
-def _card_sep(card):
-    if card.n_rows:
-        sep = QWidget()
-        sep.setFixedHeight(1)
-        ui.filled(sep, ui.DISABLED)
-        card.blay.addWidget(sep)
-    card.n_rows += 1
 
 
 def grid(cells):
@@ -172,9 +164,34 @@ class PlayPage(Page):
     when_color = ui.YELLOW
     needs_core = True
 
+    OFFICIAL_FULL = {
+        "off_ghost_town": "深夜作战，只剩手电、探照灯和车灯（默认开启并跟随房主）。没装 HellBox 的队友看到正常光照，照常同玩。",
+        "off_drop": "以房主时间为准，隔一阵（打击类 15 秒、别的 20 秒）在某个活着的队友身边 4～10 米落一个战略配备。你当房主时全队都有；队友无需安装 HellBox。",
+        "off_emp": "电磁脉冲轮着来：开 15 秒，关 40 秒。你当房主时全队都有；队友无需安装 HellBox（只在虫族、生化人关卡有）。",
+        "off_reload_surprise": "每次换弹，手里的枪随机换成另一把。只对安装了 HellBox 的玩家有效：你当房主，队友照你的；你在别人房间，照房主的。",
+        "off_hit_ammo": "弹匣容量减半（向上取整），每打中敌人一发，弹匣里补回一发子弹。只对安装了 HellBox 的玩家有效。",
+        "off_marksman": "只有打中弱点才有伤害，打中弱点时伤害翻倍。只对安装了 HellBox 的玩家有效。",
+        "off_boots": "自带心肺加速器（体力不消耗），但怪物打你的伤害 +50%。只对安装了 HellBox 的玩家有效。",
+        "off_wga": "你打到队友：队友照样受伤，同样大小的伤害也会打回你自己身上。只对安装了 HellBox 的玩家有效。",
+        "off_saber": "每次出生把手枪换成试炼场「只有近战」里的那把军刀。只对安装了 HellBox 的玩家有效。",
+        "off_boss_invasion": "在难度 ≥ N12 的普通关卡中，全队每击杀 200 名敌人就会刷出一只对应阵营的 Boss（虫族 / 生化人 / 光能者），并在小地图显示 Boss 图标与血条。联机需先在「联机」页开启 13 人房间。",
+        "off_blackout": "每 60 秒全图进入 20 秒鬼城停电，之后恢复原版光照，循环交替。",
+    }
+
     def build(self):
+        from pages import custom_modifiers as cm
+
         self.cfg = pm.load()
         self.status = {}
+        self._guest_sig = None
+
+        self.cm_items, did_init = cm.ensure_official_cards(
+            migrate_play=True, write=("--check-ui" not in sys.argv)
+        )
+        if did_init:
+            self.cfg = pm.load()
+            if any(it.get("enabled") for it in self.cm_items):
+                self._sync_cmod_live()
 
         self._build_custom()
         migrated_cfg = self.cfg.pop("_was_off", None)
@@ -189,16 +206,14 @@ class PlayPage(Page):
         self.sync()
         self.app.after(500, self._tick)
 
-    # ------------------------------------------------------------ HellBox 版
+    # ------------------------------------------------------------ 玩法页主体
     def _build_custom(self):
-        self._build_guest()
-        self.c_rows = []
-        self.c_cond = [ModeCell("reload_surprise", "换弹惊喜", "每次换弹时枪随机换成另一把", self._pick_c_cond, self._hint_custom)]
-        self.c_mod = [ModeCell(k, name, desc, self._pick_c_mod, self._hint_custom) for k, name, desc, _s in pm.CUSTOM_EVENTS
-                      if k not in ("better_loadout", "split")]
+        self.guest_banner = ui.banner("", ui.SKY)
+        self.guest_row = self.view.row(self.guest_banner)
+        self.guest_row.setVisible(False)
+
         c2 = ui.Card(self.view, "EVENT", "修正参数", fill=ui.SKY, note=" ")
         self.mod_card = c2
-        VC = Qt.AlignmentFlag.AlignVCenter
         seg = dict(font=ui.f_zh(9, True), padx=7, pady=2, shadow=2)
         self.cm_btn_random = ui.Button(None, "随机玩法", self._cm_random, kind="primary", **seg)
         self.cm_btn_import = ui.Button(None, "导入修正参数", self._cm_import, kind="accent", **seg)
@@ -206,39 +221,40 @@ class PlayPage(Page):
         c2.head_lay.addWidget(self.cm_btn_random, 0, VC)
         c2.head_lay.addSpacing(6)
         c2.head_lay.addWidget(self.cm_btn_import, 0, VC)
-        c2.add(ui.FlowGrid(self.c_cond + self.c_mod))
-        self._build_custom_modifiers(c2)
-        self.c_env = [ModeCell(k, name, desc, self._pick_env, self._hint_env, big=True, show_desc=True)
-                      for k, name, desc, _s in pm.ENVS]
-        c3 = ui.Card(self.view, "ENV", "环境", fill=ui.MINT)
-        c3.add(ui.FlowGrid(self.c_env))
-        self.c_rows += [c3, c2, self._build_loadout()]
-        self.c_rows = [self.view.row(c) for c in self.c_rows]
 
-    # ------------------------------------------------------------ 自定义修正参数（V1.20.0）
-    def _build_custom_modifiers(self, parent):
-        from pages import custom_modifiers as cm
-        self.cm_items = cm.load_library()
-        self.cm_cells = []
-
-        sep = QWidget()
-        sep.setFixedHeight(1)
-        ui.filled(sep, ui.DISABLED)
-        parent.add(sep, top=12)
-
+        # 房主卡片区
         self.cm_box, self.cm_lay = ui.vbox(spacing=6)
-        parent.add(self.cm_box, top=10)
-        parent.add(ui.text(
-            parent.body,
-            "点卡片开 / 关；右下角两个图标：分享（复制这张卡的分享码）、删除。别人发来的分享码点「导入修正参数」加进来。",
+        self.cm_cells = []
+        c2.add(self.cm_box)
+
+        # 房主底部提示 + 找回官方卡片
+        self.cm_foot, foot_lay = ui.hbox()
+        foot_lay.addWidget(ui.text(
+            None,
+            "点卡片开 / 关；右下角两个图标：分享（复制这张卡的分享码）、删除。别人发来的分享码点「导入修正参数」加进来；删掉的官方卡点右边找回。",
             muted=True, size=9,
-        ), top=10)
+        ), 1)
+        foot_lay.addSpacing(12)
+        self.cm_btn_restore = ui.Button(None, "找回官方卡片", self._cm_restore_official, **seg)
+        foot_lay.addWidget(self.cm_btn_restore, 0, VC)
+        c2.add(self.cm_foot, top=10)
+
+        # 客机只读卡片区（仅客机时显示）
+        self.guest_cm_box, self.guest_cm_lay = ui.vbox(spacing=6)
+        self.guest_cm_box.setVisible(False)
+        c2.add(self.guest_cm_box)
+
         self._cm_rebuild()
 
+        self.view.row(c2)
+        self.view.row(self._build_loadout())
+
+    # ------------------------------------------------------------ 修正参数卡库
     def reload_custom_modifiers(self):
         from pages import custom_modifiers as cm
         self.cm_items = cm.load_library()
         self._cm_rebuild()
+        self._guest_sig = None
         self.sync()
 
     def _cm_rebuild(self):
@@ -246,7 +262,7 @@ class PlayPage(Page):
         self.cm_cells = []
         if not self.cm_items:
             self.cm_lay.addWidget(ui.text(
-                None, "还没有导入自定义修正参数。点击右上角「导入修正参数」粘贴分享码即可直接游玩。",
+                None, "还没有任何修正参数卡。点右上角「导入修正参数」，或点右下角「找回官方卡片」。",
                 muted=True, size=9))
             return
         for it in self.cm_items:
@@ -261,9 +277,11 @@ class PlayPage(Page):
 
     def _cm_hint(self, cell):
         from pages import custom_modifiers as cm
+        if cell.key in self.OFFICIAL_FULL:
+            return tr(self.OFFICIAL_FULL[cell.key])
         it = next((x for x in self.cm_items if x["id"] == cell.key), None)
         if not it:
-            return ""
+            return tr(cell.desc)
         lines = cm.describe_modifier(it["payload"])
         sep = tr("；")
         return sep.join(lines[:4]) + (T("（共 {0} 项）", len(lines)) if len(lines) > 4 else "")
@@ -283,16 +301,39 @@ class PlayPage(Page):
         it = next((x for x in self.cm_items if x["id"] == item_id), None)
         if not it:
             return
-        it["enabled"] = not bool(it.get("enabled"))
+        turning_on = not bool(it.get("enabled"))
+        if turning_on and cm.needs_boss_multi(it["payload"]) and not self._boss_allowed():
+            self.app.say(tr("需要先在「联机」页打开 13 人房间，才能选择「Boss 入侵」。"), "warn")
+            self.sync()
+            return
+        it["enabled"] = turning_on
         try:
             cm.save_library(self.cm_items)
             self._sync_cmod_live()
         except OSError as e:
-            self.app.say(T("保存自定义修正参数失败：{0}", e), "err")
+            self.app.say(T("保存修正参数失败：{0}", e), "err")
             return
+        room_desc.refresh()
+        self._badge()
         self.sync()
         state = tr("已开启") if it["enabled"] else tr("已关闭")
-        self.app.say(T("自定义修正参数「{0}」{1}。", it["name"], state), "ok")
+        self.app.say(T("修正参数「{0}」{1}。", tr(it["name"]), state), "ok")
+
+    def _cm_restore_official(self):
+        from pages import custom_modifiers as cm
+        merged, added = cm.restore_official_cards(self.cm_items)
+        if added <= 0:
+            self.app.say(tr("所有官方卡片都已经在列表里了。"), "info")
+            return
+        self.cm_items = merged
+        try:
+            cm.save_library(self.cm_items)
+        except OSError as e:
+            self.app.say(T("找回官方卡片失败：{0}", e), "err")
+            return
+        self._cm_rebuild()
+        self.sync()
+        self.app.say(T("已找回 {0} 张官方卡片。", added), "ok")
 
     def _cm_random(self):
         from pages import custom_modifiers as cm
@@ -353,7 +394,7 @@ class PlayPage(Page):
         it = next((x for x in self.cm_items if x["id"] == item_id), None)
         if not it:
             return
-        if not self.app.ask(T("删掉自定义修正参数「{0}」？", it["name"])):
+        if not self.app.ask(T("删掉修正参数卡「{0}」？", tr(it["name"]))):
             return
         self.cm_items = [x for x in self.cm_items if x["id"] != item_id]
         try:
@@ -364,59 +405,77 @@ class PlayPage(Page):
             return
         self._cm_rebuild()
         self.sync()
-        self.app.say(T("已删掉：{0}。", it["name"]), "ok")
+        self.app.say(T("已删掉：{0}。", tr(it["name"])), "ok")
 
-    # ------------------------------------------------------------ 在别人房间里
-    def _build_guest(self):
-        card = ui.Card(self.view, "GUEST", "你在别人房间里", fill=ui.YELLOW)
-        self.guest_lab = card.add(ui.text(card.body, "", size=10, bold=True))
-        self.guest_note = card.add(ui.text(card.body, "", muted=True, size=9), top=4)
-        self.guest_row = self.view.row(card)
-        self.guest_row.setVisible(False)
+    # ------------------------------------------------------------ 客机只读卡片区
+    def _guest_info(self):
+        return pm.guest_info(running=bool(self.app.state.get("running")))
 
     def _is_guest(self):
-        return bool(self.app.state.get("running")) and self.status.get("role") == "guest"
+        return self._guest_info()["guest"]
 
-    def _host_items(self):
-        st = self.status
-        state = st.get("host_state") or "err"
-        items = []
-        if state == "ok":
-            h = pm.parse_host(st.get("host"))
-            if h and h["custom"]:
-                if h["cond"]:
-                    items.append(tr(pm.NAMES[h["cond"]]))
-                items += [tr(pm.NAMES[e]) for e in h["events"]]
-                if h["env"]:
-                    items.append(tr(next(n for k, n, _d, _s in pm.ENVS if k == h["env"])))
-        rule = (hl.read_status().get("host_rule") or "").strip()
-        if rule.startswith("1|"):
-            fx, rd = hl.counts(rule.split("|")[1:])
-            if fx or rd:
-                items.append(T("武装配置（固定 {0} 格、随机 {1} 格）", fx, rd))
-        return items, state
+    def _guest_host_cards(self, ginfo):
+        from pages import custom_modifiers as cm
+        cards = cm.decode_cards_sync(ginfo.get("host_cmod_cards_raw") or "")
+        if cards:
+            return cards
+        # 兼容老版房主（只发 hellbox_play、没发 hellbox_cmod_cards）
+        hp = ginfo.get("host_play")
+        if not hp or not hp.get("custom"):
+            return []
+        ids = []
+        if hp.get("env") == "ghost_town":
+            ids.append("off_ghost_town")
+        if hp.get("cond") == "reload_surprise":
+            ids.append("off_reload_surprise")
+        for ev in hp.get("events") or ():
+            oid = cm.LEGACY_TO_OFFICIAL.get(("event", ev))
+            if oid and oid not in ids:
+                ids.append(oid)
+        out = []
+        for oid in ids:
+            spec = cm.OFFICIAL_BY_ID.get(oid)
+            if spec:
+                out.append({"id": oid, "name": spec[1], "desc": spec[2], "code": ""})
+        return out
 
-    def _guest_text(self):
-        items, state = self._host_items()
-        if state == "none":
-            first = tr("房主没装 HellBox。")
-        elif state == "err":
-            first = tr("读不到房主的房间数据。")
-        elif items:
-            first = T("房主开了：{0}", tr("、").join(items))
-            if state == "old":
-                first += tr("（房主的 HellBox 是旧版，只有武装配置能跟）")
-        else:
-            first = tr("房主未开启 HellBox 版玩法。") if state == "ok" else tr("房主的 HellBox 是旧版，只有武装配置能跟，房主没定武装配置。")
-        second = tr("你这页 HellBox 版的设置现在不生效。")
-        return first, second
+    def _guest_card_on_save(self, card):
+        # 扩展点：Step 3「Host cards」在此返回下载导入回调；Batch 5 先保持只读
+        return None
 
-    def _pick_c_cond(self, _key):
-        on = self.cfg.get("cond") != "reload_surprise"
-        self.cfg["cond"] = "reload_surprise" if on else ""
-        self._save("换弹惊喜已" + ("打开" if on else "关闭") + "。")
+    def _rebuild_guest_cards(self, ginfo):
+        cards = self._guest_host_cards(ginfo)
+        sig = (
+            ginfo.get("host_hb"),
+            tuple((c["id"], c["name"], c["desc"], c.get("code", "")) for c in cards),
+            tuple(it["id"] for it in self.cm_items),
+        )
+        if sig == self._guest_sig:
+            return len(cards)
+        self._guest_sig = sig
+        ui.clear_layout(self.guest_cm_lay)
+        if not ginfo.get("host_hb"):
+            self.guest_cm_lay.addWidget(ui.text(
+                None, "房主没装 HellBox，本局按原版游玩。", muted=True, size=9))
+            return 0
+        if not cards:
+            self.guest_cm_lay.addWidget(ui.text(
+                None, "房主没有开启任何修正参数（按原版游玩）。", muted=True, size=9))
+            return 0
+        cells = []
+        for card in cards:
+            on_save = self._guest_card_on_save(card)
+            cell = ModeCell(
+                card["id"], card["name"], card["desc"], None,
+                lambda c, d=card["desc"]: tr(self.OFFICIAL_FULL.get(c.key) or d),
+                on_save=on_save, locked=True,
+            )
+            cell.set_state(True, True, "")
+            cells.append(cell)
+        self.guest_cm_lay.addWidget(ui.FlowGrid(cells))
+        return len(cards)
 
-    # ------------------------------------------------------------ 配装块
+    # ------------------------------------------------------------ 武装配置
     LO_NAMES = (
         ("perk", "天赋"), ("primary", "主武器"),
         ("sidearm", "副武器"), ("grenade", "手雷"),
@@ -433,23 +492,27 @@ class PlayPage(Page):
         self.lo_card = card
         self.better_lo_var = ui.Var(self._is_better_lo())
         self.better_lo_toggle = ui.Toggle(None, self.better_lo_var, command=self._toggle_better_lo)
+        self.better_lo_follow = ui.Follow("房主：关")
+        self.better_lo_follow.setVisible(False)
         card.row(
-            "更好的战略配备", self.better_lo_toggle,
+            "更好的战略配备", self.better_lo_toggle, self.better_lo_follow,
             help="副武器、手雷单独可选，新增并重做天赋；开着时下面多出副武器、手雷两格。",
         )
         seg = dict(font=ui.f_zh(9, True), padx=7, pady=2, shadow=2)
-        self.lo_vars, self.lo_drops, self.lo_rows = {}, {}, {}
+        self.lo_vars, self.lo_drops, self.lo_follows, self.lo_rows = {}, {}, {}, {}
         tip = ("自由 = 队友自己选；随机 = 游戏自己的随机配装（显示 ???）；选具体物品 = 固定这一格（只显示你已解锁的）。")
         for slot, name in self.LO_NAMES:
             v = ui.Var(self.lo[slot])
             d = ui.Dropdown(None, [("", "自由（队友自己选）")], v, command=lambda val, s=slot: self._lo_pick(s, val),
                             width=16, font=ui.f_zh(9, True), shadow=2)
-            self.lo_vars[slot], self.lo_drops[slot] = v, d
-            self.lo_rows[slot] = card.row(name, d, help=tip)
+            fl = ui.Follow("自由")
+            fl.setVisible(False)
+            self.lo_vars[slot], self.lo_drops[slot], self.lo_follows[slot] = v, d, fl
+            self.lo_rows[slot] = card.row(name, d, fl, help=tip)
         self.lo_copy = ui.Button(None, "抄我现在这套", self._lo_copy, kind="accent", **seg)
         self.lo_clear = ui.Button(None, "全部自由", self._lo_clear, **seg)
         self.lo_rand = ui.Button(None, "全部随机", self._lo_all_random, **seg)
-        card.row("快速设置", self.lo_copy, 6, self.lo_clear, 6, self.lo_rand)
+        self.lo_quick_row = card.row("快速设置", self.lo_copy, 6, self.lo_clear, 6, self.lo_rand)
         if self._lo_sanitize_for_mode() and "--check-ui" not in sys.argv:
             try:
                 hl.save(self.lo)
@@ -460,7 +523,20 @@ class PlayPage(Page):
         return card
 
     def _toggle_better_lo(self):
-        self._pick_c_mod("better_loadout")
+        evs = self._events()
+        if "better_loadout" in evs:
+            evs.remove("better_loadout")
+        else:
+            evs.append("better_loadout")
+        self.cfg["event"] = ",".join(e for e in pm.CUSTOM_KEYS if e in evs)
+        if self._lo_sanitize_for_mode():
+            try:
+                hl.save(self.lo)
+            except OSError:
+                pass
+        self._sync_lo_rows()
+        self._lo_fill()
+        self._save()
 
     def _is_better_lo(self):
         return "better_loadout" in self._events()
@@ -468,11 +544,11 @@ class PlayPage(Page):
     def _lo_active_slots(self):
         return hl.SLOTS if self._is_better_lo() else hl.BASE_SLOTS
 
-    def _sync_lo_rows(self):
+    def _sync_lo_rows(self, guest=False, host_better=False):
         if not getattr(self, "lo_rows", None):
             return
-        better = self._is_better_lo()
-        if hasattr(self, "better_lo_var") and self.better_lo_var.get() != better:
+        better = host_better if guest else self._is_better_lo()
+        if not guest and hasattr(self, "better_lo_var") and self.better_lo_var.get() != better:
             self.better_lo_var.set(better)
         for slot in ("sidearm", "grenade"):
             row = self.lo_rows.get(slot)
@@ -629,18 +705,16 @@ class PlayPage(Page):
         else:
             self.lo_items["loadout"] = items["loadout"]
 
-    def _lo_text(self):
+    def _lo_text(self, guest=False, ginfo=None, host_rule=None):
+        if guest:
+            if not (ginfo and ginfo.get("host_hb")):
+                return tr("房主没装 HellBox（按原版）"), ui.MUTED
+            if host_rule:
+                fx, rd = hl.counts(host_rule.values())
+                return T("房主定的：固定 {0} 格 · 随机 {1} 格", fx, rd), ui.MUTED
+            return tr("房主没设武装限制"), ui.MUTED
         slots = self._lo_active_slots()
         n = hl.locked_count(self.lo, slots)
-        st = hl.read_status() if self.app.state.get("running") else {}
-        role, rule = st.get("role"), (st.get("rule") or "").strip()
-        if role == "guest":
-            if st.get("api") not in (None, "", "ok"):
-                return T("你在别人的房间里，读不到房主的武装配置规则（{0}），照你自己的武装配置。", st.get("api")), ui.WARN
-            if rule.startswith("1|"):
-                fx, rd = hl.counts(rule.split("|")[1:])
-                return T("你在别人的房间里：房主定了固定 {0} 格、随机 {1} 格，按房主的来（你这里的设置这时不管用）。", fx, rd), ui.WARN
-            return tr("你在别人的房间里：房主没定武装配置。"), ui.MUTED
         if not n:
             return tr("已开启，但目前都是「自由」。") if self._is_better_lo() else tr("已开启，但六格都是「自由」。"), ui.MUTED
         locked = self._lo_locked()
@@ -648,94 +722,13 @@ class PlayPage(Page):
             return T("已开启，但这几格固定的是你尚未解锁的，游戏里当「自由」：{0}。换一个已解锁的即可。",
                      tr("、").join(locked)), ui.WARN
         fx, rd = hl.counts(self.lo[k] for k in slots)
-        what = T("固定 {0} 格、随机 {1} 格", fx, rd)
-        if not self.app.state.get("running"):
-            return T("已开启：{0}。启动游戏并当房主后生效。", what), ui.GOOD
-        if not st:
-            return T("已开启：{0}。正在等待游戏回应。", what), ui.WARN
-        return T("已开启：{0}。你当房主时，运行 HellBox 的队友按这套配置。", what), ui.GOOD
+        return T("固定 {0} 格 · 随机 {1} 格 · 你当房主时全队照这个选", fx, rd), ui.GOOD
 
     def _boss_allowed(self):
         return bool(build.get_eight_players())
 
-    def _custom_support(self, key):
-        if key == "reload_surprise":
-            return "self"
-        for k, _n, _d, s in pm.CUSTOM_EVENTS:
-            if k == key:
-                return s
-        return None
-
     def _events(self):
         return [e for e in pm.split_list(self.cfg.get("event")) if e in pm.CUSTOM_KEYS]
-
-    def _conflict(self, key):
-        other = pm.CONFLICTS.get(key)
-        return other if other and other in self._events() and key not in self._events() else None
-
-    FULL = {
-        "drop": "以房主时间为准，隔一阵（打击类 15 秒、别的 20 秒）在某个活着的队友身边 4～10 米落一个战略配备，掉哪些在下面的名单里挑。",
-        "emp": "电磁脉冲轮着来：开 15 秒，关 40 秒。",
-        "get_ammo_from_hits_double_reload_time": "弹匣容量减半（向上取整），每打中敌人一发，弹匣里补回一发子弹。",
-        "marksman": "只有打中弱点才有伤害，打中弱点时伤害翻倍。",
-        "super_boots": "自带心肺加速器（体力不消耗），但怪物打你的伤害 +50%。",
-        "what_goes_around": "你打到队友：队友照样受伤，同样大小的伤害也会打回你自己身上。",
-        "reload_surprise": "每次换弹，手里的枪随机换成另一把。",
-        "sidearm_saber": "每次出生把手枪换成试炼场「只有近战」里的那把军刀。",
-        "boss_invasion": "在难度 ≥ N12 的普通关卡中，全队每击杀 200 名敌人就会刷出一只对应阵营的 Boss（虫族 / 生化人 / 光能者），并在小地图显示 Boss 图标与血条。",
-        "split": "分屏：镜头不再框住全队、只跟着你自己，能走出全队的画面范围，各自去做各自的事。你当房主时，离开主画面的人周围单独刷一份怪，分开几个人就是几倍（测试中，人太多可能卡）。阵亡后镜头停 2 秒，再自动看活着的队友（W / A 上一位，S / D 下一位），增援回来后回到自己。在远处关掉，要先走回队伍画面里才会还原。只支持本机 1 名玩家。来自 CameraCTRL。",
-        "better_loadout": "副武器与手雷从天赋剥离为独立槽位（严格检测 DLC），新增装填大师 / 机动车驾驶证 / 静默协议 / 阵地核心 / 拾荒者 / 轨道火力权限六大天赋，并启用全套天赋、武器、载具与战略配备强化重做。",
-    }
-
-    def _hint_custom(self, cell):
-        full = tr(self.FULL.get(cell.key) or cell.desc)
-        other = self._conflict(cell.key)
-        if other:
-            return full + "\n" + T("不能和「{0}」一起开，请先取消「{0}」。", tr(pm.NAMES.get(other, other)))
-        if cell.key == "boss_invasion":
-            if not self._boss_allowed():
-                return full + "\n" + tr("当前未开启多人：请先到「联机」页打开 13 人房间后再选择。")
-            return full + "\n" + tr("已开启多人：你当房主时，进入 ≥N12 关卡后主客机都会自动加载对应阵营 Boss 资源；不支持无 HellBox 玩家。")
-        if cell.key == "split":
-            return full + "\n" + tr("跟随房主：你当房主，开了就是全队（装了 HellBox 的队友）一起分头行动；你在别人房间里照房主的，自己开不了。")
-        if self._custom_support(cell.key) == "team":
-            extra = tr("只在虫族、生化人关卡有。") if cell.key == "emp" else ""
-            return full + "\n" + tr("你当房主时全队都有；队友无需安装 HellBox。") + extra
-        return full + "\n" + tr("只对安装了 HellBox 的玩家有效：你当房主，队友照你的；你在别人房间，照房主的。")
-
-    def _env(self):
-        e = self.cfg.get("env") or ""
-        return e if e in pm.ENV_KEYS else ""
-
-    def _hint_env(self, cell):
-        if cell.key == "ghost_town":
-            return tr("深夜作战，只剩手电、探照灯和车灯（默认开启并跟随房主）。没装 HellBox 的队友看到正常光照，照常同玩。")
-        return ""
-
-    def _pick_env(self, key):
-        self.cfg["env"] = key
-        self._save(T("环境：{0}。下一关生效。", tr("鬼城" if key == "ghost_town" else "原版")))
-
-    def _pick_c_mod(self, key):
-        evs = self._events()
-        if key == "boss_invasion" and key not in evs and not self._boss_allowed():
-            self.app.say(tr("需要先在「联机」页打开 13 人房间，才能选择「Boss 入侵」。"), "warn")
-            self.sync()
-            return
-        if key in evs:
-            evs.remove(key)
-        elif not self._conflict(key):
-            evs.append(key)
-        self.cfg["event"] = ",".join(e for e in pm.CUSTOM_KEYS if e in evs)
-        if key == "better_loadout":
-            if self._lo_sanitize_for_mode():
-                try:
-                    hl.save(self.lo)
-                except OSError:
-                    pass
-            self._sync_lo_rows()
-            self._lo_fill()
-        self._save()
 
     def _save(self, msg=None):
         try:
@@ -769,10 +762,8 @@ class PlayPage(Page):
         if self._is_guest():
             parts.append(tr("别人房间：玩法照房主"))
         else:
-            if c["cond"] or self._events() or self._env():
-                parts.append(tr("HellBox 玩法已开启"))
             if any(it.get("enabled") for it in getattr(self, "cm_items", ())):
-                parts.append(tr("自定义修正参数已开启"))
+                parts.append(tr("修正参数已开启"))
             if hl.locked_count(self.lo, self._lo_active_slots()):
                 parts.append(tr("武装配置已开启"))
         if c.get("trial") and self.status.get("state") != "done":
@@ -787,54 +778,103 @@ class PlayPage(Page):
         self.sync()
 
     def sync(self):
+        from pages import custom_modifiers as cm
         self.sync_core()
         xf = pm.xp_freeze_on()
         if getattr(self, "_last_xp_freeze", None) != xf:
             self._last_xp_freeze = xf
             if getattr(self, "lo_drops", None):
                 self._lo_fill()
-        c = self.cfg
-        guest = self._is_guest()
+
+        ginfo = self._guest_info()
+        guest = ginfo["guest"]
         self.guest_row.setVisible(guest)
+
+        # ---- 修正参数卡区：客机只读 vs 房主编辑
+        self.cm_btn_random.setVisible(not guest)
+        self.cm_btn_import.setVisible(not guest)
+        self.cm_box.setVisible(not guest)
+        self.cm_foot.setVisible(not guest)
+        self.guest_cm_box.setVisible(guest)
+
         if guest:
-            first, second = self._guest_text()
-            self.guest_lab.config(text=first)
-            self.guest_note.config(text=second)
-        evs = self._events()
-        boss_ok = self._boss_allowed()
-        if not boss_ok and "boss_invasion" in evs:
-            evs = [e for e in evs if e != "boss_invasion"]
-            c["event"] = ",".join(e for e in pm.CUSTOM_KEYS if e in evs)
-            if "--check-ui" not in sys.argv:
-                try:
-                    pm.update_keys({"event": c["event"]})
-                except OSError:
-                    pass
-        on_cnt = (int(c["cond"] == "reload_surprise")
-                  + sum(1 for cell in self.c_mod if cell.key in evs)
-                  + sum(1 for it in getattr(self, "cm_items", ()) if it.get("enabled")))
-        total_cnt = len(self.c_cond) + len(self.c_mod) + len(getattr(self, "cm_items", ()))
-        if self.mod_card.note_lab is not None:
-            self.mod_card.note_lab.config(text=T("开了 {0} 张 · 共 {1} 张", on_cnt, total_cnt))
-        self._sync_lo_rows()
-        self._lo_sync_vars()
-        lo_text, lo_color = self._lo_text()
+            hname = ginfo["host_name"]
+            if hname:
+                btext = T("你在「{0}」的房间：这一页照房主的来，只能看。你自己的卡和设置都没丢，回到自己当房主时照旧。", hname)
+            else:
+                btext = tr("你在别人的房间：这一页照房主的来，只能看。你自己的卡和设置都没丢，回到自己当房主时照旧。")
+            self.guest_banner.lab.config(text=btext)
+            n_host = self._rebuild_guest_cards(ginfo)
+            if self.mod_card.note_lab is not None:
+                if not ginfo["host_hb"]:
+                    self.mod_card.note_lab.config(text=tr("房主没装 HellBox"))
+                elif n_host:
+                    self.mod_card.note_lab.config(text=T("房主开了 {0} 张", n_host))
+                else:
+                    self.mod_card.note_lab.config(text=tr("房主未开启"))
+        else:
+            boss_ok = self._boss_allowed()
+            # 13 人房关闭时自动取消开启中的 Boss 卡
+            boss_changed = False
+            if not boss_ok:
+                for it in self.cm_items:
+                    if it.get("enabled") and cm.needs_boss_multi(it["payload"]):
+                        it["enabled"] = False
+                        boss_changed = True
+                if boss_changed and "--check-ui" not in sys.argv:
+                    try:
+                        cm.save_library(self.cm_items)
+                        self._sync_cmod_live()
+                    except OSError:
+                        pass
+            on_cnt = sum(1 for it in self.cm_items if it.get("enabled"))
+            if self.mod_card.note_lab is not None:
+                self.mod_card.note_lab.config(text=T("开了 {0} 张 · 共 {1} 张", on_cnt, len(self.cm_items)))
+            cm_by_id = {it["id"]: it for it in self.cm_items}
+            for cell in self.cm_cells:
+                it = cm_by_id.get(cell.key)
+                if it:
+                    need_13 = cm.needs_boss_multi(it["payload"])
+                    tag = "需 13 人房" if need_13 else ""
+                    cell.set_state(bool(it.get("enabled")), True, tag)
+
+        # ---- 武装配置卡：客机只读 Follow vs 房主下拉
+        host_rule = None
+        host_better = False
+        if guest:
+            lo_st = hl.read_status()
+            host_rule = hl.parse_rule((lo_st.get("host_rule") or lo_st.get("rule") or "").strip())
+            hp = ginfo.get("host_play") or {}
+            host_better = ("better_loadout" in (hp.get("events") or ())) or bool(
+                host_rule and (host_rule.get("sidearm") or host_rule.get("grenade"))
+            )
+            self.better_lo_follow.set_text(
+                tr("原版（关）") if not ginfo["host_hb"] else (tr("房主：开") if host_better else tr("房主：关"))
+            )
+            for slot, _name in self.LO_NAMES:
+                val = (host_rule or {}).get(slot, "")
+                if val == hl.RANDOM:
+                    label = tr("随机")
+                elif val:
+                    nm = self._lo_name(slot, val) or val
+                    label = T("固定：{0}", nm)
+                else:
+                    label = tr("自由")
+                self.lo_follows[slot].set_text(label)
+
+        self.better_lo_toggle.setVisible(not guest)
+        self.better_lo_follow.setVisible(guest)
+        for slot, _name in self.LO_NAMES:
+            self.lo_drops[slot].setVisible(not guest)
+            self.lo_follows[slot].setVisible(guest)
+        self.lo_quick_row.setVisible(not guest)
+        if self.lo_quick_row.sep is not None:
+            self.lo_quick_row.sep.setVisible(not guest)
+
+        self._sync_lo_rows(guest=guest, host_better=host_better)
+        if not guest:
+            self._lo_sync_vars()
+            self._lo_refresh_unlocks()
+        lo_text, lo_color = self._lo_text(guest=guest, ginfo=ginfo, host_rule=host_rule)
         if self.lo_card.note_lab is not None:
             self.lo_card.note_lab.config(text=lo_text, fg=lo_color)
-        for cell in self.c_cond + self.c_mod:
-            s = self._custom_support(cell.key)
-            sel = c["cond"] == "reload_surprise" if cell.key == "reload_surprise" else cell.key in evs
-            enabled = s is not None and not self._conflict(cell.key)
-            tag = TAG_TEXT[s]
-            if cell.key == "boss_invasion":
-                enabled = enabled and boss_ok
-                tag = "需 13 人房"
-            cell.set_state(sel and enabled, enabled, tag)
-        for cell in self.c_env:
-            cell.set_state(cell.key == self._env(), True, TAG_TEXT["self"] if cell.key else "")
-        cm_by_id = {it["id"]: it for it in getattr(self, "cm_items", ())}
-        for cell in getattr(self, "cm_cells", ()):
-            it = cm_by_id.get(cell.key)
-            if it:
-                cell.set_state(bool(it.get("enabled")), True, "")
-        self._lo_refresh_unlocks()

@@ -4,6 +4,7 @@
 """
 import ui
 from pages import data_blocks as db
+from pages import play_modes as pm
 from pages import room_desc
 from pages.base import Page
 from PySide6.QtCore import Qt
@@ -42,6 +43,10 @@ class HardPage(Page):
         self.btn_reset_all = _small("全部恢复原版", self.reset_all)
         self.head_lay.addWidget(self.btn_reset_all, 0, VC)
 
+        self.guest_banner = ui.banner("", ui.SKY)
+        self.guest_row = self.view.row(self.guest_banner)
+        self.guest_row.setVisible(False)
+
         for group, title, color, note, rows in db.HARD_GROUPS:
             card = ui.Card(self.view, "", title, fill=color, note=note)
             for row in rows:
@@ -59,6 +64,15 @@ class HardPage(Page):
         self.view.row(self.faction_card)
         self._switch_race(self.cur_race.get())
         self._update_faction_note()
+        self.app.after(1500, self._guest_tick)
+
+    def _guest_tick(self):
+        if self.app.current is self and self.app.state.get("running"):
+            self.sync()
+        self.app.after(1500, self._guest_tick)
+
+    def on_show(self):
+        self.sync()
 
     def _slider_row(self, card_title, card, row):
         key, name, values, default, _what, help_text = row
@@ -310,4 +324,15 @@ class HardPage(Page):
 
     def sync(self):
         self.sync_core()
+        ginfo = pm.guest_info(running=bool(self.app.state.get("running")))
+        guest = ginfo["guest"]
+        self.guest_row.setVisible(guest)
+        self.btn_reset_all.setVisible(not guest)
+        if guest:
+            hname = ginfo["host_name"]
+            if hname:
+                txt = T("你在「{0}」的房间：敌人的属性、出怪和阵营增强由房主决定。你自己的设置都没丢，回到自己当房主时照旧。", hname)
+            else:
+                txt = tr("你在别人的房间：敌人的属性、出怪和阵营增强由房主决定。你自己的设置都没丢，回到自己当房主时照旧。")
+            self.guest_banner.lab.config(text=txt)
         self._update_faction_note()

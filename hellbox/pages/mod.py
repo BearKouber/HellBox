@@ -4,6 +4,7 @@ Mod 页：常驻的游戏内小功能（任务中、飞船、Bug 修复）。星
 import build
 import hellbox_options as options
 import ui
+from pages import play_modes as pm
 from pages.base import Page
 from pages.hop_rows import HopRows
 from pages.options_widgets import apply
@@ -44,8 +45,13 @@ class ModPage(Page):
         self.controls = []
         self.flags = {}
         self.dh_rows = {}
+        self.follow_widgets = {}
 
         VC = ui.Qt.AlignmentFlag.AlignVCenter
+
+        self.guest_banner = ui.banner("", ui.SKY)
+        self.guest_row = self.view.row(self.guest_banner)
+        self.guest_row.setVisible(False)
 
         self.obs_card = ui.Box(None, fill=ui.SKY, border=2, shadow=4, pad=(14, 10, 14, 10))
         self.obs_card.lay.addWidget(ui.Label("游戏里也装着 Obsidian，两边一起用", font=ui.f_zh(10, True)))
@@ -59,7 +65,7 @@ class ModPage(Page):
         self.carry_on = ui.Var(build.get_carry_vehicle())
         self.carry_toggle = self._ctl(ui.Toggle(None, self.carry_on, command=self.apply_carry))
         self._row(mission, "带箱子上车", "搬箱子时对着载具按 E，能带着箱子上车。下车后箱子会卡在手上，到传送带前可交互放下。",
-                  note=ui.tags("host"), toggle=self.carry_toggle)
+                  note=ui.tags("host"), toggle=self.carry_toggle, follow_key="carry")
         self.drop_key = ui.Var(cfg["drop_key"] if cfg["drop_key"] in options.DROP_KEYS else "x")
         self.seg_drop = self._ctl(ui.Segmented(None, DROP_KEYS, self.drop_key, command=self.set_drop_key,
                                                font=ui.f_zh(9, True), padx=7, pady=2, shadow=2))
@@ -68,13 +74,13 @@ class ModPage(Page):
                                                      width=7, font=ui.f_zh(9, True), shadow=2))
         self._row(mission, "丢支援装备",
                   "房主定开不开；开着时每人用自己选的键。键盘按选好的键、手柄按住交互键（A）0.6 秒，丢下支援武器或背包。右边下拉：同时有武器和背包时先丢哪个。",
-                  note=ui.tags("host"), extras=(self.seg_drop, self.drop_first_drop), flag="drop")
+                  note=ui.tags("host"), extras=(self.seg_drop, self.drop_first_drop), flag="drop", follow_key="drop")
         self.supply_key = ui.Var(cfg["supply_key"] if cfg["supply_key"] in options.SUPPLY_KEYS else "5")
         self.seg_supply = self._ctl(ui.Segmented(None, SUPPLY_KEYS, self.supply_key, command=self.set_supply_key,
                                                  font=ui.f_zh(9, True), padx=7, pady=2, shadow=2))
         self._row(mission, "补给背包自己用",
                   "背着补给背包时随时给自己补一次弹药，背包少一格。键盘按右边选的数字键，手柄按住换弹键（RB）0.6 秒。房主定开不开，按键按你自己的。",
-                  note=ui.tags("host"), extras=(self.seg_supply,), flag="supply", credit=LHGRZR)
+                  note=ui.tags("host"), extras=(self.seg_supply,), flag="supply", credit=LHGRZR, follow_key="supply")
         h = self.hop = HopRows(self)
         h.toggle(mission, "bolt_reload", "建构自动装填",
                  "M2016 “建构” 不用按 R：打一发、松开开火就自动补一发，弹仓总是满的或只少一发。"
@@ -82,7 +88,7 @@ class ModPage(Page):
                  credit=HALFSUGAR, note=ui.tags("self"))
         self._dh_row(mission, "自动定位任务位置",
                      "黄色问号表示的未定位目标一开局就显示在地图上。跟随房主。",
-                     "dh_hidden", OCT, tag="host")
+                     "dh_hidden", OCT, tag="host", follow_key="dh_hidden")
         self._row(mission, "战备输入优化",
                   "键盘输完战备指令后，最后按的那个方向键不会再让潜兵走一步，要松开再按才走（和输任务指令一样）。手柄的战备指令在十字键上，本来就没有这个问题。",
                   note=ui.tags("self"), flag="strat_nostep")
@@ -112,12 +118,21 @@ class ModPage(Page):
                      "QoL 的选项名不再显示成「LOC:……」，统一装进 MOD SETTINGS 列表。",
                      "dh_qol_fix", DOGGO_OCT)
         self.view.row(fix)
+        self.app.after(1500, self._guest_tick)
+
+    def _guest_tick(self):
+        if self.app.current is self and self.app.state.get("running"):
+            self.sync()
+        self.app.after(1500, self._guest_tick)
+
+    def on_show(self):
+        self.sync()
 
     def _ctl(self, w):
         self.controls.append(w)
         return w
 
-    def _row(self, card, title, help_text, note=None, extras=(), toggle=None, flag=None, credit=None):
+    def _row(self, card, title, help_text, note=None, extras=(), toggle=None, flag=None, credit=None, follow_key=None):
         if flag:
             self.flags[flag] = ui.Var(options.load()[flag])
             toggle = self._ctl(ui.Toggle(None, self.flags[flag], command=lambda: self._flag(flag)))
@@ -129,9 +144,14 @@ class ModPage(Page):
             gap.setFixedSize(73, 1)
             toggle = gap
         items.append(toggle)
+        if follow_key:
+            fl = ui.Follow("房主：关")
+            fl.setVisible(False)
+            items.append(fl)
+            self.follow_widgets[follow_key] = (toggle, fl)
         return card.row(title, *items, help=help_text, sub=note, credit=credit)
 
-    def _dh_row(self, card, title, help_text, flag, credit, extras=(), tag=None):
+    def _dh_row(self, card, title, help_text, flag, credit, extras=(), tag=None, follow_key=None):
         note = ui.Label("", font=ui.f_zh(9), fg=ui.MUTED)
         note.setVisible(False)
         if tag:
@@ -140,7 +160,7 @@ class ModPage(Page):
             sl.addWidget(note, 0, ui.Qt.AlignmentFlag.AlignVCenter)
         else:
             sub = note
-        self._row(card, title, help_text, note=sub, extras=extras, flag=flag, credit=credit)
+        self._row(card, title, help_text, note=sub, extras=extras, flag=flag, credit=credit, follow_key=follow_key)
         self.dh_rows[flag] = (self.controls[-1], note)
 
     def _flag(self, key):
@@ -220,18 +240,40 @@ class ModPage(Page):
                 var.set(cfg[key])
         if self.carry_on.get() != build.get_carry_vehicle():
             self.carry_on.set(build.get_carry_vehicle())
+        ginfo = pm.guest_info(running=bool(self.app.state.get("running")))
+        guest = ginfo["guest"]
+        self.guest_row.setVisible(guest)
+        if guest:
+            hname = ginfo["host_name"]
+            if hname:
+                txt = T("你在「{0}」的房间：标着「跟随房主」的 4 项照房主的开 / 关，只能看；按键、先丢哪个和标着「只影响自己」的项仍是你自己选。", hname)
+            else:
+                txt = tr("你在别人的房间：标着「跟随房主」的 4 项照房主的开 / 关，只能看；按键、先丢哪个和标着「只影响自己」的项仍是你自己选。")
+            self.guest_banner.lab.config(text=txt)
+        fl_map = ginfo["follow"] if (guest and ginfo["host_hb"]) else {}
+        for fkey, (tog, flw) in self.follow_widgets.items():
+            tog.setVisible(not guest)
+            flw.setVisible(guest)
+            if guest:
+                if not ginfo["host_hb"]:
+                    flw.set_text(tr("原版（关）"))
+                else:
+                    flw.set_text(tr("房主：开") if fl_map.get(fkey) else tr("房主：关"))
+
+        eff_drop = bool(fl_map.get("drop")) if guest else bool(cfg["drop"])
+        eff_supply = bool(fl_map.get("supply")) if guest else bool(cfg["supply"])
         drop_key = cfg["drop_key"] if cfg["drop_key"] in options.DROP_KEYS else "x"
         if self.drop_key.get() != drop_key:
             self.drop_key.set(drop_key)
-        self.seg_drop.set_enabled(live and cfg["drop"])
+        self.seg_drop.set_enabled(live and eff_drop)
         drop_first = cfg["drop_first"] if cfg["drop_first"] in options.DROP_FIRST else ""
         if self.drop_first.get() != drop_first:
             self.drop_first.set(drop_first)
-        self.drop_first_drop.set_enabled(live and cfg["drop"])
+        self.drop_first_drop.set_enabled(live and eff_drop)
         supply_key = cfg["supply_key"] if cfg["supply_key"] in options.SUPPLY_KEYS else "5"
         if self.supply_key.get() != supply_key:
             self.supply_key.set(supply_key)
-        self.seg_supply.set_enabled(live and cfg["supply"])
+        self.seg_supply.set_enabled(live and eff_supply)
         dh = build.dive_harder_on()
         for key, (toggle, note) in self.dh_rows.items():
             if dh:

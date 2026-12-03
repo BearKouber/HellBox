@@ -234,22 +234,33 @@ def own_hex():
 
 
 def play_items():
+    from pages import custom_modifiers as cm
     from pages import host_loadout as hl
     from pages import play_modes as pm
     cfg, lo = pm.load(), hl.load()
     items = []
     custom = cfg.get("custom") == "1"
     evs = pm.split_list(cfg.get("event"))
-    if custom and cfg.get("env") == "ghost_town":
+    mech = (cm.active_merged().get("mechanics") or {})
+    if (custom and cfg.get("env") == "ghost_town") or mech.get("env_mode") == "ghost_town":
         items.append("ghost_town")
     if lo.get("on") == "1" and hl.locked_count(lo):
         items.append("limit")
-    if custom and "drop" in evs and pm.split_list(cfg.get("drop")):
+    if (custom and "drop" in evs and pm.split_list(cfg.get("drop"))) or mech.get("drop_on"):
         items.append("drop")
     if custom:
         items += [EVENT_WORD[e] for e in evs if e in EVENT_WORD]
         if cfg.get("cond") == "reload_surprise":
             items.append("reload")
+    for mk, wk in (
+        ("emp_on", "emp"), ("hit_ammo_on", "ammo"), ("marksman_on", "marksman"),
+        ("boots_on", "boots"), ("wga_on", "retaliate"), ("boss_invasion", "boss_invasion"),
+        ("boss_on", "boss_invasion"), ("reload_surprise", "reload"),
+    ):
+        if mech.get(mk) and wk not in items:
+            items.append(wk)
+    if mech.get("sidearm") == "saber" and "saber" not in items:
+        items.append("saber")
     return items
 
 

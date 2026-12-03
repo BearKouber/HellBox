@@ -323,3 +323,51 @@ def parse_host(raw):
     return {"custom": parts[1] == "1", "cond": parts[2] if parts[2] == "reload_surprise" else "",
             "events": [e for e in CUSTOM_KEYS if e in split_list(parts[3])],
             "env": parts[4] if parts[4] in ENV_KEYS else ""}
+
+
+def parse_host_follow(raw):
+    """解析 HellBoxFollow 的 HBF1|key=1;key=0 串。"""
+    if not isinstance(raw, str) or not raw.startswith("HBF1|"):
+        return {}
+    out = {}
+    for item in raw[5:].split(";"):
+        if "=" not in item:
+            continue
+        k, v = item.split("=", 1)
+        k = k.strip()
+        if not k:
+            continue
+        if v in ("1", "true"):
+            out[k] = True
+        elif v in ("0", "false"):
+            out[k] = False
+        else:
+            out[k] = v
+    return out
+
+
+def guest_info(running=True):
+    """读取客机看到的房主状态（游戏未运行时一律返回 guest=False，防止残留状态文件误锁界面）。"""
+    empty = {
+        "guest": False, "host_name": "", "host_state": "", "host_hb": False,
+        "follow": {}, "host_play": None, "host_cmod_cards_raw": "",
+    }
+    if not running:
+        return empty
+    st = read_status()
+    if st.get("role") != "guest":
+        return empty
+    follow = parse_host_follow(st.get("host_follow") or "")
+    host_play = parse_host(st.get("host") or "")
+    host_state = st.get("host_state") or "none"
+    cards_raw = st.get("host_cmod_cards") or ""
+    host_hb = (host_state == "ok") or bool(follow) or bool(cards_raw)
+    return {
+        "guest": True,
+        "host_name": (st.get("host_name") or "").strip(),
+        "host_state": host_state,
+        "host_hb": host_hb,
+        "follow": follow,
+        "host_play": host_play,
+        "host_cmod_cards_raw": cards_raw,
+    }
