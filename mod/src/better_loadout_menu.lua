@@ -37,7 +37,19 @@ do
 	function BL.is_active_game()
 		local hp = rawget(_G, "HellBoxPlay")
 
-		return type(hp) == "table" and type(hp.is_better_loadout) == "function" and hp.is_better_loadout() == true
+		if not (type(hp) == "table" and type(hp.is_better_loadout) == "function" and hp.is_better_loadout() == true) then
+			return false
+		end
+
+		local boot = rawget(_G, "Boot")
+		local sm = type(boot) == "table" and boot.state_machine
+		local st = sm and type(sm.get_current_state) == "function" and sm:get_current_state()
+
+		if type(st) == "table" and st.provinggrounds_seed and st.provinggrounds_seed ~= 0 then
+			return false
+		end
+
+		return true
 	end
 
 	--------------------------------------------------------------------------
@@ -69,19 +81,19 @@ do
 			name = "perk_mysterious",
 			icon = "perk_mysterious_01",
 			zh = "静默协议",
-			desc = "脱战8秒后进入烟雾级隐身；2米内有敌军持续3秒才会被发现，仅开枪/丢出战备球/扶人/乘载具/受击破隐（消音「忍者」开枪不破隐）；破隐前1.5秒伤害+100%。",
+			desc = "脱战8秒后进入烟雾级隐身；距敌军身体/车体碰撞边缘2米内持续3秒才会被发现，仅开枪/丢出战备球/扶人/乘载具/受击破隐（消音「忍者」5秒内造成伤害超过3秒破隐）；破隐前1.5秒武器伤害+100%。",
 		},
 		{
 			name = "perk_fortress_core",
 			icon = "perk_fortress_core_01",
 			zh = "阵地核心",
-			desc = "位于自己已部署绿色战备30米内时，自身伤害/防御/移速+25%，对应防御塔伤害/防御/范围+25%（非防御塔绿战备仅伤害+25%）；不在范围内则自身伤害/防御/移速-25%，且距离自己30米外的己方防御塔伤害/防御/范围-25%。",
+			desc = "位于自己已部署绿色战备或守卫中的有血量阵地任务（不含人质）30米内时，自身伤害/防御/移速+25%，对应防御塔伤害/防御/范围+25%（轨道炮炮台额外可反重甲，非防御塔绿战备仅伤害+25%）；不在范围内则自身与30米外己方防御塔对应属性-25%。",
 		},
 		{
 			name = "perk_scavenger",
 			icon = "perk_scavenger_01",
 			zh = "拾荒者",
-			desc = "初始个人全属性伤害为70%，本局每拾取1个样本增加5%伤害，仅对选用该天赋者生效。",
+			desc = "初始个人全属性伤害为70%，本局每拾取1个样本增加5%伤害（无上限）与1%移速（移速上限+15%），仅对选用该天赋者生效。",
 		},
 		{
 			name = "perk_orbital_authority",
@@ -99,7 +111,7 @@ do
 
 	-- 增强后的 4 个原版天赋在「更好的战略配备」开启时的说明文本
 	BL.ENHANCED_PERK_DESC = {
-		perk_lasersight = "激光瞄准线；激光瞄准单位绿色战备优先攻击；仅直射武器生效：战备武器暴击+75%、主/副武器暴击+25%（三叉戟不享受增伤）、射程+50%。",
+		perk_lasersight = "激光瞄准线；激光瞄准单位绿色战备优先攻击；仅直射武器生效：战备武器暴击+75%、主/副武器暴击+25%、射程+50%（对三叉戟不生效）。",
 		perk_heavy_armor = "重型护甲防护；移除移速惩罚，免疫击倒效果，受到伤害减免25%。",
 		perk_strong_arm = "远投强化；近战伤害+50，受击判定增至2个目标（最多一次打两个）。",
 		perk_precision_call_in = "呼叫时间降低50%；有冷却的蓝色战备选1个局内给2个且独立算冷却，但被复制战备的冷却时间延长至125%。",
@@ -477,7 +489,7 @@ do
 		pcall(gui.text, gui, text, pos, color)
 
 		if prev_font and gui.current_font ~= prev_font then
-			pcall(gui.set_current_font, gui, prev_font)
+			gui.current_font = prev_font
 		end
 	end
 
@@ -702,21 +714,116 @@ do
 		avp.groups = st.filtered_perk_groups
 	end
 
+	-- 将选装备界面的自定义天赋格（含 host_loadout 暂存的 hb_orig）净化为原版合法占位天赋
+	local function sanitize_extra_perk_slot(m)
+		local slot = type(m) == "table" and m.loadout_menu and m.loadout_menu[1]
+
+		if type(slot) ~= "table" then
+			return
+		end
+
+		local item1 = slot.item
+		local pname = type(item1) == "table" and item1.name or nil
+		local orig1 = slot.hb_orig
+		local oname = type(orig1) == "table" and orig1.name or nil
+
+		if (pname and BL.EXTRA_PERK_MAP[pname]) or (oname and BL.EXTRA_PERK_MAP[oname]) then
+			local ok, fallback = pcall(LoadoutSettings.get_item, "perks", SAFE_VANILLA_PERK)
+
+			if ok and type(fallback) == "table" then
+				if pname and BL.EXTRA_PERK_MAP[pname] then
+					slot.item = table.clone(fallback)
+				end
+
+				if oname and BL.EXTRA_PERK_MAP[oname] then
+					slot.hb_orig = table.clone(fallback)
+				end
+			end
+		end
+	end
+
+	-- 构造仅包含合法原版天赋的分组（供 o_exit 期间临时限制原版 / host_loadout 的随机池）
+	local function build_vanilla_perk_groups(st, cur_groups)
+		local src = (type(st) == "table" and type(st.orig_perk_groups) == "table") and st.orig_perk_groups or cur_groups
+
+		if type(src) ~= "table" then
+			return cur_groups
+		end
+
+		local out_nosplit = {}
+		local out_all_vanilla = {}
+
+		for _, g in ipairs(src) do
+			if type(g) == "table" and type(g.items) == "table" then
+				local kept_nosplit = {}
+				local kept_vanilla = {}
+
+				for _, it in ipairs(g.items) do
+					if type(it) == "table" and type(it.name) == "string" and not BL.EXTRA_PERK_MAP[it.name] then
+						kept_vanilla[#kept_vanilla + 1] = it
+
+						if not BL.SPLIT_PERKS[it.name] then
+							kept_nosplit[#kept_nosplit + 1] = it
+						end
+					end
+				end
+
+				if #kept_nosplit > 0 then
+					local ng = {}
+
+					for k, v in pairs(g) do
+						ng[k] = v
+					end
+
+					ng.items = kept_nosplit
+					out_nosplit[#out_nosplit + 1] = ng
+				end
+
+				if #kept_vanilla > 0 then
+					local ng = {}
+
+					for k, v in pairs(g) do
+						ng[k] = v
+					end
+
+					ng.items = kept_vanilla
+					out_all_vanilla[#out_all_vanilla + 1] = ng
+				end
+			end
+		end
+
+		if #out_nosplit > 0 then
+			return out_nosplit
+		end
+
+		if #out_all_vanilla > 0 then
+			return out_all_vanilla
+		end
+
+		return src
+	end
+
 	-- 切预设或离开选装备界面前：把真实选择记入本地偏好，并确保原版格子里不留新天赋对象（防原版存盘崩）
 	local function snapshot_and_sanitize_menu(m)
 		local st = type(m) == "table" and m.hb_bl
 
 		if not st then
+			sanitize_extra_perk_slot(m)
+
 			return
 		end
 
 		local item1 = m.loadout_menu and m.loadout_menu[1] and m.loadout_menu[1].item
 		local pname = type(item1) == "table" and item1.name or nil
+		local lock_p = host_rule_val("perks")
+		local perk_locked = (lock_p ~= nil and lock_p ~= "?")
 
-		if pname and BL.EXTRA_PERK_MAP[pname] then
-			st.custom_perk = pname
-		elseif pname and not BL.SPLIT_PERKS[pname] then
-			st.custom_perk = nil
+		if not perk_locked and not m.random_loadout then
+			if pname and BL.EXTRA_PERK_MAP[pname] then
+				st.custom_perk = pname
+			elseif pname and not BL.SPLIT_PERKS[pname] then
+				st.custom_perk = nil
+			end
 		end
 
 		local fav = m.loadout_index or st.last_fav or 1
@@ -724,14 +831,17 @@ do
 		if fav >= 1 and fav <= 3 then
 			local pref = get_pref(st.pad, fav)
 
-			pref.perk = st.custom_perk
+			if not perk_locked then
+				pref.perk = st.custom_perk
+			end
+
 			pref.sidearm = st.sidearm
 			pref.grenade = st.grenade
 			save_prefs()
 		end
 
 		-- 记录本机手柄的实际选择（供出生发装 & better_perks 使用）
-		local final_perk = st.shown_extra_perk or st.custom_perk or pname or SAFE_VANILLA_PERK
+		local final_perk = (perk_locked and lock_p) or st.shown_extra_perk or st.custom_perk or pname or SAFE_VANILLA_PERK
 
 		BL.active_sel[st.pad] = {
 			perk = final_perk,
@@ -740,11 +850,66 @@ do
 		}
 
 		-- 净化原版格子：若为新天赋则暂替为合法原版天赋，保证 SaveManager 写档 100% 安全
-		if pname and BL.EXTRA_PERK_MAP[pname] and m.loadout_menu and m.loadout_menu[1] then
-			local ok, fallback = pcall(LoadoutSettings.get_item, "perks", SAFE_VANILLA_PERK)
+		sanitize_extra_perk_slot(m)
+	end
 
-			if ok and type(fallback) == "table" then
-				m.loadout_menu[1].item = table.clone(fallback)
+	-- o_exit 后将本次统一抽取的天赋同步到 SaveManager.random_loadout 与 HellBoxHostLoadout.draws，确保三处同源
+	local function sync_drawn_perks_after_exit(self)
+		local players = self.parent and self.parent.players
+
+		if type(players) ~= "table" or type(self.option_menus) ~= "table" then
+			return
+		end
+
+		local hl = rawget(_G, "HellBoxHostLoadout")
+		local sm = rawget(_G, "SaveManager")
+		local gs = rawget(_G, "GameSettings")
+		local um = rawget(_G, "UserManager")
+
+		for i, m in ipairs(self.option_menus) do
+			local pl = players[i]
+			local pad = type(pl) == "table" and pl.pad_number
+
+			if pad ~= nil and pl.player_go and pl.player_go:owned() then
+				local drawn = BL.drawn_extra[pad]
+				local picked = type(drawn) == "table" and drawn.perk or nil
+
+				if type(picked) == "string" and picked ~= "" then
+					local vanilla_perk = BL.EXTRA_PERK_MAP[picked] and SAFE_VANILLA_PERK or picked
+
+					if type(hl) == "table" and type(hl.draws) == "table" and type(hl.draws[pad]) == "table"
+							and hl.draws[pad].perk ~= nil then
+						hl.draws[pad].perk = vanilla_perk
+					end
+
+					local ok_u, using_rnd = pcall(pl.player_go.get, pl.player_go, "using_random_loadout")
+
+					if ok_u and using_rnd and type(sm) == "table" then
+						local is_main = rawget(_G, "IS_PS4")
+							or (type(gs) == "table" and type(gs.get_main_pad_number) == "function" and pad == gs.get_main_pad_number())
+
+						if is_main and type(um) == "table" and type(um.get_user_id) == "function" then
+							local ok_id, uid = pcall(um.get_user_id, um, pad)
+
+							if ok_id and uid ~= nil then
+								local ok_rl, rl = pcall(sm.user_get, sm, "random_loadout", uid)
+
+								if ok_rl and type(rl) == "table" then
+									rl.perk = vanilla_perk
+									pcall(sm.user_set, sm, "random_loadout", rl, uid)
+								end
+							end
+						else
+							local rkey = "random_loadout_" .. tostring(pad)
+							local ok_rl, rl = pcall(sm.get, sm, rkey)
+
+							if ok_rl and type(rl) == "table" then
+								rl.perk = vanilla_perk
+								pcall(sm.set, sm, rkey, rl)
+							end
+						end
+					end
+				end
 			end
 		end
 	end
@@ -1351,7 +1516,7 @@ do
 		local perk_pos = Vector3(5, y_perk, z)
 		local perk_sz = Vector2(w - 10, 90)
 		local is_remote_rand = (not is_mine) and (player_go:get("using_random_loadout") == true)
-		local perk_rand = is_remote_rand or slot_is_random(m, "perks")
+		local perk_rand = (is_remote_rand and not slot_is_locked("perks")) or slot_is_random(m, "perks")
 		local perk_lock = slot_is_locked("perks")
 
 		gui:image("listbox_01", perk_pos, perk_sz, Color(120, 255, 255, 255))
@@ -1393,7 +1558,7 @@ do
 		local y_prim = y_perk - 96
 		local prim_pos = Vector3(5, y_prim, z)
 		local prim_sz = Vector2(w - 10, 90)
-		local prim_rand = is_remote_rand or slot_is_random(m, "primary_weapon")
+		local prim_rand = (is_remote_rand and not slot_is_locked("primary_weapon")) or slot_is_random(m, "primary_weapon")
 		local prim_lock = slot_is_locked("primary_weapon")
 
 		gui:image("listbox_01", prim_pos, prim_sz, Color(120, 255, 255, 255))
@@ -1453,7 +1618,7 @@ do
 
 		-- 左格：副武器
 		local s_def = BL.SIDEARM_MAP[st.shown_sidearm] or BL.SIDEARMS[1]
-		local s_rand = is_remote_rand or slot_is_random(m, "sidearm")
+		local s_rand = (is_remote_rand and not slot_is_locked("sidearm")) or slot_is_random(m, "sidearm")
 		local s_lock = slot_is_locked("sidearm")
 
 		gui:image("listbox_01", left_pos, ex_sz, Color(120, 255, 255, 255))
@@ -1488,7 +1653,7 @@ do
 
 		-- 右格：手雷
 		local g_def = BL.GRENADE_MAP[st.shown_grenade] or BL.GRENADES[1]
-		local g_rand = is_remote_rand or slot_is_random(m, "grenade")
+		local g_rand = (is_remote_rand and not slot_is_locked("grenade")) or slot_is_random(m, "grenade")
 		local g_lock = slot_is_locked("grenade")
 
 		gui:image("listbox_01", right_pos, ex_sz, Color(120, 255, 255, 255))
@@ -1531,7 +1696,7 @@ do
 				local sup = s_item and (m.item_upgrades[s_item.name] or entry.upgrade_value or 0) or 0
 				local isz = Vector2(unpack(self.stratagem_icon_size))
 
-				if is_remote_rand or slot_is_random(m, "stratagems", entry.id) then
+				if (is_remote_rand and not slot_is_locked("stratagems", entry.id)) or slot_is_random(m, "stratagems", entry.id) then
 					gui:image("loadout_random", Vector3(sx, y_st_box + 5, z + 10), isz)
 				elseif s_item then
 					MenuScreenBase:draw_stratagem_icon(nil, gui, s_item, sup, Vector3(sx, y_st_box + 5, z + 10), isz)
@@ -1911,12 +2076,23 @@ do
 			end
 
 			if BL.is_active_live() and not self.is_proving_ground_trial then
+				-- 2026-12-03：每一栏按那个玩家实际受的房主规则画锁 / ???（队友没跟规则就照他自己的）
+				local hl = rawget(_G, "HellBoxHostLoadout")
+
+				if type(hl) == "table" and type(hl.with_column) == "function" then
+					return hl.with_column(player_go, draw_better_menu, self, dt, gui, hd_gui_s, hd_gui, w, h, z, m, profile, player_go, mine)
+				end
+
 				return draw_better_menu(self, dt, gui, hd_gui_s, hd_gui, w, h, z, m, profile, player_go, mine)
 			end
 
-			-- 没开「更好的战略配备」时确保恢复原版天赋池并清空同步数据
-			if mine and type(m) == "table" and m.hb_bl then
-				apply_perk_filter(m, m.hb_bl, false)
+			-- 没开「更好的战略配备」时确保恢复原版天赋池、净化自定义天赋格并清空同步数据
+			if mine and type(m) == "table" then
+				if m.hb_bl then
+					apply_perk_filter(m, m.hb_bl, false)
+				end
+
+				sanitize_extra_perk_slot(m)
 			end
 
 			if mine then
@@ -1935,6 +2111,8 @@ do
 				if BL.is_active_live() and type(m) == "table" and m.hb_bl then
 					pcall(snapshot_and_sanitize_menu, m)
 					m.hb_bl.last_fav = nil
+				elseif type(m) == "table" then
+					pcall(sanitize_extra_perk_slot, m)
 				end
 
 				return o_view(self, m, ...)
@@ -1943,11 +2121,45 @@ do
 
 		if type(o_exit) == "function" then
 			cls.on_exit = function(self, ...)
-				if BL.is_active_live() and type(self.option_menus) == "table" then
-					pcall(draw_random_extras, self)
+				if type(self.option_menus) == "table" then
+					if BL.is_active_live() and not self.is_proving_ground_trial then
+						pcall(draw_random_extras, self)
 
-					for _, m in ipairs(self.option_menus) do
-						pcall(snapshot_and_sanitize_menu, m)
+						local saved_groups = {}
+
+						for _, m in ipairs(self.option_menus) do
+							pcall(snapshot_and_sanitize_menu, m)
+
+							local avp = type(m) == "table" and m.available_items and m.available_items.perks
+							local st = type(m) == "table" and m.hb_bl
+
+							if type(avp) == "table" and type(avp.groups) == "table" then
+								saved_groups[avp] = avp.groups
+								avp.groups = build_vanilla_perk_groups(st, avp.groups)
+							end
+						end
+
+						local res = { pcall(o_exit, self, ...) }
+
+						for avp, orig_g in pairs(saved_groups) do
+							avp.groups = orig_g
+						end
+
+						if not res[1] then
+							error(res[2], 0)
+						end
+
+						pcall(sync_drawn_perks_after_exit, self)
+
+						return unpack(res, 2)
+					else
+						for _, m in ipairs(self.option_menus) do
+							if type(m) == "table" and m.hb_bl then
+								pcall(apply_perk_filter, m, m.hb_bl, false)
+							end
+
+							pcall(sanitize_extra_perk_slot, m)
+						end
 					end
 				end
 
@@ -1961,6 +2173,26 @@ do
 	--------------------------------------------------------------------------
 	-- 出生发装（副武器、手雷、真实天赋绑定）+ 房间成员天赋同步
 	--------------------------------------------------------------------------
+	-- 和原版 InventoryComponent 出生发装读同一个存档开关：这次出生用不用随机配装
+	local function uses_random_loadout(pad)
+		local ok, yes = pcall(function()
+			local sm = rawget(_G, "SaveManager")
+			local gs = rawget(_G, "GameSettings")
+
+			if type(sm) ~= "table" then
+				return false
+			end
+
+			if rawget(_G, "IS_PS4") or (type(gs) == "table" and pad == gs.get_main_pad_number()) then
+				return sm:user_get("use_random_loadout", UserManager:get_user_id(pad)) and true or false
+			end
+
+			return sm:get("use_random_loadout_" .. tostring(pad)) and true or false
+		end)
+
+		return ok and yes == true
+	end
+
 	local function resolve_player_selection(pad)
 		pad = pad or 1
 
@@ -1981,9 +2213,16 @@ do
 		local lock_s = host_rule_val("sidearm")
 		local lock_g = host_rule_val("grenade")
 
-		local perk = (lock_p and lock_p ~= "?" and lock_p) or drawn.perk or sel.perk
-		local sidearm = (lock_s and lock_s ~= "?" and lock_s) or drawn.sidearm or sel.sidearm or "weapon_pistol"
-		local grenade = (lock_g and lock_g ~= "?" and lock_g) or drawn.grenade or sel.grenade or "grenade_frag"
+		-- 上次抽的随机结果只在这次确实是随机时才用（整套随机看原版存档开关，单格看房主「?」），
+		-- 否则跳过选装备界面快开时会拿上一局的随机天赋叠在原版预设天赋上
+		local rnd = uses_random_loadout(pad)
+		local d_perk = (rnd or lock_p == "?") and drawn.perk or nil
+		local d_side = (rnd or lock_s == "?") and drawn.sidearm or nil
+		local d_gren = (rnd or lock_g == "?") and drawn.grenade or nil
+
+		local perk = (lock_p and lock_p ~= "?" and lock_p) or d_perk or sel.perk
+		local sidearm = (lock_s and lock_s ~= "?" and lock_s) or d_side or sel.sidearm or "weapon_pistol"
+		local grenade = (lock_g and lock_g ~= "?" and lock_g) or d_gren or sel.grenade or "grenade_frag"
 
 		return perk, sidearm, grenade
 	end

@@ -5,11 +5,11 @@ HellBox：HD1 工具箱
 打包：  python hellbox\\make_exe.py
 """
 
-import io
+import gc
 import os
+import queue
 import sys
 import threading
-from contextlib import redirect_stdout
 try:
     from i18n import T, tr
 except ImportError:
@@ -22,7 +22,7 @@ except ImportError:
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import paths  # noqa: E402
 
-from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtCore import Qt, QTimer  # noqa: E402
 from PySide6.QtGui import QIcon  # noqa: E402
 from PySide6.QtWidgets import QApplication, QStackedWidget, QWidget  # noqa: E402
 
@@ -32,9 +32,32 @@ import logbook  # noqa: E402
 import netrec_index  # noqa: E402
 import ui  # noqa: E402
 
-VERSION = "V1.19.7"  # 2026-12-02 1.19.7：回放默认公共视角（原游戏同屏 + 分屏兼容，全员分散优先跟1号位/录像拥有者）、新增公共/跟随一键切换按钮与V键、修复点击玩家HUD切换跟随视角
+VERSION = "V1.19.9"  # 2026-12-03 1.19.9：在 1.19.8 上合入 V1.20.0 全部玩法自定义（自定义修正参数工坊、139 项注册表、随机玩法、目标×词条合体、VIP / 护卫 / 大魔王、ECA 规则、分享码），并修复审查出的闪退（不存在的状态 / 背包命令、编造的战备名、移速每帧累乘、跨局残留单位）、11 组 hook 延迟补装、客机修正参数被清零；做不到的词条标「暂不可用」并移出随机池。1.19.8：修复恢复字体闪退、刷怪失败泄漏队列计数；合入 PR #4（半糖）静默协议持续不可索敌、接近破隐按碰撞边缘 2 米
 VERSION_NOTE = ""
 POLL_MS = 2000
+GC_INTERVAL_MS = 30000
+
+
+class _BgPool:
+    """固定数量 daemon 后台线程，避免高频轮询反复创建/销毁线程，且退出不阻塞。"""
+
+    def __init__(self, size=3):
+        self._q = queue.Queue()
+        for i in range(size):
+            threading.Thread(target=self._run, name=f"hellbox-bg-{i}", daemon=True).start()
+
+    def submit(self, fn):
+        self._q.put(fn)
+
+    def _run(self):
+        while True:
+            fn = self._q.get()
+            try:
+                fn()
+            except Exception as e:
+                logbook.exception("HellBox 后台", e)
+            finally:
+                self._q.task_done()
 MASTER_HELP = ("核心：HellBox 总开关\n打开 = 安装 HellBox；关闭 = 游戏换回原版文件"
                "\n调整时游戏不能启动")
 DEV_FILE = os.path.join(os.environ.get("APPDATA", ""), "Arrowhead", "Helldivers", "hellbox", "dev.txt")
@@ -104,14 +127,19 @@ class App(QWidget):
         self.old_told = False
         self.unknown_told = False
         self.bridge = ui.Bridge()
+        self._bg_pool = _BgPool(size=3)
         self.pages = []
         self.current = None
         self.root = self
         self.version, self.version_note = VERSION, VERSION_NOTE
 
+        self.dev_build = paths.is_dev_build()
         note = VERSION_NOTE
-        if not note and os.path.isfile(os.path.join(paths.MOD, "data_full")):
-            note = "全数据版"
+        if not note:
+            if self.dev_build:
+                note = "开发者全数据版"
+            elif "--public-preview" in sys.argv:
+                note = "发行版预览"
         self.version_note = note
         self.setWindowTitle(" ".join(x for x in ("HellBox", VERSION, tr(note)) if x))
         ui.filled(self, ui.BG)
@@ -128,11 +156,9 @@ class App(QWidget):
         panel = ui.Box(self, fill=ui.PANEL, border=3, shadow=7)
         outer.addWidget(panel)
         lay = panel.lay
-        self.dev = load_dev()
         self.kon = load_kon()
-        if self.kon and self.dev:
-            self.dev = False
-            save_dev(False)
+        # V1.20.0：发行版不带开发者模式；开发者版默认直接开启全数据开发者模式（除非开了 K-ON）
+        self.dev = (not self.kon) if self.dev_build else False
         lay.addWidget(self._build_header())
         lay.addWidget(ui.ink_line(3))
 
@@ -226,9 +252,9 @@ class App(QWidget):
 
     # ------------------------------------------------------------ 开发者模式
     def set_dev(self, on, quiet=False):
-        on = bool(on) and not getattr(self, "kon", False)
+        on = bool(on) and bool(getattr(self, "dev_build", False)) and not getattr(self, "kon", False)
         self.dev = on
-        if not quiet:
+        if not quiet and getattr(self, "dev_build", False):
             save_dev(self.dev)
         self.dev_tag.setVisible(self.dev)
         for p in self.pages:
@@ -494,16 +520,14 @@ class App(QWidget):
 
     def bg(self, work, done=None):
         def go():
-            buf = io.StringIO()
             try:
-                with redirect_stdout(buf):
-                    res = (True, work())
+                res = (True, work())
             except Exception as e:
                 logbook.exception("HellBox", e)
                 res = (False, e)
             if done:
                 self.later(lambda: done(*res))
-        threading.Thread(target=go, daemon=True).start()
+        self._bg_pool.submit(go)
 
     def _busy_hint(self):
         import time
@@ -650,6 +674,11 @@ class App(QWidget):
 
 
 def main():
+    if sys.stdout is None:
+        try:
+            sys.stdout = open(os.devnull, "w", encoding="utf-8")
+        except OSError:
+            pass
     if sys.platform == "win32":
         try:
             import ctypes
@@ -684,12 +713,21 @@ def main():
             page.sync()
             qapp.processEvents()
         raise SystemExit(0 if app.pages else 1)
+    # 2026-12-02 加固：关闭后台线程自动循环 GC，改由主线程事件循环定时 gc.collect()，
+    # 避免主线程在 Shiboken SbkDeallocWrapper 释放 GIL 析构 Qt 对象时被后台线程 GC 抢占。
+    gc.disable()
+    gc_timer = QTimer(app)
+    gc_timer.setInterval(GC_INTERVAL_MS)
+    gc_timer.timeout.connect(gc.collect)
+    gc_timer.start()
     # 2026-11-25 用户定：HellBox 关了，游戏里影响平衡的东西马上按原版（心跳见 alive.py / mod/src/hellbox_alive.lua）
     alive.start()
     try:
         code = qapp.exec()
     finally:
+        gc_timer.stop()
         alive.stop()
+        gc.enable()
     sys.exit(code)
 
 

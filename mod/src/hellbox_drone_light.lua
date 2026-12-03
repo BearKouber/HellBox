@@ -7,7 +7,8 @@
 --
 -- 设置在 hop.txt（hellbox_hop.lua 每秒读，这里看 HellBoxHop.config）：
 --   drone_light / drone_light_percent、beacon_light / beacon_light_percent、vehicle_light / vehicle_light_percent
--- 灯光是每台电脑自己画的：只有装了 HellBox、开了开关、这一关是鬼城的电脑上才亮，别人看到原版，不传任何东西。
+-- 灯光是每台电脑自己画的：只有装了 HellBox、这一关是鬼城的电脑上才亮，别人看到原版。
+-- 2026-12-02 起开关和亮度跟随房主：房主把三盏灯的设置随玩法写进房间数据（hellbox_play.lua 第 6 段），客机照房主的，自己选的不算。
 --
 -- 灯源是战备信标 gameobjects/flare_01（位于常驻包 resource_packages/mission_common，每局任务必定已加载；
 --   信标有 3 盏灯，支持 Light.set_type(l, Light.SPOT / Light.OMNI)）：
@@ -49,7 +50,19 @@ do
 		end
 	end
 
+	-- 2026-12-02 用户定：三盏灯跟随房主（客机不能自己选），设置问 hellbox_play.lua 的 HellBoxPlay.light_config()；
+	-- 没有它（旧核心）才读自己的 hop.txt
 	local function config()
+		local play = rawget(_G, "HellBoxPlay")
+
+		if type(play) == "table" and type(play.light_config) == "function" then
+			local ok, c = pcall(play.light_config)
+
+			if ok and type(c) == "table" then
+				return c
+			end
+		end
+
 		local hop = rawget(_G, "HellBoxHop")
 		return hop and hop.config or {}
 	end

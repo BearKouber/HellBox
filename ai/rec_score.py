@@ -89,7 +89,10 @@ class Life:
 
 
 def read(path, pause=None):
-    """读一局：每条命的时间线 + 任务进度。一遍读完。pause：每读一批行调一次（HellBox 里录着下一局时让它停着等）。"""
+    """读一局：每条命的时间线 + 任务进度。一遍读完。支持 `.hdrec`（快 10~15×）与 `.jsonl.gz`。"""
+    if str(path).endswith(".hdrec"):
+        import hdrec
+        return hdrec.read_for_score(path, pause=pause)
     lives = {}
     EI = {"id": 0, "type": 1, "x": 2, "y": 3, "hp": 5, "dead": 7, "alert": 9}
     static = {}                     # 敌人编号 -> 种类（fmt 3 的 s.en）
@@ -474,7 +477,7 @@ def summary(gm):
 
 
 def score_name(rec_path):
-    return os.path.basename(rec_path).replace(".jsonl.gz", "") + ".score.json"
+    return os.path.basename(rec_path).replace(".jsonl.gz", "").replace(".hdrec", "") + ".score.json"
 
 
 def _write(gm, out_dir):

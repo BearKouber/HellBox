@@ -103,13 +103,13 @@ class PathLabel(ui.ElideLabel):
         return ui._fm(self.font()).horizontalAdvance(self._text) <= w
 
     def paintEvent(self, _e):
-        p = ui.QPainter(self)
-        p.setFont(self.font())
-        p.setPen(ui.qc(self._fg))
-        r = self.rect().adjusted(3, 0, -3, 0)
-        s = ui._fm(self.font()).elidedText(self._text, ui.Qt.TextElideMode.ElideMiddle, r.width())
-        self._update_tip(s == self._text)
-        p.drawText(r, ui.Qt.AlignmentFlag.AlignLeft | ui.Qt.AlignmentFlag.AlignVCenter, s)
+        with ui.painter(self) as p:
+            p.setFont(self.font())
+            p.setPen(ui.qc(self._fg))
+            r = self.rect().adjusted(3, 0, -3, 0)
+            s = ui._fm(self.font()).elidedText(self._text, ui.Qt.TextElideMode.ElideMiddle, r.width())
+            self._update_tip(s == self._text)
+            p.drawText(r, ui.Qt.AlignmentFlag.AlignLeft | ui.Qt.AlignmentFlag.AlignVCenter, s)
 
 
 def _when_text(ts):

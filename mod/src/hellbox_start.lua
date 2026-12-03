@@ -151,6 +151,60 @@ do
 		publish_obj_lobby(tostring(seed) .. "|" .. raw_spec)
 	end
 
+	-- 这一关实际在用的自选任务原文（"名字:个数,..."），没有就 nil。
+	-- 2026-12-03 录像也要记它（netrec.lua 写进文件头）：自选任务会改目标、改地图生成，回放不按同一份生成，
+	--   关卡实体编号就和录像对不上，回放会把录像里的数据套到别的物件上（nil 报错）。
+	local function active_custom_obj_spec_for(seed)
+		local co = G.custom_obj
+
+		if type(co) == "table" and co.seed == seed and type(co.items) == "table" and #co.items > 0 and type(co.raw) == "string" then
+			return co.raw
+		end
+
+		-- 客机读取房主通过房间数据广播的自选任务
+		local ng = rawget(_G, "NetworkGlobal")
+		local lobby = type(ng) == "table" and ng.lobby
+
+		if type(lobby) == "table" and lobby.lobby then
+			local ok_h, is_host = pcall(lobby.is_host, lobby)
+
+			if not (ok_h and is_host) then
+				local api = lobby_api_of(lobby)
+
+				if api and type(api.data) == "function" then
+					local ok, raw = pcall(api.data, lobby.lobby, OBJ_KEY)
+
+					if ok and type(raw) == "string" and raw ~= "" then
+						local s_str, spec = raw:match("^(%d+)|(.+)$")
+
+						if tonumber(s_str) == seed and parse_obj_spec(spec) then
+							return spec
+						end
+					end
+				end
+			end
+		end
+
+		return nil
+	end
+
+	G.custom_obj_spec_for = active_custom_obj_spec_for
+
+	-- 回放中（netplay.lua 置 HellBoxNetPlayState.active）：只认录像文件头里记的那份，不看本机 / 房间里现在的设置。
+	-- 旧录像没记 = 当原版生成（返回 nil）。
+	local function replay_custom_obj()
+		local np = rawget(_G, "HellBoxNetPlayState")
+
+		if type(np) ~= "table" or np.active ~= true then
+			return false, nil
+		end
+
+		local hdr = type(np.nrec) == "table" and np.nrec.header or nil
+		local spec = type(hdr) == "table" and hdr.hb_custom_obj or nil
+
+		return true, (type(spec) == "string" and spec ~= "") and parse_obj_spec(spec) or nil
+	end
+
 	local function active_custom_obj_for(seed)
 		local co = G.custom_obj
 
@@ -229,7 +283,13 @@ do
 						items = parse_obj_spec(prev_spec)
 					end
 				else
-					items = active_custom_obj_for(self.seed)
+					local replaying, rep_items = replay_custom_obj()
+
+					if replaying then
+						items = rep_items
+					else
+						items = active_custom_obj_for(self.seed)
+					end
 				end
 
 				if items and type(self.environment) == "table" and type(self.environment.mission) == "table" then

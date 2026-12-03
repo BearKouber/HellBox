@@ -25,9 +25,9 @@ import zipfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 
-PY_VERSION = "3.14.4"
+PY_VERSION = "3.14.10"
 EMBED_URL = f"https://www.python.org/ftp/python/{PY_VERSION}/python-{PY_VERSION}-embed-amd64.zip"
-EMBED_SHA256 = "cda80a9b1e75c0f1b4f9872ca1b417f0d19bce32facc811aea9180e70fad5fb9"
+EMBED_SHA256 = "90905e64a840557d8c1bc4f5b74db3d7ee85e3ffb217611cac1c7813acea4159"
 EMBED_ZIP = os.path.join(ROOT, ".work", "python-embed", "dl", f"python-{PY_VERSION}-embed-amd64.zip")
 
 TOP_FILES = ("python314.dll", "python3.dll", "vcruntime140.dll", "vcruntime140_1.dll")

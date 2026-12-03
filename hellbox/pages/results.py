@@ -12,7 +12,7 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QTimer
-from PySide6.QtGui import QCursor, QGuiApplication, QPainter
+from PySide6.QtGui import QCursor, QGuiApplication
 from PySide6.QtWidgets import QFileDialog
 
 import build
@@ -680,11 +680,11 @@ class _MiniTag(ui.QWidget):
         self.setFixedSize(ui._tw(f, self._text) + 12, ui._lh(f) + 4)
 
     def paintEvent(self, _e):
-        p = QPainter(self)
-        r = ui.paint_box(p, self.width(), self.height(), self.fill, 1, 0)
-        p.setFont(self.font())
-        p.setPen(ui.qc(ui.INK))
-        p.drawText(r, Qt.AlignmentFlag.AlignCenter, self._text)
+        with ui.painter(self) as p:
+            r = ui.paint_box(p, self.width(), self.height(), self.fill, 1, 0)
+            p.setFont(self.font())
+            p.setPen(ui.qc(ui.INK))
+            p.drawText(r, Qt.AlignmentFlag.AlignCenter, self._text)
 
 
 class _CatDot(ui.QWidget):
@@ -696,8 +696,8 @@ class _CatDot(ui.QWidget):
         self.setFixedSize(10, 12)
 
     def paintEvent(self, _e):
-        p = QPainter(self)
-        ui.paint_box(p, self.width(), self.height(), self.color, 1, 0)
+        with ui.painter(self) as p:
+            ui.paint_box(p, self.width(), self.height(), self.color, 1, 0)
 
 
 def _add_section_title(lay, title, top=8):
@@ -884,14 +884,14 @@ class _MiniStat(ui.QWidget):
         self.setMinimumWidth(72)
 
     def paintEvent(self, _e):
-        p = QPainter(self)
-        r = ui.paint_box(p, self.width(), self.height(), ui.CARD, 1, 0)
-        p.setPen(ui.qc(ui.MUTED))
-        p.setFont(ui.f_zh(8, True))
-        p.drawText(r.adjusted(7, 3, -5, 0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop, self.title)
-        p.setPen(ui.qc(self.fg))
-        p.setFont(ui.f_mono(10, True))
-        p.drawText(r.adjusted(7, 0, -5, -3), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignBottom, self.value)
+        with ui.painter(self) as p:
+            r = ui.paint_box(p, self.width(), self.height(), ui.CARD, 1, 0)
+            p.setPen(ui.qc(ui.MUTED))
+            p.setFont(ui.f_zh(8, True))
+            p.drawText(r.adjusted(7, 3, -5, 0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop, self.title)
+            p.setPen(ui.qc(self.fg))
+            p.setFont(ui.f_mono(10, True))
+            p.drawText(r.adjusted(7, 0, -5, -3), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignBottom, self.value)
 
 
 class PlayerDetailPanel(ui.QWidget):
@@ -906,10 +906,10 @@ class PlayerDetailPanel(ui.QWidget):
         self.update_content(player, loadout, loading=loading, has_rec=has_rec)
 
     def paintEvent(self, _e):
-        p = QPainter(self)
-        p.fillRect(self.rect(), ui.qc(ui.WHITE))
-        p.fillRect(0, 0, 4, self.height(), ui.qc(ui.YELLOW if self.me else ui.MINT))
-        p.fillRect(0, self.height() - 1, self.width(), 1, ui.qc(ui.DOT))
+        with ui.painter(self) as p:
+            p.fillRect(self.rect(), ui.qc(ui.WHITE))
+            p.fillRect(0, 0, 4, self.height(), ui.qc(ui.YELLOW if self.me else ui.MINT))
+            p.fillRect(0, self.height() - 1, self.width(), 1, ui.qc(ui.DOT))
 
     def update_content(self, player, loadout, *, loading=False, has_rec=False):
         ui.clear_layout(self._lay)
@@ -1056,10 +1056,10 @@ class HeaderRow(ui.QWidget):
         self.setFixedHeight(30)
 
     def paintEvent(self, _e):
-        p = QPainter(self)
-        p.fillRect(self.rect(), ui.qc(ui.INK))
-        _paint_cols(p, self.rect(), [(c, ui.CARD) for c, _w in self.cols], ui.f_zh(9, True),
-                    [w for _c, w in self.cols], right_pad=self.right_pad)
+        with ui.painter(self) as p:
+            p.fillRect(self.rect(), ui.qc(ui.INK))
+            _paint_cols(p, self.rect(), [(c, ui.CARD) for c, _w in self.cols], ui.f_zh(9, True),
+                        [w for _c, w in self.cols], right_pad=self.right_pad)
 
 
 class ResultRow(ui.Clickable):
@@ -1090,21 +1090,21 @@ class ResultRow(ui.Clickable):
         self._place_trash()
 
     def paintEvent(self, _e):
-        p = QPainter(self)
-        bg = ui.MINT_HOVER if self.hovered else (ui.INSET if self.stripe else ui.CARD)
-        p.fillRect(self.rect(), ui.qc(bg))
-        p.fillRect(0, self.height() - 1, self.width(), 1, ui.qc(ui.DOT))
-        _paint_cols(p, self.rect(), self.texts, ui.f_zh(10, True), [w for _c, w in COLS], right_pad=LIST_RIGHT_PAD)
-        if self.rec is not None:
-            tri_color = ui.GOOD
-            tx = self.width() - 66
-            cy = self.height() // 2
-            for i in range(6):
-                h = 11 - 2 * i
-                p.fillRect(tx + i, cy - h // 2, 1, h, ui.qc(tri_color))
-        p.setPen(ui.qc(ui.MUTED))
-        p.setFont(ui.f_mono(10, True))
-        p.drawText(self.rect().adjusted(0, 0, -12, 0), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, "›")
+        with ui.painter(self) as p:
+            bg = ui.MINT_HOVER if self.hovered else (ui.INSET if self.stripe else ui.CARD)
+            p.fillRect(self.rect(), ui.qc(bg))
+            p.fillRect(0, self.height() - 1, self.width(), 1, ui.qc(ui.DOT))
+            _paint_cols(p, self.rect(), self.texts, ui.f_zh(10, True), [w for _c, w in COLS], right_pad=LIST_RIGHT_PAD)
+            if self.rec is not None:
+                tri_color = ui.GOOD
+                tx = self.width() - 66
+                cy = self.height() // 2
+                for i in range(6):
+                    h = 11 - 2 * i
+                    p.fillRect(tx + i, cy - h // 2, 1, h, ui.qc(tri_color))
+            p.setPen(ui.qc(ui.MUTED))
+            p.setFont(ui.f_mono(10, True))
+            p.drawText(self.rect().adjusted(0, 0, -12, 0), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, "›")
 
     def mouseReleaseEvent(self, e):
         if e.button() == Qt.MouseButton.LeftButton and self.rect().contains(e.position().toPoint()):
@@ -1123,14 +1123,14 @@ class Stat(ui.QWidget):
         self.setMinimumWidth(90)
 
     def paintEvent(self, _e):
-        p = QPainter(self)
-        r = ui.paint_box(p, self.width(), self.height(), self.fill, 2, 3)
-        p.setPen(ui.qc(ui.MUTED))
-        p.setFont(ui.f_zh(9, True))
-        p.drawText(r.adjusted(10, 4, -6, 0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop, tr(self.title))
-        p.setPen(ui.qc(ui.INK))
-        p.setFont(self.vfont)
-        p.drawText(r.adjusted(10, 0, -6, -4), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignBottom, tr(self.value))
+        with ui.painter(self) as p:
+            r = ui.paint_box(p, self.width(), self.height(), self.fill, 2, 3)
+            p.setPen(ui.qc(ui.MUTED))
+            p.setFont(ui.f_zh(9, True))
+            p.drawText(r.adjusted(10, 4, -6, 0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop, tr(self.title))
+            p.setPen(ui.qc(ui.INK))
+            p.setFont(self.vfont)
+            p.drawText(r.adjusted(10, 0, -6, -4), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignBottom, tr(self.value))
 
 
 class ResultsPage(Page):
@@ -1736,24 +1736,24 @@ class PlayerRow(ui.Clickable):
                 self._on_click()
 
     def paintEvent(self, _e):
-        p = QPainter(self)
-        if self.expanded:
-            bg = ui.YELLOW if self.me else ui.MINT_HOVER
-        elif self.hovered:
-            bg = ui.YELLOW if self.me else ui.PLAIN_HOVER
-        else:
-            bg = ui.YELLOW_HOVER if self.me else (ui.INSET if self.stripe else ui.CARD)
-        p.fillRect(self.rect(), ui.qc(bg))
-        p.fillRect(0, self.height() - 1, self.width(), 1, ui.qc(ui.DOT))
-        _paint_cols(p, self.rect(), self.texts, ui.f_zh(10, True), [w for _c, w in self.cols], right_pad=26, translate=False)
-        tri = ui.qc(ui.INK if self.expanded else ui.MUTED)
-        cx = self.width() - 15
-        cy = self.height() // 2
-        if self.expanded:
-            for i in range(4):
-                w = 7 - 2 * i
-                p.fillRect(cx - w // 2, cy - 2 + i, w, 1, tri)
-        else:
-            for i in range(4):
-                h = 7 - 2 * i
-                p.fillRect(cx - 2 + i, cy - h // 2, 1, h, tri)
+        with ui.painter(self) as p:
+            if self.expanded:
+                bg = ui.YELLOW if self.me else ui.MINT_HOVER
+            elif self.hovered:
+                bg = ui.YELLOW if self.me else ui.PLAIN_HOVER
+            else:
+                bg = ui.YELLOW_HOVER if self.me else (ui.INSET if self.stripe else ui.CARD)
+            p.fillRect(self.rect(), ui.qc(bg))
+            p.fillRect(0, self.height() - 1, self.width(), 1, ui.qc(ui.DOT))
+            _paint_cols(p, self.rect(), self.texts, ui.f_zh(10, True), [w for _c, w in self.cols], right_pad=26, translate=False)
+            tri = ui.qc(ui.INK if self.expanded else ui.MUTED)
+            cx = self.width() - 15
+            cy = self.height() // 2
+            if self.expanded:
+                for i in range(4):
+                    w = 7 - 2 * i
+                    p.fillRect(cx - w // 2, cy - 2 + i, w, 1, tri)
+            else:
+                for i in range(4):
+                    h = 7 - 2 * i
+                    p.fillRect(cx - 2 + i, cy - h // 2, 1, h, tri)

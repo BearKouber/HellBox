@@ -19,6 +19,7 @@ HellBox 外观：复古方块风
     DotPage     点阵背景的页面，卡片按行排，放不下时能滚
     Var         代替 tk 的 StringVar / BooleanVar：get / set / trace
 """
+from contextlib import contextmanager
 import os
 
 from i18n import LANG, tr as _tr  # 英文版：控件显示文字时自动换成英文（i18n.py）
@@ -145,8 +146,13 @@ _TIMERS = set()
 def after(ms, fn):
     t = QTimer()
     t.setSingleShot(True)
-    t.timeout.connect(fn)
-    t.timeout.connect(lambda: _TIMERS.discard(t))
+
+    def _fire():
+        _TIMERS.discard(t)
+        t.deleteLater()
+        fn()
+
+    t.timeout.connect(_fire)
     _TIMERS.add(t)
     t.start(ms)
     return t
@@ -156,6 +162,18 @@ def cancel(t):
     if t is not None:
         t.stop()
         _TIMERS.discard(t)
+        t.deleteLater()
+
+
+@contextmanager
+def painter(device):
+    """显式在退出绘制函数前结束 QPainter，避免把 C++ 析构拖到帧清理阶段。"""
+    p = QPainter(device)
+    try:
+        yield p
+    finally:
+        if p.isActive():
+            p.end()
 
 
 class Bridge(QObject):
@@ -196,8 +214,8 @@ class Box(QWidget):
             self.update()
 
     def paintEvent(self, _e):
-        p = QPainter(self)
-        paint_box(p, self.width(), self.height(), self.fill, self.border, self.shadow)
+        with painter(self) as p:
+            paint_box(p, self.width(), self.height(), self.fill, self.border, self.shadow)
 
 
 def filled(widget, color):
@@ -310,14 +328,14 @@ class ElideLabel(QWidget):
         self._update_tip(self._shown_full())
 
     def paintEvent(self, _e):
-        p = QPainter(self)
-        p.setFont(self.font())
-        p.setPen(qc(self._fg))
-        r = self.rect().adjusted(3, 0, -3, 0)
-        s = _fm(self.font()).elidedText(self._text, Qt.TextElideMode.ElideRight, r.width())
-        self._update_tip(s == self._text)
-        al = (Qt.AlignmentFlag.AlignRight if self._right else Qt.AlignmentFlag.AlignLeft) | Qt.AlignmentFlag.AlignVCenter
-        p.drawText(r, al, s)
+        with painter(self) as p:
+            p.setFont(self.font())
+            p.setPen(qc(self._fg))
+            r = self.rect().adjusted(3, 0, -3, 0)
+            s = _fm(self.font()).elidedText(self._text, Qt.TextElideMode.ElideRight, r.width())
+            self._update_tip(s == self._text)
+            al = (Qt.AlignmentFlag.AlignRight if self._right else Qt.AlignmentFlag.AlignLeft) | Qt.AlignmentFlag.AlignVCenter
+            p.drawText(r, al, s)
 
 
 # ---------------------------------------------------------------- 按钮
@@ -371,12 +389,12 @@ class Button(Clickable):
                           _lh(f) + 2 * self.pady + 8 + self.shadow)
 
     def paintEvent(self, _e):
-        p = QPainter(self)
-        color = (self.hover if self.hovered else self.fill) if self.enabled else DISABLED
-        r = paint_box(p, self.width(), self.height(), color, 2, self.shadow, pressed=self._down)
-        p.setFont(self.font())
-        p.setPen(qc(INK if self.enabled else MUTED))
-        p.drawText(r, Qt.AlignmentFlag.AlignCenter, self._text)
+        with painter(self) as p:
+            color = (self.hover if self.hovered else self.fill) if self.enabled else DISABLED
+            r = paint_box(p, self.width(), self.height(), color, 2, self.shadow, pressed=self._down)
+            p.setFont(self.font())
+            p.setPen(qc(INK if self.enabled else MUTED))
+            p.drawText(r, Qt.AlignmentFlag.AlignCenter, self._text)
 
     def leaveEvent(self, e):
         self._down = False
@@ -422,36 +440,36 @@ class TrashButton(Clickable):
             self.setToolTip(_tr(tip))
 
     def paintEvent(self, _e):
-        p = QPainter(self)
-        if self.compact:
-            if not self.enabled:
-                fg = MUTED
-                r = self.rect()
-            elif self.hovered or self._down:
-                r = paint_box(p, self.width(), self.height(), SALMON_HOVER if self._down else SALMON, 1, 0)
-                fg = INK
+        with painter(self) as p:
+            if self.compact:
+                if not self.enabled:
+                    fg = MUTED
+                    r = self.rect()
+                elif self.hovered or self._down:
+                    r = paint_box(p, self.width(), self.height(), SALMON_HOVER if self._down else SALMON, 1, 0)
+                    fg = INK
+                else:
+                    r = self.rect()
+                    fg = MUTED
+                ox = 1 if self._down else 0
+                oy = 1 if self._down else 0
             else:
-                r = self.rect()
-                fg = MUTED
-            ox = 1 if self._down else 0
-            oy = 1 if self._down else 0
-        else:
-            color = (SALMON_HOVER if self.hovered else WHITE) if self.enabled else DISABLED
-            r = paint_box(p, self.width(), self.height(), color, 2, self.shadow, pressed=self._down)
-            fg = INK if self.enabled else MUTED
-            ox = oy = 0
+                color = (SALMON_HOVER if self.hovered else WHITE) if self.enabled else DISABLED
+                r = paint_box(p, self.width(), self.height(), color, 2, self.shadow, pressed=self._down)
+                fg = INK if self.enabled else MUTED
+                ox = oy = 0
 
-        # 居中画 12×13 像素垃圾箱：提手 + 箱盖 + 桶身 + 两条竖纹
-        cx = r.left() + (r.width() - 12) // 2 + ox
-        cy = r.top() + (r.height() - 13) // 2 + oy
-        col = qc(fg)
-        p.fillRect(cx + 4, cy, 4, 2, col)        # 盖顶提手
-        p.fillRect(cx, cy + 2, 12, 2, col)       # 箱盖
-        p.fillRect(cx + 1, cy + 5, 2, 8, col)    # 左壁
-        p.fillRect(cx + 9, cy + 5, 2, 8, col)    # 右壁
-        p.fillRect(cx + 1, cy + 11, 10, 2, col)  # 底壁
-        p.fillRect(cx + 4, cy + 6, 1, 4, col)    # 左竖纹
-        p.fillRect(cx + 7, cy + 6, 1, 4, col)    # 右竖纹
+            # 居中画 12×13 像素垃圾箱：提手 + 箱盖 + 桶身 + 两条竖纹
+            cx = r.left() + (r.width() - 12) // 2 + ox
+            cy = r.top() + (r.height() - 13) // 2 + oy
+            col = qc(fg)
+            p.fillRect(cx + 4, cy, 4, 2, col)        # 盖顶提手
+            p.fillRect(cx, cy + 2, 12, 2, col)       # 箱盖
+            p.fillRect(cx + 1, cy + 5, 2, 8, col)    # 左壁
+            p.fillRect(cx + 9, cy + 5, 2, 8, col)    # 右壁
+            p.fillRect(cx + 1, cy + 11, 10, 2, col)  # 底壁
+            p.fillRect(cx + 4, cy + 6, 1, 4, col)    # 左竖纹
+            p.fillRect(cx + 7, cy + 6, 1, 4, col)    # 右竖纹
 
     def leaveEvent(self, e):
         self._down = False
@@ -484,22 +502,22 @@ class Toggle(Clickable):
         variable.trace(self.update)
 
     def paintEvent(self, _e):
-        p = QPainter(self)
-        on = bool(self.var.get())
-        w, h, b, m = self.W, self.H, 2, 5
-        p.fillRect(3, 3, w, h, qc(INK))  # 阴影
-        fill = (MINT if on else WHITE) if self.enabled else DISABLED
-        p.fillRect(0, 0, w, h, qc(INK))
-        p.fillRect(b, b, w - 2 * b, h - 2 * b, qc(fill))
-        k = h - 2 * m
-        kx = w - k - m + 1 if on else m
-        p.fillRect(kx, m, k, k, qc(INK))
-        if not on:
-            p.fillRect(kx + b, m + b, k - 2 * b, k - 2 * b, qc(CARD))
-        tx0, tx1 = (m, kx) if on else (kx + k, w)
-        p.setFont(f_pixel(8))
-        p.setPen(qc(INK if self.enabled else MUTED))
-        p.drawText(QRect(tx0, 0, tx1 - tx0, h), Qt.AlignmentFlag.AlignCenter, "ON" if on else "OFF")
+        with painter(self) as p:
+            on = bool(self.var.get())
+            w, h, b, m = self.W, self.H, 2, 5
+            p.fillRect(3, 3, w, h, qc(INK))  # 阴影
+            fill = (MINT if on else WHITE) if self.enabled else DISABLED
+            p.fillRect(0, 0, w, h, qc(INK))
+            p.fillRect(b, b, w - 2 * b, h - 2 * b, qc(fill))
+            k = h - 2 * m
+            kx = w - k - m + 1 if on else m
+            p.fillRect(kx, m, k, k, qc(INK))
+            if not on:
+                p.fillRect(kx + b, m + b, k - 2 * b, k - 2 * b, qc(CARD))
+            tx0, tx1 = (m, kx) if on else (kx + k, w)
+            p.setFont(f_pixel(8))
+            p.setPen(qc(INK if self.enabled else MUTED))
+            p.drawText(QRect(tx0, 0, tx1 - tx0, h), Qt.AlignmentFlag.AlignCenter, "ON" if on else "OFF")
 
     def mousePressEvent(self, e):
         if e.button() != Qt.MouseButton.LeftButton:
@@ -535,11 +553,11 @@ class Help(Clickable):
         self._text = text
 
     def paintEvent(self, _e):
-        p = QPainter(self)
-        r = paint_box(p, self.width(), self.height(), YELLOW if self.hovered else CARD, 2, 2)
-        p.setFont(f_zh(9, True))
-        p.setPen(qc(INK))
-        p.drawText(r, Qt.AlignmentFlag.AlignCenter, "?")
+        with painter(self) as p:
+            r = paint_box(p, self.width(), self.height(), YELLOW if self.hovered else CARD, 2, 2)
+            p.setFont(f_zh(9, True))
+            p.setPen(qc(INK))
+            p.drawText(r, Qt.AlignmentFlag.AlignCenter, "?")
 
     def _show(self):
         from PySide6.QtCore import QPoint
@@ -589,20 +607,20 @@ class SideTabs(Clickable):
         return None
 
     def paintEvent(self, _e):
-        p = QPainter(self)
-        paint_box(p, self.width(), self.height(), INK, 2, 4)
-        cur = self.var.get()
-        p.setFont(self.font())
-        x1 = self.width() - 4 - 2
-        for value, txt, y0, y1 in self._cells:
-            sel = value == cur
-            bg = self.color if sel else (PLAIN_HOVER if value == self._hover else CARD)
-            r = QRect(2, y0, x1 - 2, y1 - y0)
-            p.fillRect(r, qc(bg))
-            if sel:
-                p.fillRect(2, y0, 5, y1 - y0, qc(INK))
-            p.setPen(qc(INK))
-            p.drawText(r.adjusted(16, 0, 0, 0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, txt)
+        with painter(self) as p:
+            paint_box(p, self.width(), self.height(), INK, 2, 4)
+            cur = self.var.get()
+            p.setFont(self.font())
+            x1 = self.width() - 4 - 2
+            for value, txt, y0, y1 in self._cells:
+                sel = value == cur
+                bg = self.color if sel else (PLAIN_HOVER if value == self._hover else CARD)
+                r = QRect(2, y0, x1 - 2, y1 - y0)
+                p.fillRect(r, qc(bg))
+                if sel:
+                    p.fillRect(2, y0, 5, y1 - y0, qc(INK))
+                p.setPen(qc(INK))
+                p.drawText(r.adjusted(16, 0, 0, 0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, txt)
 
     def mouseMoveEvent(self, e):
         v = self._at(e.position().toPoint())
@@ -690,36 +708,36 @@ class StepSlider(Clickable):
         return 8 + (self.bw - 16) * i / n
 
     def paintEvent(self, _e):
-        p = QPainter(self)
-        y0, y1, b = 10, 20, 2
-        p.fillRect(0, y0, self.bw, y1 - y0, qc(INK))
-        p.fillRect(b, y0 + b, self.bw - 2 * b, y1 - y0 - 2 * b, qc(WHITE if self.enabled else DISABLED))
-        n = self._main_n()
-        for i in range(n if n <= 24 else 0):
-            tx = int(round(self._x(i)))
-            p.fillRect(tx, y1 + 1, 2, 3, qc(MUTED))
-        i = self._index()
-        on_tail = self._is_tail(i)
-        x = int(round(self._x(i)))
-        if self.tail:
-            tx0 = self.bw + self.TAIL_GAP
-            p.fillRect(tx0, y0, self.TAIL_W, y1 - y0, qc(INK))
-            p.fillRect(tx0 + b, y0 + b, self.TAIL_W - 2 * b, y1 - y0 - 2 * b,
-                       qc(BAD if self.enabled and on_tail else (SALMON_HOVER if self.enabled else DISABLED)))
-            for k in range(3):
-                p.fillRect(self.bw + 2 + k * 4, (y0 + y1) // 2 - 1, 2, 2, qc(MUTED))
-        if self.enabled:
-            fx = self.bw - b if on_tail else x
-            p.fillRect(b, y0 + b, max(0, fx - b), y1 - y0 - 2 * b, qc(BAD if on_tail else self.fill))
-        p.fillRect(x - 5, 3, 10, 24, qc(INK if self.enabled else MUTED))
-        p.fillRect(x - 2, 7, 4, 16, qc(YELLOW if (self.hovered or self._drag_i is not None) and self.enabled else CARD))
-        p.setFont(self.font())
-        label = self._label()
-        tr_ = QRect(self._end() + 10, 0, self.tw, self.height())
-        if self.changed and self._drag_i is None:
-            p.fillRect(QRect(tr_.left() - 4, 5, _tw(self.font(), label) + 8, self.height() - 10), qc(YELLOW_HOVER))
-        p.setPen(qc((BAD if on_tail else INK) if self.enabled else MUTED))
-        p.drawText(tr_, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, label)
+        with painter(self) as p:
+            y0, y1, b = 10, 20, 2
+            p.fillRect(0, y0, self.bw, y1 - y0, qc(INK))
+            p.fillRect(b, y0 + b, self.bw - 2 * b, y1 - y0 - 2 * b, qc(WHITE if self.enabled else DISABLED))
+            n = self._main_n()
+            for i in range(n if n <= 24 else 0):
+                tx = int(round(self._x(i)))
+                p.fillRect(tx, y1 + 1, 2, 3, qc(MUTED))
+            i = self._index()
+            on_tail = self._is_tail(i)
+            x = int(round(self._x(i)))
+            if self.tail:
+                tx0 = self.bw + self.TAIL_GAP
+                p.fillRect(tx0, y0, self.TAIL_W, y1 - y0, qc(INK))
+                p.fillRect(tx0 + b, y0 + b, self.TAIL_W - 2 * b, y1 - y0 - 2 * b,
+                           qc(BAD if self.enabled and on_tail else (SALMON_HOVER if self.enabled else DISABLED)))
+                for k in range(3):
+                    p.fillRect(self.bw + 2 + k * 4, (y0 + y1) // 2 - 1, 2, 2, qc(MUTED))
+            if self.enabled:
+                fx = self.bw - b if on_tail else x
+                p.fillRect(b, y0 + b, max(0, fx - b), y1 - y0 - 2 * b, qc(BAD if on_tail else self.fill))
+            p.fillRect(x - 5, 3, 10, 24, qc(INK if self.enabled else MUTED))
+            p.fillRect(x - 2, 7, 4, 16, qc(YELLOW if (self.hovered or self._drag_i is not None) and self.enabled else CARD))
+            p.setFont(self.font())
+            label = self._label()
+            tr_ = QRect(self._end() + 10, 0, self.tw, self.height())
+            if self.changed and self._drag_i is None:
+                p.fillRect(QRect(tr_.left() - 4, 5, _tw(self.font(), label) + 8, self.height() - 10), qc(YELLOW_HOVER))
+            p.setPen(qc((BAD if on_tail else INK) if self.enabled else MUTED))
+            p.drawText(tr_, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, label)
 
     def _pick(self, e):
         n = len(self.options)
@@ -770,14 +788,14 @@ class Slider(Clickable):
         return 8 + (self.w - 16) * (v - self.lo) / (self.hi - self.lo)
 
     def paintEvent(self, _e):
-        p = QPainter(self)
-        y0, y1, b = 9, 21, 2
-        p.fillRect(0, y0, self.w, y1 - y0, qc(INK))
-        p.fillRect(b, y0 + b, self.w - 2 * b, y1 - y0 - 2 * b, qc(WHITE))
-        x = int(round(self._x(int(self.var.get()))))
-        p.fillRect(b, y0 + b, x - b, y1 - y0 - 2 * b, qc(self.fill))
-        p.fillRect(x - 6, 2, 12, 26, qc(INK))
-        p.fillRect(x - 3, 6, 6, 18, qc(CARD))
+        with painter(self) as p:
+            y0, y1, b = 9, 21, 2
+            p.fillRect(0, y0, self.w, y1 - y0, qc(INK))
+            p.fillRect(b, y0 + b, self.w - 2 * b, y1 - y0 - 2 * b, qc(WHITE))
+            x = int(round(self._x(int(self.var.get()))))
+            p.fillRect(b, y0 + b, x - b, y1 - y0 - 2 * b, qc(self.fill))
+            p.fillRect(x - 6, 2, 12, 26, qc(INK))
+            p.fillRect(x - 3, 6, 6, 18, qc(CARD))
 
     def _drag(self, e):
         t = (e.position().x() - 8) / max(1, self.w - 16)
@@ -835,21 +853,21 @@ class Segmented(Clickable):
         return None
 
     def paintEvent(self, _e):
-        p = QPainter(self)
-        paint_box(p, self.width(), self.height(), INK, 2, self.shadow)
-        cur = self.var.get()
-        p.setFont(self.font())
-        for value, txt, x0, x1 in self._cells:
-            sel = value == cur
-            on = self._cell_on(value)
-            if on:
-                bg = self.color if sel else (PLAIN_HOVER if value == self._hover else CARD)
-            else:
-                bg = DISABLED if sel else CARD
-            r = QRect(x0, 2, x1 - x0, self._ch)
-            p.fillRect(r, qc(bg))
-            p.setPen(qc(INK if on else MUTED))
-            p.drawText(r, Qt.AlignmentFlag.AlignCenter, txt)
+        with painter(self) as p:
+            paint_box(p, self.width(), self.height(), INK, 2, self.shadow)
+            cur = self.var.get()
+            p.setFont(self.font())
+            for value, txt, x0, x1 in self._cells:
+                sel = value == cur
+                on = self._cell_on(value)
+                if on:
+                    bg = self.color if sel else (PLAIN_HOVER if value == self._hover else CARD)
+                else:
+                    bg = DISABLED if sel else CARD
+                r = QRect(x0, 2, x1 - x0, self._ch)
+                p.fillRect(r, qc(bg))
+                p.setPen(qc(INK if on else MUTED))
+                p.drawText(r, Qt.AlignmentFlag.AlignCenter, txt)
 
     def mouseMoveEvent(self, e):
         v = self._at(e.position().toPoint())
@@ -904,20 +922,20 @@ class Dropdown(Clickable):
         return next((t for v, t in self.options if v == cur), "—")
 
     def paintEvent(self, _e):
-        p = QPainter(self)
-        r = paint_box(p, self.width(), self.height(), (PLAIN_HOVER if self.hovered else WHITE) if self.enabled
-                      else DISABLED, 2, self.shadow)
-        ax = r.right() + 1 - self.ARROW
-        p.fillRect(ax - 2, r.top(), 2, r.height(), qc(INK))
-        color = INK if self.enabled else MUTED
-        cx, cy = ax + self.ARROW // 2, r.center().y()
-        for i in range(4):
-            p.fillRect(cx - 4 + i, cy - 2 + i, 8 - 2 * i, 1, qc(color))
-        p.setFont(self.font())
-        p.setPen(qc(color))
-        tr = QRect(r.left() + 10, r.top(), ax - 2 - r.left() - 14, r.height())
-        s = _fm(self.font()).elidedText(self.text(), Qt.TextElideMode.ElideRight, tr.width())
-        p.drawText(tr, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, s)
+        with painter(self) as p:
+            r = paint_box(p, self.width(), self.height(), (PLAIN_HOVER if self.hovered else WHITE) if self.enabled
+                          else DISABLED, 2, self.shadow)
+            ax = r.right() + 1 - self.ARROW
+            p.fillRect(ax - 2, r.top(), 2, r.height(), qc(INK))
+            color = INK if self.enabled else MUTED
+            cx, cy = ax + self.ARROW // 2, r.center().y()
+            for i in range(4):
+                p.fillRect(cx - 4 + i, cy - 2 + i, 8 - 2 * i, 1, qc(color))
+            p.setFont(self.font())
+            p.setPen(qc(color))
+            tr = QRect(r.left() + 10, r.top(), ax - 2 - r.left() - 14, r.height())
+            s = _fm(self.font()).elidedText(self.text(), Qt.TextElideMode.ElideRight, tr.width())
+            p.drawText(tr, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, s)
 
     def mousePressEvent(self, e):
         if e.button() != Qt.MouseButton.LeftButton or not self.enabled or not self.options:
@@ -978,38 +996,38 @@ class CheckBox(Clickable):
         self.setFixedSize(w, max(self.S + 2, _lh(f) + 6))
 
     def paintEvent(self, _e):
-        p = QPainter(self)
-        s, b = self.S, 2
-        y = (self.height() - (s + 2)) // 2
-        fill = WHITE if self.enabled else DISABLED
-        dot = INK if self.enabled else MUTED
-        if self.radio:
-            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(qc(INK))
-            p.drawEllipse(2, y + 2, s, s)
-            p.drawEllipse(0, y, s, s)
-            p.setBrush(qc(fill))
-            p.drawEllipse(b, y + b, s - 2 * b, s - 2 * b)
-            if self.var.get():
-                p.setBrush(qc(dot))
-                p.drawEllipse(5, y + 5, s - 10, s - 10)
-            p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
-        else:
-            p.fillRect(2, y + 2, s, s, qc(INK))
-            p.fillRect(0, y, s, s, qc(INK))
-            p.fillRect(b, y + b, s - 2 * b, s - 2 * b, qc(fill))
-            if self.var.get():
-                p.fillRect(5, y + 5, s - 10, s - 10, qc(dot))
-        x = s + 2 + 6
-        p.setFont(self.font())
-        p.setPen(qc(INK if self.enabled else MUTED))
-        left = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
-        p.drawText(QRect(x + 3, 0, self._lw, self.height()), left, self._text)
-        if self._note:
-            p.setFont(self._nfont)
-            p.setPen(qc(MUTED))
-            p.drawText(QRect(x + self._lw + 4 + 3, 0, self.width(), self.height()), left, self._note)
+        with painter(self) as p:
+            s, b = self.S, 2
+            y = (self.height() - (s + 2)) // 2
+            fill = WHITE if self.enabled else DISABLED
+            dot = INK if self.enabled else MUTED
+            if self.radio:
+                p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(qc(INK))
+                p.drawEllipse(2, y + 2, s, s)
+                p.drawEllipse(0, y, s, s)
+                p.setBrush(qc(fill))
+                p.drawEllipse(b, y + b, s - 2 * b, s - 2 * b)
+                if self.var.get():
+                    p.setBrush(qc(dot))
+                    p.drawEllipse(5, y + 5, s - 10, s - 10)
+                p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+            else:
+                p.fillRect(2, y + 2, s, s, qc(INK))
+                p.fillRect(0, y, s, s, qc(INK))
+                p.fillRect(b, y + b, s - 2 * b, s - 2 * b, qc(fill))
+                if self.var.get():
+                    p.fillRect(5, y + 5, s - 10, s - 10, qc(dot))
+            x = s + 2 + 6
+            p.setFont(self.font())
+            p.setPen(qc(INK if self.enabled else MUTED))
+            left = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+            p.drawText(QRect(x + 3, 0, self._lw, self.height()), left, self._text)
+            if self._note:
+                p.setFont(self._nfont)
+                p.setPen(qc(MUTED))
+                p.drawText(QRect(x + self._lw + 4 + 3, 0, self.width(), self.height()), left, self._note)
 
     def mousePressEvent(self, e):
         if e.button() != Qt.MouseButton.LeftButton or not self.enabled:
@@ -1131,12 +1149,20 @@ class Tag(QWidget):
         f = self.font()
         self.setFixedSize(_tw(f, text) + 20 + 4, _lh(f) + 6 + 4)
 
+    def set_text(self, text, fill=None):
+        self._text = text
+        if fill is not None:
+            self.fill = fill
+        f = self.font()
+        self.setFixedSize(_tw(f, text) + 20 + 4, _lh(f) + 6 + 4)
+        self.update()
+
     def paintEvent(self, _e):
-        p = QPainter(self)
-        r = paint_box(p, self.width(), self.height(), self.fill, 2, 0)
-        p.setFont(self.font())
-        p.setPen(qc(INK))
-        p.drawText(r, Qt.AlignmentFlag.AlignCenter, self._text)
+        with painter(self) as p:
+            r = paint_box(p, self.width(), self.height(), self.fill, 2, 0)
+            p.setFont(self.font())
+            p.setPen(qc(INK))
+            p.drawText(r, Qt.AlignmentFlag.AlignCenter, self._text)
 
 
 class Square(QWidget):
@@ -1152,7 +1178,8 @@ class Square(QWidget):
             self.update()
 
     def paintEvent(self, _e):
-        paint_box(QPainter(self), self.width(), self.height(), self.color, 2, 0)
+        with painter(self) as p:
+            paint_box(p, self.width(), self.height(), self.color, 2, 0)
 
 
 class Chip(QWidget):
@@ -1178,19 +1205,19 @@ class Chip(QWidget):
             self.update()
 
     def paintEvent(self, _e):
-        p = QPainter(self)
-        paint_box(p, self.width(), self.height(), CARD, 2, 0)
-        tw, vw, h = self._geo
-        x = 2 + 8
-        p.fillRect(x, 2 + (h - 10) // 2, 10, 10, qc(self.color))
-        x += 10 + 6
-        p.setFont(self.tf)
-        p.setPen(qc(MUTED))
-        p.drawText(QRect(x, 2, tw, h), Qt.AlignmentFlag.AlignCenter, self.title)
-        x += tw + 2
-        p.setFont(self.vf)
-        p.setPen(qc(INK))
-        p.drawText(QRect(x, 2, vw, h), Qt.AlignmentFlag.AlignCenter, self.value)
+        with painter(self) as p:
+            paint_box(p, self.width(), self.height(), CARD, 2, 0)
+            tw, vw, h = self._geo
+            x = 2 + 8
+            p.fillRect(x, 2 + (h - 10) // 2, 10, 10, qc(self.color))
+            x += 10 + 6
+            p.setFont(self.tf)
+            p.setPen(qc(MUTED))
+            p.drawText(QRect(x, 2, tw, h), Qt.AlignmentFlag.AlignCenter, self.title)
+            x += tw + 2
+            p.setFont(self.vf)
+            p.setPen(qc(INK))
+            p.drawText(QRect(x, 2, vw, h), Qt.AlignmentFlag.AlignCenter, self.value)
 
 
 class Card(Box):
@@ -1334,9 +1361,9 @@ class HoverRow(QWidget):
 
     def paintEvent(self, _e):
         if self.hov and self.help:
-            p = QPainter(self)
-            p.fillRect(self.rect(), qc(PLAIN_HOVER))
-            p.fillRect(0, 0, 3, self.height(), qc(YELLOW))
+            with painter(self) as p:
+                p.fillRect(self.rect(), qc(PLAIN_HOVER))
+                p.fillRect(0, 0, 3, self.height(), qc(YELLOW))
 
 
 # ---------------------------------------------------------------- 左侧导航
@@ -1428,42 +1455,42 @@ class NavList(QWidget):
         return out
 
     def paintEvent(self, _e):
-        p = QPainter(self)
-        w, h = self.width(), self.height()
-        p.fillRect(0, 0, w, h, qc(HEADER))
-        p.translate(0, -self.off)
-        h = h + self.off
-        sel = None
-        for kind, key, text, r in self._cells():
-            if kind == "g":
-                p.setFont(self.f_group)
-                p.setPen(qc(MUTED))
-                p.drawText(r.adjusted(24, 0, 0, -5), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignBottom, text)
-                continue
-            if key == self.cur:
-                sel = (r, text)
-                continue
-            if key == self.hover:
-                p.fillRect(r.adjusted(0, 3, -6, -3), qc(PLAIN_HOVER))
-            p.setFont(self.f_item)
-            p.setPen(qc(INK))
-            p.drawText(r.adjusted(26, 0, 0, 0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, text)
-        if sel:
-            r = sel[0]
-            p.fillRect(w - 2, 0, 2, r.top(), qc(INK))
-            p.fillRect(w - 2, r.bottom() + 1, 2, h - r.bottom() - 1, qc(INK))
-            p.fillRect(r, qc(PANEL))
-            p.fillRect(r.left(), r.top(), r.width(), 2, qc(INK))
-            p.fillRect(r.left(), r.bottom() - 1, r.width(), 2, qc(INK))
-            p.fillRect(r.left(), r.top(), 2, r.height(), qc(INK))
-            cy = r.center().y()
-            p.fillRect(r.left() + 12, cy - 5, 10, 10, qc(INK))
-            p.fillRect(r.left() + 14, cy - 3, 6, 6, qc(MINT))
-            p.setFont(self.f_sel)
-            p.setPen(qc(INK))
-            p.drawText(r.adjusted(30, 0, 0, 0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, sel[1])
-        else:
-            p.fillRect(w - 2, 0, 2, h, qc(INK))
+        with painter(self) as p:
+            w, h = self.width(), self.height()
+            p.fillRect(0, 0, w, h, qc(HEADER))
+            p.translate(0, -self.off)
+            h = h + self.off
+            sel = None
+            for kind, key, text, r in self._cells():
+                if kind == "g":
+                    p.setFont(self.f_group)
+                    p.setPen(qc(MUTED))
+                    p.drawText(r.adjusted(24, 0, 0, -5), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignBottom, text)
+                    continue
+                if key == self.cur:
+                    sel = (r, text)
+                    continue
+                if key == self.hover:
+                    p.fillRect(r.adjusted(0, 3, -6, -3), qc(PLAIN_HOVER))
+                p.setFont(self.f_item)
+                p.setPen(qc(INK))
+                p.drawText(r.adjusted(26, 0, 0, 0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, text)
+            if sel:
+                r = sel[0]
+                p.fillRect(w - 2, 0, 2, r.top(), qc(INK))
+                p.fillRect(w - 2, r.bottom() + 1, 2, h - r.bottom() - 1, qc(INK))
+                p.fillRect(r, qc(PANEL))
+                p.fillRect(r.left(), r.top(), r.width(), 2, qc(INK))
+                p.fillRect(r.left(), r.bottom() - 1, r.width(), 2, qc(INK))
+                p.fillRect(r.left(), r.top(), 2, r.height(), qc(INK))
+                cy = r.center().y()
+                p.fillRect(r.left() + 12, cy - 5, 10, 10, qc(INK))
+                p.fillRect(r.left() + 14, cy - 3, 6, 6, qc(MINT))
+                p.setFont(self.f_sel)
+                p.setPen(qc(INK))
+                p.drawText(r.adjusted(30, 0, 0, 0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, sel[1])
+            else:
+                p.fillRect(w - 2, 0, 2, h, qc(INK))
 
     def _at(self, pos):
         pos = QPoint(pos.x(), pos.y() + self.off)
@@ -1695,11 +1722,11 @@ class _DotCanvas(QWidget):
         return self._tile
 
     def paintEvent(self, e):
-        p = QPainter(self)
-        r = e.rect()
-        s = self.STEP
-        x0, y0 = r.x() - r.x() % s, r.y() - r.y() % s
-        p.drawTiledPixmap(QRect(x0, y0, r.right() - x0 + 1 + s, r.bottom() - y0 + 1 + s), self._make_tile())
+        with painter(self) as p:
+            r = e.rect()
+            s = self.STEP
+            x0, y0 = r.x() - r.x() % s, r.y() - r.y() % s
+            p.drawTiledPixmap(QRect(x0, y0, r.right() - x0 + 1 + s, r.bottom() - y0 + 1 + s), self._make_tile())
 
 
 class DotPage(QScrollArea):

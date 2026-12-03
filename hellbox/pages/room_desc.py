@@ -28,6 +28,7 @@ OWN = {
     "saber": ("军刀", "Saber"),
     "boss_invasion": ("Boss入侵", "Boss Invasion"),
     "better_loadout": ("更好战备", "Better Loadout"),
+    "split": ("分头行动", "Split Up"),
     "modes": ("玩法", "Modes"),
     "inferno": ("炼狱", "Inferno"),
 }
@@ -46,7 +47,8 @@ GAME_FALLBACK = {
 }
 EVENT_WORD = {"emp": "emp", "get_ammo_from_hits_double_reload_time": "ammo", "marksman": "marksman",
               "super_boots": "boots", "what_goes_around": "retaliate", "sidearm_saber": "saber",
-              "boss_invasion": "boss_invasion", "better_loadout": "better_loadout"}
+              "boss_invasion": "boss_invasion", "better_loadout": "better_loadout",
+              "split": "split"}
 MOD_KEYS = ("m_spawn", "m_enemy", "m_weapon", "m_strat", "m_player")
 
 

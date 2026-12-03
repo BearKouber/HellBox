@@ -23,7 +23,9 @@ from datetime import datetime
 from blackbox import (BRIDGE_VERSION, CHUNK_SECS, ENEMY_COLS, LOG_DIR as BB_DIR, REATTACH_SECS, VK_SUBTRACT,
                       WEAPON_COLS, BlackBox, Beeper, Buffer, Encoder, Keys)
 from bridge import Bridge, find_pid
+import hdrec
 from mech_feed import MechTable
+from replay_feed import ReplayFeed
 
 # 打包成 exe（发给别人，HD1-034）时录像放在 exe 旁边，好找、好打包；源码跑时照旧放 ai/logs/recordings
 REC_DIR = (os.path.join(os.path.dirname(sys.executable), "recordings") if getattr(sys, "frozen", False)
@@ -50,7 +52,7 @@ RUMBLER = "mortar"          # 雷鸣（M-25 雷鸣者）：战略配备 stratage
 FMT = 3
 ENEMY_EVERY = 3             # 游戏约 200 帧 / 秒，敌人每 3 帧一次 ≈ 60 多次 / 秒
 SLOW_EVERY = 30             # ≈ 7 次 / 秒
-ENEMY_KEEP = ("id", "x", "y", "hp", "dead", "st", "alert", "tgt", "rot", "st_t", "charge_cd", "area_cd")
+ENEMY_KEEP = ("id", "x", "y", "z", "hp", "dead", "st", "alert", "tgt", "rot", "name", "st_t", "charge_cd", "area_cd")
 ENEMY_STATIC = ("type", "name", "mhp")
 SLOW_KEYS = ("drops", "beacons", "camera", "hazards")
 SLOW_PREFIX = ("sg",)       # 每人的战略配备格子（冷却每帧在走，占缩小后的 11%）
@@ -281,17 +283,213 @@ class Take(BlackBox):
         return info
 
 
+class _HdrecBufCompat:
+    """提供与 DiskBuffer 兼容的 .error / .stats() 接口给界面与 Recorder._read。"""
+
+    def __init__(self, writer):
+        self.writer = writer
+        self.error = None
+        self.t0 = time.time()
+
+    def stats(self):
+        secs = max(0.0, time.time() - self.t0)
+        try:
+            sz = os.path.getsize(self.writer.part_path) if os.path.exists(self.writer.part_path) else 0
+        except OSError:
+            sz = 0
+        return secs, sz
+
+
+class HdrecTake:
+    """方案 A 直接流式录制 `.hdrec` v4（单份文件三合一：AI 训练 + 15× 打分 + 3D 回放）。"""
+
+    def __init__(self, path, beep, auto=False, core=None, hz=hdrec.DEFAULT_HZ):
+        self.out_dir = os.path.dirname(path)
+        self.path = path
+        self.beep = beep
+        self.auto = auto
+        self.core = core
+        self.writer = hdrec.HdrecStreamWriter(path, hz=hz, enemy_z=True)
+        self.buf = _HdrecBufCompat(self.writer)
+        self.enc = Encoder()
+        self.match = Match()
+        self.on = True
+        self.t0 = time.time()
+        self.frames = self.lost_frames = self.lost_events = 0
+        self.has_mech = False
+        self.has_replay = False
+        self.prev_frame = self.prev_wall = None
+        self.last_snap = None
+        self.seed = None
+        self.marks = []
+        self._last_beacons = []
+        self._last_strats = {}
+        self._last_rocks = {}
+
+    def mark(self, n):
+        s = self.last_snap
+        m = {
+            "n": n, "gt": round(s.game_time, 3) if s else None,
+            "f": s.frame if s else None, "wall": datetime.now().strftime("%H:%M:%S.%f")[:-3],
+        }
+        self.marks.append(m)
+        self.beep(n)
+
+    def feed(self, snap, mf=None, rf=None):
+        import rec_score
+
+        if self.prev_frame is not None and 1 < snap.frame - self.prev_frame <= MAX_GAP_FRAMES:
+            self.lost_frames += snap.frame - self.prev_frame - 1
+        self.prev_frame, self.prev_wall = snap.frame, snap.wall_time
+        self.last_snap = snap
+        self.frames += 1
+        self.match.feed(snap, mf)
+        if mf is not None:
+            self.has_mech = True
+            self.lost_events += mf.lost_events
+        if rf is not None:
+            self.has_replay = True
+            self.lost_events += rf.lost_events
+
+        row, evs = self.enc.encode(snap, mf)
+        for ev in evs:
+            self.writer.add_event(ev)
+        if rf is not None and rf.events:
+            for ev in rf.events:
+                self.writer.add_event(ev)
+
+        pmeta = (rf.players_meta if rf is not None else {}) or {}
+        ps_out = []
+        for p, pd in zip(snap.players, row["p"]):
+            uid = p.unit_id
+            pm = pmeta.get(uid) or {}
+            if pm.get("name") or pm.get("appearance"):
+                self.writer.set_player_meta(uid, name=pm.get("name"), appearance=pm.get("appearance"))
+            if p.strat_raw:
+                parsed_sg = hdrec._parse_strats_raw(p.strat_raw)
+                self._last_strats[uid] = parsed_sg
+                if parsed_sg and str(uid) not in self.writer.stratagems:
+                    self.writer.set_player_meta(uid, stratagems=[x[0] for x in parsed_sg[:4]])
+            if p.rocks:
+                self._last_rocks[uid] = list(p.rocks[:16])
+
+            inp = pd.get("in")
+            inp7 = inp or [0, 0, 0, 0, 0, 0, 0]
+            w = pd.get("w") or {}
+            if w.get("name"):
+                self.writer.register_weapon_spec(w["name"], w.get("kind"), w.get("range"), w.get("rate"), w.get("mag"))
+            sh = pd.get("sh") or [0, 0, 0, 0]
+            st_str = pd.get("st") or ""
+            alive = not pd.get("dead")
+            is_idle = (
+                alive and not pd.get("dn") and st_str not in rec_score.PASSIVE
+                and not (inp and any(inp)) and not pd.get("btn")
+            )
+            ps_out.append({
+                "id": uid,
+                "local": p.pad >= 0,
+                "x": p.x, "y": p.y, "z": p.z,
+                "vx": p.vel_x, "vy": p.vel_y,
+                "hp": p.hp, "mhp": p.max_hp,
+                "dn": p.downed, "dead": p.dead, "dg": p.dodging,
+                "fire": bool(inp7[0] or "Fire" in st_str),
+                "aim": bool(inp7[1] or p.aiming),
+                "shot": bool(inp7[6]),
+                "melee": bool(st_str == "CharacterStateMelee" or (pd.get("ln") and pd["ln"][0])),
+                "idle": is_idle,
+                "st": st_str,
+                "fx": p.face_x, "fy": p.face_y,
+                "wp": w.get("name") or "",
+                "rnd": max(0.0, w.get("rnd") or 0.0),
+                "mag": max(0.0, w.get("mag") or 0.0),
+                "heat": max(0.0, w.get("heat") or 0.0),
+                "sh": max(0.0, sh[0] or 0.0),
+                "stam": max(0.0, p.stamina or 0.0),
+                "mx": inp7[2], "my": inp7[3], "ax": inp7[4], "ay": inp7[5],
+                "slot": p.slot,
+                "veh": int(pm.get("veh") or 0),
+                "seat": int(pm.get("seat") if pm.get("seat") is not None else -1),
+            })
+
+        es_out = []
+        for e in snap.enemies:
+            et_str = (e.extra_raw[4] if (e.extra_raw and len(e.extra_raw) > 4 and e.extra_raw[4]) else e.type) or ""
+            es_out.append((
+                e.unit_id, et_str, e.max_hp,
+                e.x, e.y, e.z,
+                e.hp, e.dead, e.alerted, e.rotation, e.state,
+            ))
+
+        cam = (rf.cam if (rf is not None and rf.cam) else None)
+        if cam is None and snap.camera_raw and len(snap.camera_raw) >= 5 and snap.camera_raw[0] != -99:
+            cam = list(snap.camera_raw[:5])
+
+        props = list(rf.props) if (rf is not None and rf.props) else None
+        if props is None and snap.beacons_raw:
+            self._last_beacons = hdrec._parse_beacons_raw(snap.beacons_raw)
+            props = self._last_beacons or None
+
+        loc_uid = next((p["id"] for p in ps_out if p["local"] and not p["dead"]), None)
+        rk = self._last_rocks.get(loc_uid) if loc_uid is not None else None
+        mc = snap.mission_cells
+        m_tup = (
+            (1, int(mc[7]), int(mc[6]), int(mc[8]), 1 if mc[2] == 1 else 0)
+            if (len(mc) > 8 and mc[1])
+            else None
+        )
+        cur_strats = {p["id"]: self._last_strats[p["id"]] for p in ps_out if p["id"] in self._last_strats}
+        try:
+            self.writer.feed_frame(
+                snap.game_time, ps_out, es_out,
+                cam=cam,
+                vehicles=(rf.vehicles if (rf is not None and rf.vehicles) else None),
+                projectiles=(rf.projectiles if (rf is not None and rf.projectiles) else None),
+                props=props,
+                rocks=rk,
+                mission=m_tup,
+                strats=cur_strats or None,
+            )
+        except OSError as e:
+            self.buf.error = str(e)
+
+    def finish(self):
+        self.on = False
+        game = self.match.summary()
+        out_path = self.writer.finish(game_meta=game, lost_frames=self.lost_frames, frames_orig=self.frames)
+        if out_path is None:
+            return None
+        secs = round(max(0.0, time.time() - self.t0), 1)
+        info = {
+            "saved": datetime.now().isoformat(timespec="seconds"),
+            "secs": secs,
+            "frames": self.frames,
+            "lost_frames": self.lost_frames,
+            "has_mech": self.has_mech,
+            "has_replay": self.has_replay,
+            "auto": self.auto,
+            "core": self.core,
+            "game": game,
+            "file": os.path.basename(out_path),
+            "marks": len(self.marks),
+            "size": os.path.getsize(out_path),
+        }
+        with open(os.path.join(self.out_dir, INDEX), "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(info, ensure_ascii=False) + "\n")
+        return info
+
+
 def _score_summary(out_dir, name):
     """评分文件（rec_score.py 写的 <名字>.score.json）里的汇总；还没算就是 None。"""
+    base = name.replace(".jsonl.gz", "").replace(".hdrec", "")
     try:
-        with open(os.path.join(out_dir, name.replace(".jsonl.gz", "") + ".score.json"), encoding="utf-8") as fh:
+        with open(os.path.join(out_dir, base + ".score.json"), encoding="utf-8") as fh:
             return json.load(fh).get("summary")
     except (OSError, ValueError):
         return None
 
 
 def recordings(out_dir=REC_DIR, n=None):
-    """录好的文件，新的在前：[{file, path, saved, secs, frames, lost_frames, marks, size, ok}]。ok = 正常结束的。"""
+    """录好的文件，新的在前（支持 .hdrec 与 .jsonl.gz）：[{file, path, saved, secs, frames, lost_frames, marks, size, ok}]。"""
     known = {}
     try:
         with open(os.path.join(out_dir, INDEX), encoding="utf-8") as fh:
@@ -304,7 +502,10 @@ def recordings(out_dir=REC_DIR, n=None):
     except OSError:
         pass
     try:
-        names = sorted((f for f in os.listdir(out_dir) if f.startswith("rec_") and f.endswith(".jsonl.gz")), reverse=True)
+        names = sorted(
+            (f for f in os.listdir(out_dir) if f.startswith("rec_") and (f.endswith(".hdrec") or f.endswith(".jsonl.gz"))),
+            reverse=True,
+        )
     except OSError:
         return []
     out = []
@@ -317,10 +518,13 @@ def recordings(out_dir=REC_DIR, n=None):
 
 
 class Recorder:
-    def __init__(self, out_dir=REC_DIR, process=PROCESS, hotkey=VK_SUBTRACT, sound=True, auto=True, core_check=None):
+    def __init__(self, out_dir=REC_DIR, process=PROCESS, hotkey=VK_SUBTRACT, sound=True, auto=True, core_check=None,
+                 use_hdrec=True, auto_score=False):
         self.out_dir, self.process = out_dir, process
         self.sound = sound
         self.auto = auto            # HD1-034：进关卡自动开录、离开关卡自动收
+        self.use_hdrec = use_hdrec  # 方案 A：直接流式写 `.hdrec` v4（False 回退旧 `.jsonl.gz`）
+        self.auto_score = auto_score  # 方案 A：玩家电脑端默认不跑后台打分
         self.core_check = core_check    # 查游戏里核心的函数（rec_core.status），没有就不查
         self.core = None            # 最近一次查到的核心状态
         self._beeper = Beeper()
@@ -329,6 +533,7 @@ class Recorder:
         self.quit = threading.Event()
         self.done = threading.Event()
         self.bridge = self.mech = self.last_mf = None
+        self.replay = self.last_rf = None
         self.take = None
         self.last_snap = None
         self.link = "no_game"       # no_game / no_table / version / linked / error
@@ -411,12 +616,14 @@ class Recorder:
     def _start(self, auto=False):
         os.makedirs(self.out_dir, exist_ok=True)
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        path, n = os.path.join(self.out_dir, f"rec_{stamp}.jsonl.gz"), 1
+        ext = ".hdrec" if self.use_hdrec else ".jsonl.gz"
+        path, n = os.path.join(self.out_dir, f"rec_{stamp}{ext}"), 1
         while os.path.exists(path):
             n += 1
-            path = os.path.join(self.out_dir, f"rec_{stamp}_{n}.jsonl.gz")
+            path = os.path.join(self.out_dir, f"rec_{stamp}_{n}{ext}")
         try:
-            self.take = Take(path, self.beep, auto=auto, core=self.core)
+            take_cls = HdrecTake if self.use_hdrec else Take
+            self.take = take_cls(path, self.beep, auto=auto, core=self.core)
         except OSError as e:
             self.say("打不开文件：{0}", str(e))
             self.beep("no")
@@ -447,7 +654,7 @@ class Recorder:
                 self.say("存好了：{0} 分 {1} 秒，{2:.1f} MB", mins, secs, info["size"] / 1e6)
                 self.beep("saved")
             self.saved_seq += 1
-            if not wait:
+            if not wait and self.auto_score:
                 self._score_pending()
 
         if wait:
@@ -549,7 +756,7 @@ class Recorder:
                 self.link = "version"
                 self.other_version = self._table_version(pid)
                 return
-            self._found = found, MechTable.attach(pid)
+            self._found = found, MechTable.attach(pid), ReplayFeed.attach(pid)
         except Exception as e:      # 游戏刚好退出等，下一轮再找
             self.link = "error"
             self.say("连游戏出错：{0}", str(e))
@@ -571,7 +778,10 @@ class Recorder:
             self.bridge.close()
         if self.mech is not None:
             self.mech.close()
+        if self.replay is not None:
+            self.replay.close()
         self.bridge = self.mech = self.last_mf = None
+        self.replay = self.last_rf = None
         self.last_snap = None
         self._fps_f = None
         self.fps = 0.0
@@ -580,7 +790,7 @@ class Recorder:
         if self._found is not None:
             found, self._found = self._found, None
             self._drop_link()
-            self.bridge, self.mech = found
+            self.bridge, self.mech, self.replay = found
             self.link = "linked"
             self._last_new = now
         if self.bridge is not None and not self.bridge.alive():
@@ -603,9 +813,17 @@ class Recorder:
             self.last_mf = mf
         elif self.last_mf is not None:
             mf = dataclasses.replace(self.last_mf, events=[], lost_events=0)
+        rf = self.replay.read() if self.replay is not None else None
+        if rf is not None:
+            self.last_rf = rf
+        elif self.last_rf is not None:
+            rf = dataclasses.replace(self.last_rf, events=[], lost_events=0)
         self.last_snap = snap
         if self.take is not None:
-            self.take.feed(snap, mf)
+            if isinstance(self.take, HdrecTake):
+                self.take.feed(snap, mf, rf)
+            else:
+                self.take.feed(snap, mf)
             err = self.take.buf.error
             if err:
                 self.say("写盘失败，已停止：{0}", err)
@@ -644,7 +862,8 @@ class Recorder:
 
     def run(self):
         self._check_core()
-        self._score_pending()       # 上次没算完的（比如录完就关了 HellBox）
+        if self.auto_score:
+            self._score_pending()       # 上次没算完的（比如录完就关了 HellBox）
         while not self.quit.is_set():
             try:
                 self._tick()

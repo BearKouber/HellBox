@@ -386,7 +386,7 @@ do
 		local bits = 0
 		local lc = rawget(_G, "LauncherComponent")
 
-		if lc and lc.do_fire and lc.do_fire ~= B.wrapped.fire then
+		if not B.wrapped.fire and lc and lc.do_fire then
 			local orig = lc.do_fire
 			local function pass(info, unit, st, ...)
 				B.cur_shot = nil
@@ -422,13 +422,13 @@ do
 			lc.do_fire = B.wrapped.fire
 		end
 
-		if lc and lc.do_fire == B.wrapped.fire then
+		if B.wrapped.fire then
 			bits = bits + 1
 		end
 
 		local xm = rawget(_G, "ExplosionManager")
 
-		if xm and xm.do_explosion and xm.do_explosion ~= B.wrapped.explosion then
+		if not B.wrapped.explosion and xm and xm.do_explosion then
 			local orig = xm.do_explosion
 
 			B.wrapped.explosion = function(self, unit, boxed, info, proj, owner, ...)
@@ -445,13 +445,13 @@ do
 			xm.do_explosion = B.wrapped.explosion
 		end
 
-		if xm and xm.do_explosion == B.wrapped.explosion then
+		if B.wrapped.explosion then
 			bits = bits + 2
 		end
 
 		local mc = rawget(_G, "MeleeComponent")
 
-		if mc and mc.do_damage and mc.do_damage ~= B.wrapped.melee then
+		if not B.wrapped.melee and mc and mc.do_damage then
 			local orig = mc.do_damage
 
 			B.wrapped.melee = function(self, info, pos, hit_unit, hit_pos, ...)
@@ -468,7 +468,7 @@ do
 			mc.do_damage = B.wrapped.melee
 		end
 
-		if mc and mc.do_damage == B.wrapped.melee then
+		if B.wrapped.melee then
 			bits = bits + 4
 		end
 
@@ -477,7 +477,7 @@ do
 		-- 只靠事后补满不够：一下把血打到死透线以下（雷鸣炸自己 1800）当场就死，补不回来（2026-10-13 实测）。
 		local hc = rawget(_G, "HealthComponent")
 
-		if hc and hc.command_master and hc.command_master ~= B.wrapped.health then
+		if not B.wrapped.health and hc and hc.command_master then
 			local orig = hc.command_master
 			local function pass(unit, ent, arg, is_player, ...)
 				if is_player then
@@ -539,12 +539,12 @@ do
 			hc.command_master = B.wrapped.health
 		end
 
-		if hc and hc.command_master == B.wrapped.health then
+		if B.wrapped.health then
 			bits = bits + 8
 		end
 
 		-- 击杀（HD1-040）：update_stats 只读不改，原函数照常跑
-		if hc and hc.update_stats and hc.update_stats ~= B.wrapped.stats then
+		if not B.wrapped.stats and hc and hc.update_stats then
 			local orig = hc.update_stats
 
 			B.wrapped.stats = function(self, unit, ent, arg, ...)
@@ -561,14 +561,14 @@ do
 			hc.update_stats = B.wrapped.stats
 		end
 
-		if hc and hc.update_stats == B.wrapped.stats then
+		if B.wrapped.stats then
 			bits = bits + 32
 		end
 
 		-- 炮弹登记：出膛时（do_fire 里面）生出来的炸药，记下是第几号炮弹，爆炸时就能对上
 		local ec = rawget(_G, "ExplosiveComponent")
 
-		if ec and ec.setup_master and ec.setup_master ~= B.wrapped.setup then
+		if not B.wrapped.setup and ec and ec.setup_master then
 			local orig = ec.setup_master
 			local function pass(unit, ...)
 				if B.cur_shot then
@@ -588,7 +588,7 @@ do
 			ec.setup_master = B.wrapped.setup
 		end
 
-		if ec and ec.setup_master == B.wrapped.setup then
+		if B.wrapped.setup then
 			bits = bits + 16
 		end
 

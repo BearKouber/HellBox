@@ -17,6 +17,7 @@ do
                        strat_nostep = true,  -- 2026-11-26 战备输入优化
                        spawn_inside = true,  -- 2026-11-26 出生地优化（刷怪和复活不出图）
                        seat_exit_fix = true,  -- 2026-11-30 下车防穿地（hellbox_seat_exit_fix.lua）
+                       pod_exit_fix = true,  -- 2026-12-02 飞船出舱防卡（hellbox_pod_exit_fix.lua，HalfSugar）
                        xp_freeze = true,  -- 2026-11-25 经验冻结（profile_tool.lua）
                        commend_friends = true,  -- 2026-11-30 热切换：好友点赞（profile_tool.lua）
                        eight_players = true,  -- 2026-11-30 热切换：13 人房间（hellbox_8p.lua）
@@ -883,9 +884,13 @@ do
                 local v = input and input[DIRS[dir]]
                 return v == true or (type(v) == "number" and v > 0.5)
             end
+            local function cmod_move_strat()
+                local cm = rawget(_G, "CustomModifiersMod")
+                return type(cm) == "table" and type(cm.param_on) == "function" and cm.param_on("strat_move_input") == true
+            end
             wrap("CharacterStateStratagems", "on_enter", function(original, unit, data, ...)
                 local res = {original(unit, data, ...)}
-                if enabled("strat_nostep") then
+                if enabled("strat_nostep") and not cmod_move_strat() then
                     pcall(function()
                         if keyboard_owned(unit, data) then
                             pending[unit] = {held = nil, sent = "0,0"}

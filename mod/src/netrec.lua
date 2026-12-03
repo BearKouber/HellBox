@@ -1909,6 +1909,25 @@ do
 				.. ENC.raw_str(p.platform)
 		end
 
+		-- 2026-12-03 文件头末尾追加「扩展项」：u8 个数 + 每项 raw_str 键 + raw_str 值。
+		-- 读的一方（netplay.lua parse_header、HellBox 录像列表）按 body 长度跳到末尾，旧版本读新录像不受影响；
+		-- 旧录像没有这一段 = 没有扩展项。
+		--   hb_obj：这一关的「选图」自选任务（"名字:个数,..."），会改地图生成；回放要照它生成同一张图。
+		local ext = {}
+		local hs = rawget(_G, "HellBoxStart")
+		if raw_type(hs) == "table" and raw_type(hs.custom_obj_spec_for) == "function" then
+			local ok_o, spec = pcall(hs.custom_obj_spec_for, seed)
+			if ok_o and raw_type(spec) == "string" and spec ~= "" then
+				ext[#ext + 1] = { "hb_obj", spec }
+			end
+		end
+		hn = hn + 1
+		hparts[hn] = ENC.u8(#ext)
+		for i = 1, #ext do
+			hn = hn + 1
+			hparts[hn] = ENC.raw_str(ext[i][1]) .. ENC.raw_str(ext[i][2])
+		end
+
 		local header_body = concat(hparts, "", 1, hn)
 		local header_full = "NREC" .. ENC.u16(CFG.FORMAT_VERSION) .. ENC.u16(0) .. ENC.u32(#header_body) .. header_body
 
@@ -1974,7 +1993,7 @@ do
 
 		buf_push(header_full)
 		active = true
-		log_msg("开始录制：" .. path .. " (seed=" .. tostring(seed) .. ", is_server=" .. tostring(is_server) .. ", hb_ghost=" .. tostring(is_hb_ghost) .. ")", "INFO")
+		log_msg("开始录制：" .. path .. " (seed=" .. tostring(seed) .. ", is_server=" .. tostring(is_server) .. ", hb_ghost=" .. tostring(is_hb_ghost) .. ", hb_obj=" .. tostring(ext[1] and ext[1][2] or "") .. ")", "INFO")
 	end
 
 	-- =========================================================================

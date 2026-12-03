@@ -2140,6 +2140,170 @@ do
 		cls._spawn_rules_pts_hooked = true
 	end
 
+	--------------------------------------------------------------------------
+	-- 刷怪排队计数防泄漏（原版缺陷修复）：
+	--   1) EncounterManager:spawn_enemy（步兵战车放兵等单只刷怪）先 num_queued_enemies +1，
+	--      但 EncounterManager 没实现 on_entity_spawn_failed；SpawnManager 重试 200 次放弃后
+	--      计数永久泄漏，累积到 MAX_NUM_ALLOWED_ENEMIES 后巡逻/警报/报复关全部被堵死成 0 怪。
+	--   2) PatrolManager:on_group_failed 漏减 num_spawned_groups_per_type，且未清 remaining_spawns。
+	--   3) 房主端每秒用 SpawnManager 真实排队数做一次对账，连续 2 秒发现多余僵尸计数则自动校准。
+	--------------------------------------------------------------------------
+	local function hook_spawn_leak_guard(em_cls, pm_cls)
+		if type(em_cls) == "table" and not rawget(em_cls, "_spawn_rules_fail_hooked") then
+			local orig_fail = em_cls.on_entity_spawn_failed
+
+			em_cls.on_entity_spawn_failed = function(self, ...)
+				if type(self) == "table" and type(self.num_queued_enemies) == "number" and self.num_queued_enemies > 0 then
+					self.num_queued_enemies = self.num_queued_enemies - 1
+				end
+
+				if type(orig_fail) == "function" then
+					return orig_fail(self, ...)
+				end
+			end
+
+			local orig_in_fail = em_cls.on_entity_spawn_inside_screen_failed
+
+			em_cls.on_entity_spawn_inside_screen_failed = function(self, ...)
+				if type(self) == "table" and type(self.num_queued_enemies) == "number" and self.num_queued_enemies > 0 then
+					self.num_queued_enemies = self.num_queued_enemies - 1
+				end
+
+				if type(orig_in_fail) == "function" then
+					return orig_in_fail(self, ...)
+				end
+			end
+
+			em_cls._spawn_rules_fail_hooked = true
+		end
+
+		if type(pm_cls) == "table" and type(pm_cls.on_group_failed) == "function" and not rawget(pm_cls, "_spawn_rules_fail_hooked") then
+			local orig_pfail = pm_cls.on_group_failed
+
+			pm_cls.on_group_failed = function(self, group, patrol, ...)
+				local was_spawned = type(patrol) == "table" and patrol.spawned
+				local res = { orig_pfail(self, group, patrol, ...) }
+
+				pcall(function()
+					if type(self) == "table" then
+						if type(self.num_queued_enemies) == "number" and self.num_queued_enemies < 0 then
+							self.num_queued_enemies = 0
+						end
+
+						if was_spawned and type(patrol.patrol_settings) == "table" then
+							local ginfo = patrol.patrol_settings.group_info
+							local per = self.num_spawned_groups_per_type
+
+							if ginfo and type(per) == "table" and type(per[ginfo]) == "number" then
+								local n = per[ginfo] - 1
+
+								per[ginfo] = n > 0 and n or nil
+							end
+						end
+
+						if type(patrol) == "table" then
+							patrol.remaining_spawns = 0
+						end
+					end
+				end)
+
+				return unpack(res)
+			end
+			pm_cls._spawn_rules_fail_hooked = true
+		end
+	end
+
+	local function reconcile_queued(gst)
+		if type(gst) ~= "table" or gst.is_server ~= true then
+			G.em_leak_ticks = 0
+			G.pm_leak_ticks = 0
+
+			return
+		end
+
+		local sm = gst.spawn_manager
+		local em = gst.encounter_manager
+		local pm = gst.patrol_manager
+
+		if type(sm) ~= "table" then
+			return
+		end
+
+		local real_em, real_pm = 0, 0
+
+		for _, g in ipairs(type(sm.queued_groups) == "table" and sm.queued_groups or {}) do
+			if type(g) == "table" and not g.has_spawned and type(g.members) == "table" then
+				local pending = 0
+
+				for _, m in ipairs(g.members) do
+					if type(m) == "table" and m.spawn_timer ~= nil then
+						pending = pending + 1
+					end
+				end
+
+				if g.callback_object == em then
+					real_em = real_em + pending
+				elseif g.callback_object == pm then
+					real_pm = real_pm + pending
+				end
+			end
+		end
+
+		for _, s in ipairs(type(sm.queued_spawns) == "table" and sm.queued_spawns or {}) do
+			if type(s) == "table" then
+				if s.callback_object == em then
+					real_em = real_em + 1
+				elseif s.callback_object == pm then
+					real_pm = real_pm + 1
+				end
+			end
+		end
+
+		if type(em) == "table" and type(em.num_queued_enemies) == "number" then
+			if em.num_queued_enemies < 0 then
+				em.num_queued_enemies = real_em
+				G.em_leak_ticks = 0
+			elseif em.num_queued_enemies > real_em then
+				G.em_leak_ticks = (G.em_leak_ticks or 0) + 1
+
+				if G.em_leak_ticks >= 2 then
+					local old = em.num_queued_enemies
+
+					em.num_queued_enemies = real_em
+					G.em_leak_ticks = 0
+
+					if rawget(_G, "HellBoxLog") then
+						HellBoxLog("spawn_rules", string.format("reconciled leaked encounter queued count: %d -> %d", old, real_em), "INFO")
+					end
+				end
+			else
+				G.em_leak_ticks = 0
+			end
+		end
+
+		if type(pm) == "table" and type(pm.num_queued_enemies) == "number" then
+			if pm.num_queued_enemies < 0 then
+				pm.num_queued_enemies = real_pm
+				G.pm_leak_ticks = 0
+			elseif pm.num_queued_enemies > real_pm then
+				G.pm_leak_ticks = (G.pm_leak_ticks or 0) + 1
+
+				if G.pm_leak_ticks >= 2 then
+					local old = pm.num_queued_enemies
+
+					pm.num_queued_enemies = real_pm
+					G.pm_leak_ticks = 0
+
+					if rawget(_G, "HellBoxLog") then
+						HellBoxLog("spawn_rules", string.format("reconciled leaked patrol queued count: %d -> %d", old, real_pm), "INFO")
+					end
+				end
+			else
+				G.pm_leak_ticks = 0
+			end
+		end
+	end
+
 	local function tick(dt)
 		local changed = poll_mailbox()
 
@@ -2168,6 +2332,7 @@ do
 		hook_genocide()
 		hook_alarm_update(rawget(_G, "EncounterManager"))
 		hook_patrol_update(rawget(_G, "PatrolManager"))
+		hook_spawn_leak_guard(rawget(_G, "EncounterManager"), rawget(_G, "PatrolManager"))
 
 		-- 进对局后组表才在：之前存的报复关组改动补套一次
 		if next(G.gmap) and rawget(_G, "GenocideGroupSettings") ~= G.gmap_table then
@@ -2177,6 +2342,10 @@ do
 		timer = timer - (dt or 0)
 
 		if changed or timer <= 0 then
+			if timer <= 0 then
+				pcall(reconcile_queued, gst)
+			end
+
 			timer = REFRESH
 
 			publish()

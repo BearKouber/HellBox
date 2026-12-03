@@ -429,6 +429,6 @@ class MapThumb(QWidget):
             self.update()
 
     def paintEvent(self, _e):
-        p = QPainter(self)
-        r = ui.paint_box(p, self.width(), self.height(), ui.INSET, 2, 0)
-        paint(p, QRect(r), self.layout_data)
+        with ui.painter(self) as p:
+            r = ui.paint_box(p, self.width(), self.height(), ui.INSET, 2, 0)
+            paint(p, QRect(r), self.layout_data)

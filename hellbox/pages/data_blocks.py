@@ -34,12 +34,16 @@ TYPES = [
     ("strat_green", "战略配备 · 绿", "#86c98f", True),
     ("strat_vehicle", "战略配备 · 车辆", "#b5ada0", True),
     ("strat_yellow", "战略配备 · 黄", "#f6d469", True),
+    ("world", "世界与地图", "#64b5f6", True),
+    ("mechanics", "战场机制", "#4dd0e1", True),
+    ("rules", "触发规则", "#ffb74d", True),
 ]
 TYPE_NAME = {t: n for t, n, _c, _r in TYPES}
 TYPE_COLOR = {t: c for t, _n, c, _r in TYPES}
 READY = {t for t, _n, _c, r in TYPES if r}
 
-FULL = os.path.isfile(os.path.join(paths.MOD, "data_full"))
+is_dev_build = paths.is_dev_build
+FULL = is_dev_build()
 OPEN_KINDS = {t for t, *_ in TYPES} if FULL else {"enemy", "spawn"}
 OPEN_GROUPS = {"player", "enemy", "weapon", "strat"} if FULL else {"enemy"}
 SHOWN = [t for t in TYPES if t[0] in OPEN_KINDS]
@@ -326,7 +330,8 @@ def effective(data):
 
 def blank():
     return {"version": 1, "seq": 0, "blocks": {t: [None] * COUNT for t, *_ in TYPES},
-            "live": {t: None for t, *_ in TYPES}, "simple": {}, "veh": clean_veh(None), "kon": clean_kon(None)}
+            "live": {t: None for t, *_ in TYPES}, "simple": {}, "veh": clean_veh(None),
+            "kon": clean_kon(None), "mods": {}, "bindings": []}
 
 
 def load():
@@ -352,6 +357,9 @@ def load():
             out["simple"][key] = val
     out["veh"] = clean_veh(data.get("veh"))
     out["kon"] = clean_kon(data.get("kon"))
+    from pages import mod_registry as mr
+    out["mods"] = mr.mods_diff(data.get("mods"))
+    out["bindings"] = mr.clean_bindings(data.get("bindings"))
     return out
 
 
@@ -438,8 +446,12 @@ def simple_label(row, val, mark="（原版）"):
 
 
 def save(data):
+    from pages import mod_registry as mr
+    to_save = dict(data)
+    to_save["mods"] = mr.mods_diff(data.get("mods"))
+    to_save["bindings"] = mr.clean_bindings(data.get("bindings"))
     tmp = FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp.write_text(json.dumps(to_save, ensure_ascii=False, indent=1), encoding="utf-8")
     os.replace(tmp, FILE)
 
 
@@ -458,10 +470,32 @@ def enemy_command(d):
     return f"common={common};set={','.join(sets)}"
 
 
-def live_text(data):
+def _merge_dict_block(base, extra):
+    if not extra:
+        return base
+    out = copy.deepcopy(base or {})
+    if extra.get("common"):
+        c = out.setdefault("common", {})
+        for k, v in extra["common"].items():
+            c[k] = float(c.get(k, 1.0)) * float(v)
+    if extra.get("ov"):
+        ov = out.setdefault("ov", {})
+        for u, fs in extra["ov"].items():
+            uf = ov.setdefault(u, {})
+            for k, v in fs.items():
+                uf[k] = v
+    if extra.get("god") == "true" or (extra.get("god") == "heal" and out.get("god") != "true"):
+        out["god"] = extra["god"]
+    return out
+
+
+def live_text(data, custom_merged=None, custom_sync_code=None):
+    from pages import custom_modifiers as cm
     from pages import spawn
     lines = ["HBDATA1", f"seq={data['seq']}"]
     data = effective(data)
+    if custom_merged is None:
+        custom_merged = cm.active_merged()
 
     def cell_data(kind):
         i = data["live"].get(kind)
@@ -473,28 +507,84 @@ def live_text(data):
     god = GOD_KEY.get(int((data.get("simple") or {}).get("player.god") or 0), "off")
     if god != "off":
         pd["god"] = god
+    pd = _merge_dict_block(pd, custom_merged.get("player"))
     lines.append("player=" + player_command(pd))
-    lines.append("params=" + enemy_command(_with_kon_enemy(_with_common(cell_data("enemy"), simple_adds(data, "enemy")), data)))
+
+    en = _with_kon_enemy(_with_common(cell_data("enemy"), simple_adds(data, "enemy")), data)
+    en = _merge_dict_block(en, custom_merged.get("enemy"))
+    lines.append("params=" + enemy_command(en))
+
     sp = cell_data("spawn")
+    cm_sp = custom_merged.get("spawn") or {}
     for race in RACES:
-        rd = _with_spawn(sp.get(race), data, race)
+        base_rd = sp.get(race)
+        if race in cm_sp:
+            base_rd = copy.deepcopy(cm_sp[race])
+        rd = _with_spawn(base_rd, data, race)
         lines.append(f"spawn.{race}=" + (spawn.race_command(rd, race) if rd else "reset"))
+
     from pages.weapon_editor import weapon_command
-    lines.append("weapon=" + weapon_command(_with_common(cell_data("weapon"), simple_adds(data, "weapon"))))
+    wp = _merge_dict_block(_with_common(cell_data("weapon"), simple_adds(data, "weapon")), custom_merged.get("weapon"))
+    lines.append("weapon=" + weapon_command(wp))
+
     from pages import strat_editor
     for c in STRAT_CATS:
         d = _with_common(cell_data("strat_" + c), simple_adds(data, "strat"))
+        d = _merge_dict_block(d, custom_merged.get("strat_" + c))
         lines.append(f"strat.{c}=" + strat_editor.strat_command(d, c))
+
+    # V1.20.0 第 2 层战场机制、世界与地图规则、第 3 层 ECA 触发规则
+    mech_base = cm.clean_mech(cell_data("mechanics"))
+    for k, v in (custom_merged.get("mechanics") or {}).items():
+        mech_base[k] = v
+    lines.append("mech=" + cm.mech_command(mech_base))
+
+    world_base = cm.clean_world(cell_data("world"))
+    for k, v in (custom_merged.get("world") or {}).items():
+        world_base[k] = v
+    lines.append("world=" + cm.world_command(world_base))
+
+    # V1.20.0 永久 ID 特性卡片层（合并开发者页特性卡片 + 玩法页导入的自定义修正参数）
+    from pages import mod_registry as mr
+    mods_acc = mr.clean_mods(data.get("mods"))
+    for k, v in (custom_merged.get("mods") or {}).items():
+        mods_acc[k] = v
+    lines.append("mods=" + mr.mods_command(mods_acc))
+
+    bindings_all = list(mr.clean_bindings(data.get("bindings"))) + list(mr.clean_bindings(custom_merged.get("bindings")))
+    lines.append("bindings=" + mr.bindings_command(bindings_all, prefer_last=True))
+
+    rules_all = list(cm.clean_rules(cell_data("rules"))) + list(cm.clean_rules(custom_merged.get("rules"), limit=cm.MAX_RULES * 2))
+    lines.append("rules=" + cm.rules_command(rules_all, limit=cm.MAX_RULES * 2))
+
+    if custom_sync_code is None:
+        sync_payload = cm.merge_payloads([cm.snapshot_from_data(data), custom_merged or {}])
+        if sync_payload:
+            try:
+                c = cm.encode_code(sync_payload, None, fmt="short", include_meta=False)
+                custom_sync_code = c if len(c) <= 1800 else ""
+            except Exception:
+                custom_sync_code = ""
+        else:
+            custom_sync_code = ""
+    lines.append("cmod_sync=" + (custom_sync_code or ""))
     return "\n".join(lines) + "\n"
 
 
-def write_live(data):
+def write_live(data, custom_merged=None):
     data["seq"] = int(data.get("seq") or 0) + 1
     GAME_DIR.mkdir(parents=True, exist_ok=True)
     tmp = LIVE.with_suffix(".tmp")
-    tmp.write_text(live_text(data), encoding="utf-8")
+    tmp.write_text(live_text(data, custom_merged=custom_merged), encoding="utf-8")
     os.replace(tmp, LIVE)
     save(data)
+
+
+def sync_live_from_disk():
+    """供玩法页切换自定义修正参数时调用，立即重写 data-live.txt。"""
+    data = load()
+    write_live(data)
+    return data
 
 
 def read_ack():
@@ -551,4 +641,13 @@ def summary(kind, cell):
     if kind.startswith("strat_"):
         from pages import strat_editor
         return strat_editor.summary(cell.get("data"))
+    if kind == "world":
+        from pages import custom_modifiers as cm
+        return cm.world_summary(cell.get("data"))
+    if kind == "mechanics":
+        from pages import custom_modifiers as cm
+        return cm.mech_summary(cell.get("data"))
+    if kind == "rules":
+        from pages import custom_modifiers as cm
+        return cm.rules_summary(cell.get("data"))
     return ""

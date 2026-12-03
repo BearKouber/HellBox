@@ -21,10 +21,13 @@ DIST = os.path.join(ROOT, "bin")
 # mod 代码在磁盘上，不打进 exe
 FROM_DISK = ["build", "bundle", "cursor_mod", "cursor_patch", "texture", "room_name_live", "hellbox_options", "hellbox_hop", "hellbox_perf", "bridge", "drill_spec", "ghost_maps", "patch_files", "obsidian_compat", "camera_stack", "safe_write", "eight_players", "glyphs", "ljbc", "better_icons", "mech_feed", "blackbox", "recorder", "rec_score"]
 
-# mod 代码用到、界面本身没用到的模块
+# mod 代码用到、界面本身没用到的模块（以及延迟导入的 V1.20.0 工坊子模块）
 HIDDEN = ["hashlib", "functools", "copy", "random", "re", "shutil", "struct", "subprocess", "zlib", "winreg", "json", "time", "math", "base64", "bisect",
           "ctypes", "ctypes.wintypes", "dataclasses", "concurrent", "concurrent.futures", "concurrent.futures.thread", "gzip", "queue", "collections", "argparse", "datetime", "winsound", "webbrowser", "pymem", "pymem.process", "pymem.memory",
-          "pymem.exception", "pymem.ressources", "pymem.pattern", "pymem.ptypes", "pymem.thread"]
+          "pymem.exception", "pymem.ressources", "pymem.pattern", "pymem.ptypes", "pymem.thread",
+          "pages.mod_registry", "pages.random_gameplay", "pages.feature_cards_widget", "pages.bindings_editor", "pages.custom_modifiers",
+          "pages.mechanics_editor", "pages.world_editor", "pages.rules_editor", "pages.modifier_dialogs",
+          "pages.player_editor", "pages.enemy_editor", "pages.weapon_editor", "pages.strat_editor", "pages.spawn"]
 
 # 界面只用到 QtCore / QtGui / QtWidgets
 EXCLUDE = ["PIL", "customtkinter", "numpy", "tkinter", "_tkinter",
@@ -121,7 +124,7 @@ def version_file():
     """2026-11-22（GPT 建议，减误报 / 方便核对）：exe 带版本信息（右键属性 → 详细信息），版本号跟 app.py 的 VERSION。"""
     import re
     with open(os.path.join(HERE, "app.py"), encoding="utf-8") as f:
-        m = re.search(r'^VERSION = "V(\d+)\.(\d+)(?:\.(\d+))?"', f.read(), re.M)
+        m = re.search(r'^VERSION = "V(\d+)\.(\d+)(?:\.(\d+))?(?:-[^"]+)?"', f.read(), re.M)
     major, minor, patch = int(m.group(1)), int(m.group(2)), int(m.group(3) or 0)
     path = os.path.join(WORK, "version_info.txt")
     os.makedirs(WORK, exist_ok=True)
@@ -131,6 +134,11 @@ def version_file():
 
 
 def main():
+    if (3, 14, 0) <= sys.version_info[:3] < (3, 14, 5):
+        raise SystemExit(
+            f"拒绝用 Python {sys.version.split()[0]} 打包：3.14.0-3.14.4 的增量 GC 会在 PySide6 多线程下触发 0xc0000005 闪退，"
+            "请升级到 Python 3.14.5+ 或使用 Python 3.13。"
+        )
     public = "--public" in sys.argv
     dist = os.path.join(ROOT, ".work", "hellbox-public") if public else DIST
     if "--dist" in sys.argv:
@@ -145,11 +153,13 @@ def main():
             shutil.rmtree(target)
         make_portable.build_runtime(target, app)
         copy_public_support(target, compiler_dir(), app)
-        if "--full" in sys.argv:
+        if "--dev" in sys.argv or "--full" in sys.argv:
+            with open(os.path.join(app, "mod", "dev_build"), "w", encoding="ascii") as f:
+                f.write("HellBox developer full-data build\n")
             with open(os.path.join(app, "mod", "data_full"), "w", encoding="ascii") as f:
                 f.write("")
         make_portable.compile_app(target, app)
-        print(f"发行测试包：{target}" + ("（全数据版）" if "--full" in sys.argv else ""))
+        print(f"发行测试包：{target}" + ("（开发者全数据版）" if ("--dev" in sys.argv or "--full" in sys.argv) else "（发行版）"))
         return
     sep = os.pathsep
     cmd = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onedir",
@@ -190,10 +200,12 @@ def main():
     if public:
         target = os.path.dirname(exe)
         copy_public_support(target, compiler_dir())
-        if "--full" in sys.argv:
+        if "--dev" in sys.argv or "--full" in sys.argv:
+            with open(os.path.join(target, "mod", "dev_build"), "w", encoding="ascii") as f:
+                f.write("HellBox developer full-data build\n")
             with open(os.path.join(target, "mod", "data_full"), "w", encoding="ascii") as f:
                 f.write("")
-        print(f"发行测试包：{target}" + ("（全数据版）" if "--full" in sys.argv else ""))
+        print(f"发行测试包：{target}" + ("（开发者全数据版）" if ("--dev" in sys.argv or "--full" in sys.argv) else "（发行版）"))
         return
     if dist != DIST:
         print(f"测试版：{exe}（没改 bin 和快捷方式）")

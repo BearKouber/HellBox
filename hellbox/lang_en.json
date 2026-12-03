@@ -382,6 +382,8 @@
 "下车时间（秒） · 座位 3": "Exit time (s) · Seat 3",
 "下车时间（秒） · 座位 4": "Exit time (s) · Seat 4",
 "下车防穿地": "Vehicle exit anti-fall",
+"飞船出舱防卡": "Ship hellpod exit unstuck",
+"修复原版在飞船上从出发舱出来后偶尔卡在舱门口、只能原地转不能走的问题。出舱动画超过正常时长 3 秒还没结束，就替原版收尾，之后照原版走。只管本机自己的角色。": "Fixes the vanilla bug where, after leaving a hellpod on the ship, you sometimes get stuck at the pod door and can only turn in place. If the exit animation runs 3 seconds past its normal length, it is finished for the game and everything else stays vanilla. Only affects your own local character.",
 "不做": "Nothing",
 "不再在地面和墙面生成子弹弹孔、弹片痕迹与角色/怪物脚印贴花（与官方掌机版减负策略一致）。": "Stops spawning bullet holes, shrapnel marks, and footprint decals (matches the official PS Vita optimization).",
 "不再在地面生成空袭、炮击、手雷与炸药包的黑色焦痕和弹坑贴花（原版最多堆叠上千个并附带物理扫射，越打越卡）。": "Stops spawning crater and scorch decals from airstrikes, artillery, grenades, and satchels (vanilla stacks up to 1024 decals with physics sweeps).",
@@ -4205,5 +4207,14 @@
 "，游戏内立即生效。": "; applies in game immediately.",
 "；": "; ",
 "；{0} 个没解锁，不生效": "; {0} not unlocked, ignored",
-"；已替它让陪玩程序停下、关游戏": "; stopped the companion and closed the game"
+"；已替它让陪玩程序停下、关游戏": "; stopped the companion and closed the game",
+"分头行动": "Split Up",
+"镜头只跟着自己，全队能各自走开。": "Your camera follows only you, so the squad can split up.",
+"分屏：镜头不再框住全队、只跟着你自己，能走出全队的画面范围，各自去做各自的事。你当房主时，离开主画面的人周围单独刷一份怪，分开几个人就是几倍（测试中，人太多可能卡）。阵亡后镜头停 2 秒，再自动看活着的队友（W / A 上一位，S / D 下一位），增援回来后回到自己。在远处关掉，要先走回队伍画面里才会还原。只支持本机 1 名玩家。来自 CameraCTRL。": "Split screen: the camera stops framing the whole squad and follows only you, so you can leave the squad's view and do your own thing. When you host, enemies spawn separately around each player who leaves the main view, one extra share per player who splits off (experimental, may lag with many players). When you die, the camera holds for 2 seconds, then spectates living teammates (W / A previous, S / D next) and returns to you after reinforcement. If you turn it off while far away, walk back into the squad's view for it to restore. Supports 1 local player only. From CameraCTRL.",
+"跟随房主：你当房主，开了就是全队（装了 HellBox 的队友）一起分头行动；你在别人房间里照房主的，自己开不了。": "Follows the host: when you host, turning it on splits up the whole squad (teammates with HellBox); in someone else's room it follows their host and you can't turn it on yourself.",
+"13 人房间要打开了。要不要同时打开「分头行动」？\n\n开了以后镜头只跟着自己、能走出队伍画面，人多时不用挤在同一个画面里，玩起来更舒服。队友照你这个房主的设置一起开。以后也可以在「玩法」页的修正参数里开关。": "13-Player Room is about to turn on. Enable Split Up too?\n\nYour camera will follow only you and you can leave the squad's view, so a big squad doesn't have to crowd one screen. Teammates follow your host setting. You can also toggle it later under Modifiers on the Play page.",
+"13 人房间已开启，游戏内立即生效；「分头行动」已打开，下一关生效。": "13-Player Room enabled, effective in game now; Split Up enabled, effective from the next mission.",
+"13 人房间已开启、「分头行动」已打开，下次开游戏生效。": "13-Player Room and Split Up enabled. Takes effect next game launch.",
+"「分头行动」保存失败：{0}": "Couldn't save Split Up: {0}",
+"只对安装了 HellBox 的玩家有效，房主说了算；没装的人看到正常光照，也能一起玩。下面三盏灯也照房主的设置，你在别人房间里自己选的不算。": "Only affects players running HellBox, decided by the host; others see normal lighting and can still play together. The three lights below also follow the host's settings; in someone else's room your own choices don't apply."
 }

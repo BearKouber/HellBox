@@ -497,7 +497,8 @@ do
 	local KEY = "hellbox_play"
 	local GHOST = "ghost_town"
 	local KNOWN_EVENTS = { drop = true, emp = true, marksman = true, super_boots = true, what_goes_around = true,
-		get_ammo_from_hits_double_reload_time = true, sidearm_saber = true, boss_invasion = true, better_loadout = true }
+		get_ammo_from_hits_double_reload_time = true, sidearm_saber = true, boss_invasion = true, better_loadout = true,
+		split = true } -- 2026-12-02 分头行动（分屏，camera_link.lua 读 G.split_on），跟随房主
 	local NOTHING = { custom = false, cond = "", events = {}, env = "", drop_list = {} }
 	local REPLAY_GHOST = { custom = true, cond = "", events = {}, env = GHOST, drop_list = {} }
 
@@ -505,6 +506,147 @@ do
 		local p8 = rawget(_G, "HellBox8P")
 
 		return type(p8) == "table" and p8.on == true and not G.off
+	end
+
+	-- V1.20.0：自定义修正参数与 hellbox_play 联动辅助（收进单表避免增加顶层 local）
+	local CMOD = {
+		KEY = "hellbox_cmod",
+		RACES = { "bugs", "cyborgs", "illuminates" },
+		WEAPON_FILTER = {
+			specialistweapon = "specialistweapon",
+			arcrifle = "arcrifle",
+			laserrifle = "laserrifle",
+			melee = "melee",
+			support = "support"
+		}
+	}
+
+	function CMOD.hash(s)
+		if type(s) ~= "string" or s == "" then
+			return ""
+		end
+
+		local h1, h2 = 5381, 0
+
+		for i = 1, #s do
+			local b = string.byte(s, i)
+
+			h1 = (h1 * 33 + b) % 4294967296
+			h2 = (h2 * 65599 + b) % 4294967296
+		end
+
+		return string.format("%08x%08x", h1, h2)
+	end
+
+	function CMOD.boss_host_ok()
+		return multi_on() or G.role == "none"
+	end
+
+	function CMOD.resolve_boss_race(gl, race_opt)
+		if race_opt == "bugs" or race_opt == "cyborgs" or race_opt == "illuminates" then
+			return race_opt
+		end
+
+		if race_opt == "random" then
+			local seed = math.abs(math.floor(tonumber(type(gl) == "table" and gl.seed) or 0))
+
+			return CMOD.RACES[(seed % 3) + 1]
+		end
+
+		return type(gl) == "table" and gl.enemy or nil
+	end
+
+	function CMOD.needs_boss_pkg()
+		local cm = rawget(_G, "CustomModifiersMod")
+
+		if type(cm) ~= "table" or type(cm.param_on) ~= "function" then
+			return false, false
+		end
+
+		if cm.param_on("boss_on") then
+			return true, false
+		end
+
+		if type(cm.param) == "function" then
+			if tostring(cm.param("garrison_mode", "off")) ~= "off" and tostring(cm.param("garrison_style", "mixed")) == "boss" then
+				return true, true
+			end
+
+			if cm.param_on("vip_mode") and tostring(cm.param("vip_on_death", "penalize")) == "boss" then
+				return true, true
+			end
+		end
+
+		for _, r in ipairs(type(cm.rules) == "table" and cm.rules or {}) do
+			if type(r) == "table" and r.action == "spawn_boss" then
+				return true, true
+			end
+		end
+
+		return false, false
+	end
+
+	function CMOD.overlay(base)
+		local s = {
+			custom = base.custom == true,
+			cond = base.cond or "",
+			env = base.env or "",
+			events = {},
+			drop_list = {},
+			boss_min_diff = base.boss_min_diff,
+			boss_race = base.boss_race,
+			boss_on_demand = base.boss_on_demand,
+			_cmod_overlaid = true
+		}
+
+		for k, v in pairs(base.events or {}) do
+			s.events[k] = v
+		end
+
+		for i, v in ipairs(base.drop_list or {}) do
+			s.drop_list[i] = v
+		end
+
+		if not s.custom then
+			s.env = ""
+		end
+
+		local cm = rawget(_G, "CustomModifiersMod")
+
+		if G.role ~= "guest" and type(cm) == "table" then
+			if type(cm.overlay_events) == "function" then
+				local ok, ne, nenv, ncond = pcall(cm.overlay_events, s.events, s.env, s.cond)
+
+				if ok and type(ne) == "table" then
+					s.events, s.env, s.cond = ne, nenv or s.env, ncond or s.cond
+				end
+			end
+
+			local need_boss, on_demand = CMOD.needs_boss_pkg()
+
+			if need_boss and CMOD.boss_host_ok() then
+				local already_boss = base.custom == true and type(base.events) == "table" and base.events.boss_invasion == true
+
+				s.events.boss_invasion = true
+
+				local bp = type(cm.boss_params) == "function" and cm.boss_params() or nil
+
+				if type(bp) == "table" then
+					s.boss_min_diff = bp.min_diff
+					s.boss_race = bp.race
+					s.boss_on_demand = false
+				elseif on_demand and not already_boss then
+					s.boss_min_diff = 1
+					s.boss_on_demand = true
+				end
+			end
+
+			if next(s.events) ~= nil or s.env ~= "" or s.cond ~= "" then
+				s.custom = true
+			end
+		end
+
+		return s
 	end
 
 	-- 回放期间（netplay.lua 置 HellBoxNetPlayState.active = true）不套本地玩法 / 鬼城：
@@ -536,7 +678,11 @@ do
 			return replay_ghost() and REPLAY_GHOST or NOTHING
 		end
 
-		return G.eff or G.cfg
+		if G.eff then
+			return G.eff
+		end
+
+		return CMOD.overlay(G.cfg)
 	end
 
 	-- 这一关实际用的设置（V0.97 用户定：HellBox 版的设置一律「下一关生效」）：生成地图（GeneratedLevel.spawn_levels）时把当时的
@@ -544,13 +690,24 @@ do
 	-- （tick 看到当前 state 的 generated_level 不是它）就清掉。关卡里的每个地方（随机掉落 / EMP / 换弹惊喜 / 四个装了才有的 / 鬼城 /
 	-- 给客机广播）都读这一份，没有这一份（飞船、或别的原因没走到 spawn_levels）时才读 live()。
 	local function snapshot(c, gl)
-		local s = { custom = c.custom == true, cond = c.cond or "", env = c.env or "", events = {}, drop_list = {}, gl = gl }
+		local src = (G.role ~= "guest" and not c._cmod_overlaid) and CMOD.overlay(c) or c
+		local s = {
+			custom = src.custom == true,
+			cond = src.cond or "",
+			env = src.env or "",
+			events = {},
+			drop_list = {},
+			boss_min_diff = src.boss_min_diff,
+			boss_race = src.boss_race,
+			boss_on_demand = src.boss_on_demand,
+			gl = gl
+		}
 
-		for k, v in pairs(c.events or {}) do
+		for k, v in pairs(src.events or {}) do
 			s.events[k] = v
 		end
 
-		for i, v in ipairs(c.drop_list or {}) do
+		for i, v in ipairs(src.drop_list or {}) do
 			s.drop_list[i] = v
 		end
 
@@ -633,21 +790,81 @@ do
 			end
 		end
 
-		return {
+		-- 第 6 段（2026-12-02 起）：鬼城三盏灯「探照灯,信标,车灯」的亮度百分比，0 = 关；旧版房主没有这段 = 按默认
+		local lights
+
+		do
+			local a, b, c = (p[6] or ""):match("^(%d+),(%d+),(%d+)$")
+
+			if a then
+				lights = { tonumber(a), tonumber(b), tonumber(c) }
+			end
+		end
+
+		local out = {
 			custom = p[2] == "1",
 			cond = p[3] == "reload_surprise" and p[3] or "",
 			events = events,
 			env = p[5] == GHOST and GHOST or "",
-			drop_list = {}
+			drop_list = {},
+			lights = lights
 		}
+
+		if type(p[7]) == "string" and p[7] ~= "" then
+			local md, br = p[7]:match("^b=(%d+):([%w_]*)$")
+
+			if md then
+				out.boss_min_diff = tonumber(md)
+				out.boss_race = (br == "bugs" or br == "cyborgs" or br == "illuminates" or br == "random") and br or "match"
+			end
+		end
+
+		return out
+	end
+
+	-- 2026-12-02 用户定：鬼城三盏灯（无人机探照灯 / 战备信标更亮 / 载具车灯）跟随房主，客机不能自己选；默认 80% / 30% / 100%。
+	-- 房主 / 一个人：读自己的 hop.txt（HellBoxHop.config）；客机：读房主房间数据第 6 段。
+	local LIGHT_KEYS = {
+		{ "drone_light", "drone_light_percent", 80 },
+		{ "beacon_light", "beacon_light_percent", 30 },
+		{ "vehicle_light", "vehicle_light_percent", 100 }
+	}
+
+	local function own_lights()
+		local hop = rawget(_G, "HellBoxHop")
+		local c = type(hop) == "table" and type(hop.config) == "table" and hop.config or {}
+		local out = {}
+
+		for i, k in ipairs(LIGHT_KEYS) do
+			if c[k[1]] == "0" then
+				out[i] = 0
+			else
+				local p = tonumber(c[k[2]]) or k[3]
+
+				out[i] = math.max(10, math.min(100, math.floor(p)))
+			end
+		end
+
+		return out
+	end
+
+	local function lights_string()
+		local l = own_lights()
+
+		return l[1] .. "," .. l[2] .. "," .. l[3]
 	end
 
 	local function play_string(c, env_now)
 		local names = {}
+		local has_boss = false
 
 		for name in pairs(c.events or {}) do
 			if KNOWN_EVENTS[name] and (name ~= "boss_invasion" or multi_on()) then
 				names[#names + 1] = name
+
+				if name == "boss_invasion" then
+					has_boss = true
+				end
 			end
 		end
 
@@ -657,8 +874,19 @@ do
 			return "1|0|||"
 		end
 
-		return table.concat({ "1", "1", c.cond == "reload_surprise" and c.cond or "", table.concat(names, ","),
-			env_now == GHOST and GHOST or "" }, "|")
+		local fields = { "1", "1", c.cond == "reload_surprise" and c.cond or "", table.concat(names, ","),
+			env_now == GHOST and GHOST or "", lights_string() }
+
+		if has_boss then
+			local md = tonumber(c.boss_min_diff)
+			local br = type(c.boss_race) == "string" and c.boss_race or "match"
+
+			if (md and md ~= 12) or (br ~= "" and br ~= "match") then
+				fields[#fields + 1] = string.format("b=%d:%s", md or 12, br)
+			end
+		end
+
+		return table.concat(fields, "|")
 	end
 
 	-- 看一眼自己是房主还是客机，算出现在管用的设置；name / state 给了就顺便当房主时发布（没给 = 只读，进关生成地图前用）
@@ -681,10 +909,11 @@ do
 		end
 
 		if is_host then
-			G.role, G.eff, G.host_state, G.host_raw = "host", nil, nil, nil
+			G.role, G.eff, G.host_state, G.host_raw, G.host_cmod_hash = "host", nil, nil, nil, ""
 
 			if name then
-				local c, env_now = G.cfg, G.cfg.env
+				local c = live()
+				local env_now = c.env
 
 				-- 在一关里：广播的是这一关实际在用的（含环境、事件）：房主中途关了总开关 / 改了设置，迟加入的客机读到的还是这一关的；
 				-- 回到飞船（G.frozen 清掉）才按房主最新设置广播
@@ -701,16 +930,21 @@ do
 				end
 
 				local text = play_string(c, env_now)
+				local cm = rawget(_G, "CustomModifiersMod")
+				local scode = (not G.off and type(cm) == "table" and type(cm.sync_code) == "string") and cm.sync_code or ""
+				local chash = CMOD.hash(scode)
 				local now = Application.time_since_launch()
 
-				if text ~= G.published or now >= (G.pub_at or 0) then
+				if text ~= G.published or chash ~= G.published_cmod or now >= (G.pub_at or 0) then
 					local api = lobby_api(lobby)
 
 					if api and type(api.set_data) == "function" then
 						pcall(api.set_data, lobby.lobby, KEY, text)
+						pcall(api.set_data, lobby.lobby, CMOD.KEY, chash)
 					end
 
 					G.published = text
+					G.published_cmod = chash
 					G.pub_at = now + 30
 				end
 			end
@@ -718,12 +952,14 @@ do
 			return
 		end
 
-		G.role, G.published = "guest", nil
+		G.role, G.published, G.published_cmod = "guest", nil, nil
 
 		local raw, why = lobby_read(lobby, KEY)
 		local parsed = raw and parse_play(raw)
+		local ch, _ = lobby_read(lobby, CMOD.KEY)
 
 		G.host_raw = raw or ""
+		G.host_cmod_hash = type(ch) == "string" and ch or ""
 
 		if why then
 			G.host_state = "err"
@@ -846,13 +1082,28 @@ do
 			end
 		end
 
+		local pgc = rawget(_G, "ProvinggroundsConditions")
+
 		if c.events and c.events.drop then
 			for _, name in ipairs(c.drop_list or {}) do
 				add(name)
 			end
-		end
 
-		local pgc = rawget(_G, "ProvinggroundsConditions")
+			-- V1.20.0：自定义修正参数开启 drop_on 时按 drop_pool 填充默认掉落池
+			local cm = rawget(_G, "CustomModifiersMod")
+			if type(cm) == "table" and type(cm.param_on) == "function" and cm.param_on("drop_on") and pgc then
+				local pool = tostring(cm.param("drop_pool", "red"))
+				if pool == "red" or pool == "mixed" then
+					for _, name in ipairs(pgc.get_all_stratagems_by_subtypes("strike") or {}) do add(name) end
+				end
+				if pool == "blue" or pool == "mixed" then
+					for _, name in ipairs(pgc.get_all_stratagems_by_subtypes("support", "support_weapon") or {}) do add(name) end
+				end
+				if pool == "green" or pool == "mixed" then
+					for _, name in ipairs(pgc.get_all_stratagems_by_subtypes("defensive") or {}) do add(name) end
+				end
+			end
+		end
 
 		if c.events and c.events.orbital_bombardments and pgc then
 			for _, name in ipairs(pgc.get_all_stratagems_by_subtypes("strike")) do
@@ -889,15 +1140,23 @@ do
 	end
 
 	local function spawn_drop(state, name, pos, extra)
+		local sid = LoadoutSettings.get_item_id_by_name("stratagems", name)
+
+		if type(sid) ~= "number" or sid <= 0 then
+			return false
+		end
+
 		local data = {
 			has_been_thrown = true,
-			stratagem_id = LoadoutSettings.get_item_id_by_name("stratagems", name),
+			stratagem_id = sid,
 			upgrade_value = host_upgrade(name),
 			extra_activation_time = extra
 		}
 		local unit = state.entity_spawner:spawn_entity("gameobjects/flare_01", pos, Quaternion.identity(), nil, data)
 
 		EntityAux.queue_command_master(unit, "stratagem", "set_thrown_direction", Vector3Aux.box({}, Vector3(0, 0, 0)))
+
+		return true
 	end
 
 	local GROUND_FROM_Z = 100 -- 【源码】lua__managers__spawn_manager.lua:409（从 z=100 往下做实地射线检测）
@@ -994,11 +1253,47 @@ do
 			extra = act < 2 and 2 or 0
 		end
 
+		local cm = rawget(_G, "CustomModifiersMod")
+		if type(cm) == "table" and type(cm.param_on) == "function" and cm.param_on("drop_on") then
+			local di = tonumber(cm.param("drop_interval", 20))
+			if di and di >= 5 then wait = di end
+		end
+
 		spawn_drop(state, name, at, extra)
 
 		G.drop_timer = wait
 		G.drops = (G.drops or 0) + 1
 		G.last_drop = name
+	end
+
+	-- V1.20.0 供 custom_modifiers.lua 调用：安全在玩家/指定位置空投战备、请求 Boss、触发随机换枪
+	local function spawn_custom_drop(state, strat_name, near_pos)
+		if type(state) ~= "table" or state.is_server ~= true then return false end
+		local id = LoadoutSettings and LoadoutSettings.get_item_id_by_name and LoadoutSettings.get_item_id_by_name("stratagems", strat_name)
+		if type(id) ~= "number" or id <= 0 then return false end
+		local pos = near_pos
+		if not pos then
+			local units = players_avatars(state)
+			if #units == 0 then return false end
+			pos = Unit.world_position(units[math.random(#units)], 0)
+		end
+		local world = state.world_proxy and state.world_proxy:get_world()
+		local pw = world and World.physics_world(world) or nil
+		local at = pos
+		if world and pw and SpatialSpawnUtlity and SpatialSpawnUtlity.generate_points_in_donut then
+			local pts = SpatialSpawnUtlity.generate_points_in_donut(pos, 2.5, 7, 360, Quaternion.identity(), 6, 1, world)
+			if type(pts) == "table" then
+				for _, p in ipairs(pts) do
+					local gz = drop_ground(pw, p)
+					if gz ~= nil then
+						at = Vector3(p.x, p.y, gz + DROP_LIFT)
+						break
+					end
+				end
+			end
+		end
+		spawn_drop(state, strat_name, at, 0)
+		return true
 	end
 
 	-- ------------------------------------------------------------ Boss 入侵（难度 ≥ N12 每击杀 200 敌人出现阵营 Boss；需开多人）
@@ -1020,13 +1315,20 @@ do
 		end
 
 		local c = live()
+		local need_cmod, on_demand = false, false
 
-		if not (c.custom == true and type(c.events) == "table" and c.events.boss_invasion == true) then
+		if G.role ~= "guest" then
+			need_cmod, on_demand = CMOD.needs_boss_pkg()
+		end
+
+		local want = (c.custom == true and type(c.events) == "table" and c.events.boss_invasion == true) or need_cmod
+
+		if not want then
 			return nil
 		end
 
-		-- 房主 / 单人必须开了多人拓展；客机跟随房主广播加载资源，避免房主刷怪时客机缺包
-		if G.role ~= "guest" and not multi_on() then
+		-- 单人无房间或开了多人拓展才允许加载 Boss；公开 4 人联机房不开多人拓展禁止刷 Boss，防野人缺包闪退
+		if G.role ~= "guest" and not CMOD.boss_host_ok() then
 			return nil
 		end
 
@@ -1037,18 +1339,31 @@ do
 		end
 
 		local diff = tonumber(gl.difficulty) or 0
+		local min_diff = tonumber(c.boss_min_diff) or BOSS_MIN_DIFF
 
-		if diff < BOSS_MIN_DIFF then
+		if G.role ~= "guest" then
+			local cm = rawget(_G, "CustomModifiersMod")
+			local bp = (type(cm) == "table" and type(cm.boss_params) == "function") and cm.boss_params() or nil
+
+			if type(bp) == "table" and type(bp.min_diff) == "number" then
+				min_diff = bp.min_diff
+			elseif on_demand and not (G.cfg.custom == true and type(G.cfg.events) == "table" and G.cfg.events.boss_invasion == true) then
+				min_diff = 1
+			end
+		end
+
+		if diff < min_diff then
 			return nil
 		end
 
-		local info = BOSS_INFO[gl.enemy]
+		local race = CMOD.resolve_boss_race(gl, c.boss_race)
+		local info = BOSS_INFO[race]
 
 		if not info or info.pkg == gl.enemy_package_name then
 			return nil
 		end
 
-		return info.pkg
+		return info.pkg, race, (c.boss_on_demand == true)
 	end
 
 	local function unload_boss_pkg(gl)
@@ -1063,7 +1378,9 @@ do
 		end
 
 		rawset(gl, "_hb_boss_pkg", nil)
+		rawset(gl, "_hb_boss_race", nil)
 		rawset(gl, "_hb_boss_invasion", nil)
+		rawset(gl, "_hb_boss_ondemand", nil)
 
 		local pm = rawget(_G, "Boot") and Boot.package_manager
 
@@ -1088,14 +1405,16 @@ do
 				pcall(function()
 					pcall(G.refresh_role)
 
-					local pkg = boss_invasion_pkg(self)
+					local pkg, brace, on_demand = boss_invasion_pkg(self)
 					local pm = rawget(_G, "Boot") and Boot.package_manager
 
 					if pkg and type(pm) == "table" and type(pm.load_package) == "function" then
 						pm:load_package(pkg, sync)
 						rawset(self, "_hb_boss_pkg", pkg)
+						rawset(self, "_hb_boss_race", brace)
 						rawset(self, "_hb_boss_invasion", true)
-						log(string.format("boss_invasion: load %s (N%s, %s)", pkg, tostring(self.difficulty), tostring(G.role or "?")))
+						rawset(self, "_hb_boss_ondemand", on_demand and true or nil)
+						log(string.format("boss_invasion: load %s (race=%s, N%s, %s)", pkg, tostring(brace), tostring(self.difficulty), tostring(G.role or "?")))
 					end
 				end)
 
@@ -1199,9 +1518,23 @@ do
 	local function boss_reset()
 		local bs = G.boss
 
-		if type(bs) == "table" and bs.hud_id and type(bs.hud_ref) == "table"
-			and type(bs.hud_ref.unregister_plugin) == "function" then
-			pcall(bs.hud_ref.unregister_plugin, bs.hud_ref, bs.hud_id)
+		if type(bs) == "table" then
+			if bs.hud_id and type(bs.hud_ref) == "table"
+				and type(bs.hud_ref.unregister_plugin) == "function" then
+				pcall(bs.hud_ref.unregister_plugin, bs.hud_ref, bs.hud_id)
+			end
+
+			if type(bs.counted) == "table" then
+				for k in pairs(bs.counted) do bs.counted[k] = nil end
+			end
+
+			if type(bs.ui_states) == "table" then
+				for k in pairs(bs.ui_states) do bs.ui_states[k] = nil end
+			end
+
+			if type(bs.hp_pending) == "table" then
+				for k in pairs(bs.hp_pending) do bs.hp_pending[k] = nil end
+			end
 		end
 
 		G.boss = nil
@@ -1215,9 +1548,12 @@ do
 		bs.counted[unit] = true
 		bs.kills = bs.kills + 1
 
-		while bs.kills >= bs.next_kill do
-			bs.pending = bs.pending + 1
-			bs.next_kill = bs.next_kill + BOSS_KILL_STEP
+		-- 仅当按击杀触发且非按需召唤 / 非 Boss Rush 时按击杀数累加 pending
+		if not bs.on_demand_only and (bs.trigger or "kills") == "kills" and not bs.rush then
+			while bs.kills >= bs.next_kill do
+				bs.pending = bs.pending + 1
+				bs.next_kill = bs.next_kill + (bs.kill_step or BOSS_KILL_STEP)
+			end
 		end
 
 		return true
@@ -1328,8 +1664,29 @@ do
 			return false
 		end
 
+		local hp_mult = type(bs.hp_mult) == "number" and bs.hp_mult or 1.0
+
+		if math.abs(hp_mult - 1.0) > 0.01 then
+			local applied = false
+			local hs = EntityAux.state(boss, "health")
+
+			if type(hs) == "table" and type(hs.max_hitpoints) == "number" and hs.max_hitpoints > 0 then
+				local new_max = math.max(1, math.floor(hs.max_hitpoints * hp_mult + 0.5))
+
+				hs.max_hitpoints = new_max
+				hs.hitpoints = new_max
+				pcall(EntityAux.queue_command_master, boss, "health", "set_hitpoints", new_max)
+				applied = true
+			end
+
+			if not applied then
+				bs.hp_pending = bs.hp_pending or {}
+				bs.hp_pending[boss] = hp_mult
+			end
+		end
+
 		bs.spawned = bs.spawned + 1
-		log(string.format("boss_invasion: spawned #%d %s (%s) at kills=%d", bs.spawned, bs.enemy, unit_path, bs.kills))
+		log(string.format("boss_invasion: spawned #%d %s (%s) hp_mult=%.2f at kills=%d", bs.spawned, bs.enemy, unit_path, hp_mult, bs.kills))
 
 		return true
 	end
@@ -1741,19 +2098,30 @@ do
 				end
 			end
 
+			local cm = rawget(_G, "CustomModifiersMod")
+			local bp = (type(cm) == "table" and type(cm.boss_params) == "function") and cm.boss_params() or nil
+			local kill_step = (type(bp) == "table" and type(bp.kills) == "number" and bp.kills >= 10) and bp.kills or BOSS_KILL_STEP
+			local brace = rawget(gl, "_hb_boss_race") or gl.enemy
+
 			bs = {
 				gl = gl,
-				enemy = gl.enemy,
+				enemy = brace,
 				pkg = rawget(gl, "_hb_boss_pkg"),
 				boss_name = bname,
 				kills = 0,
-				next_kill = BOSS_KILL_STEP,
+				next_kill = kill_step,
+				kill_step = kill_step,
+				trigger = (type(bp) == "table" and bp.trigger) or "kills",
+				rush = (type(bp) == "table" and bp.rush == true) or false,
+				hp_mult = (type(bp) == "table" and type(bp.hp) == "number" and bp.hp) or 1.0,
+				on_demand_only = rawget(gl, "_hb_boss_ondemand") == true,
 				pending = 0,
 				spawned = 0,
 				retry = 0,
 				active_host = false,
-				counted = setmetatable({}, { __mode = "k" }),
-				ui_states = setmetatable({}, { __mode = "k" }),
+				counted = {},
+				ui_states = {},
+				hp_pending = {},
 				hud_id = nil,
 				hud_ref = nil
 			}
@@ -1771,12 +2139,47 @@ do
 			end
 		end
 
-		local is_host = state.is_server == true and multi_on()
+		local is_host = state.is_server == true and CMOD.boss_host_ok()
 
 		bs.active_host = is_host
 
 		if not is_host then
 			return
+		end
+
+		-- V1.20.0：同步自定义 Boss 参数（触发模式 / 血量倍率 / 连战 / 同场上限）
+		local cm_b = rawget(_G, "CustomModifiersMod")
+		local bp = (type(cm_b) == "table" and type(cm_b.boss_params) == "function") and cm_b.boss_params() or nil
+
+		if type(bp) == "table" then
+			bs.trigger = bp.trigger or "kills"
+			bs.rush = bp.rush == true
+			bs.hp_mult = type(bp.hp) == "number" and bp.hp or 1.0
+			bs.on_demand_only = false
+		else
+			bs.trigger = "kills"
+			bs.rush = false
+			bs.hp_mult = 1.0
+		end
+
+		-- 补设延迟初始化健康组件的 Boss 血量倍率
+		if type(bs.hp_pending) == "table" and next(bs.hp_pending) ~= nil then
+			for bu, mult in pairs(bs.hp_pending) do
+				if not Unit.alive(bu) then
+					bs.hp_pending[bu] = nil
+				else
+					local hs = EntityAux.state(bu, "health")
+
+					if type(hs) == "table" and type(hs.max_hitpoints) == "number" and hs.max_hitpoints > 0 then
+						local new_max = math.max(1, math.floor(hs.max_hitpoints * mult + 0.5))
+
+						hs.max_hitpoints = new_max
+						hs.hitpoints = new_max
+						pcall(EntityAux.queue_command_master, bu, "health", "set_hitpoints", new_max)
+						bs.hp_pending[bu] = nil
+					end
+				end
+			end
 		end
 
 		-- 补扫已死敌人（兜底覆盖客机击杀、坠崖死等未触发本机 on_killed 的情况，与 counted 共享去重表）
@@ -1800,7 +2203,42 @@ do
 			bs.retry = bs.retry - (dt or 0)
 		end
 
-		if bs.pending > 0 and bs.retry <= 0 then
+		-- V1.20.0：支持 Boss 定时触发 / Boss Rush 连战 / 同场上限（未开自定义 bp 时恢复 V1.19.7 不限同场上限）
+		local boss_max = (type(bp) == "table" and bp.max) or nil
+		local alive_bosses = 0
+		if type(state.entity_manager) == "table" and type(state.entity_manager.get_slave_entities) == "function" then
+			local enemies = state.entity_manager:get_slave_entities("enemy") or {}
+			for u, data in pairs(enemies) do
+				local et = type(data) == "table" and type(data.settings) == "table"
+					and type(data.settings.enemy_info) == "table" and data.settings.enemy_info.enemy_type
+				if et and BOSS_TYPES[et] and Unit.alive(u) then
+					local hs = EntityAux.state(u, "health")
+					if hs and not hs.is_dead then
+						alive_bosses = alive_bosses + 1
+					end
+				end
+			end
+		end
+		if type(bp) == "table" and bp.trigger == "timer" and not bp.rush then
+			bs.timer_acc = (bs.timer_acc or 0) + (dt or 0)
+			if bs.timer_acc >= (bp.interval or 180) then
+				bs.timer_acc = 0
+				if not boss_max or alive_bosses + bs.pending < boss_max then
+					bs.pending = bs.pending + 1
+				end
+			end
+		end
+		if type(bp) == "table" and bp.rush then
+			if (bs.spawned or 0) > 0 and alive_bosses == 0 and bs.pending == 0 then
+				bs.pending = 1
+			elseif (bs.spawned or 0) == 0 and bs.pending == 0 and (bs.rush_init_t or 0) >= 8 then
+				bs.pending = 1
+			else
+				bs.rush_init_t = (bs.rush_init_t or 0) + (dt or 0)
+			end
+		end
+
+		if bs.pending > 0 and bs.retry <= 0 and (not boss_max or alive_bosses < boss_max) then
 			if spawn_invaded_boss(state, bs) then
 				bs.pending = bs.pending - 1
 				bs.retry = 2.0
@@ -1897,6 +2335,40 @@ do
 		local c = eff()
 
 		return c.custom == true and type(c.events) == "table" and c.events.better_loadout == true
+	end
+
+	-- 2026-12-02 用户定：分屏改成玩法「修正参数」里的「分头行动」，跟随房主（客机自己开不了）。
+	-- camera_link.lua 每秒问一次：房主 / 一个人 = 自己的设置；客机 = 房主房间数据里的；HellBox 关了 = 关。
+	-- 和别的修正参数一样按这一关定下来的（G.frozen）：房主中途开关，下一关全队一起变。
+	function G.split_on()
+		local c = eff()
+
+		return c.custom == true and type(c.events) == "table" and c.events.split == true
+	end
+
+	-- 2026-12-02 鬼城三盏灯跟随房主：hellbox_drone_light.lua 每帧问这里，返回和 hop.txt 一样键名的表。
+	-- 当客机时用房主广播的（房主是旧版、没有这段 = 默认 80 / 30 / 100）；房主 / 一个人 / 没进房间 = 自己的。
+	function G.light_config()
+		local l
+
+		if G.off then
+			l = { 0, 0, 0 }
+		elseif G.role == "guest" and not is_replaying() then
+			l = (G.eff and G.eff.lights) or { 80, 30, 100 }
+		else
+			l = own_lights()
+		end
+
+		local out = {}
+
+		for i, k in ipairs(LIGHT_KEYS) do
+			local v = tonumber(l[i]) or 0
+
+			out[k[1]] = v > 0 and "1" or "0"
+			out[k[2]] = tostring(v > 0 and v or k[3])
+		end
+
+		return out
 	end
 
 	function G.is_better_loadout_live()
@@ -2064,6 +2536,22 @@ do
 
 	local function boots_update(state)
 		local on = self_on("super_boots") and not state.provinggrounds_seed
+		local want_stamina = true
+
+		if on then
+			local cm = rawget(_G, "CustomModifiersMod")
+
+			if type(cm) == "table" and type(cm.param_on) == "function" and cm.param_on("boots_on")
+				and type(cm.param) == "function" then
+				local sv = cm.param("boots_stamina", true)
+
+				if sv == false or sv == 0 or sv == "0" then
+					want_stamina = false
+				end
+			end
+		end
+
+		local stamina_on = on and want_stamina
 
 		for _, p in pairs(state.players or {}) do
 			local go = p.player_go
@@ -2075,10 +2563,10 @@ do
 				local st = EntityAux.state_master(unit, "character")
 
 				if st then
-					if on and not st.infinite_stamina and not st.hellbox_cardio then
+					if stamina_on and not st.infinite_stamina and not st.hellbox_cardio then
 						st.hellbox_cardio = true
 						EntityAux.queue_command_master(unit, "character", "infinite_stamina", true)
-					elseif not on and st.hellbox_cardio then
+					elseif not stamina_on and st.hellbox_cardio then
 						st.hellbox_cardio = nil
 						EntityAux.queue_command_master(unit, "character", "infinite_stamina", false)
 					end
@@ -2127,7 +2615,19 @@ do
 
 			local function scaled(d, ...)
 				if type(d) == "number" then
-					d = d * BOOTS_DAMAGE
+					local mult = BOOTS_DAMAGE
+					local cm = rawget(_G, "CustomModifiersMod")
+
+					if type(cm) == "table" and type(cm.param_on) == "function" and cm.param_on("boots_on")
+						and type(cm.boots_dmg_mult) == "function" then
+						local ok_m, v = pcall(cm.boots_dmg_mult)
+
+						if ok_m and type(v) == "number" and v > 0 then
+							mult = v
+						end
+					end
+
+					d = d * mult
 				end
 
 				return d, ...
@@ -2788,6 +3288,88 @@ do
 
 	G.drop_update = drop_update  -- 离线测试用
 	G.drop_ground = drop_ground
+	G.spawn_custom_drop = spawn_custom_drop
+	G.request_boss_spawn = function(state, count)
+		if type(G.boss) == "table" and type(state) == "table" and state.is_server == true and CMOD.boss_host_ok() then
+			G.boss.pending = math.min(3, (G.boss.pending or 0) + math.max(1, tonumber(count) or 1))
+			return true
+		end
+		return false
+	end
+	G.trigger_random_weapon = function(state, target_unit)
+		if type(state) ~= "table" then return false end
+		local pgc = rawget(_G, "ProvinggroundsConditions")
+		local lsm = rawget(_G, "LuaSettingsManager")
+		if type(pgc) ~= "table" or type(lsm) ~= "table" then return false end
+
+		local upgrades = nil
+		if rawget(_G, "SaveManager") and rawget(_G, "UserManager") then
+			local ok_u, ups = pcall(function()
+				return SaveManager:user_get("item_upgrades", UserManager:get_user_id(0))
+			end)
+			if ok_u and type(ups) == "table" then upgrades = ups end
+		end
+
+		local function swap_one(u)
+			if not (u and Unit.alive(u) and EntityAux.owned(u) and EntityAux.has_component(u, "inventory")) then
+				return false
+			end
+			local inv = EntityAux.state_master(u, "inventory")
+			if type(inv) ~= "table" then return false end
+			local cur_w = inv.current_weapon
+			local slot = (cur_w and inv.sidearm_weapon == cur_w) and "sidearm_weapon" or "primary_weapon"
+			local cur_path = (cur_w and Unit.alive(cur_w)) and Unit.get_data(cur_w, "settings_path") or nil
+			local picked, upg
+			if slot == "sidearm_weapon" then
+				picked, upg = pgc.get_random_upgraded_sidearm_weapon(upgrades, cur_path)
+			else
+				picked, upg = pgc.get_random_upgraded_primary_weapon_by_filter(CMOD.WEAPON_FILTER, upgrades, cur_path)
+			end
+			if type(picked) ~= "table" or not picked.unit_path then return false end
+			local mod = lsm:get_modified_settings(picked.unit_path, upg)
+			if type(mod) ~= "table" or type(mod.weapon_info) ~= "table" then return false end
+			EntityAux.queue_command_master(u, "inventory", "set_weapon", {
+				weapon_slot = slot,
+				infinite_mags = false,
+				ignore_set_ammo = false,
+				num_mags = 1,
+				weapon_path = picked.unit_path,
+				num_rounds = mod.weapon_info.magazine_capacity,
+				upgrade_value = upg
+			})
+			return true
+		end
+
+		local any = false
+		if target_unit ~= nil then
+			local ok, did = pcall(swap_one, target_unit)
+			return ok and did == true
+		end
+		for _, p in pairs(state.players or {}) do
+			local go = p.player_go
+			pcall(function()
+				if go and go:exists() and go:owned() then
+					local u = go:get("avatar_unit")
+					if swap_one(u) then any = true end
+				end
+			end)
+		end
+		return any
+	end
+	G.real_ghost_ok = function(gl)
+		if type(gl) ~= "table" then return false end
+		local env = type(gl.environment) == "table" and gl.environment.path
+		local se_name = type(env) == "string" and type(gl.shading_environment) == "string" and (env .. gl.shading_environment)
+		local ok, real = pcall(real_ghost_ok, gl, se_name)
+		return ok and real == true
+	end
+	G.cmod_hash = CMOD.hash
+	G.cmod_match = function(code)
+		if G.role ~= "guest" or G.off or G.cfg.follow == false then return false end
+		if type(G.host_cmod_hash) ~= "string" or G.host_cmod_hash == "" then return false end
+		if type(code) ~= "string" or code == "" then return false end
+		return CMOD.hash(code) == G.host_cmod_hash
+	end
 	G.with_fake = with_fake
 	G.self_on = self_on
 	G.ghost_on = ghost_on

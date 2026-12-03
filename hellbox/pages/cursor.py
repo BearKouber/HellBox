@@ -2,7 +2,7 @@
 指针页：调整指针颜色、不透明度和黑边，实时预览；设置只在安装或恢复时保存。
 """
 from PySide6.QtCore import QRect
-from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
+from PySide6.QtGui import QColor, QImage, QPixmap
 from PySide6.QtWidgets import QColorDialog, QGridLayout, QWidget
 
 import cursor_mod
@@ -60,18 +60,18 @@ class Swatch(ui.Clickable):
         self.update()
 
     def paintEvent(self, _e):
-        p = QPainter(self)
-        s, b = self.S, 2
-        ink = ui.qc(ui.INK)
-        if self.selected:
-            p.fillRect(0, 0, s + 6, s + 6, ink)
-            p.fillRect(b, b, s + 6 - 2 * b, s + 6 - 2 * b, ui.qc(ui.CARD))
-        p.fillRect(3, 3, s, s, ink)
-        p.fillRect(3 + b, 3 + b, s - 2 * b, s - 2 * b, QColor(*self.rgb))
-        if self.selected:
-            c = (s + 6) // 2
-            p.fillRect(c - 5, c - 5, 10, 10, ink)
-            p.fillRect(c - 5 + b, c - 5 + b, 10 - 2 * b, 10 - 2 * b, ui.qc(ui.WHITE))
+        with ui.painter(self) as p:
+            s, b = self.S, 2
+            ink = ui.qc(ui.INK)
+            if self.selected:
+                p.fillRect(0, 0, s + 6, s + 6, ink)
+                p.fillRect(b, b, s + 6 - 2 * b, s + 6 - 2 * b, ui.qc(ui.CARD))
+            p.fillRect(3, 3, s, s, ink)
+            p.fillRect(3 + b, 3 + b, s - 2 * b, s - 2 * b, QColor(*self.rgb))
+            if self.selected:
+                c = (s + 6) // 2
+                p.fillRect(c - 5, c - 5, 10, 10, ink)
+                p.fillRect(c - 5 + b, c - 5 + b, 10 - 2 * b, 10 - 2 * b, ui.qc(ui.WHITE))
 
     def mousePressEvent(self, _e):
         self.on_pick(self.rgb)
@@ -93,11 +93,11 @@ class Tile(QWidget):
         self.update()
 
     def paintEvent(self, _e):
-        p = QPainter(self)
-        p.fillRect(self.rect(), ui.qc(ui.INK))
-        p.fillRect(QRect(2, 2, self.width() - 4, self.height() - 4), QColor(*self.bg))
-        if self.pm is not None:
-            p.drawPixmap(2, 2, self.pm)
+        with ui.painter(self) as p:
+            p.fillRect(self.rect(), ui.qc(ui.INK))
+            p.fillRect(QRect(2, 2, self.width() - 4, self.height() - 4), QColor(*self.bg))
+            if self.pm is not None:
+                p.drawPixmap(2, 2, self.pm)
 
 
 CURSOR_STATE = {"on": ("已替换", ui.GOOD), "old": ("待更新", ui.WARN), "off": ("原版", ui.MUTED),

@@ -78,11 +78,17 @@ do
 			-- 2026-11-18 V0.96：在别人房间里（客机）出怪和怪物属性不生效，HellBox 拿它提示
 			--   2026-11-19：武器 / 战备 / 潜兵也一样（上面 is_guest）
 			"guest=" .. ((G.guest or (type(rawget(_G, "EnemyParamsMod")) == "table" and EnemyParamsMod.guest)) and "1" or "0"),
+			"cmod_match=" .. (G.cmod_match and "1" or "0"),
 			"off=" .. (G.off and "1" or "0"),
 			"params=" .. clean(G.params_res),
 			"spawn=" .. clean(G.spawn_res),
 			"weapon=" .. clean(G.weapon_res),
 			"player=" .. clean(G.player_res),
+			"mech=" .. clean(G.mech_res),
+			"world=" .. clean(G.world_res),
+			"mods=" .. clean(G.mods_res),
+			"bindings=" .. clean(G.bindings_res),
+			"rules=" .. clean(G.rules_res),
 		}
 
 		for _, cat in ipairs(STRAT_CATS) do
@@ -179,8 +185,26 @@ do
 			data = { seq = data.seq }
 		end
 
-		if guest then
+		local hp = rawget(_G, "HellBoxPlay")
+		local cmod_match = false
+
+		if guest and not G.off and type(hp) == "table" and type(hp.cmod_match) == "function" then
+			local ok_m, matched = pcall(hp.cmod_match, data.cmod_sync or "")
+
+			cmod_match = ok_m and matched == true
+		end
+
+		if cmod_match ~= (G.cmod_match or false) then
+			G.cmod_match = cmod_match
+
+			if guest and rawget(_G, "HellBoxLog") then
+				HellBoxLog("data_live", cmod_match and "客机分享码与房主一致：放行同步自定义修正参数" or "客机分享码未匹配房主：恢复原版", "INFO")
+			end
+		end
+
+		if guest and not cmod_match then
 			data.weapon, data.player = "reset", "reset"
+			data.mech, data.world, data.mods, data.bindings, data.rules, data.cmod_sync = "reset", "reset", "reset", "reset", "reset", ""
 
 			for _, cat in ipairs(STRAT_CATS) do
 				data["strat." .. cat] = "reset"
@@ -259,6 +283,63 @@ do
 					G.strat_cmd[cat] = scmd
 					G.strat_res[cat] = ok and res or ("err:" .. tostring(res))
 				end
+			end
+		end
+
+		-- V1.20.0 自定义修正参数（战场机制 + ECA 触发规则 + 短码同步）
+		local cmod = rawget(_G, "CustomModifiersMod")
+
+		if cmod then
+			local mcmd = data.mech or "reset"
+
+			if type(cmod.apply_mech) == "function" and mcmd ~= G.mech_cmd then
+				local ok, res = pcall(cmod.apply_mech, mcmd)
+
+				G.mech_cmd = mcmd
+				G.mech_res = ok and res or ("err:" .. tostring(res))
+			end
+
+			local wcmd2 = data.world or "reset"
+
+			if type(cmod.apply_world) == "function" and wcmd2 ~= G.world_cmd then
+				local ok, res = pcall(cmod.apply_world, wcmd2)
+
+				G.world_cmd = wcmd2
+				G.world_res = ok and res or ("err:" .. tostring(res))
+			end
+
+			local modscmd = data.mods or "reset"
+
+			if type(cmod.apply_mods) == "function" and modscmd ~= G.mods_cmd then
+				local ok, res = pcall(cmod.apply_mods, modscmd)
+
+				G.mods_cmd = modscmd
+				G.mods_res = ok and res or ("err:" .. tostring(res))
+			end
+
+			local bcmd = data.bindings or "reset"
+
+			if type(cmod.apply_bindings) == "function" and bcmd ~= G.bindings_cmd then
+				local ok, res = pcall(cmod.apply_bindings, bcmd)
+
+				G.bindings_cmd = bcmd
+				G.bindings_res = ok and res or ("err:" .. tostring(res))
+			end
+
+			local rcmd = data.rules or "reset"
+
+			if type(cmod.apply_rules) == "function" and rcmd ~= G.rules_cmd then
+				local ok, res = pcall(cmod.apply_rules, rcmd)
+
+				G.rules_cmd = rcmd
+				G.rules_res = ok and res or ("err:" .. tostring(res))
+			end
+
+			local scode = data.cmod_sync or ""
+
+			if type(cmod.apply_sync) == "function" and scode ~= G.cmod_sync then
+				pcall(cmod.apply_sync, scode)
+				G.cmod_sync = scode
 			end
 		end
 

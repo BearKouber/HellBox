@@ -6,7 +6,6 @@ import math
 import os
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import QGridLayout
 
 import paths
@@ -116,17 +115,17 @@ class ValueChip(ui.Clickable):
         self.update()
 
     def paintEvent(self, _e):
-        p = QPainter(self)
-        fill = ui.YELLOW_HOVER if self.changed else (ui.PLAIN_HOVER if self.hovered else ui.WHITE)
-        if not self.enabled:
-            fill = ui.DISABLED
-        r = ui.paint_box(p, self.width(), self.height(), fill, 2, 2)
-        p.setFont(self.font())
-        p.setPen(ui.qc(ui.INK if self.enabled else ui.MUTED))
-        p.drawText(r.adjusted(8, 0, -16, 0), Qt.AlignmentFlag.AlignLeft | VC, self.text)
-        cx, cy = r.right() - 9, r.center().y()
-        for i in range(3):
-            p.fillRect(cx - 3 + i, cy - 1 + i, 7 - 2 * i, 1, ui.qc(ui.MUTED))
+        with ui.painter(self) as p:
+            fill = ui.YELLOW_HOVER if self.changed else (ui.PLAIN_HOVER if self.hovered else ui.WHITE)
+            if not self.enabled:
+                fill = ui.DISABLED
+            r = ui.paint_box(p, self.width(), self.height(), fill, 2, 2)
+            p.setFont(self.font())
+            p.setPen(ui.qc(ui.INK if self.enabled else ui.MUTED))
+            p.drawText(r.adjusted(8, 0, -16, 0), Qt.AlignmentFlag.AlignLeft | VC, self.text)
+            cx, cy = r.right() - 9, r.center().y()
+            for i in range(3):
+                p.fillRect(cx - 3 + i, cy - 1 + i, 7 - 2 * i, 1, ui.qc(ui.MUTED))
 
     def mouseReleaseEvent(self, e):
         if e.button() == Qt.MouseButton.LeftButton and self.enabled and self.rect().contains(e.position().toPoint()):

@@ -1,5 +1,5 @@
 """
-「玩法」页的配装块：房主为六格各选固定 / 自由 / 随机，可存成块，存在 mod/loadout_blocks.json。
+「玩法」页的武装配置：房主为六格各选固定 / 自由 / 随机（2026-12-02 用户定：「存成块」去掉）。
 """
 import json
 import os
@@ -15,8 +15,6 @@ BUILTIN = os.path.join(paths.ROOT, "ai", "loadout_items.json")
 SLOTS = ("perk", "primary", "sidearm", "grenade", "s5", "s6", "s7", "s8")
 BASE_SLOTS = ("perk", "primary", "s5", "s6", "s7", "s8")
 RANDOM = "?"
-BLOCKS = os.path.join(paths.MOD, "loadout_blocks.json")
-BLOCK_MAX = 20
 STATIC = {"stratagem_metaldetector", "stratagem_hellbomb", "stratagem_emergency_beacon", "stratagem_reinforce"}
 
 SPLIT_PERKS = {
@@ -99,30 +97,6 @@ def counts(values):
 
 def mode_of(value):
     return "random" if value == RANDOM else "fixed" if value else "free"
-
-
-# ---------------------------------------------------------------- 存好的配装块
-def load_blocks():
-    try:
-        with open(BLOCKS, encoding="utf-8") as f:
-            d = json.load(f)
-        out = []
-        for b in d.get("blocks") or []:
-            if isinstance(b, dict) and isinstance(b.get("name"), str) and b["name"].strip():
-                slots = b.get("slots") or {}
-                out.append({"name": b["name"].strip(), "slots": {k: str(slots.get(k) or "") for k in SLOTS},
-                            "names": {k: str((b.get("names") or {}).get(k) or "") for k in SLOTS}})
-        return out[:BLOCK_MAX]
-    except (OSError, ValueError, TypeError, AttributeError):
-        return []
-
-
-def save_blocks(blocks):
-    os.makedirs(os.path.dirname(BLOCKS), exist_ok=True)
-    tmp = BLOCKS + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump({"version": 1, "blocks": blocks[:BLOCK_MAX]}, f, ensure_ascii=False, indent=1)
-    os.replace(tmp, BLOCKS)
 
 
 def read_status():

@@ -329,7 +329,14 @@ do
 		G.refill = { player = p, dead = unit }
 		G.handled = unit
 		G.suppress_missile = unit
+		G.coin_reviving = unit
 		G.resets = (G.resets or 0) + 1
+
+		local cm = rawget(_G, "CustomModifiersMod")
+
+		if type(cm) == "table" and type(cm.lives_left) == "number" and cm.lives_left <= 0 then
+			cm.lives_left = 1
+		end
 
 		log(string.format("revive #%d: cleared %d enemies, aborted %d beacons, removed %s objects", G.resets, n, b,
 			ok and tostring(picks) or ("error " .. tostring(picks))))
@@ -531,6 +538,9 @@ do
 						local res = { pcall(orig_death, self, unit, ...) }
 
 						sm.queue_spawn = raw_qs
+						if G.coin_reviving == unit then
+							G.coin_reviving = nil
+						end
 
 						if not res[1] then
 							error(res[2], 0)
@@ -540,7 +550,17 @@ do
 					end
 				end
 
-				return orig_death(self, unit, ...)
+				local res = { pcall(orig_death, self, unit, ...) }
+
+				if G.coin_reviving == unit then
+					G.coin_reviving = nil
+				end
+
+				if not res[1] then
+					error(res[2], 0)
+				end
+
+				return unpack(res, 2)
 			end
 			sg.update_host = function(self, ...)
 				if G.cfg and on() then

@@ -5,7 +5,7 @@ import os
 import sys
 
 from PySide6.QtCore import QRect, Qt, QTimer
-from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtGui import QColor, QPen
 from PySide6.QtWidgets import QDialog, QGridLayout, QScrollArea, QVBoxLayout, QWidget
 
 import paths
@@ -88,17 +88,17 @@ class _Thumb(ui.Clickable):
             self.setToolTip(tip.strip())
 
     def paintEvent(self, _e):
-        p = QPainter(self)
-        r = ui.paint_box(p, THUMB, THUMB, ui.INSET, 2, 0)
-        mt.paint(p, QRect(r), self.layout_data)
-        if self.picked or self.hovered:
-            p.setPen(QPen(QColor(ui.YELLOW if self.picked else ui.MINT), 5))
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.drawRect(QRect(r).adjusted(2, 2, -3, -3))
-        p.setFont(ui.f_zh(9, True))
-        p.setPen(QColor(ui.INK))
-        label = T("地形 {0}（现在）", self.index) if self.picked else T("地形 {0}", self.index)
-        p.drawText(QRect(0, THUMB + 2, THUMB, 20), Qt.AlignmentFlag.AlignCenter, label)
+        with ui.painter(self) as p:
+            r = ui.paint_box(p, THUMB, THUMB, ui.INSET, 2, 0)
+            mt.paint(p, QRect(r), self.layout_data)
+            if self.picked or self.hovered:
+                p.setPen(QPen(QColor(ui.YELLOW if self.picked else ui.MINT), 5))
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawRect(QRect(r).adjusted(2, 2, -3, -3))
+            p.setFont(ui.f_zh(9, True))
+            p.setPen(QColor(ui.INK))
+            label = T("地形 {0}（现在）", self.index) if self.picked else T("地形 {0}", self.index)
+            p.drawText(QRect(0, THUMB + 2, THUMB, 20), Qt.AlignmentFlag.AlignCenter, label)
 
     def mousePressEvent(self, e):
         if e.button() == Qt.MouseButton.LeftButton:

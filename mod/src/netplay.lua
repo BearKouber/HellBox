@@ -889,6 +889,22 @@ do
 		end
 		hdr.initial_players = init_players
 
+		-- 2026-12-03 文件头末尾的扩展项（netrec.lua 写）：u8 个数 + 每项 raw_str 键 + raw_str 值；旧录像没有
+		hdr.ext = {}
+		local tell = stream:tell()
+		if tell and tell < body_end then
+			local ext_n = stream:read_u8() or 0
+			for _ = 1, ext_n do
+				if (stream:tell() or body_end) >= body_end then break end
+				local k = stream:read_raw_str()
+				local v = stream:read_raw_str()
+				if raw_type(k) ~= "string" or raw_type(v) ~= "string" then break end
+				hdr.ext[k] = v
+			end
+		end
+		-- 自选任务（hellbox_start.lua 回放生成地图时读它；没有 = 照原版生成）
+		hdr.hb_custom_obj = hdr.ext.hb_obj
+
 		stream:seek(body_end)
 		return hdr, body_end
 	end
@@ -5724,11 +5740,12 @@ do
 		end
 
 		log_msg(sformat(
-			"启动回放: %s | role=%s hotjoin=%s hb_ghost=%s seed=%d pg=%s dur=%.1fs kfs=%d roster=%d(raw=%d) max_slot=%d cap=%d footer=%s",
+			"启动回放: %s | role=%s hotjoin=%s hb_ghost=%s hb_obj=%s seed=%d pg=%s dur=%.1fs kfs=%d roster=%d(raw=%d) max_slot=%d cap=%d footer=%s",
 			tostring(nrec_path),
 			hdr.is_server and "host" or "client",
 			tostring(hdr.hotjoined_game and true or false),
 			tostring(hdr.is_hb_ghost and true or false),
+			tostring(hdr.hb_custom_obj or "-"),
 			hdr.mission_seed or 0,
 			tostring(pg_seed),
 			(nrec.duration_ms or 0) / 1000,

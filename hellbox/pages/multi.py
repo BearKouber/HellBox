@@ -1,6 +1,7 @@
 """
 多人页（HD1-039，2026-11-26 用户定：单独一页、只在开发者模式显示；2026-11-29 删掉「只看自己」和「左右两列」、新增「省略显示」；
-同日将「只让 HellBox 玩家进」默认合并进多人开关：开启后自动禁止无 MOD 玩家进房，并弹窗询问是否同时开启分屏）：
+同日将「只让 HellBox 玩家进」默认合并进多人开关：开启后自动禁止无 MOD 玩家进房，并弹窗询问是否同时开启分屏；
+2026-12-02 分屏页删掉，这里问的改成「玩法」页修正参数里的「分头行动」）：
 多人房间开关 + 状态栏摆法。
 开关存在 mod/eight_players.txt，状态栏存在 mod/eight_players_hud.txt
 （摆法 rows / small 二选一 + 省略显示 compact 开关，如 small / compact / small+compact，空 = 两排 + 完整显示），
@@ -10,7 +11,6 @@ import build
 import ui
 from pages import play_modes as pm
 from pages import room_desc
-from pages import split as split_page
 from pages.base import Page
 try:
     from i18n import T, tr
@@ -22,8 +22,9 @@ except ImportError:
         return template.format(*args, **kw)
 
 SPLIT_ASK = (
-    "13 人房间要打开了。要不要同时打开分屏？\n\n"
-    "分屏后镜头只跟着你自己、能走出队伍画面，人多时不用挤在同一个画面里，玩起来更舒服。以后也可以在「分屏」页开关。"
+    "13 人房间要打开了。要不要同时打开「分头行动」？\n\n"
+    "开了以后镜头只跟着自己、能走出队伍画面，人多时不用挤在同一个画面里，玩起来更舒服。"
+    "队友照你这个房主的设置一起开。以后也可以在「玩法」页的修正参数里开关。"
 )
 
 RULES = [
@@ -77,17 +78,21 @@ class MultiPage(Page):
         on = bool(self.eight.get())
         opened_split = False
         if on and build.camera_enabled():
-            mask, _enc, _pat, ratio = split_page.load_settings()
-            if mask & 1 == 0 and self.app.ask(SPLIT_ASK):
+            # 改玩法页手里那份设置（它自己存盘时会整份写回，不能绕过它直接改文件）
+            play = next((p for p in self.app.pages if p.key == "play"), None)
+            cfg = play.cfg if play is not None else pm.load()
+            evs = pm.split_list(cfg.get("event"))
+            if "split" not in evs and self.app.ask(SPLIT_ASK):
+                evs.append("split")
+                cfg["event"] = ",".join(e for e in pm.CUSTOM_KEYS if e in evs)
                 try:
-                    split_page.save_settings(7, split_page.SPAWN_MULT, split_page.SPAWN_MULT, ratio)
+                    pm.save(cfg)
                     opened_split = True
-                    sp = next((p for p in self.app.pages if p.key == "split"), None)
-                    if sp is not None:
-                        sp.v_on.set(True)
-                        sp.sync()
+                    room_desc.refresh()
+                    if play is not None:
+                        play.sync()
                 except OSError as e:
-                    self.app.say(T("分屏设置保存失败：{0}", e), "err")
+                    self.app.say(T("「分头行动」保存失败：{0}", e), "err")
 
         def _clear_boss_invasion():
             cfg = pm.load()
@@ -111,10 +116,10 @@ class MultiPage(Page):
             boss_note = tr("（已同时取消「Boss 入侵」）") if cleared_boss else ""
             if build.game_running():
                 if opened_split:
-                    return tr("13 人房间已开启、分屏已打开，游戏内立即生效。")
+                    return tr("13 人房间已开启，游戏内立即生效；「分头行动」已打开，下一关生效。")
                 return T("13 人房间{0}，游戏内立即生效。", word) + boss_note
             if opened_split:
-                return tr("13 人房间已开启、分屏已打开，下次开游戏生效。")
+                return tr("13 人房间已开启、「分头行动」已打开，下次开游戏生效。")
             return T("13 人房间{0}，下次开游戏生效。", word) + boss_note
 
         self.app.run(action)

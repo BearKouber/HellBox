@@ -4,7 +4,6 @@
 import copy
 
 from PySide6.QtCore import QRect, Qt
-from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import QGridLayout, QVBoxLayout, QWidget
 
 import ui
@@ -32,42 +31,62 @@ def _small(text, command, kind="plain"):
 
 class KindList(ui.Clickable):
 
-    H = 46
+    H = 44
 
     def __init__(self, page):
         super().__init__()
+        from pages import mod_registry as mr
         self.page = page
+        self.cats = mr.CATEGORIES
         self.hover_i = None
         self.setMouseTracking(True)
-        self.setFixedHeight(self.H * len(db.SHOWN) + 4)
-        self.setMinimumWidth(150)
+        self.setFixedHeight(self.H * len(self.cats) + 4)
+        self.setMinimumWidth(158)
+
+    def _status_text(self, k):
+        from pages import mod_registry as mr
+        parts = []
+        mods_st = mr.mods_summary_by_cat(self.page.data.get("mods"), cat=k)
+        if mods_st:
+            parts.append(f"{len(mods_st)}项特性")
+        if k == "bindings":
+            n_b = len(mr.clean_bindings(self.page.data.get("bindings")))
+            if n_b:
+                parts.append(f"{n_b}项合体")
+        elif k == "strat":
+            n_st = sum(1 for c in db.STRAT_CATS if self.page.data["live"].get("strat_" + c) is not None)
+            if n_st:
+                parts.append(f"{n_st}类细改")
+        elif k in ("player", "enemy", "spawn", "weapon", "rules") and self.page.data["live"].get(k) is not None:
+            cell = self.page.data["blocks"][k][self.page.data["live"][k]]
+            if cell:
+                parts.append(cell["name"])
+        return " · ".join(parts) if parts else tr("原版"), bool(parts)
 
     def paintEvent(self, _e):
-        p = QPainter(self)
-        w = self.width()
-        for i, (k, name, col, _r) in enumerate(db.SHOWN):
-            r = QRect(0, 2 + i * self.H, w, self.H - 4)
-            if k == self.page.kind:
-                p.fillRect(r, ui.qc(ui.INK))
-                p.fillRect(r.adjusted(2, 2, -2, -2), ui.qc(ui.WHITE))
-            elif i == self.hover_i:
-                p.fillRect(r, ui.qc(ui.PLAIN_HOVER))
-            p.fillRect(r.left() + 10, r.top() + 10, 12, 12, ui.qc(ui.INK))
-            p.fillRect(r.left() + 12, r.top() + 12, 8, 8, ui.qc(col))
-            p.setPen(ui.qc(ui.INK))
-            p.setFont(ui.f_zh(10, True))
-            p.drawText(QRect(r.left() + 30, r.top() + 3, w - 34, 20), Qt.AlignmentFlag.AlignLeft | VC, tr(name))
-            use = self.page.data["live"].get(k)
-            cell = self.page.data["blocks"][k][use] if use is not None else None
-            p.setFont(ui.f_zh(8))
-            p.setPen(ui.qc(ui.GOOD if cell else ui.MUTED))
-            label = tr("在用：") + cell["name"] if cell else tr("原版")
-            label = p.fontMetrics().elidedText(label, Qt.TextElideMode.ElideRight, w - 36)
-            p.drawText(QRect(r.left() + 30, r.top() + 21, w - 34, 16), Qt.AlignmentFlag.AlignLeft | VC, label)
+        with ui.painter(self) as p:
+            w = self.width()
+            for i, (k, name, col, _hc, _desc) in enumerate(self.cats):
+                r = QRect(0, 2 + i * self.H, w, self.H - 4)
+                if k == self.page.kind:
+                    p.fillRect(r, ui.qc(ui.INK))
+                    p.fillRect(r.adjusted(2, 2, -2, -2), ui.qc(ui.WHITE))
+                elif i == self.hover_i:
+                    p.fillRect(r, ui.qc(ui.PLAIN_HOVER))
+                p.fillRect(r.left() + 10, r.top() + 9, 12, 12, ui.qc(ui.INK))
+                p.fillRect(r.left() + 12, r.top() + 11, 8, 8, ui.qc(col))
+                p.setPen(ui.qc(ui.INK))
+                p.setFont(ui.f_zh(10, True))
+                p.drawText(QRect(r.left() + 30, r.top() + 2, w - 34, 20), Qt.AlignmentFlag.AlignLeft | VC, tr(name))
+                label, active = self._status_text(k)
+                p.setFont(ui.f_zh(8))
+                p.setPen(ui.qc(ui.GOOD if active else ui.MUTED))
+                label = p.fontMetrics().elidedText(label, Qt.TextElideMode.ElideRight, w - 36)
+                p.drawText(QRect(r.left() + 30, r.top() + 20, w - 34, 16), Qt.AlignmentFlag.AlignLeft | VC, label)
 
     def _at(self, e):
         i = int((e.position().y() - 2) // self.H)
-        return i if 0 <= i < len(db.SHOWN) else None
+        return i if 0 <= i < len(self.cats) else None
 
     def mouseMoveEvent(self, e):
         i = self._at(e)
@@ -82,7 +101,7 @@ class KindList(ui.Clickable):
     def mousePressEvent(self, e):
         i = self._at(e)
         if e.button() == Qt.MouseButton.LeftButton and i is not None:
-            self.page.pick(db.SHOWN[i][0])
+            self.page.pick(self.cats[i][0])
 
 
 class DataPage(Page):
@@ -91,15 +110,25 @@ class DataPage(Page):
 
     def build(self):
         self.data = db.load()
+        self._migrate_ghost_blocks()
         self.editors = {}
         self.editing = None
         self.waiting_since = None
-        self.kind = "enemy"
+        self.kind = "action"
+        self.strat_sub = "blue"
         self.dev = None
         self.kon = None
 
         self.btn_reset_all = _small("全部恢复原版", self.reset_simple)
         self.head_lay.addWidget(self.btn_reset_all, 0, VC)
+        self.btn_random_play = _small("🎲 随机玩法", self.open_random_gameplay, kind="primary")
+        self.btn_export_code = _small("导出修正参数码", self.export_modifier_code, kind="accent")
+        self.btn_import_code = _small("导入代码编辑", self.import_modifier_code)
+        self.head_lay.addWidget(self.btn_random_play, 0, VC)
+        self.head_lay.addSpacing(6)
+        self.head_lay.addWidget(self.btn_import_code, 0, VC)
+        self.head_lay.addSpacing(6)
+        self.head_lay.addWidget(self.btn_export_code, 0, VC)
 
         # ---------------- 编辑时顶上固定的一条：名字 确定 返回 …… 删除
         edit = QWidget()
@@ -146,13 +175,32 @@ class DataPage(Page):
                 self.kon_rows.append(self.view.row(self._kon_tank_card()))
                 self.kon_rows.append(self.view.row(self._kon_patrol_card()))
 
-        # ---------------- 开发者模式：左边分类，右边这一类的块
-        left = ui.Card(self.view, "", "分类", fill=ui.INK)
+        # ---------------- 开发者模式：10 大分类 + ECA 工坊，右侧带全局搜索 / 特性卡片 / 细改块
+        from pages.feature_cards_widget import FeatureCardList
+        from pages.bindings_editor import BindingsEditor
+        left = ui.Card(self.view, "WORKSHOP", "12 大玩法工坊", fill=ui.INK)
         self.kinds = KindList(self)
         left.add(self.kinds, top=4)
         self.list_card = ui.Card(self.view, "", "", fill=ui.CARD)
+
+        # 全局搜索 + 只看已修改 + 码长预算条
+        self.v_search = ui.Var("")
+        self.search_entry = ui.Entry(None, self.v_search, width=22, font=ui.f_zh(9), pad=(6, 3))
+        self.search_entry.edit.setPlaceholderText("搜索全部玩法（支持中文/拼音，如 vip / yuyue / shibao / zhujun）")
+        self.search_entry.edit.textChanged.connect(lambda _t: self.refill())
+        self.v_only_mod = ui.Var(False)
+        self.cb_only_mod = ui.CheckBox(None, "只看已改", self.v_only_mod, command=self.refill, font=ui.f_zh(9, True))
+        self.budget_lab = ui.Label("", font=ui.f_zh(8, True), fg=ui.MUTED)
+        self.btn_clear_mods = _small("全部清零", self._reset_all_workshop)
+        self.list_card.add(ui.line(self.search_entry, 8, self.cb_only_mod, "<>", self.budget_lab, 8, self.btn_clear_mods))
+
+        self.feat_box, self.feat_lay = ui.vbox(spacing=8)
+        self.list_card.add(self.feat_box, top=8)
+        self.feat_cards = FeatureCardList(self.feat_lay, self._mods_state, self._on_mod_changed, bindings_getter=self._bindings_state)
+        self.bind_ed = BindingsEditor(self.feat_lay, self._bindings_state, self._mods_state, self._on_binding_changed)
+
         self.list_body, self.list_lay = ui.vbox()
-        self.list_card.add(self.list_body)
+        self.list_card.add(self.list_body, top=8)
         self.dev_row = self.view.row(left, self.list_card, weights=(2, 5))
 
         self.kon = bool(getattr(self.app, "kon", False))
@@ -384,12 +432,20 @@ class DataPage(Page):
     def drop_hidden_settings(self, hidden):
         """app._drop_hidden 调：这一模式看不到的数据设置清回原版（2026-11-28 用户定）。
         开发者模式只认块；K-ON 只认滑条和增强卡片；普通模式这页看不到，全部原版。「坦克屁股出兵」卡片没了，一律清掉。"""
+        from pages import mod_registry as mr
         dev = bool(self.app.dev) and not hidden
         kon = bool(getattr(self.app, "kon", False)) and not hidden
         what = []
-        if not dev and any(v is not None for v in self.data["live"].values()):
+        has_dev_data = (
+            any(v is not None for v in self.data["live"].values())
+            or bool(mr.mods_diff(self.data.get("mods")))
+            or bool(mr.clean_bindings(self.data.get("bindings")))
+        )
+        if not dev and has_dev_data:
             self.data["live"] = {k: None for k in self.data["live"]}
-            what.append(tr("开发者模式的数据块"))
+            self.data["mods"] = {}
+            self.data["bindings"] = []
+            what.append(tr("开发者模式的数据块、特性卡片与自由合体"))
         if not kon and (db.shown_simple(self.data) or db.has_kon(self.data)):
             self._clear_simple_ui()
             what.append(tr("数据滑条 / K-ON 增强"))
@@ -455,30 +511,184 @@ class DataPage(Page):
             rs.setVisible(False)
         self._write(tr("全部恢复原版"))
 
+    def _mods_state(self):
+        from pages import mod_registry as mr
+        if not isinstance(self.data.get("mods"), dict):
+            self.data["mods"] = {}
+        # 确保返回包含默认值的完整字典并回写
+        st = mr.clean_mods(self.data["mods"])
+        self.data["mods"] = st
+        return st
+
+    def _on_mod_changed(self, what, rebuild=False):
+        from pages import mod_registry as mr
+        self.data["mods"] = mr.mods_diff(self.data.get("mods"))
+        self._write(what)
+        if rebuild:
+            self.refill()
+        else:
+            self._update_budget()
+            self.kinds.update()
+
+    def _bindings_state(self):
+        from pages import mod_registry as mr
+        if not isinstance(self.data.get("bindings"), list):
+            self.data["bindings"] = []
+        bs = mr.clean_bindings(self.data["bindings"])
+        self.data["bindings"] = bs
+        return bs
+
+    def _on_binding_changed(self, what, rebuild=False):
+        from pages import mod_registry as mr
+        self.data["mods"] = mr.mods_diff(self.data.get("mods"))
+        self.data["bindings"] = mr.clean_bindings(self.data.get("bindings"))
+        self._write(what)
+        if rebuild:
+            self.refill()
+        else:
+            self._update_budget()
+            self.kinds.update()
+
+    def _reset_all_workshop(self):
+        from pages import mod_registry as mr
+        has_any = (
+            bool(mr.mods_diff(self.data.get("mods")))
+            or bool(mr.clean_bindings(self.data.get("bindings")))
+            or any(v is not None for v in self.data["live"].values())
+        )
+        if not has_any:
+            self.app.say("当前已经全是原版了。", "info")
+            return
+        if not self.app.ask("把工坊里所有已开启的特性卡片、自由合体词条与在用数据块全部恢复原版吗？（存好的块不会删）"):
+            return
+        self.data["mods"] = {}
+        self.data["bindings"] = []
+        for k in self.data["live"]:
+            self.data["live"][k] = None
+        self._write("工坊全部玩法已恢复原版")
+
+    def _migrate_ghost_blocks(self):
+        """把历史残留的 world / mechanics 激活幽灵块迁移进 mods 并清除幽灵 live 引用。"""
+        ghost_payload = {}
+        changed = False
+        for gk in ("world", "mechanics"):
+            idx = (self.data.get("live") or {}).get(gk)
+            if idx is not None:
+                cells = (self.data.get("blocks") or {}).get(gk) or []
+                if 0 <= idx < len(cells) and isinstance(cells[idx], dict):
+                    ghost_payload[gk] = copy.deepcopy(cells[idx].get("data") or {})
+                self.data["live"][gk] = None
+                changed = True
+        if not changed:
+            return
+        if ghost_payload:
+            from pages import custom_modifiers as cm
+            from pages import mod_registry as mr
+            migrated = cm.migrate_legacy_to_mods(ghost_payload)
+            cur = mr.clean_mods(self.data.get("mods"))
+            for k, v in (migrated.get("mods") or {}).items():
+                cur[k] = v
+            self.data["mods"] = mr.mods_diff(cur)
+        try:
+            db.save(self.data)
+        except OSError:
+            pass
+
+    def _update_budget(self):
+        from pages import custom_modifiers as cm
+        from pages import mod_registry as mr
+        payload = cm.snapshot_from_data(self.data)
+        if cm.payload_empty(payload):
+            self.budget_lab.config(text="当前：全原版", fg=ui.MUTED)
+        else:
+            s = cm.encode_code(payload, None, fmt="short", include_meta=False)
+            d_st, c_st = mr.calc_rating(payload)
+            self.budget_lab.config(text=f"超短码 {len(s)} 位 · 难度{'★' * d_st} 整活{'★' * c_st}", fg=ui.GOOD)
+
     def pick(self, kind):
         self.kind = kind
+        if (self.v_search.get() or "").strip():
+            self.v_search.set("")
+            self.search_entry.edit.setText("")
+        if kind in ("bindings", "rules") and self.v_only_mod.get():
+            self.v_only_mod.set(False)
         self.kinds.update()
         self.refill()
 
+    def _pick_strat_sub(self, sub):
+        self.strat_sub = sub
+        self.refill()
+
     def refill(self):
+        from pages import mod_registry as mr
         ui.clear_layout(self.list_lay)
-        k = self.kind
-        self.list_card.title_lab.config(text=tr(db.TYPE_NAME[k]))
+        cat = self.kind
+        q = (self.v_search.get() or "").strip()
+        only_mod = bool(self.v_only_mod.get())
+        self._update_budget()
+
+        title = f"搜索结果：{q}" if q else (f"{mr.CAT_NAME.get(cat, cat)} — {mr.CAT_DESC.get(cat, '')}")
+        self.list_card.title_lab.config(text=title)
+
+        # 1. 上半区：自由合体矩阵 或 三层折叠特性卡片（支持跨分类搜索与只看已改）
+        if cat == "bindings" and not q and not only_mod:
+            self.feat_box.setVisible(True)
+            self.bind_ed.render()
+            return
+        if cat != "rules" or q or only_mod:
+            self.feat_box.setVisible(True)
+            self.feat_cards.render(cat=None if (q or only_mod) else cat, query=q, only_modified=only_mod)
+        else:
+            self.feat_box.setVisible(False)
+            ui.clear_layout(self.feat_lay)
+
+        if q or only_mod:
+            return
+
+        # 2. 下半区：该分类对应的细改数据块（5 色战备收进内部页签！）
+        block_kind = None
+        if cat in ("player", "enemy", "spawn", "weapon", "rules"):
+            block_kind = cat
+        elif cat == "strat":
+            sep = QWidget()
+            sep.setFixedHeight(1)
+            ui.filled(sep, ui.DISABLED)
+            self.list_lay.addWidget(sep)
+            v_sub = ui.Var(self.strat_sub)
+            sub_opts = [("blue", "蓝·补给"), ("red", "红·进攻"), ("green", "绿·防御"), ("vehicle", "车辆"), ("yellow", "黄·特殊")]
+            seg = ui.Segmented(None, sub_opts, v_sub, command=self._pick_strat_sub, font=ui.f_zh(9, True), padx=10, pady=3, shadow=2)
+            self.list_lay.addWidget(ui.line(ui.Label("战备细改表", font=ui.f_zh(10, True)), 10, seg))
+            block_kind = "strat_" + self.strat_sub
+
+        if not block_kind or block_kind not in self.data["blocks"]:
+            return
+
+        if cat != "rules" and cat != "strat":
+            sep0 = QWidget()
+            sep0.setFixedHeight(1)
+            ui.filled(sep0, ui.DISABLED)
+            self.list_lay.addWidget(sep0)
+
+        k = block_kind
         live = self.data["live"].get(k)
         cells = self.data["blocks"][k]
         top, tl = ui.hbox()
-        tl.setContentsMargins(8, 2, 8, 8)
-        tl.addWidget(ui.Label("现在用的：", font=ui.f_zh(10)), 0, VC)
+        tl.setContentsMargins(8, 6, 8, 6)
+        head_lab = "ECA 脚本块：" if k == "rules" else f"{tr(db.TYPE_NAME[k])} 精细块："
+        tl.addWidget(ui.Label(head_lab, font=ui.f_zh(10, True)), 0, VC)
         tl.addWidget(ui.Label(cells[live]["name"] if live is not None else tr("原版"), font=ui.f_zh(10, True),
                               fg=ui.GOOD if live is not None else ui.MUTED), 0, VC)
         tl.addStretch(1)
         if live is not None:
-            tl.addWidget(_small("恢复原版", lambda: self.put(k, None)), 0, VC)
+            tl.addWidget(_small("恢复原版", lambda bk=k: self.put(bk, None)), 0, VC)
         self.list_lay.addWidget(top)
         filled = [(i, c) for i, c in enumerate(cells) if c]
         if not filled:
-            e = ui.text(None, "这一类还没有存好的块。点击下面「＋ 新建一块」创建一个块，完成后点击「使用」。", muted=True, size=9)
-            e.setContentsMargins(8, 4, 8, 4)
+            hint = ("还没有 ECA 脚本块：点下面「＋ 新建脚本块」打开完整脚本工坊（内置 20 套官方创意模式一键载入）！"
+                    if k == "rules" else
+                    "这一类还没有精细数值块。点「＋ 新建一块」可细改单个单位/武器/战备参数。")
+            e = ui.text(None, hint, muted=True, size=9)
+            e.setContentsMargins(8, 2, 8, 4)
             self.list_lay.addWidget(e)
         for i, cell in filled:
             sep = QWidget()
@@ -496,12 +706,12 @@ class DataPage(Page):
             if on:
                 r.lay.addWidget(ui.Label("正在用", font=ui.f_zh(9, True), fg=ui.GOOD), 0, VC)
             else:
-                r.lay.addWidget(_small("使用", lambda i=i: self.put(k, i), kind="primary"), 0, VC)
-            r.lay.addWidget(_small("编辑", lambda i=i: self.open_editor(k, i)), 0, VC)
+                r.lay.addWidget(_small("使用", lambda i=i, bk=k: self.put(bk, i), kind="primary"), 0, VC)
+            r.lay.addWidget(_small("编辑", lambda i=i, bk=k: self.open_editor(bk, i)), 0, VC)
             self.list_lay.addWidget(r)
         bw, bl = ui.hbox()
-        bl.setContentsMargins(8, 12, 8, 2)
-        nb = _small("＋ 新建一块", lambda: self.open_editor(k, None))
+        bl.setContentsMargins(8, 10, 8, 2)
+        nb = _small("＋ 新建脚本块" if k == "rules" else "＋ 新建一块", lambda bk=k: self.open_editor(bk, None), kind="primary" if k == "rules" else "plain")
         nb.set_enabled(len(filled) < db.COUNT)
         bl.addWidget(nb, 0, VC)
         bl.addSpacing(10)
@@ -536,6 +746,9 @@ class DataPage(Page):
         for r in self.kon_rows:
             r.setVisible(not dev and kon)
         self.btn_reset_all.setVisible(not dev)
+        self.btn_random_play.setVisible(dev)
+        self.btn_export_code.setVisible(dev)
+        self.btn_import_code.setVisible(dev)
         self.dev_row.setVisible(dev)
         if dev:
             self.refill()
@@ -592,11 +805,142 @@ class DataPage(Page):
             elif kind.startswith("strat_"):
                 from pages.strat_editor import StratEditor
                 self.editors[kind] = StratEditor(self.app, self.view, kind[len("strat_"):])
+            elif kind == "world":
+                from pages.world_editor import WorldEditor
+                self.editors[kind] = WorldEditor(self.app, self.view)
+            elif kind == "mechanics":
+                from pages.mechanics_editor import MechanicsEditor
+                self.editors[kind] = MechanicsEditor(self.app, self.view)
+            elif kind == "rules":
+                from pages.rules_editor import RulesEditor
+                self.editors[kind] = RulesEditor(self.app, self.view, on_apply_official=self._apply_official_mode)
             else:
                 from pages.spawn import SpawnEditor
                 self.editors[kind] = SpawnEditor(self.app, self.view)
             self.editors[kind].set_visible(False)
         return self.editors[kind]
+
+    def _apply_official_mode(self, mode):
+        if not self.close_editor(ask=True):
+            return
+        self._load_payload_into_workshop({"name": mode["name"]}, mode["payload"])
+
+    def open_random_gameplay(self):
+        from pages.modifier_dialogs import RandomGameplayDialog
+        dlg = RandomGameplayDialog(self.app, mode="data")
+        if not dlg.exec() or not getattr(dlg, "result_data", None):
+            return
+        meta, payload = dlg.result_data
+        self._load_payload_into_workshop(meta, payload)
+
+    def _load_payload_into_workshop(self, meta, payload):
+        from pages import custom_modifiers as cm
+        from pages import mod_registry as mr
+        payload = cm.migrate_legacy_to_mods(payload)
+        base_name = (meta.get("name") or "").strip() or cm.auto_name(payload)
+        loaded = []
+        # 载入整套新玩法前清空所有旧激活块，防止旧模式块残留叠加
+        for k in self.data["live"]:
+            self.data["live"][k] = None
+        # 清空旧特性卡片并载入新特性
+        if "mods" in payload:
+            self.data["mods"] = mr.mods_diff(payload["mods"])
+            loaded.append(f"特性卡片({len(self.data['mods'])}项)")
+        else:
+            self.data["mods"] = {}
+        if "bindings" in payload:
+            self.data["bindings"] = mr.clean_bindings(payload["bindings"])
+            loaded.append(f"自由合体({len(self.data['bindings'])}项)")
+        else:
+            self.data["bindings"] = []
+        first_block_cat = None
+        for kind, raw in payload.items():
+            if kind in ("mods", "bindings", "world", "mechanics") or kind not in db.OPEN_KINDS:
+                continue
+            cells = self.data["blocks"][kind]
+            idx = next((i for i, c in enumerate(cells) if c is None), None)
+            if idx is None:
+                last_name = (cells[db.COUNT - 1] or {}).get("name", f"#{db.COUNT}")
+                if not self.app.ask(T("「{0}」的 {1} 个块位已满，是否覆盖最后一块「{2}」？", tr(db.TYPE_NAME[kind]), db.COUNT, last_name)):
+                    continue
+                idx = db.COUNT - 1
+            block_data = {"rules": raw} if kind == "rules" else copy.deepcopy(raw)
+            cells[idx] = {"name": f"{base_name[:14]}", "data": block_data}
+            self.data["live"][kind] = idx
+            loaded.append(tr(db.TYPE_NAME[kind]))
+            if first_block_cat is None:
+                first_block_cat = "strat" if kind.startswith("strat_") else kind
+                if kind.startswith("strat_"):
+                    self.strat_sub = kind[len("strat_"):]
+        if loaded:
+            if self.data["mods"]:
+                self.v_only_mod.set(True)
+            else:
+                self.v_only_mod.set(False)
+                if self.data["bindings"]:
+                    self.kind = "bindings"
+                elif first_block_cat:
+                    self.kind = first_block_cat
+            self._write(T("已载入「{0}」：{1}", base_name, tr("、").join(loaded)))
+        else:
+            self.app.say("这份玩法里没有可载入的数据段。", "warn")
+
+    # ---------------- 导出 / 反导 自定义修正参数码（V1.20.0）
+    def export_modifier_code(self):
+        from pages import custom_modifiers as cm
+        from pages import mod_registry as mr
+        from pages.modifier_dialogs import ExportModifierDialog
+        payload = cm.snapshot_from_data(self.data)
+        if cm.payload_empty(payload):
+            self.app.say("当前没有改动：请先在左侧任一分类开启特性卡片或启用细改块，再点导出。", "warn")
+            return
+
+        def on_add_play(item):
+            lib = cm.load_library()
+            existed = any(x["id"] == item["id"] for x in lib)
+            if not existed and len(lib) >= cm.MAX_ITEMS:
+                return (f"最多保存 {cm.MAX_ITEMS} 条自定义修正参数，请先去玩法页删掉不用的卡片。", False)
+            has_workshop = (
+                bool(mr.mods_diff(self.data.get("mods")))
+                or bool(mr.clean_bindings(self.data.get("bindings")))
+                or any(v is not None for v in self.data["live"].values())
+            )
+            clear_ws = False
+            if has_workshop:
+                clear_ws = self.app.ask(
+                    "已加入「玩法 → 修正参数」。\n是否同时把当前「数据」工坊清回原版并直接启用该卡片？（若两边同时开着，倍率与规则会叠加两遍）"
+                )
+            item["enabled"] = bool(clear_ws)
+            lib = [x for x in lib if x["id"] != item["id"]]
+            lib.append(item)
+            cm.save_library(lib)
+            if clear_ws:
+                self.data["mods"] = {}
+                self.data["bindings"] = []
+                for k in self.data["live"]:
+                    self.data["live"][k] = None
+                db.write_live(self.data)
+                self.refresh()
+            else:
+                synced = db.sync_live_from_disk()
+                self.data["seq"] = synced["seq"]
+            play_page = next((p for p in self.app.pages if p.key == "play"), None)
+            if play_page is not None and hasattr(play_page, "reload_custom_modifiers"):
+                play_page.reload_custom_modifiers()
+            if clear_ws:
+                return (f"已加入并开启「{item['name']}」，工坊已恢复原版避免重复叠加。", True)
+            return (f"已加入「玩法 → 修正参数」（默认关闭，避免与当前工坊重复叠加）：{item['name']}", True)
+
+        dlg = ExportModifierDialog(self.app, payload, on_add_to_play=on_add_play)
+        dlg.exec()
+
+    def import_modifier_code(self):
+        from pages.modifier_dialogs import ImportModifierDialog
+        dlg = ImportModifierDialog(self.app, mode="data")
+        if not dlg.exec() or not getattr(dlg, "result_data", None):
+            return
+        meta, payload = dlg.result_data
+        self._load_payload_into_workshop(meta, payload)
 
     def open_editor(self, kind, idx):
         if kind not in db.READY:
@@ -634,7 +978,7 @@ class DataPage(Page):
         if self.editing and ask:
             kind = self.editing[0]
             if self.editors[kind].dirty and not self.app.ask("修改后尚未点击「确定」，放弃这些修改吗？"):
-                return
+                return False
         self.editing = None
         self.edit_bar.hide()
         for e in self.editors.values():
@@ -642,6 +986,7 @@ class DataPage(Page):
         self.dev_row.setVisible(bool(self.dev))
         self.refresh()
         self.view.yview_moveto(0)
+        return True
 
     def commit(self):
         if not self.editing:
@@ -694,13 +1039,24 @@ class DataPage(Page):
             self._show_status()
         self.app.after(POLL_MS, self._tick)
 
+    def _sync_disk_seq(self):
+        try:
+            disk = db.load()
+            dseq = int(disk.get("seq") or 0)
+            if dseq > int(self.data.get("seq") or 0):
+                self.data["seq"] = dseq
+        except Exception:
+            pass
+
     def on_show(self):
+        self._sync_disk_seq()
         self._show_status()
 
     def _show_status(self):
         if not self.app.state.get("running"):
             self.set_when(tr("游戏运行时也能修改，松开即生效") + "　" + tr("游戏未运行：下次启动游戏 / 进入地图后生效"), ui.DISABLED)
             return
+        self._sync_disk_seq()
         ack = db.read_ack()
         try:
             seq = int(ack.get("seq") or -1)
@@ -711,15 +1067,18 @@ class DataPage(Page):
             return
         where = tr(WHERE_ZH.get(ack.get("where"), ack.get("where") or ""))
         race = tr(RACE_ZH.get(ack.get("race"), ""))
-        keys = ("player", "params", "spawn", "weapon", "strat.blue", "strat.red", "strat.green", "strat.vehicle", "strat.yellow")
+        keys = ("player", "params", "spawn", "weapon", "strat.blue", "strat.red", "strat.green", "strat.vehicle", "strat.yellow",
+                "mech", "world", "mods", "bindings", "rules")
         if not db.FULL:
-            keys = ("params", "spawn")
+            keys = ("params", "spawn", "mech", "world", "mods", "bindings", "rules")
         errs = [ack[k] for k in keys if (ack.get(k) or "").startswith("err")]
         text = tr("游戏已收到") + (f" · {where}" if where else "") + (f" · {race}" if race else "")
         if errs:
             self.set_when(text + "　" + tr("游戏没认的：") + "；".join(errs), ui.SALMON)
+        elif ack.get("guest") == "1" and ack.get("cmod_match") == "1":
+            self.set_when(text + "　" + tr("你在别人的房间里：自定义修正参数与房主分享码匹配，已同步生效"), ui.MINT)
         elif ack.get("guest") == "1":
-            self.set_when(text + "　" + (tr("你在别人的房间里：这里改的数据都不生效，全部按原版（回到自己的房间再套上）")
+            self.set_when(text + "　" + (tr("你在别人的房间里：这里改的数据都不生效，全部按原版（回到自己的房间或启用与房主相同的分享码再套上）")
                                          if db.FULL else tr("你在别人的房间里：出怪和怪物属性不生效，只有房主的管用")), ui.YELLOW)
         else:
             self.set_when(text + ("" if race else "　" + tr("出怪的改动进了地图才套上")), ui.MINT)

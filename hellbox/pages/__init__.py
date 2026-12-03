@@ -13,7 +13,6 @@ from pages.play import PlayPage
 from pages.quick import QuickPage
 from pages.record import RecordPage
 from pages.results import ResultsPage
-from pages.split import SplitPage
 from pages.voice import VoicePage
 
 PAGES = [ModPage, DisplayPage, PerfPage, VoicePage, QuickPage, PlayPage, MultiPage, DataPage, NamesPage, CharacterPage, CursorPage, ResultsPage, RecordPage, LogsPage]
@@ -21,21 +20,13 @@ NAV = [("游戏里", ["mod", "display", "perf", "voice", "quick", "play", "multi
        ("改数据", ["data"]),
        ("我的", ["names", "character", "cursor", "results", "record", "logs"])]
 NAV_BOTTOM = ["about"]
-DEV_ONLY = {"logs", "character"}
-DEV_ONLY.add("quick")
-DEV_ONLY.add("multi")  # 2026-11-26 HD1-039 用户定：8 人房间先只在开发者模式显示
-# 2026-11-28 用户定：普通模式不再显示「数据」「玩法」「昵称」，只有开发者模式能看到（K-ON 照旧有自己的简易数据页和玩法）；
-# 看不到的页面里的设置一律按原版（app._drop_hidden）
-DEV_ONLY.update({"data", "play", "names"})
-# 2026-11-28 用户定：旧的「帮作者录对局」去掉，「录制」页换成每局录像开关（能回放、也当 AI 训练数据），所有人都看得到
-# 2026-11-28 用户定：K-ON 加「录制」页（训练 AI 的提醒在 K-ON 也弹，开了录制要能在这里关）
+# V1.20.0 双版本拆分：
+# - 发行版：取消开发者模式开关，全部玩家功能直接放表面（含玩法/自定义修正参数导入、选图、多人、分屏、昵称、潜兵等），仅隐藏底层「数据」编辑器与「日志」
+# - 开发者版：自留全数据版，默认开放完整「数据（修正参数工坊）」与「日志」
+DEV_ONLY = {"data", "logs"}
 KON_PAGES = {"mod", "play", "data", "cursor", "record", "about"}
 
-if build.camera_enabled():
-    PAGES.insert(2, SplitPage)
-    NAV[0][1].insert(2, "split")
-    DEV_ONLY.add("split")
-
+# 2026-12-02 用户定：「分屏」页删掉，改成「玩法」页修正参数里的「分头行动」（跟随房主）
 if not build.is_public():
     from pages.arena import ArenaPage
     from pages.overlay import OverlayPage

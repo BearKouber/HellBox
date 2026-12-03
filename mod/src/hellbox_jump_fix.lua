@@ -34,7 +34,7 @@ do
 			local ok, p = pcall(cm.world_to_viewport, cm, pos)
 
 			if ok and p then
-				if p.y <= 0 then
+				if p.z <= 0 then
 					return false
 				end
 
@@ -57,7 +57,7 @@ do
 				end
 
 				if w and h then
-					return p.x >= 0 and p.x <= w and p.z >= 0 and p.z <= h
+					return p.x >= 0 and p.x <= w and p.y >= 0 and p.y <= h
 				end
 			end
 		end

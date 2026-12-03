@@ -10,7 +10,6 @@ import sys
 from datetime import datetime
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import QBoxLayout, QGridLayout, QVBoxLayout, QWidget
 
 import build
@@ -144,8 +143,8 @@ class _ObjCell(QWidget):
         self.update()
 
     def paintEvent(self, _e):
-        p = QPainter(self)
-        ui.paint_box(p, self.width(), self.height(), ui.MINT if self.count > 0 else ui.CARD, 2, 0)
+        with ui.painter(self) as p:
+            ui.paint_box(p, self.width(), self.height(), ui.MINT if self.count > 0 else ui.CARD, 2, 0)
 
 
 class SlotButton(ui.Clickable):
@@ -162,47 +161,47 @@ class SlotButton(ui.Clickable):
         self.update()
 
     def paintEvent(self, _e):
-        p = QPainter(self)
-        if self.selected:
-            fill = ui.MINT
-        elif self.data:
-            fill = ui.PLAIN_HOVER if self.hovered else ui.WHITE
-        else:
-            fill = ui.CARD if self.hovered else ui.INSET
-        r = ui.paint_box(p, self.width(), self.height(), fill, 2, 3)
-        p.fillRect(r.left(), r.top(), 26, 18, ui.qc(ui.INK))
-        p.setFont(ui.f_pixel(8))
-        p.setPen(ui.qc(ui.CARD))
-        p.drawText(ui.QRect(r.left(), r.top(), 26, 18), Qt.AlignmentFlag.AlignCenter, f"{self.index + 1:02d}")
-        left = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
-        if not self.data:
+        with ui.painter(self) as p:
+            if self.selected:
+                fill = ui.MINT
+            elif self.data:
+                fill = ui.PLAIN_HOVER if self.hovered else ui.WHITE
+            else:
+                fill = ui.CARD if self.hovered else ui.INSET
+            r = ui.paint_box(p, self.width(), self.height(), fill, 2, 3)
+            p.fillRect(r.left(), r.top(), 26, 18, ui.qc(ui.INK))
+            p.setFont(ui.f_pixel(8))
+            p.setPen(ui.qc(ui.CARD))
+            p.drawText(ui.QRect(r.left(), r.top(), 26, 18), Qt.AlignmentFlag.AlignCenter, f"{self.index + 1:02d}")
+            left = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+            if not self.data:
+                p.setFont(ui.f_zh(10, True))
+                p.setPen(ui.qc(ui.MUTED))
+                p.drawText(r.adjusted(34, 0, -6, 0), left, tr("空"))
+                return
+            cfg = self.data["cfg"]
+            th = r.height() - 8
+            mkey = mt.custom_key(cfg["seed"], ds.encode_objectives(cfg["seed"], cfg.get("objectives")))
+            mt.paint(p, ui.QRect(r.right() - th - 3, r.top() + 4, th, th), mt.load(mkey), "")
+            r = r.adjusted(0, 0, -(th + 6), 0)
+            d = ds.decode(cfg["seed"])
+            line1 = T('{0} · 难度 {1}', tr(dict(ds.RACES)[ds.race_key(cfg['seed'])]), d['difficulty'])
+            line2 = f"{tr(ds.MISSION_NAME.get(d['mission'], ''))} · {tr(ds.ENVS[d['env']][1])} · {tr(ds.TIMES[d['time']][1])}"
+            obj_n = sum((cfg.get("objectives") or {}).values()) if d["mission"] == ds.MISSION else 0
+            if obj_n:
+                line2 += T(" · {0}任务", obj_n)
+            if not build.is_public():
+                line2 += " · " + tr(dict(MODE_TABS).get(cfg["spawn"]["mode"], ""))
+            p.setPen(ui.qc(ui.INK))
             p.setFont(ui.f_zh(10, True))
-            p.setPen(ui.qc(ui.MUTED))
-            p.drawText(r.adjusted(34, 0, -6, 0), left, tr("空"))
-            return
-        cfg = self.data["cfg"]
-        th = r.height() - 8
-        mkey = mt.custom_key(cfg["seed"], ds.encode_objectives(cfg["seed"], cfg.get("objectives")))
-        mt.paint(p, ui.QRect(r.right() - th - 3, r.top() + 4, th, th), mt.load(mkey), "")
-        r = r.adjusted(0, 0, -(th + 6), 0)
-        d = ds.decode(cfg["seed"])
-        line1 = T('{0} · 难度 {1}', tr(dict(ds.RACES)[ds.race_key(cfg['seed'])]), d['difficulty'])
-        line2 = f"{tr(ds.MISSION_NAME.get(d['mission'], ''))} · {tr(ds.ENVS[d['env']][1])} · {tr(ds.TIMES[d['time']][1])}"
-        obj_n = sum((cfg.get("objectives") or {}).values()) if d["mission"] == ds.MISSION else 0
-        if obj_n:
-            line2 += T(" · {0}任务", obj_n)
-        if not build.is_public():
-            line2 += " · " + tr(dict(MODE_TABS).get(cfg["spawn"]["mode"], ""))
-        p.setPen(ui.qc(ui.INK))
-        p.setFont(ui.f_zh(10, True))
-        fm = p.fontMetrics()
-        p.drawText(ui.QRect(r.left() + 34, r.top(), r.width() - 40, 18), left,
-                   fm.elidedText(line1, Qt.TextElideMode.ElideRight, r.width() - 40))
-        p.setFont(ui.f_zh(9))
-        p.setPen(ui.qc(ui.MUTED if not self.selected else ui.INK))
-        fm = p.fontMetrics()
-        p.drawText(ui.QRect(r.left() + 8, r.top() + 22, r.width() - 14, r.height() - 24), left,
-                   fm.elidedText(line2, Qt.TextElideMode.ElideRight, r.width() - 14))
+            fm = p.fontMetrics()
+            p.drawText(ui.QRect(r.left() + 34, r.top(), r.width() - 40, 18), left,
+                       fm.elidedText(line1, Qt.TextElideMode.ElideRight, r.width() - 40))
+            p.setFont(ui.f_zh(9))
+            p.setPen(ui.qc(ui.MUTED if not self.selected else ui.INK))
+            fm = p.fontMetrics()
+            p.drawText(ui.QRect(r.left() + 8, r.top() + 22, r.width() - 14, r.height() - 24), left,
+                       fm.elidedText(line2, Qt.TextElideMode.ElideRight, r.width() - 14))
 
     def mouseReleaseEvent(self, e):
         if e.button() == Qt.MouseButton.LeftButton and self.enabled and self.rect().contains(e.position().toPoint()):

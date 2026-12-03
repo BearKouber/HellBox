@@ -95,9 +95,8 @@ class AboutPage(Page):
               help="开启后自动关闭开发者模式，左侧只保留「功能」「玩法」「增强」「指针」「录制」「关于」六页，并在「增强」页提供坦克出兵增强、增加坦克基数、班长和军团增强、敌人可更密集；关闭后恢复原样。")
         self.dev_var = ui.Var(a.dev)
         self.dev_row = s.row("开发者模式", ui.Toggle(None, self.dev_var, command=self._dev_flip),
-                             help=("开启后：数据页可按单个敌人 / 单把武器 / 单个战略配备细改，并可存成多块切换；左侧新增「玩法」「多人」「数据」「昵称」「潜兵」「选图」「分屏」「日志」。关闭后这一行会隐藏。") if db.FULL else
-                             ("开启后：数据页可按单个敌人 / 单个出怪来源细改，并可存成多块切换；左侧新增「玩法」「多人」「数据」「昵称」「潜兵」「选图」「分屏」「日志」。关闭后这一行会隐藏。"))
-        self.dev_row.setVisible(a.dev)
+                             help="开发者版专属：开启完整「数据（修正参数工坊）」与「日志」，可细改潜兵/怪物/出怪/武器/战备/战场机制/触发规则，并导出分享码给发行版玩家。")
+        self.dev_row.setVisible(bool(getattr(a, "dev_build", False)))
         self.where = ui.Label("", font=ui.f_mono(9), fg=ui.MUTED)
         self.btn_open = ui.Button(None, "打开文件夹", self._open_game, font=ui.f_zh(9, True), padx=9, pady=2, shadow=2)
         s.row("游戏位置", self.btn_open, sub=self.where, help="HellBox 自己找到的游戏文件夹。")
@@ -142,6 +141,8 @@ class AboutPage(Page):
 
     # ---------------------------------------------------------------- 开发者模式
     def tap(self):
+        if not getattr(self.app, "dev_build", False):
+            return
         now = time.monotonic()
         self.taps = self.taps + 1 if now - self.last_tap <= TAP_GAP else 1
         self.last_tap = now
@@ -162,10 +163,13 @@ class AboutPage(Page):
             self.app.say(T("还需点击 {0} 次即可开启开发者模式。", left), "info")
 
     def _dev_flip(self):
+        if not getattr(self.app, "dev_build", False):
+            self.dev_var.set(False)
+            return
         on = bool(self.dev_var.get())
         self.app.set_dev(on)
-        self.dev_row.setVisible(self.app.dev)
-        self.app.say("开发者模式已开启：左侧新增「玩法」「多人」「数据」「昵称」「潜兵」「选图」「分屏」「日志」。" if self.app.dev else "开发者模式已关闭。", "ok")
+        self.dev_row.setVisible(True)
+        self.app.say("开发者模式已开启：开放完整「数据（修正参数工坊）」与「日志」。" if self.app.dev else "已切换为发行版视图（数据编辑器与日志已隐藏）。", "ok")
 
     def _kon_flip(self):
         on = bool(self.kon_var.get())
@@ -175,7 +179,7 @@ class AboutPage(Page):
     def set_dev(self, on):
         if self.dev_var.get() != on:
             self.dev_var.set(on)
-        self.dev_row.setVisible(on)
+        self.dev_row.setVisible(bool(getattr(self.app, "dev_build", False)))
 
     # ---------------------------------------------------------------- 其他
     def _open_home(self):

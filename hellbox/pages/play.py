@@ -9,14 +9,13 @@ import ui
 from pages import host_loadout as hl
 from pages import map_picker
 from pages import map_thumbs as mt
-from pages import my_plays as mp
 from pages import play_modes as pm
 from pages import profile_feed
 from pages import room_desc
 from pages.base import Page
 from pages.hop_rows import HopRows, numbers
 from PySide6.QtCore import QRect, Qt
-from PySide6.QtGui import QFontMetrics, QPainter, QTextLayout, QTextOption
+from PySide6.QtGui import QFontMetrics, QTextLayout, QTextOption
 from PySide6.QtWidgets import QGridLayout, QSizePolicy, QVBoxLayout, QWidget
 
 try:
@@ -78,36 +77,36 @@ class ModeCell(ui.Clickable):
             self.update()
 
     def paintEvent(self, _e):
-        p = QPainter(self)
-        if not self.enabled:
-            fill = ui.DISABLED
-        elif self.selected:
-            fill = ui.MINT_HOVER if self.hovered else ui.MINT
-        else:
-            fill = ui.PLAIN_HOVER if self.hovered else ui.CARD
-        r = ui.paint_box(p, self.width(), self.height(), fill, 2, 3)
-        ink = ui.INK if self.enabled else ui.MUTED
-        x, w = r.x() + 8, r.width() - 16
-        f = ui.f_zh(14 if self.big else 10, True)
-        p.setFont(f)
-        p.setPen(ui.qc(ink))
-        tl = two_lines(tr(self.title), f, w)
-        th = QFontMetrics(f).lineSpacing() + 2
-        for i, t in enumerate(tl):
-            p.drawText(QRect(x, r.y() + 5 + i * th, w, th), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, t)
-        if self.show_desc:
-            dy = 5 + len(tl) * th + 2
-            f = ui.f_zh(8)
+        with ui.painter(self) as p:
+            if not self.enabled:
+                fill = ui.DISABLED
+            elif self.selected:
+                fill = ui.MINT_HOVER if self.hovered else ui.MINT
+            else:
+                fill = ui.PLAIN_HOVER if self.hovered else ui.CARD
+            r = ui.paint_box(p, self.width(), self.height(), fill, 2, 3)
+            ink = ui.INK if self.enabled else ui.MUTED
+            x, w = r.x() + 8, r.width() - 16
+            f = ui.f_zh(14 if self.big else 10, True)
             p.setFont(f)
-            p.setPen(ui.qc(ui.MUTED if not self.selected else ui.INK))
-            lh = QFontMetrics(f).lineSpacing()
-            for i, s in enumerate(two_lines(tr(self.desc), f, w)):
-                p.drawText(QRect(x, r.y() + dy + i * lh, w, lh), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, s)
-        if self.tag:
-            p.setFont(ui.f_zh(8, True))
             p.setPen(ui.qc(ink))
-            p.drawText(QRect(x, r.bottom() - 16, r.width() - 14, 14),
-                       Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, tr(self.tag))
+            tl = two_lines(tr(self.title), f, w)
+            th = QFontMetrics(f).lineSpacing() + 2
+            for i, t in enumerate(tl):
+                p.drawText(QRect(x, r.y() + 5 + i * th, w, th), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, t)
+            if self.show_desc:
+                dy = 5 + len(tl) * th + 2
+                f = ui.f_zh(8)
+                p.setFont(f)
+                p.setPen(ui.qc(ui.MUTED if not self.selected else ui.INK))
+                lh = QFontMetrics(f).lineSpacing()
+                for i, s in enumerate(two_lines(tr(self.desc), f, w)):
+                    p.drawText(QRect(x, r.y() + dy + i * lh, w, lh), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, s)
+            if self.tag:
+                p.setFont(ui.f_zh(8, True))
+                p.setPen(ui.qc(ink))
+                p.drawText(QRect(x, r.bottom() - 16, r.width() - 14, 14),
+                           Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, tr(self.tag))
 
     def mouseReleaseEvent(self, e):
         if e.button() == Qt.MouseButton.LeftButton and self.enabled and self.rect().contains(e.position().toPoint()):
@@ -179,12 +178,14 @@ class PlayPage(Page):
     # ------------------------------------------------------------ HellBox 版
     def _build_custom(self):
         self._build_guest()
-        self.c_rows = [self._build_myplays()]
+        self.c_rows = []
         self.c_cond = [ModeCell("reload_surprise", "换弹惊喜", "每次换弹时枪随机换成另一把", self._pick_c_cond, self._hint_custom)]
-        self.c_mod = [ModeCell(k, name, desc, self._pick_c_mod, self._hint_custom) for k, name, desc, _s in pm.CUSTOM_EVENTS]
+        self.c_mod = [ModeCell(k, name, desc, self._pick_c_mod, self._hint_custom) for k, name, desc, _s in pm.CUSTOM_EVENTS
+                      if k != "split" or build.camera_enabled()]
         c2 = ui.Card(self.view, "EVENT", "修正参数", fill=ui.SKY)
         c2.add(grid(self.c_cond + self.c_mod))
         self._build_drop(c2)
+        self._build_custom_modifiers(c2)
         self.c_env = [ModeCell(k, name, desc, self._pick_env, self._hint_env, big=True, show_desc=True)
                       for k, name, desc, _s in pm.ENVS]
         c3 = ui.Card(self.view, "ENV", "环境", fill=ui.MINT)
@@ -205,7 +206,171 @@ class PlayPage(Page):
         self._sync_env_rows()
         self.c_rows += [c3, c2, self._build_loadout()]
         self.c_rows = [self.view.row(c) for c in self.c_rows]
-        self._mp_fill()
+
+    # ------------------------------------------------------------ 自定义修正参数（V1.20.0）
+    def _build_custom_modifiers(self, parent):
+        from pages import custom_modifiers as cm
+        self.cm_items = cm.load_library()
+        self.cm_cells = []
+
+        sep = QWidget()
+        sep.setFixedHeight(1)
+        ui.filled(sep, ui.DISABLED)
+        parent.add(sep, top=12)
+
+        seg = dict(font=ui.f_zh(9, True), padx=9, pady=2, shadow=2)
+        self.cm_title = ui.Label("自定义修正参数（导入分享码或一键摇出随机玩法）", font=ui.f_zh(9, True), fg=ui.INK)
+        self.cm_btn_random = ui.Button(None, "🎲 随机玩法", self._cm_random, kind="primary", **seg)
+        self.cm_btn_import = ui.Button(None, "＋ 导入代码", self._cm_import, kind="accent", **seg)
+        self.cm_btn_share = ui.Button(None, "分享选中码", self._cm_share_selected, **seg)
+        self.cm_btn_del = ui.Button(None, "删掉选中", self._cm_delete_selected, kind="danger", **seg)
+        parent.add(ui.line(self.cm_title, "<>", self.cm_btn_random, 6, self.cm_btn_import, 6, self.cm_btn_share, 6, self.cm_btn_del), top=8)
+
+        self.cm_box, self.cm_lay = ui.vbox(spacing=6)
+        parent.add(self.cm_box, top=8)
+        self._cm_rebuild()
+
+    def reload_custom_modifiers(self):
+        from pages import custom_modifiers as cm
+        self.cm_items = cm.load_library()
+        self._cm_rebuild()
+        self.sync()
+
+    def _cm_rebuild(self):
+        from pages import custom_modifiers as cm
+        ui.clear_layout(self.cm_lay)
+        self.cm_cells = []
+        if not self.cm_items:
+            self.cm_lay.addWidget(ui.text(
+                None, "还没有导入自定义修正参数。点击右上角「＋ 导入代码」粘贴超短码（H1...）或纯数字码（81...）即可直接游玩。",
+                muted=True, size=9))
+            self._cm_sync_btns()
+            return
+        for it in self.cm_items:
+            cell = ModeCell(it["id"], it["name"], it["desc"], self._cm_toggle, self._cm_hint)
+            self.cm_cells.append(cell)
+        self.cm_lay.addWidget(grid(self.cm_cells))
+        self._cm_sync_btns()
+
+    def _cm_sync_btns(self):
+        has_sel = any(it.get("enabled") for it in getattr(self, "cm_items", ()))
+        if hasattr(self, "cm_btn_share"):
+            self.cm_btn_share.set_enabled(has_sel)
+        if hasattr(self, "cm_btn_del"):
+            self.cm_btn_del.set_enabled(has_sel)
+
+    def _cm_hint(self, cell):
+        from pages import custom_modifiers as cm
+        it = next((x for x in self.cm_items if x["id"] == cell.key), None)
+        if not it:
+            return ""
+        lines = cm.describe_modifier(it["payload"])
+        return "；".join(lines[:4]) + (f"（共 {len(lines)} 项）" if len(lines) > 4 else "")
+
+    def _sync_cmod_live(self):
+        from pages import data_blocks as db
+        if "--check-ui" in sys.argv:
+            return
+        synced = db.sync_live_from_disk()
+        data_page = next((p for p in getattr(self.app, "pages", ()) if getattr(p, "key", None) == "data"), None)
+        if data_page is not None and isinstance(getattr(data_page, "data", None), dict):
+            data_page.data["seq"] = synced["seq"]
+
+    def _cm_toggle(self, item_id):
+        from pages import custom_modifiers as cm
+        it = next((x for x in self.cm_items if x["id"] == item_id), None)
+        if not it:
+            return
+        it["enabled"] = not bool(it.get("enabled"))
+        try:
+            cm.save_library(self.cm_items)
+            self._sync_cmod_live()
+        except OSError as e:
+            self.app.say(T("保存自定义修正参数失败：{0}", e), "err")
+            return
+        self._cm_sync_btns()
+        self.sync()
+        state = tr("已开启") if it["enabled"] else tr("已关闭")
+        self.app.say(T("自定义修正参数「{0}」{1}。", it["name"], state), "ok")
+
+    def _cm_random(self):
+        from pages import custom_modifiers as cm
+        from pages.modifier_dialogs import RandomGameplayDialog
+        dlg = RandomGameplayDialog(self.app, mode="play")
+        if not dlg.exec() or not getattr(dlg, "result_item", None):
+            return
+        item = dlg.result_item
+        existed = any(x["id"] == item["id"] for x in self.cm_items)
+        if not existed and len(self.cm_items) >= cm.MAX_ITEMS:
+            self.app.say(T("最多保存 {0} 条自定义修正参数，请先删掉不用的卡片再导入。", cm.MAX_ITEMS), "warn")
+            return
+        self.cm_items = [x for x in self.cm_items if x["id"] != item["id"]]
+        self.cm_items.append(item)
+        try:
+            cm.save_library(self.cm_items)
+            self._sync_cmod_live()
+        except OSError as e:
+            self.app.say(T("保存随机玩法失败：{0}", e), "err")
+            return
+        self._cm_rebuild()
+        self.sync()
+        self.app.say(T("已摇出并开启随机玩法「{0}」！", item["name"]), "ok")
+
+    def _cm_import(self):
+        from pages import custom_modifiers as cm
+        from pages.modifier_dialogs import ImportModifierDialog
+        dlg = ImportModifierDialog(self.app, mode="play")
+        if not dlg.exec() or not getattr(dlg, "result_item", None):
+            return
+        item = dlg.result_item
+        existed = any(x["id"] == item["id"] for x in self.cm_items)
+        if not existed and len(self.cm_items) >= cm.MAX_ITEMS:
+            self.app.say(T("最多保存 {0} 条自定义修正参数，请先删掉不用的卡片再导入。", cm.MAX_ITEMS), "warn")
+            return
+        self.cm_items = [x for x in self.cm_items if x["id"] != item["id"]]
+        self.cm_items.append(item)
+        try:
+            cm.save_library(self.cm_items)
+            self._sync_cmod_live()
+        except OSError as e:
+            self.app.say(T("导入保存失败：{0}", e), "err")
+            return
+        self._cm_rebuild()
+        self.sync()
+        self.app.say(T("已导入并开启自定义修正参数「{0}」。", item["name"]), "ok")
+
+    def _cm_share_selected(self):
+        from pages import custom_modifiers as cm
+        from pages.modifier_dialogs import ExportModifierDialog
+        active = [x for x in self.cm_items if x.get("enabled")]
+        if not active:
+            self.app.say("请先点亮一张自定义修正参数卡片。", "info")
+            return
+        merged = cm.merge_payloads([x["payload"] for x in active])
+        init_meta = {"name": active[0]["name"], "desc": active[0]["desc"], "color_idx": active[0].get("color_idx", 0)} if len(active) == 1 else {
+            "name": "组合修正参数", "desc": "", "color_idx": 0
+        }
+        ExportModifierDialog(self.app, merged, on_add_to_play=None, init_meta=init_meta).exec()
+
+    def _cm_delete_selected(self):
+        from pages import custom_modifiers as cm
+        active = [x for x in self.cm_items if x.get("enabled")]
+        if not active:
+            return
+        names = "、".join(x["name"] for x in active)
+        if not self.app.ask(T("删掉选中的自定义修正参数（{0}）？", names)):
+            return
+        ids = {x["id"] for x in active}
+        self.cm_items = [x for x in self.cm_items if x["id"] not in ids]
+        try:
+            cm.save_library(self.cm_items)
+            self._sync_cmod_live()
+        except OSError as e:
+            self.app.say(T("删除失败：{0}", e), "err")
+            return
+        self._cm_rebuild()
+        self.sync()
+        self.app.say(T("已删掉：{0}。", names), "ok")
 
     # ------------------------------------------------------------ 在别人房间里
     def _build_guest(self):
@@ -251,127 +416,6 @@ class PlayPage(Page):
             first = tr("房主未开启 HellBox 版玩法。") if state == "ok" else tr("房主的 HellBox 是旧版，只有武装配置能跟，房主没定武装配置。")
         second = tr("你这页 HellBox 版的设置现在不生效。")
         return first, second
-
-    # ------------------------------------------------------------ 我的玩法
-    def _build_myplays(self):
-        self.mp_list = mp.load()
-        card = ui.Card(self.view, "MYPLAYS", "我的玩法", fill=ui.YELLOW)
-        seg = dict(font=ui.f_zh(9, True), padx=9, pady=2, shadow=2)
-        self.mp_var = ui.Var("")
-        self.mp_drop = ui.Dropdown(None, [("", "— 选一个 —")], self.mp_var, command=self._mp_use,
-                                   width=14, font=ui.f_zh(9, True), shadow=2)
-        self.mp_del_btn = ui.Button(None, "删掉", self._mp_del, **seg)
-        card.row("存好的玩法", self.mp_drop, 8, self.mp_del_btn)
-        self.mp_name_var = ui.Var("")
-        self.mp_name_entry = ui.Entry(None, self.mp_name_var, width=12, font=ui.f_zh(10), pad=(6, 3))
-        self.mp_save_btn = ui.Button(None, "存下", self._mp_save, kind="accent", **seg)
-        card.row("存成玩法", self.mp_name_entry, 8, self.mp_save_btn)
-        return card
-
-    def _mp_now(self):
-        p = mp.empty()
-        p["slots"] = {k: self.lo[k] for k in hl.SLOTS}
-        p["names"] = {k: self.lo.get("name." + k, "") if hl.mode_of(self.lo[k]) == "fixed" else "" for k in hl.SLOTS}
-        evs = self._events()
-        p["events"] = [e for e in pm.CUSTOM_KEYS if e in evs]
-        p["drop"] = list(dict.fromkeys(self._drop_keys()))
-        p["env"] = self._env()
-        p["surprise"] = self.cfg.get("cond") == "reload_surprise"
-        return p
-
-    def _mp_match(self):
-        now = mp.key_of(self._mp_now())
-        return next((str(i) for i, p in enumerate(self.mp_list) if mp.key_of(p) == now), "")
-
-    def _mp_fill(self):
-        self.mp_drop.set_options([("", "— 选一个 —")] + [(str(i), p["name"]) for i, p in enumerate(self.mp_list)])
-        self._mp_sync()
-
-    def _mp_sync(self):
-        m = self._mp_match()
-        if self.mp_var.get() != m:
-            self.mp_var.set(m)
-        self.mp_del_btn.set_enabled(m != "")
-
-    def _mp_use(self, value):
-        if not value:
-            return
-        p = self.mp_list[int(value)]
-        c = self.cfg
-        c["cond"] = "reload_surprise" if p["surprise"] else ""
-        evs = list(p["events"])
-        dropped_boss = False
-        if "boss_invasion" in evs and not self._boss_allowed():
-            evs = [e for e in evs if e != "boss_invasion"]
-            dropped_boss = True
-        c["event"] = ",".join(evs)
-        c["drop"] = ",".join(p["drop"])
-        c["env"] = p["env"]
-        for slot in hl.SLOTS:
-            if hl.mode_of(self.lo[slot]) == "fixed":
-                self.lo_last[slot] = self.lo[slot]
-            self._lo_set(slot, p["slots"][slot])
-            if not self.lo["name." + slot] and hl.mode_of(p["slots"][slot]) == "fixed":
-                self.lo["name." + slot] = p["names"].get(slot, "")
-        self.mp_name_var.set(p["name"])
-        self._lo_sanitize_for_mode()
-        self._sync_lo_rows()
-        self._lo_fill()
-        try:
-            hl.save(self.lo)
-            pm.save(c)
-        except OSError as e:
-            self.app.say(T("保存失败：{0}", e), "err")
-            return
-        if dropped_boss:
-            self.app.say(T("已用上「{0}」（未开启多人，已跳过「Boss 入侵」）。", p["name"]), "warn")
-        else:
-            self.app.say(T("已用上「{0}」。", p["name"]), "ok")
-        self._lo_blocks_fill()
-        self._badge()
-        self.sync()
-
-    def _mp_save(self):
-        name = (self.mp_name_var.get() or "").strip()
-        if not name:
-            self.app.say(tr("给这个玩法起个名字。"), "err")
-            return
-        play = self._mp_now()
-        play["name"] = name
-        same = next((i for i, p in enumerate(self.mp_list) if p["name"] == name), None)
-        if same is None and len(self.mp_list) >= mp.MAX:
-            self.app.say(T("最多存 {0} 个玩法。", mp.MAX), "err")
-            return
-        plays = list(self.mp_list)
-        if same is None:
-            plays.append(play)
-        else:
-            plays[same] = play
-        try:
-            mp.save(plays)
-        except OSError as e:
-            self.app.say(T("保存失败：{0}", e), "err")
-            return
-        self.mp_list = plays
-        self._mp_fill()
-        self.app.say(T("已存成玩法「{0}」。", name) if same is None else T("已覆盖玩法「{0}」。", name), "ok")
-
-    def _mp_del(self):
-        m = self.mp_var.get()
-        if not m:
-            return
-        name = self.mp_list[int(m)]["name"]
-        if not self.app.ask(T("删掉玩法「{0}」？", name)):
-            return
-        plays = [p for i, p in enumerate(self.mp_list) if str(i) != m]
-        try:
-            mp.save(plays)
-        except OSError as e:
-            self.app.say(T("没删掉：{0}", e), "err")
-            return
-        self.mp_list = plays
-        self._mp_fill()
-        self.app.say(T("已删掉玩法「{0}」。", name), "ok")
 
     # ------------------------------------------------------------ 随机掉落
     DROP_ALL = {"red": "全部红色", "blue": "全部蓝色", "green": "全部绿色", "yellow": "全部黄色"}
@@ -518,7 +562,6 @@ class PlayPage(Page):
     def _build_loadout(self):
         self.lo = hl.load()
         self.lo_items = hl.load_items()
-        self.lo_blocks = hl.load_blocks()
         self.lo_last = {}
         self.lo_feed_n = 0
         self.lo_reading = False
@@ -526,15 +569,6 @@ class PlayPage(Page):
         self.lo_sub = ui.Label("", font=ui.f_zh(9), fg=ui.MUTED)
         card.row("状态", sub=self.lo_sub, help="一直开着；六格都是「自由」时等于不限制。")
         seg = dict(font=ui.f_zh(9, True), padx=9, pady=2, shadow=2)
-        self.lo_block_var = ui.Var("")
-        self.lo_block_drop = ui.Dropdown(None, [("", "— 选一块 —")], self.lo_block_var, command=self._lo_use_block,
-                                         width=14, font=ui.f_zh(9, True), shadow=2)
-        self.lo_del_btn = ui.Button(None, "删掉", self._lo_del_block, **seg)
-        card.row("存好的块", self.lo_block_drop, 8, self.lo_del_btn)
-        self.lo_name_var = ui.Var("")
-        self.lo_name_entry = ui.Entry(None, self.lo_name_var, width=12, font=ui.f_zh(10), pad=(6, 3))
-        self.lo_save_btn = ui.Button(None, "存下", self._lo_save_block, kind="accent", **seg)
-        card.row("存成块", self.lo_name_entry, 8, self.lo_save_btn)
         self.lo_mode_vars, self.lo_segs, self.lo_vars, self.lo_drops, self.lo_rows = {}, {}, {}, {}, {}
         tip = ("固定 = 队友这一格只能用你定的，下拉框里只显示你已解锁的；自由 = 队友照自己的选；"
                "随机 = 游戏自己的随机武装配置办法，选装备界面显示 ???。")
@@ -560,7 +594,6 @@ class PlayPage(Page):
                 pass
         self._sync_lo_rows()
         self._lo_fill()
-        self._lo_blocks_fill()
         return card
 
     def _is_better_lo(self):
@@ -674,7 +707,6 @@ class PlayPage(Page):
             return
         if msg:
             self.app.say(msg, "ok")
-        self._lo_blocks_fill()
         self._badge()
         self.sync()
 
@@ -743,76 +775,6 @@ class PlayPage(Page):
             self._lo_set(slot, value)
         self._lo_fill()
         self._lo_save(msg)
-
-    def _lo_match(self):
-        now = {k: self.lo[k] for k in hl.SLOTS}
-        return next((str(i) for i, b in enumerate(self.lo_blocks) if b["slots"] == now), "")
-
-    def _lo_blocks_fill(self):
-        opts = [("", "— 选一块 —")] + [(str(i), b["name"]) for i, b in enumerate(self.lo_blocks)]
-        self.lo_block_drop.set_options(opts)
-        m = self._lo_match()
-        if self.lo_block_var.get() != m:
-            self.lo_block_var.set(m)
-        self.lo_del_btn.set_enabled(m != "")
-
-    def _lo_use_block(self, value):
-        if not value:
-            return
-        b = self.lo_blocks[int(value)]
-        for slot in hl.SLOTS:
-            if hl.mode_of(self.lo[slot]) == "fixed":
-                self.lo_last[slot] = self.lo[slot]
-            self._lo_set(slot, b["slots"][slot])
-            if not self.lo["name." + slot] and hl.mode_of(b["slots"][slot]) == "fixed":
-                self.lo["name." + slot] = b["names"].get(slot, "")
-        self.lo_name_var.set(b["name"])
-        self._lo_sanitize_for_mode()
-        self._sync_lo_rows()
-        self._lo_fill()
-        self._lo_save(T("已用上「{0}」。", b["name"]))
-
-    def _lo_save_block(self):
-        name = (self.lo_name_var.get() or "").strip()
-        if not name:
-            self.app.say(tr("先在左边给这一块起个名字。"), "err")
-            return
-        block = {"name": name, "slots": {k: self.lo[k] for k in hl.SLOTS},
-                 "names": {k: self.lo.get("name." + k, "") for k in hl.SLOTS}}
-        same = next((i for i, b in enumerate(self.lo_blocks) if b["name"] == name), None)
-        if same is None and len(self.lo_blocks) >= hl.BLOCK_MAX:
-            self.app.say(T("最多存 {0} 块，先删掉一块。", hl.BLOCK_MAX), "err")
-            return
-        blocks = list(self.lo_blocks)
-        if same is None:
-            blocks.append(block)
-        else:
-            blocks[same] = block
-        try:
-            hl.save_blocks(blocks)
-        except OSError as e:
-            self.app.say(T("保存失败：{0}", e), "err")
-            return
-        self.lo_blocks = blocks
-        self._lo_blocks_fill()
-        self.app.say(T("已存成块「{0}」。", name) if same is None else T("已覆盖块「{0}」。", name), "ok")
-
-    def _lo_del_block(self):
-        m = self.lo_block_var.get()
-        if not m:
-            return
-        name = self.lo_blocks[int(m)]["name"]
-        if not self.app.ask(T("删掉块「{0}」？", name)):
-            return
-        blocks = [b for i, b in enumerate(self.lo_blocks) if str(i) != m]
-        try:
-            hl.save_blocks(blocks)
-        except OSError as e:
-            self.app.say(T("没删掉：{0}", e), "err")
-            return
-        self.lo_blocks = blocks
-        self._lo_blocks_fill()
-        self.app.say(T("已删掉块「{0}」。", name), "ok")
 
     def _lo_feed(self):
         if self.lo_reading or not self.app.state.get("running") or self.app.current is not self:
@@ -897,6 +859,7 @@ class PlayPage(Page):
         "reload_surprise": "每次换弹，手里的枪随机换成另一把。",
         "sidearm_saber": "每次出生把手枪换成试炼场「只有近战」里的那把军刀。",
         "boss_invasion": "在难度 ≥ N12 的普通关卡中，全队每击杀 200 名敌人就会刷出一只对应阵营的 Boss（虫族 / 生化人 / 光能者），并在小地图显示 Boss 图标与血条。",
+        "split": "分屏：镜头不再框住全队、只跟着你自己，能走出全队的画面范围，各自去做各自的事。你当房主时，离开主画面的人周围单独刷一份怪，分开几个人就是几倍（测试中，人太多可能卡）。阵亡后镜头停 2 秒，再自动看活着的队友（W / A 上一位，S / D 下一位），增援回来后回到自己。在远处关掉，要先走回队伍画面里才会还原。只支持本机 1 名玩家。来自 CameraCTRL。",
         "better_loadout": "副武器与手雷从天赋剥离为独立槽位（严格检测 DLC），新增装填大师 / 机动车驾驶证 / 静默协议 / 阵地核心 / 拾荒者 / 轨道火力权限六大天赋，并启用全套天赋、武器、载具与战略配备强化重做。",
     }
 
@@ -909,6 +872,8 @@ class PlayPage(Page):
             if not self._boss_allowed():
                 return full + "\n" + tr("当前未开启多人：请先到「多人」页打开 13 人房间后再选择。")
             return full + "\n" + tr("已开启多人：你当房主时，进入 ≥N12 关卡后主客机都会自动加载对应阵营 Boss 资源；不支持无 HellBox 玩家。")
+        if cell.key == "split":
+            return full + "\n" + tr("跟随房主：你当房主，开了就是全队（装了 HellBox 的队友）一起分头行动；你在别人房间里照房主的，自己开不了。")
         if self._custom_support(cell.key) == "team":
             extra = tr("只在虫族、生化人关卡有。") if cell.key == "emp" else ""
             return full + "\n" + tr("你当房主时全队都有；队友无需安装 HellBox。") + extra
@@ -920,7 +885,7 @@ class PlayPage(Page):
 
     def _hint_env(self, cell):
         if cell.key == "ghost_town":
-            return tr("只对安装了 HellBox 的玩家有效，房主说了算；没装的人看到正常光照，也能一起玩。")
+            return tr("只对安装了 HellBox 的玩家有效，房主说了算；没装的人看到正常光照，也能一起玩。下面三盏灯也照房主的设置，你在别人房间里自己选的不算。")
         return ""
 
     def _pick_env(self, key):
@@ -957,7 +922,6 @@ class PlayPage(Page):
                     pass
             self._sync_lo_rows()
             self._lo_fill()
-            self._lo_blocks_fill()
         self._save()
 
     # ------------------------------------------------------------ 真训练场
@@ -1069,8 +1033,9 @@ class PlayPage(Page):
 
     def drop_hidden_settings(self, hidden):
         """app._drop_hidden 调：普通模式这页看不到（2026-11-28 用户定），自己选的玩法按原版（总开关一直开着，进别人房间照样跟随房主）：
-        把 cond / event / env / trial 清空、武装配置六格清成自由、无人机探照灯 / 信标更亮关掉。
-        「我的玩法」和武装配置的存档块留着，回开发者模式重新点。"""
+        把 cond / event / env / trial 清空、武装配置六格清成自由。
+        鬼城三盏灯不动（2026-12-02 起跟随房主、只在鬼城亮；自己的鬼城清掉了，灯也就不亮）。
+        回开发者模式重新点。"""
         if not hidden:
             return
         what = []
@@ -1088,19 +1053,8 @@ class PlayPage(Page):
             self._lo_fill()
             hl.save(self.lo)
             what.append(tr("武装配置"))
-        import hellbox_hop as hop
-        cur = hop.load()
-        lights = {k: False for k in ("drone_light", "beacon_light") if cur.get(k)}
-        if lights:
-            hop.save(lights)
-            build.write_live_options()
-            for k in lights:
-                if k in self.hop.vars:
-                    self.hop.vars[k].set(False)
-            what.append(tr("环境灯光"))
         if not what:
             return
-        self._lo_blocks_fill()
         self._badge()
         self.sync()
         self.app.say(T("普通模式下你自己的玩法按原版（进别人房间照样跟随房主），已清掉：{0}。要用的话打开开发者模式重新设。",
@@ -1155,6 +1109,8 @@ class PlayPage(Page):
         else:
             if c["cond"] or self._events() or self._env():
                 parts.append(tr("HellBox 玩法已开启"))
+            if any(it.get("enabled") for it in getattr(self, "cm_items", ())):
+                parts.append(tr("自定义修正参数已开启"))
             if hl.locked_count(self.lo, self._lo_active_slots()):
                 parts.append(tr("武装配置已开启"))
         if c["trial"] and self.status.get("state") != "done":
@@ -1195,6 +1151,7 @@ class PlayPage(Page):
             sub = tr("在别人房间里：跟随房主的玩法")
         else:
             names = [pm.NAMES[k] for k in [c["cond"], *evs, self._env()] if k in pm.NAMES]
+            names += [it["name"] for it in getattr(self, "cm_items", ()) if it.get("enabled")]
             sub = T("当前玩法：{0}", tr("、").join(tr(n) for n in names)) if names else tr("还没选玩法，和原版一样")
             if "emp" in evs:
                 sub += tr("（电磁干扰只在虫族、生化人关卡有）")
@@ -1202,6 +1159,23 @@ class PlayPage(Page):
                 sub += tr("（Boss 入侵在难度 ≥ N12 关卡每杀 200 敌人触发）")
             if "drop" in evs and not [k for k in self._drop_keys() if not self._drop_locked(k)]:
                 sub += tr("（随机掉落还没勾战略配备）")
+            from pages import custom_modifiers as _cm_chk
+            cm_active = [it for it in getattr(self, "cm_items", ()) if it.get("enabled")]
+            if cm_active:
+                cm_m = _cm_chk.merge_payloads([it["payload"] for it in cm_active])
+                cm_mods = cm_m.get("mods") or {}
+                cm_mech = cm_m.get("mechanics") or {}
+                dup_hints = []
+                if "emp" in evs and (cm_mods.get("emp_on") or cm_mech.get("emp_on")):
+                    dup_hints.append("电磁干扰")
+                if "marksman" in evs and (cm_mods.get("marksman_on") or cm_mech.get("marksman_on")):
+                    dup_hints.append("精确打击")
+                if "drop" in evs and (cm_mods.get("drop_on") or cm_mech.get("drop_on")):
+                    dup_hints.append("随机掉落")
+                if dup_hints:
+                    sub += T("（提示：「{0}」与自定义修正参数同时开启，建议只留一项）", "、".join(dup_hints))
+                if _cm_chk.needs_boss_multi(cm_m) and not boss_ok:
+                    sub += tr("（提示：已启用含 Boss 召唤的自定义修正参数，联机需开启多人拓展，单人可直接玩）")
             running = [e for e in pm.split_list(self.status.get("events")) if e in pm.NAMES]
             if running:
                 sub += "  " + T("这一关正在跑：{0}", tr("、").join(tr(pm.NAMES[e]) for e in running))
@@ -1221,6 +1195,14 @@ class PlayPage(Page):
             cell.set_state(sel and enabled, enabled, tag)
         for cell in self.c_env:
             cell.set_state(cell.key == self._env(), True, TAG_TEXT["self"] if cell.key else "")
+        from pages import custom_modifiers as cm
+        cm_by_id = {it["id"]: it for it in getattr(self, "cm_items", ())}
+        for cell in getattr(self, "cm_cells", ()):
+            it = cm_by_id.get(cell.key)
+            if it:
+                scope = cm.modifier_scope(it["payload"])
+                cell.set_state(bool(it.get("enabled")), True, TAG_TEXT.get(scope, "自定义"))
+        self._cm_sync_btns()
         self._sync_env_rows()
         self._drop_refresh_unlocks()
         chosen = set(self._drop_keys())
@@ -1229,7 +1211,6 @@ class PlayPage(Page):
                 v.set(key in chosen)
         self.drop_count.config(text=T("勾了 {0} 个", sum(1 for k in chosen if not self._drop_locked(k))))
         self.drop_sum.config(text=self._drop_summary())
-        self._mp_sync()
         for var, key in ((self.v_race, "race"), (self.v_tod, "tod"), (self.v_diff, "diff")):
             if var.get() != c[key]:
                 var.set(c[key])

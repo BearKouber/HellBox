@@ -1,0 +1,384 @@
+"""
+自定义修正参数导出 / 导入弹窗（V1.20.0）：
+- ExportModifierDialog：开发者版在「数据」页一键把当前启用项打包成「超短码（H1...）」或「纯数字码（81...）」
+- ImportModifierDialog：发行版/玩法页或开发者版粘贴代码，自动校验 CRC16 并翻译成人话说明书后再导入
+"""
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtWidgets import QDialog, QPlainTextEdit, QVBoxLayout
+
+import ui
+from pages import custom_modifiers as cm
+
+try:
+    from i18n import T, tr
+except ImportError:
+    def tr(s):
+        return s
+
+    def T(template, *args, **kw):
+        return template.format(*args, **kw)
+
+VC = Qt.AlignmentFlag.AlignVCenter
+
+
+def _code_box(readonly=False, height=84):
+    ed = QPlainTextEdit()
+    ed.setReadOnly(readonly)
+    ed.setFont(ui.f_mono(10, True))
+    ed.setFixedHeight(ui.px(height))
+    ed.setStyleSheet(
+        f"QPlainTextEdit {{ background: {ui.WHITE}; color: {ui.INK}; "
+        f"border: 2px solid {ui.INK}; padding: 6px; }}"
+    )
+    return ed
+
+
+class _BaseDialog(QDialog):
+    def __init__(self, parent, title, fill=ui.SKY, min_w=520):
+        super().__init__(parent)
+        self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setModal(True)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        self.box = ui.Box(self, fill=ui.CARD, border=2, shadow=6, pad=(18, 14, 18, 14))
+        self.box.setMinimumWidth(ui.px(min_w))
+        self.box.setMaximumWidth(ui.px(640))
+        outer.addWidget(self.box)
+
+        head, hl = ui.hbox(spacing=10)
+        hl.addWidget(ui.Tag(None, "V1.20", fill=fill, font=ui.f_pixel(8)), 0, VC)
+        hl.addWidget(ui.Label(title, font=ui.f_zh(12, True)), 0, VC)
+        hl.addStretch(1)
+        hl.addWidget(ui.Button(None, "×", self.reject, font=ui.f_zh(10, True), padx=8, pady=1, shadow=2), 0, VC)
+        self.box.lay.addWidget(head)
+        self.box.lay.addSpacing(10)
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self.adjustSize()
+        par = self.parentWidget()
+        if par is not None:
+            win = par.window()
+            c = win.mapToGlobal(win.rect().center())
+            self.move(c.x() - self.width() // 2, c.y() - self.height() // 2)
+
+
+class ExportModifierDialog(_BaseDialog):
+    def __init__(self, parent, payload, on_add_to_play=None, init_meta=None):
+        super().__init__(parent, "导出自定义修正参数码", fill=ui.YELLOW, min_w=560)
+        self.payload = cm.normalize_payload(payload)
+        self.on_add_to_play = on_add_to_play
+        self.code = ""
+        meta = init_meta or {}
+
+        # 作用域 + 自动人话摘要
+        scope = cm.modifier_scope(self.payload)
+        if scope == "team":
+            scope_tag, scope_fill, scope_text = "共享", ui.MINT, "共享（仅房主生效，野人无需装 HellBox）"
+        elif scope == "multi":
+            scope_tag, scope_fill, scope_text = "需多人/单人", ui.YELLOW, "含 Boss 召唤：单人可直接玩，联机需开启多人拓展"
+        else:
+            scope_tag, scope_fill, scope_text = "客机需装", ui.SKY, "需全队装 HellBox 并启用同一份分享码（含客户端规则/改数）"
+        self.box.lay.addWidget(ui.line(
+            ui.Tag(None, scope_tag, fill=scope_fill, font=ui.f_zh(8, True)),
+            8, ui.Label(scope_text, font=ui.f_zh(9), fg=ui.MUTED),
+        ))
+        self.box.lay.addSpacing(8)
+
+        sum_box = ui.Box(None, fill=ui.PANEL, border=2, shadow=2, pad=(10, 8, 10, 8))
+        lines = cm.describe_modifier(self.payload)
+        sum_box.lay.addWidget(ui.Label("\n".join("· " + x for x in lines[:8]), font=ui.f_zh(9), wrap=True))
+        if len(lines) > 8:
+            sum_box.lay.addWidget(ui.Label(f"… 共 {len(lines)} 项改动", font=ui.f_zh(8), fg=ui.MUTED))
+        self.box.lay.addWidget(sum_box)
+        self.box.lay.addSpacing(10)
+
+        # 名称 / 简介 / 配色
+        self.v_name = ui.Var(meta.get("name") or cm.auto_name(self.payload))
+        self.v_desc = ui.Var(meta.get("desc") or "")
+        self.v_color = ui.Var(int(meta.get("color_idx") or 0))
+        e_name = ui.Entry(None, self.v_name, width=20, font=ui.f_zh(10), pad=(6, 3))
+        e_name.edit.textChanged.connect(lambda _t: self._regen())
+        color_opts = [(i, name) for i, (_hex, name) in enumerate(cm.CARD_COLORS)]
+        dd_col = ui.Dropdown(None, color_opts, self.v_color, command=lambda _v: self._regen())
+        self.box.lay.addWidget(ui.line(
+            ui.Label("名称", font=ui.f_zh(9, True), fg=ui.MUTED), 6, e_name,
+            12, ui.Label("卡片颜色", font=ui.f_zh(9, True), fg=ui.MUTED), 6, dd_col,
+        ))
+        self.box.lay.addSpacing(6)
+
+        e_desc = ui.Entry(None, self.v_desc, width=36, font=ui.f_zh(9), pad=(6, 3))
+        e_desc.edit.setPlaceholderText("可选简介（留空可让导出码更短，导入时会自动生成说明）")
+        e_desc.edit.textChanged.connect(lambda _t: self._regen())
+        self.box.lay.addWidget(ui.line(ui.Label("简介", font=ui.f_zh(9, True), fg=ui.MUTED), 6, e_desc))
+        self.box.lay.addSpacing(10)
+
+        # 编码格式选择：超短码 vs 纯数字码 + 是否附带名称
+        self.v_fmt = ui.Var("short")
+        seg_fmt = ui.Segmented(None, [("short", "超短码 (最短)"), ("digits", "纯数字码 (0-9)")],
+                               self.v_fmt, command=lambda _v: self._regen(),
+                               font=ui.f_zh(9, True), padx=10, pady=3, shadow=2)
+        self.v_meta = ui.Var(False)
+        cb_meta = ui.CheckBox(None, "码内附带名称与简介（取消勾选更短）", self.v_meta,
+                              command=self._regen, font=ui.f_zh(9))
+        self.box.lay.addWidget(ui.line(seg_fmt, 12, cb_meta))
+        self.box.lay.addSpacing(8)
+
+        # 实时代码框 + 长度提示
+        self.len_lab = ui.Label("", font=ui.f_zh(9, True), fg=ui.GOOD)
+        self.box.lay.addWidget(self.len_lab)
+        self.box.lay.addSpacing(4)
+        self.code_ed = _code_box(readonly=True, height=84)
+        self.box.lay.addWidget(self.code_ed)
+        self.box.lay.addSpacing(12)
+
+        # 底部按钮
+        self.tip_lab = ui.Label("", font=ui.f_zh(9, True), fg=ui.GOOD)
+        btn_copy = ui.Button(None, "复制代码", self._copy, kind="accent", font=ui.f_zh(10, True), padx=12, pady=4, shadow=3)
+        btns = [self.tip_lab, "<>"]
+        if self.on_add_to_play is not None:
+            btns += [ui.Button(None, "加入「玩法 → 修正参数」", self._add_play, kind="primary",
+                               font=ui.f_zh(9, True), padx=10, pady=4, shadow=2), 8]
+        btns += [btn_copy, 8, ui.Button(None, "关闭", self.accept, font=ui.f_zh(9, True), padx=10, pady=4, shadow=2)]
+        self.box.lay.addWidget(ui.line(*btns))
+
+        self._regen()
+
+    def _current_meta(self):
+        return {
+            "name": (self.v_name.get() or "").strip(),
+            "desc": (self.v_desc.get() or "").strip(),
+            "color_idx": int(self.v_color.get() or 0),
+        }
+
+    def _regen(self):
+        fmt = self.v_fmt.get()
+        inc = bool(self.v_meta.get())
+        self.code = cm.encode_code(self.payload, self._current_meta(), fmt=fmt, include_meta=inc)
+        self.code_ed.setPlainText(self.code)
+        kind_lab = "纯数字" if fmt == "digits" else "超短码（数字+字母，双击可全选）"
+        self.len_lab.config(text=f"导出结果：{len(self.code)} 位 · {kind_lab}")
+
+    def _copy(self):
+        QGuiApplication.clipboard().setText(self.code)
+        self.tip_lab.config(text="已复制到剪贴板！", fg=ui.GOOD)
+
+    def _add_play(self):
+        if self.on_add_to_play is None:
+            return
+        item = cm.make_item(self._current_meta(), self.payload, code=self.code, enabled=False)
+        res = self.on_add_to_play(item)
+        if isinstance(res, tuple):
+            msg, ok = res
+            self.tip_lab.config(text=msg, fg=ui.GOOD if ok else ui.WARN)
+        else:
+            self.tip_lab.config(text=f"已加入「玩法 → 修正参数」：{item['name']}", fg=ui.GOOD)
+
+
+class ImportModifierDialog(_BaseDialog):
+    def __init__(self, parent, mode="play"):
+        title = "导入自定义修正参数" if mode == "play" else "从代码反导回数据编辑器"
+        super().__init__(parent, title, fill=ui.MINT, min_w=540)
+        self.mode = mode
+        self.parsed = None  # (meta, payload, clean_code)
+
+        hint = ("粘贴开发者分享的「超短码（H1...）」或「纯数字码（81...）」，下面会自动翻译出具体改了什么，确认无误再导入。"
+                if mode == "play" else
+                "粘贴任意修正参数码，将自动拆解并填入「数据」页对应分类块里，方便继续二次修改。")
+        self.box.lay.addWidget(ui.Label(hint, font=ui.f_zh(9), fg=ui.MUTED, wrap=True))
+        self.box.lay.addSpacing(8)
+
+        self.code_ed = _code_box(readonly=False, height=76)
+        self.code_ed.setPlaceholderText("在此粘贴 H1... 或 81... 修正参数码")
+        self.code_ed.textChanged.connect(self._on_text)
+        self.box.lay.addWidget(self.code_ed)
+        self.box.lay.addSpacing(6)
+
+        self.status_lab = ui.Label("等待输入代码…", font=ui.f_zh(9, True), fg=ui.MUTED)
+        btn_paste = ui.Button(None, "从剪贴板粘贴", self._paste, font=ui.f_zh(9, True), padx=10, pady=2, shadow=2)
+        self.box.lay.addWidget(ui.line(self.status_lab, "<>", btn_paste))
+        self.box.lay.addSpacing(8)
+
+        # 名称编辑行（仅 play 模式显示，允许重命名无名超短码）
+        self.v_name = ui.Var("")
+        self.name_entry = ui.Entry(None, self.v_name, width=22, font=ui.f_zh(10), pad=(6, 3))
+        self.name_row = ui.line(ui.Label("卡片名称", font=ui.f_zh(9, True), fg=ui.MUTED), 8, self.name_entry)
+        self.name_row.setVisible(mode == "play")
+        self.box.lay.addWidget(self.name_row)
+        if mode == "play":
+            self.box.lay.addSpacing(8)
+
+        # 人话说明书预览盒
+        self.preview_box = ui.Box(None, fill=ui.PANEL, border=2, shadow=2, pad=(10, 8, 10, 8))
+        self.preview_lab = ui.Label("粘贴有效代码后，这里会显示完整改动明细与联机范围。", font=ui.f_zh(9), fg=ui.MUTED, wrap=True)
+        self.preview_box.lay.addWidget(self.preview_lab)
+        self.box.lay.addWidget(self.preview_box)
+        self.box.lay.addSpacing(12)
+
+        ok_text = "导入为修正参数" if mode == "play" else "载入到数据块"
+        self.btn_ok = ui.Button(None, ok_text, self._confirm, kind="accent", font=ui.f_zh(10, True), padx=14, pady=4, shadow=3)
+        self.btn_ok.set_enabled(False)
+        self.box.lay.addWidget(ui.line("<>", self.btn_ok, 8, ui.Button(None, "取消", self.reject, font=ui.f_zh(9, True), padx=10, pady=4, shadow=2)))
+
+    def _paste(self):
+        txt = QGuiApplication.clipboard().text() or ""
+        if txt.strip():
+            self.code_ed.setPlainText(txt.strip())
+
+    def _on_text(self):
+        raw = self.code_ed.toPlainText().strip()
+        if not raw:
+            self.parsed = None
+            self.btn_ok.set_enabled(False)
+            self.status_lab.config(text="等待输入代码…", fg=ui.MUTED)
+            self.preview_lab.config(text="粘贴有效代码后，这里会显示完整改动明细与联机范围。", fg=ui.MUTED)
+            return
+        try:
+            meta, payload = cm.decode_code(raw)
+        except Exception as e:
+            self.parsed = None
+            self.btn_ok.set_enabled(False)
+            self.status_lab.config(text=f"解析失败：{e}", fg=ui.BAD)
+            self.preview_lab.config(text="请检查代码是否完整（以 H1、81 或 P1 开头）。", fg=ui.MUTED)
+            return
+        if cm.payload_empty(payload):
+            self.parsed = None
+            self.btn_ok.set_enabled(False)
+            self.status_lab.config(text="这份代码里没有任何非原版改动。", fg=ui.WARN)
+            return
+
+        clean_code = "".join(raw.split()).replace("-", "")
+        self.parsed = (meta, payload, clean_code)
+        self.btn_ok.set_enabled(True)
+        scope = cm.modifier_scope(payload)
+        if scope == "team":
+            scope_zh = "共享（房主生效，野人可同玩）"
+        elif scope == "multi":
+            scope_zh = "需开多人/单人（含 Boss 召唤）"
+        else:
+            scope_zh = "需全队装 HellBox（开黑队友导入同一份码同步生效）"
+        self.status_lab.config(text=f"校验通过 · {scope_zh}", fg=ui.GOOD)
+        if self.mode == "play":
+            self.v_name.set((meta.get("name") or "").strip() or cm.auto_name(payload))
+        lines = cm.describe_modifier(payload)
+        self.preview_lab.config(text="\n".join("· " + x for x in lines[:10]), fg=ui.INK)
+
+    def _confirm(self):
+        if not self.parsed:
+            return
+        meta, payload, clean_code = self.parsed
+        if self.mode == "play":
+            meta = dict(meta)
+            meta["name"] = (self.v_name.get() or "").strip() or cm.auto_name(payload)
+            self.result_item = cm.make_item(meta, payload, code=clean_code, enabled=True)
+        else:
+            self.result_data = (meta, payload)
+        self.accept()
+
+
+class RandomGameplayDialog(_BaseDialog):
+    """🎲 随机玩法生成器弹窗（支持玩法页直接摇出开玩，也支持开发者版摇出后继续微调）。"""
+
+    def __init__(self, parent, mode="play"):
+        super().__init__(parent, "🎲 随机玩法生成器 & 官方创意模式", fill=ui.YELLOW, min_w=580)
+        self.mode = mode
+        self.cur_meta = None
+        self.cur_payload = None
+        self.cur_code = ""
+        self.cur_preset_code = ""
+
+        from pages import random_gameplay as rg
+
+        self.v_style = ui.Var("chaos")
+        seg_style = ui.Segmented(
+            None,
+            [("chaos", "全维度大乱炖"), ("fun", "开黑整活"), ("hardcore", "高难受苦"), ("roguelike", "肉鸽爽局")],
+            self.v_style, command=lambda _v: self._roll(),
+            font=ui.f_zh(9, True), padx=8, pady=3, shadow=2,
+        )
+        btn_roll = ui.Button(None, "🎲 再摇一次", self._roll, kind="accent", font=ui.f_zh(10, True), padx=12, pady=3, shadow=3)
+        self.box.lay.addWidget(ui.line(seg_style, "<>", btn_roll))
+        self.box.lay.addSpacing(8)
+
+        # 官方 20 套模式速选
+        self.v_official = ui.Var(0)
+        off_opts = [(0, "— 或直接挑选 20 套官方创意模式 —")] + [(m["pid"], f"P1{m['pid']} · {m['name']}") for m in rg.OFFICIAL_MODES]
+        dd_off = ui.Dropdown(None, off_opts, self.v_official, command=self._pick_official)
+        self.box.lay.addWidget(ui.line(ui.Label("官方预设", font=ui.f_zh(9, True), fg=ui.MUTED), 8, dd_off))
+        self.box.lay.addSpacing(10)
+
+        # 结果预览卡
+        self.res_box = ui.Box(None, fill=ui.PANEL, border=2, shadow=3, pad=(12, 10, 12, 10))
+        self.title_lab = ui.Label("", font=ui.f_zh(12, True), fg=ui.INK)
+        self.scope_tag = ui.Tag(None, "", fill=ui.MINT, font=ui.f_zh(8, True))
+        self.res_box.lay.addWidget(ui.line(self.title_lab, "<>", self.scope_tag))
+        self.res_box.lay.addSpacing(6)
+        self.detail_lab = ui.Label("", font=ui.f_zh(9), fg=ui.INK, wrap=True)
+        self.res_box.lay.addWidget(self.detail_lab)
+        self.res_box.lay.addSpacing(8)
+        self.code_lab = ui.Label("", font=ui.f_mono(9, True), fg=ui.MUTED, wrap=True)
+        self.res_box.lay.addWidget(self.code_lab)
+        self.box.lay.addWidget(self.res_box)
+        self.box.lay.addSpacing(12)
+
+        self.tip_lab = ui.Label("", font=ui.f_zh(9, True), fg=ui.GOOD)
+        btn_copy = ui.Button(None, "复制分享码", self._copy, font=ui.f_zh(9, True), padx=10, pady=4, shadow=2)
+        ok_txt = "采用并加入玩法卡片" if mode == "play" else "载入到数据工坊继续微调"
+        btn_ok = ui.Button(None, ok_txt, self._confirm, kind="primary", font=ui.f_zh(10, True), padx=14, pady=4, shadow=3)
+        self.box.lay.addWidget(ui.line(self.tip_lab, "<>", btn_copy, 8, btn_ok, 8,
+                                       ui.Button(None, "取消", self.reject, font=ui.f_zh(9, True), padx=10, pady=4, shadow=2)))
+
+        self._roll()
+
+    def _show_result(self, meta, payload, preset_code=""):
+        self.cur_meta = meta
+        self.cur_payload = payload
+        self.cur_preset_code = preset_code
+        self.cur_code = preset_code or cm.encode_code(payload, meta, fmt="short", include_meta=False)
+        self.title_lab.config(text=meta.get("name") or cm.auto_name(payload))
+        scope = cm.modifier_scope(payload)
+        if scope == "team":
+            self.scope_tag.set_text("共享 · 房主生效", ui.MINT)
+        elif scope == "multi":
+            self.scope_tag.set_text("需开多人 / 单人", ui.YELLOW)
+        else:
+            self.scope_tag.set_text("需全队装 HellBox", ui.SKY)
+        lines = cm.describe_modifier(payload)
+        self.detail_lab.config(text="\n".join("· " + x for x in lines[:9]))
+        d_code = cm.encode_code(payload, meta, fmt="digits", include_meta=False)
+        if preset_code:
+            self.code_lab.config(text=f"极短预设码：{preset_code}（仅 {len(preset_code)} 位！）")
+        else:
+            self.code_lab.config(text=f"超短码（{len(self.cur_code)} 位）：{self.cur_code}\n纯数字（{len(d_code)} 位）：{d_code[:56]}{'…' if len(d_code) > 56 else ''}")
+        self.tip_lab.config(text="")
+
+    def _roll(self):
+        from pages import random_gameplay as rg
+        self.v_official.set(0)
+        meta, payload, _picked = rg.generate_random_gameplay(style=self.v_style.get())
+        self._show_result(meta, payload, preset_code="")
+
+    def _pick_official(self, pid):
+        if not pid:
+            return
+        from pages import random_gameplay as rg
+        m = rg.OFFICIAL_BY_PID.get(int(pid))
+        if not m:
+            return
+        meta = {"name": m["name"], "desc": m["desc"], "color_idx": m["color_idx"]}
+        self._show_result(meta, cm.normalize_payload(m["payload"]), preset_code=f"P1{m['pid']}")
+
+    def _copy(self):
+        QGuiApplication.clipboard().setText(self.cur_code)
+        self.tip_lab.config(text="已复制分享码！", fg=ui.GOOD)
+
+    def _confirm(self):
+        if not self.cur_payload:
+            return
+        if self.mode == "play":
+            self.result_item = cm.make_item(self.cur_meta, self.cur_payload, code=self.cur_code, enabled=True)
+        else:
+            self.result_data = (self.cur_meta, self.cur_payload)
+        self.accept()

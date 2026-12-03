@@ -101,13 +101,15 @@ PATCHES = {
         "src/weapon_params.lua",  # 2026-11-14 V0.91：「数据修改」页武器属性块（data_live.lua 调 WeaponParamsMod.apply）
         "src/strat_params.lua",  # 2026-11-14 V0.91：「数据修改」页战备属性块（data_live.lua 调 StratParamsMod.apply）
         "src/player_params.lua",  # 2026-11-15：「数据」页「潜兵」（血量、速度、两种无敌；data_live.lua 调 PlayerParamsMod.apply）
-        "src/data_live.lua",  # 2026-11-14 V0.91：「数据修改」页，每秒读 hellbox/data-live.txt 交给上面两个（要在它们后面）
+        "src/custom_modifiers.lua",  # 2026-12-02 V1.20.0：自定义修正参数（参数化战场机制 + ECA 触发规则引擎）
+        "src/data_live.lua",  # 2026-11-14 V0.91：「数据修改」页，每秒读 hellbox/data-live.txt 交给上面几个模块（要在它们后面）
         "src/ai_start_wave.lua",  # 2026-11-04：启动参数 -start_wave N 的训练关第一波就是第 N 波（冲锋虫第 5 波起才刷）
         "src/ai_clock.lua",  # 2026-11-05 HD1-028：报复关击杀数上方显示日志时间（gt）和剩余命数，看录像好对日志
         "src/ai_overlay.lua",  # 2026-11-11 HD1-030：游戏画面左边的半透明决策框（陪玩程序 ai\overlay.py 写信箱表 MAGIC_OVERLAY）
         "src/camera_link.lua",  # 2026-11-14：分屏（CameraCTRL）在游戏里自己发控制信号，不用开着 HellBox；没装分屏模块时什么都不做
         "src/hellbox_jump_fix.lua",  # 2026-11-29：跳包修复（分屏个人镜头视锥体判定 + 射线防重发 + 斜坡高度容差）
         "src/hellbox_seat_exit_fix.lua",  # 2026-11-30：下车防穿地修复（仅脚下有地面却穿地时抬回地表，悬崖外无地面仍照原版掉出）
+        "src/hellbox_pod_exit_fix.lua",  # 2026-12-02：飞船出舱防卡（来自半糖 HelldiversOptimization pod_exit.lua，出舱动画卡住超时后替原版收尾）
         "src/training_loadout.lua",  # 2026-11-14：HellBox 开的训练关，出发前先弹原版选战备界面（HellBox 写 training-loadout.txt 标记）
         "src/hellbox_start.lua",  # 2026-11-16 V0.95：游戏开着、人在飞船上时 HellBox 训练直接进关（start-training.txt），要在 training_loadout 后面
         "src/hellbox_strong.lua",  # 2026-11-25 选图「变强」：一个人打报复关从第 N 波开始、复活币原地重来（hellbox_start 一个人直接进关时设）

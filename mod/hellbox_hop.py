@@ -24,12 +24,13 @@ SPEC = [
     # ── 操作 ──
     ("bolt_reload", "toggle", False, None),
     # ── 玩法：鬼城蜜蜂光圈、信标更亮、载具车灯（src/hellbox_drone_light.lua 读；2026-11-20 用户删了探照灯和「在哪里亮」）──
-    ("drone_light", "toggle", False, None),
-    ("drone_light_percent", "number", 60, (10, 100, 10)),
-    ("beacon_light", "toggle", False, None),                   # 2026-11-20 用户：「更亮的信标」
-    ("beacon_light_percent", "number", 60, (10, 100, 10)),
+    # 2026-12-02 用户定：默认探照灯 80%、信标 30%、车灯 100%（三盏默认都开）；跟随房主（房主写进房间数据，客机照房主的，见 hellbox_play.lua）
+    ("drone_light", "toggle", True, None),
+    ("drone_light_percent", "number", 80, (10, 100, 10)),
+    ("beacon_light", "toggle", True, None),                    # 2026-11-20 用户：「更亮的信标」
+    ("beacon_light_percent", "number", 30, (10, 100, 10)),
     ("vehicle_light", "toggle", True, None),                   # 2026-11-29 用户：鬼城载具车灯（APC/HAV/堡垒/摩托），默认开启
-    ("vehicle_light_percent", "number", 60, (10, 100, 10)),
+    ("vehicle_light_percent", "number", 100, (10, 100, 10)),
     # ── 显示：本机潜兵调亮（src/hellbox_self_bright.lua 读；2026-11-26 用户要：只调亮不发光、拖动条、热修改）──
     ("self_bright", "toggle", False, None),
     ("self_bright_percent", "number", 30, (5, 200, 5)),  # 2026-11-27 上限 200%

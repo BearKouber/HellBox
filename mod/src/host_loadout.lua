@@ -35,7 +35,10 @@ do
 
 	local KEY = "hellbox_lo"
 	local SLOTS = { "perk", "primary", "sidearm", "grenade", "s5", "s6", "s7", "s8" }
-	local EXTRA_PERKS = { perk_reload_master = true, perk_driver_license = true, perk_mysterious = true }
+	local EXTRA_PERKS = {
+		perk_reload_master = true, perk_driver_license = true, perk_mysterious = true,
+		perk_fortress_core = true, perk_scavenger = true, perk_orbital_authority = true,
+	}
 	local VALID_SIDEARMS = {
 		weapon_pistol = true, perk_revolver_sidearm = true, perk_flamepistol_sidearm = true,
 		perk_plasmapistol_sidearm = true, weapon_saber = true,
@@ -46,6 +49,7 @@ do
 	local FREE_ITEMS = {
 		weapon_pistol = true, weapon_saber = true, grenade_frag = true,
 		perk_reload_master = true, perk_driver_license = true, perk_mysterious = true,
+		perk_fortress_core = true, perk_scavenger = true, perk_orbital_authority = true,
 	}
 
 	local function hb_dir()
@@ -432,25 +436,40 @@ do
 				G.published = text
 				pub_timer = 30
 			end
+
+			G.room_rule = from_string(text)
 		elseif lobby then
 			G.role = "guest"
 			G.published = nil
 			G.host_rule = from_string(read_lobby(lobby))
 			G.rule = not off and follow_on() and G.host_rule or nil
+			G.room_rule = G.host_rule
 		else
 			-- 没有房间（主菜单）：按自己的文件（之后开房就是房主）
 			G.role = "none"
 			G.published = nil
 			G.host_rule = nil
 			G.rule = not off and G.file_rule or nil
+			G.room_rule = nil
+		end
+
+		if lobby and type(G.publish_member) == "function" then
+			pcall(G.publish_member, lobby)
 		end
 
 		write_status()
 	end
 
 	-- 规则里这一格的原始值：nil = 自由、"?" = 随机、名字 = 固定
+	-- 选装备界面画某一栏时（G.with_column）用那一栏玩家实际受的规则；别的时候（出生发装等）用本机的 G.rule
 	local function slot_value(kind, id)
-		local r = G.rule
+		local r
+
+		if G._col then
+			r = G._col.rule
+		else
+			r = G.rule
+		end
 
 		if not r then
 			return nil
@@ -494,6 +513,88 @@ do
 
 		return v == RANDOM and "random" or v and "fixed" or nil
 	end
+
+	-- 选装备界面某一栏玩家实际受的规则（2026-12-03 用户要：队友那一栏也照房主的固定 / 随机 / 自由显示）。
+	--   自己那栏 = G.rule；队友那栏 = 这个房间的规则，但只在他本机真的跟着规则走时（成员数据 hb_lo_on=1，
+	--   本机 refresh 里写；原版玩家、关了跟随的、老版本 HellBox 都没有这个值 → 照原版画）。
+	--   局域网房间没有成员数据，照房间规则画。
+	local MEMBER_KEY = "hb_lo_on"
+
+	local function go_owned(go)
+		if type(go) == "table" and type(go.owned) == "function" then
+			local ok, yes = pcall(go.owned, go)
+
+			return not ok or yes == true
+		end
+
+		return true
+	end
+
+	function G.column_rule(go)
+		if go_owned(go) then
+			return G.rule
+		end
+
+		local room = G.room_rule
+
+		if not room then
+			return nil
+		end
+
+		local lobby = lobby_now()
+		local sl = rawget(_G, "SteamLobby")
+
+		if not lobby or lobby.backend_type ~= "STEAM" or type(sl) ~= "table" or type(sl.member_data) ~= "function" then
+			return room
+		end
+
+		local ok_o, peer = pcall(go.owner, go)
+
+		if not ok_o or not peer then
+			return nil
+		end
+
+		local ok_m, v = pcall(sl.member_data, lobby.lobby, peer, MEMBER_KEY)
+
+		return (ok_m and v == "1") and room or nil
+	end
+
+	-- 用某一栏玩家的规则跑 fn（画完马上换回；报错也换回）
+	function G.with_column(go, fn, ...)
+		local prev = G._col
+
+		G._col = { rule = G.column_rule(go) }
+
+		local res = { pcall(fn, ...) }
+
+		G._col = prev
+
+		if not res[1] then
+			error(res[2], 0)
+		end
+
+		return unpack(res, 2)
+	end
+
+	-- 本机跟不跟规则写进自己的成员数据（只在变了时写）
+	local function publish_member(lobby)
+		local sl = rawget(_G, "SteamLobby")
+
+		if not lobby or lobby.backend_type ~= "STEAM" or type(sl) ~= "table" or type(sl.set_member_data) ~= "function" then
+			return
+		end
+
+		local want = G.rule and "1" or ""
+
+		if G._member_pub ~= want or G._member_lobby ~= lobby.lobby then
+			if pcall(sl.set_member_data, lobby.lobby, MEMBER_KEY, want) then
+				G._member_pub = want
+				G._member_lobby = lobby.lobby
+			end
+		end
+	end
+
+	G.publish_member = publish_member
 
 	G.draws = G.draws or {}
 
@@ -817,18 +918,24 @@ do
 		end
 
 		cls.draw_menu = function(self, ...)
-			-- 第 10 个参数是这一栏玩家的 player_go（原版 draw 里 self:draw_menu(…, var_5_10)）；队友那一栏照原版画
-			local go = select(10, ...)
-			local mine = true
-
-			if type(go) == "table" and type(go.owned) == "function" then
-				local ok, yes = pcall(go.owned, go)
-
-				mine = not ok or yes == true
+			-- 第 10 个参数是这一栏玩家的 player_go（原版 draw 里 self:draw_menu(…, var_5_10)）。
+			-- 2026-12-03：开着「更好的战略配备」时一律交给它画（它自己按格子画锁 / ???，带副武器和手雷）；
+			--   以前两边谁后挂上谁在外层，房主规则这份在外层时会画成原版样子。
+			if self.is_proving_ground_trial or type(G.draw_menu) ~= "function" then
+				return o_draw(self, ...)
 			end
 
-			if mine and G.rule and not self.is_proving_ground_trial and type(G.draw_menu) == "function" then
-				return G.draw_menu(self, ...)
+			local bl = rawget(_G, "BetterLoadout")
+
+			if type(bl) == "table" and type(bl.is_active_live) == "function" and bl.is_active_live() then
+				return o_draw(self, ...)
+			end
+
+			-- 自己那栏和跟着规则的队友那栏都按格子画；没有规则的照原版
+			local go = select(10, ...)
+
+			if G.column_rule(go) then
+				return G.with_column(go, G.draw_menu, self, ...)
 			end
 
 			return o_draw(self, ...)

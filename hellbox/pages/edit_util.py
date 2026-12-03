@@ -228,23 +228,22 @@ class PickGrid(ui.Clickable):
         return QRect(int(c * cw), r * self.H + 2, int(cw) - 6, self.H - 4)
 
     def paintEvent(self, _e):
-        from PySide6.QtGui import QPainter
-        p = QPainter(self)
-        for i, (key, label, changed, _help) in enumerate(self.items):
-            r = self._rect(i)
-            if key == self.sel:
-                p.fillRect(r, ui.qc(ui.INK))
-                p.fillRect(r.adjusted(2, 2, -2, -2), ui.qc(ui.WHITE))
-            elif i == self.hover_i:
-                p.fillRect(r, ui.qc(ui.PLAIN_HOVER))
-            sq = 10
-            y = r.center().y() - sq // 2
-            p.fillRect(r.left() + 9, y, sq, sq, ui.qc(ui.INK))
-            p.fillRect(r.left() + 11, y + 2, sq - 4, sq - 4, ui.qc(ui.MINT if changed else ui.CARD))
-            p.setFont(ui.f_zh(10, key == self.sel or i == 0))
-            p.setPen(ui.qc(ui.INK))
-            text = p.fontMetrics().elidedText(ui._tr(label), Qt.TextElideMode.ElideRight, r.width() - 32)
-            p.drawText(r.adjusted(26, 0, -4, 0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, text)
+        with ui.painter(self) as p:
+            for i, (key, label, changed, _help) in enumerate(self.items):
+                r = self._rect(i)
+                if key == self.sel:
+                    p.fillRect(r, ui.qc(ui.INK))
+                    p.fillRect(r.adjusted(2, 2, -2, -2), ui.qc(ui.WHITE))
+                elif i == self.hover_i:
+                    p.fillRect(r, ui.qc(ui.PLAIN_HOVER))
+                sq = 10
+                y = r.center().y() - sq // 2
+                p.fillRect(r.left() + 9, y, sq, sq, ui.qc(ui.INK))
+                p.fillRect(r.left() + 11, y + 2, sq - 4, sq - 4, ui.qc(ui.MINT if changed else ui.CARD))
+                p.setFont(ui.f_zh(10, key == self.sel or i == 0))
+                p.setPen(ui.qc(ui.INK))
+                text = p.fontMetrics().elidedText(ui._tr(label), Qt.TextElideMode.ElideRight, r.width() - 32)
+                p.drawText(r.adjusted(26, 0, -4, 0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, text)
 
     def _at(self, e):
         pos = e.position().toPoint()

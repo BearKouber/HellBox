@@ -69,6 +69,8 @@ CUSTOM_EVENTS = [
     ("sidearm_saber", "军刀", "把副武器替换为军刀。", "self"),
     ("boss_invasion", "Boss 入侵", "≥N12 关卡每杀 200 敌人出现阵营 Boss。", "multi"),
     ("better_loadout", "更好的战略配备", "副武器/手雷独立可选，新增天赋并全面重做天赋与战备。", "self"),
+    # 2026-12-02 用户定：原「分屏」页改成这一项，跟随房主（客机自己开不了）；游戏端 camera_link.lua 问 HellBoxPlay.split_on()
+    ("split", "分头行动", "镜头只跟着自己，全队能各自走开。", "self"),
 ]
 CUSTOM_KEYS = [e[0] for e in CUSTOM_EVENTS]
 CONFLICTS = {}  # 2026-11-23：侦察兵改走 HellBox 自己的 boots_update，不再和以牙还牙抢 command_master，可以一起开

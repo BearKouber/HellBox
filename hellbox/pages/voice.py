@@ -2,7 +2,6 @@
 快捷语音：进关后按 F5～F8（手柄长按十字键）播报游戏自带语音，设置在 mod/src/hellbox_qol.lua 的 voice 部分。
 """
 from PySide6.QtCore import QRect, Qt
-from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import QWidget
 
 import hellbox_options as options
@@ -32,13 +31,13 @@ class KeyCap(QWidget):
         self.setFixedSize(54, 44)
 
     def paintEvent(self, _e):
-        p = QPainter(self)
-        p.fillRect(0, 0, 54, 44, ui.qc(ui.INK))
-        p.fillRect(2, 2, 50, 34, ui.qc(ui.YELLOW))
-        p.fillRect(2, 36, 50, 6, ui.qc("#c9a43a"))
-        p.setFont(self.font())
-        p.setPen(ui.qc(ui.INK))
-        p.drawText(QRect(2, 2, 50, 34), Qt.AlignmentFlag.AlignCenter, self._text)
+        with ui.painter(self) as p:
+            p.fillRect(0, 0, 54, 44, ui.qc(ui.INK))
+            p.fillRect(2, 2, 50, 34, ui.qc(ui.YELLOW))
+            p.fillRect(2, 36, 50, 6, ui.qc("#c9a43a"))
+            p.setFont(self.font())
+            p.setPen(ui.qc(ui.INK))
+            p.drawText(QRect(2, 2, 50, 34), Qt.AlignmentFlag.AlignCenter, self._text)
 
 
 class VoicePage(Page):
