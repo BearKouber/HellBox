@@ -27,6 +27,7 @@ from PySide6.QtGui import QIcon  # noqa: E402
 from PySide6.QtWidgets import QApplication, QStackedWidget, QWidget  # noqa: E402
 
 import alive  # noqa: E402
+import hub_telemetry  # noqa: E402
 import i18n  # noqa: E402
 import logbook  # noqa: E402
 import netrec_index  # noqa: E402
@@ -161,6 +162,11 @@ class App(QWidget):
                 from pages import results as results_mod
                 results_mod.prune_startup()
             self.bg(_startup_records)
+            self._telemetry = hub_telemetry.TelemetryWorker(
+                VERSION,
+                is_game_running=lambda: bool(self.state.get("running")),
+            )
+            self._telemetry.start()
         self._poll_game()
 
     # ------------------------------------------------------------ 顶栏
