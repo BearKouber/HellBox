@@ -1,4 +1,4 @@
-HellBox V1.10
+HellBox V1.19.9
 =============
 
 作者：07
@@ -8,6 +8,21 @@ HellBox V1.10
 HELLDIVERS（1 代）MOD 工具：带箱子上车、给好友点赞、刷新星球、报复关数量、
 选图（报复关 / 大图 / 首领战）、玩法（试炼场联机版、修正参数、武装配置、鬼城）、
 数据修改（怪物属性 / 出怪逻辑）、各种显示、指针颜色、快捷语音、战绩等（选图、分屏在开发者模式里）。
+
+【V1.19.9 改了什么】（和 V1.10 比，1.11～1.19.8 的改动一起算）
+- 界面重新排过：左边分「出发前（选图 / 玩法 / 难度 / 联机）」「常驻（Mod / 画面 / 指针）」「我的（昵称 / 潜兵 / 战绩）」三组，
+  「核心」开关挪到顶栏右上角；原「功能」页改名「Mod」；显示和性能合成「画面」页（性能分原版 / 流畅 / 极限 / 自定义）。
+- 玩法页只剩修正参数卡：鬼城、周期停电、电磁干扰等内置玩法都变成官方卡，和自己做的、别人分享的卡放在一起；
+  每张卡右下角有分享、删除小图标，删掉的官方卡可以「找回官方卡片」。老版本开着的玩法升级后自动变成对应的卡。
+- 新的「难度」页：怪物属性 / 出怪滑条回到公开版，按生化人 / 虫族 / 光能者分阵营的增强，默认全是原版。
+- 联机房主说了算：带箱子上车、丢支援装备、补给背包自己用、自动定位任务位置、13 人房、分头行动都跟房主；
+  房主只开单独版分屏，装了 HellBox 的客机也跟着分屏。房主开了你没有的修正参数卡，点卡片右下角图标就能导入。
+- 联机页：Steam 上被你屏蔽的人进不了你的房；找房间时有他在的房间不显示。
+- 每局自动录像（默认开，可在「关于」页关），只保留最近 100 局，更早的连同战绩自动删；上传回放给作者挪到「关于」页。
+- 玩法热度排行（可选）：同意后，打完 5 分钟以上的一局匿名上传这局用的修正参数卡和人数，不传玩家名；「关于」页可随时开关。
+  玩法页「更多修正参数」打开排行榜网站。
+- 原版备份从 C 盘挪到游戏文件夹里的 hellbox_backup（第一次打开自动搬）。
+- 全部界面补齐英文；修了一批闪退和联机问题。
 
 【V1.10 改了什么】（和 V1.09 比）
 - 关掉 HellBox 后，影响平衡的设置马上全部按原版：数据页（怪物属性、出怪、场上上限 / 破限、武器、战备、潜兵）、
@@ -265,7 +280,7 @@ HELLDIVERS（1 代）MOD 工具：带箱子上车、给好友点赞、刷新星�
 
 --------------------------------------------------------------
 
-HellBox V1.10
+HellBox V1.19.9
 
 Author: 07
 Home page (new versions, changelog, feedback): https://www.nexusmods.com/helldivers/mods/63
@@ -274,6 +289,28 @@ A mod tool for HELLDIVERS (the first game): carry boxes into vehicles, commend f
 retaliation mission count, Map Select (retaliation / big maps / boss fights), game modes (online Proving
 Grounds, modifiers, loadout rules, Ghost Town), data edits (enemies / spawn logic), more displays, cursor color, quick
 voice, mission stats and more (Map Select and split screen are in developer mode).
+
+WHAT'S NEW IN V1.19.9 (since V1.10, including everything from 1.11 to 1.19.8)
+- New layout: the left side is grouped into Before the mission (Map Select / Modes / Difficulty / Co-op), Always on
+  (Mod / Visuals / Cursor) and Mine (Names / Helldivers / Results). The Core switch moved to the top bar. The old
+  Features page is now "Mod"; Display and Performance are merged into "Visuals" (performance presets: Vanilla /
+  Smooth / Extreme / Custom).
+- The Modes page now only has modifier cards: Ghost Town, Blackouts, EMP and the other built-in modes are official
+  cards next to your own and shared ones. Each card has share / delete icons; deleted official cards can be restored.
+  Modes you had on in older versions are turned into the matching cards.
+- New Difficulty page: enemy / spawn sliders are back in the public build, plus per-faction boosts for Cyborgs, Bugs
+  and Illuminate. Defaults are vanilla.
+- In co-op the host decides: carry into vehicles, drop support gear, own supply pack, auto-locate objectives, 13-player
+  rooms and split play all follow the host. If the host only runs the standalone split-screen tool, HellBox guests
+  follow it too. Modifier cards the host uses that you don't have can be imported with one click.
+- Co-op page: people you blocked on Steam can't join your room, and rooms they are in are hidden from your room list.
+- Every match is recorded (on by default, switch on the About page); only the latest 100 are kept, older ones are
+  deleted together with their results. "Upload replays to the author" moved to the About page.
+- Gameplay popularity board (optional): if you agree, after each match of 5 minutes or longer the modifier cards
+  used and the player count are sent anonymously (no player names). Switch on the About page; "More modifiers" on
+  the Modes page opens the board.
+- Original-file backups moved from drive C to hellbox_backup in the game folder (moved automatically on first start).
+- Full English for every page, plus a batch of crash and co-op fixes.
 
 WHAT'S NEW IN V1.10 (since V1.07)
 - Closing HellBox now turns balance-affecting settings back to vanilla right away: the Data page (enemies, spawns,
