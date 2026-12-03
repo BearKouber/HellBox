@@ -32,6 +32,8 @@ HellBox does not replace game files. It adds patch files next to them (`<package
 
 **Multiplayer:** HellBox only changes your own game. Players without HellBox can still join you. As host, your enemy / spawn edits and play modes apply to your room, and the room name is tagged `[HellBox]`, so everyone can see it is modded (HellBox users can hide such rooms with the "Hide HellBox games" filter). When you join someone else's room, your data changes are not applied there (vanilla rules); most feature switches still work for you (carrying boxes into vehicles, dropping support gear, self-resupply, auto-locating objectives and split screen only work in rooms whose host also runs HellBox or has CameraCTRL split screen on), and teammates who also use HellBox can choose to follow the host's play modes.
 
+**Split Up / Simplified HUD:** "Split Up" (split screen) on the Play page follows the host: when the host turns it on, everyone can go their own way; guests cannot turn it on themselves. It only lasts while HellBox is open: closing HellBox turns it off in the game right away (about 15 seconds later if HellBox crashes), and it starts off the next time HellBox opens. The Simplified HUD choice is also saved to `%APPDATA%\Arrowhead\Helldivers\hellbox\simple-hud.json`, so it is remembered after moving HellBox to another folder.
+
 <sub>Hidden developer mode: click the version number on the About page 10 times. It adds per-enemy / per-spawn-source data editing and the Map Select, Split screen, Helldiver and Log pages. Use at your own risk.</sub>
 
 Have fun, and don't spoil other players' games.

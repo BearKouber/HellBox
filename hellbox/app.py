@@ -180,6 +180,7 @@ class App(QWidget):
             return
 
         if "--check-ui" not in sys.argv:
+            clear_split_session()
             try:
                 netrec_index.ensure_default_recording()
             except OSError as e:
@@ -673,6 +674,16 @@ class App(QWidget):
             self.run(build.install, "新设置已安装", "正在安装新设置")
 
 
+def clear_split_session():
+    """「分头行动」只在这次 HellBox 开着时有效：启动时清掉上次留下的，正常退出时也清（见 play_modes.clear_split）。"""
+    try:
+        from pages import play_modes
+        if play_modes.clear_split():
+            logbook.write("INFO", "HellBox", "split (分头行动) cleared: it only lasts while HellBox is open")
+    except Exception as e:
+        logbook.warn("HellBox", f"clearing split (分头行动) failed: {e}")
+
+
 def main():
     if sys.stdout is None:
         try:
@@ -727,6 +738,8 @@ def main():
     finally:
         gc_timer.stop()
         alive.stop()
+        if app.pages and "--check-ui" not in sys.argv:
+            clear_split_session()
         gc.enable()
     sys.exit(code)
 

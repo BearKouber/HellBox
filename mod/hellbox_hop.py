@@ -16,6 +16,9 @@ import safe_write
 
 FILE = Path(__file__).with_name("hellbox_hop.json")
 LIVE = Path(os.environ.get("APPDATA", "")) / "Arrowhead" / "Helldivers" / "hellbox" / "hop.txt"
+# 2026-12-03（HalfSugar 的 PR #5）：「简化 HUD」另存一份在 APPDATA，换程序目录（新版解压到别的文件夹）后还记得上次的选择。
+# 没有这份（第一次用新版）时照旧读 mod/hellbox_hop.json。
+HUD_CACHE = LIVE.with_name("simple-hud.json")
 
 # (键, 类型, 默认, 附加)：类型 toggle / number（附加 = (最小, 最大, 步长)）/ choice（附加 = 可选键）
 SPEC = [
@@ -70,6 +73,12 @@ def load():
         data = {}
     if not isinstance(data, dict):
         data = {}
+    try:
+        cached = json.loads(HUD_CACHE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        cached = None
+    if isinstance(cached, dict) and isinstance(cached.get("simple_hud"), bool):
+        data["simple_hud"] = cached["simple_hud"]
     return {key: _clean(key, data.get(key, DEFAULT[key])) for key in DEFAULT}
 
 
@@ -80,6 +89,11 @@ def save(changes):
             data[key] = _clean(key, value)
     FILE.parent.mkdir(parents=True, exist_ok=True)
     safe_write.write_text(FILE, json.dumps(data, ensure_ascii=False, indent=2) + "\n", crlf=True)
+    try:
+        HUD_CACHE.parent.mkdir(parents=True, exist_ok=True)
+        safe_write.write_text(HUD_CACHE, json.dumps({"simple_hud": data["simple_hud"]}) + "\n")
+    except OSError:
+        pass  # 只是另存一份，写不了不影响设置本身
     return data
 
 

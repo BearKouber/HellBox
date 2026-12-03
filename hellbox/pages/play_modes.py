@@ -267,6 +267,31 @@ def save(cfg):
     safe_write.write_text(PLAY, text)
 
 
+def clear_split():
+    """2026-12-03 用户定（从 HalfSugar 的 PR #5 改过来）：「分头行动」只在这次 HellBox 开着时有效。
+    HellBox 启动时和正常退出时把它从 play.txt 的 event 里去掉，其余设置一个字不动。
+    异常退出（崩溃、被结束进程）时没机会清，游戏端靠心跳超时（hellbox_alive.lua，15 秒）关掉，下次启动再清。
+    返回有没有改。"""
+    try:
+        with open(PLAY, encoding="utf-8") as f:
+            text = f.read()
+    except OSError:
+        return False
+    if not text.startswith("HBPLAY1"):
+        return False
+    lines = text.split("\n")
+    changed = False
+    for i, line in enumerate(lines):
+        if line.startswith("event="):
+            evs = split_list(line[len("event="):])
+            if "split" in evs:
+                lines[i] = "event=" + ",".join(e for e in evs if e != "split")
+                changed = True
+    if changed:
+        safe_write.write_text(PLAY, "\n".join(lines))
+    return changed
+
+
 def new_trial_id():
     return uuid.uuid4().hex[:10]
 
