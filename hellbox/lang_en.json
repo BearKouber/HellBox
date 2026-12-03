@@ -5492,5 +5492,18 @@
 " 加速": " Fast",
 "追杀": "Pursuit",
 "贴身": "Close",
-"广角": "Wide"
+"广角": "Wide",
+"HellBox 无法识别游戏脚本（可能装过别的 MOD，或其他版本的 HellBox），为安全起见不会修改。点击右上角「恢复原版」：有原版备份就直接换回，没有就让 Steam 检查并修复游戏文件。": "HellBox does not recognize the game scripts (another mod or HellBox version may be installed) and will not modify them for safety. Click 'Restore Vanilla' in the top right: restores your local backup if present, or opens Steam to verify game files.",
+"第一次开启「核心」时，要给 45 个地图文件换上鬼城配色。请选择是否备份原版地图：\n\n· 备份地图：多占约 1.3GB，第一次更慢；以后关闭右上角「核心」即可一键恢复原版。\n· 不备份：快很多；以后要恢复原版地图，需要在 Steam 中「验证游戏文件完整性」（Steam 会重新下载改过的 45 个地图文件）。\n\n无论选哪个，游戏脚本的小备份都会保留；以后更新 HellBox 也不受影响。": "The first time you enable Core, 45 map files are patched with Ghost Town lighting. Choose whether to back up the vanilla maps:\n\n· Back up maps: uses ~1.3 GB and takes longer the first time; turning off Core in the top right later restores vanilla in one click.\n· No backup: much faster; to restore vanilla maps later, use Steam's 'Verify integrity of game files' (Steam re-downloads the 45 modified map files).\n\nEither way, the small script backup is always kept, and future HellBox updates are unaffected.",
+"HellBox 所有功能的总开关：开 = 装进游戏，关 = 换回原版文件。切换前先关游戏。": "Master switch for HellBox: ON = install into game, OFF = restore vanilla files. Close the game before switching.",
+"只影响自己": "Local only",
+"你当房主时生效": "When host",
+"房主要装": "Host needs mod",
+"只限单人": "Solo only",
+"关闭游戏 → 关闭顶部「核心」→ 删除 HellBox 文件夹": "Close the game → turn off Core in top bar → delete the HellBox folder",
+"核心没开：这里的设置都会记住，打开右上角「核心」（游戏要先关）才会装进游戏。": "Core is off: your settings here are saved, and will apply once you turn on Core in the top right (close the game first).",
+"立即生效": "Instant",
+"只影响你自己的画面": "Affects only your own screen",
+"游戏开着也能改": "Can change while game is running",
+"推荐：全开": "Recommended: All On"
 }

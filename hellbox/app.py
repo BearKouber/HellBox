@@ -81,7 +81,7 @@ def save_kon(on):
 
 
 UNKNOWN_HELP = ("HellBox 无法识别游戏脚本（可能装过别的 MOD，或其他版本的 HellBox），为安全起见不会修改。"
-                "点击「核心」开关旁边的「恢复原版」：有原版备份就直接换回，没有就让 Steam 检查并修复游戏文件。")
+                "点击右上角「恢复原版」：有原版备份就直接换回，没有就让 Steam 检查并修复游戏文件。")
 
 
 class App(QWidget):
@@ -200,10 +200,24 @@ class App(QWidget):
         hl.addWidget(self.kon_tag, 0, VC)
         self.kon_tag.setVisible(self.kon)
         hl.addStretch(1)
-        self.core_warn = ui.Button(head, "核心没开 →", lambda: self.show_page("about"), kind="danger",
-                                   font=ui.f_zh(9, True), padx=10, pady=2, shadow=3)
-        self.core_warn.setVisible(False)
-        hl.addWidget(self.core_warn, 0, VC)
+        self.btn_vanilla_head = ui.Button(head, "恢复原版", self._restore_vanilla, kind="danger",
+                                          font=ui.f_zh(9, True), padx=9, pady=2, shadow=2)
+        self.btn_vanilla_head.setVisible(False)
+        hl.addWidget(self.btn_vanilla_head, 0, VC)
+        hl.addSpacing(10)
+
+        core_wrap, cl = ui.hbox(head, spacing=6)
+        self.core_label = ui.Label("核心", font=ui.f_zh(9, True), fg=ui.INK)
+        self.master_on = ui.Var(False)
+        self.master_seg = ui.Var("off")
+        self.master = ui.Segmented(core_wrap, [("on", "开"), ("off", "关")], self.master_seg,
+                                   command=self._flip_master_seg, font=ui.f_zh(9, True), padx=7, pady=2, shadow=2,
+                                   color=ui.SALMON)
+        self.master.blocked = self._master_blocked
+        cl.addWidget(self.core_label, 0, VC)
+        cl.addWidget(self.master, 0, VC)
+        ui.hover_help(core_wrap, "核心", "HellBox 所有功能的总开关：开 = 装进游戏，关 = 换回原版文件。切换前先关游戏。")
+        hl.addWidget(core_wrap, 0, VC)
         hl.addSpacing(14)
 
         self.lang = ui.Var(i18n.LANG)
@@ -213,9 +227,6 @@ class App(QWidget):
         self.chip_game = ui.Chip(head, "游戏")
         hl.addWidget(self.chip_game, 0, VC)
 
-        self.master_on = ui.Var(False)
-        self.master = ui.Toggle(None, self.master_on, command=self._flip_master)
-        self.master.blocked = self._master_blocked
         self.btn_vanilla = ui.Button(None, "恢复原版", self._restore_vanilla, font=ui.f_zh(9, True),
                                      padx=9, pady=2, shadow=2)
         return head
@@ -292,6 +303,10 @@ class App(QWidget):
         if reason:
             self.say(reason, "warn")
 
+    def _flip_master_seg(self, val):
+        self.master_on.set(val == "on")
+        self._flip_master()
+
     def _flip_master(self):
         on = bool(self.master_on.get())
 
@@ -315,6 +330,7 @@ class App(QWidget):
         if on:
             if not self._ask_map_backup():
                 self.master_on.set(False)
+                self.master_seg.set("off")
                 return
             self.run(install_all, working="正在安装 HellBox（第一次可能需要几分钟），请先别开游戏")
         else:
@@ -322,7 +338,7 @@ class App(QWidget):
 
     MAP_BACKUP_TEXT = (
         "第一次开启「核心」时，要给 45 个地图文件换上鬼城配色。请选择是否备份原版地图：\n\n"
-        "· 备份地图：多占约 1.3GB，第一次更慢；以后在「关于」中关闭「核心」即可一键恢复原版。\n"
+        "· 备份地图：多占约 1.3GB，第一次更慢；以后关闭右上角「核心」即可一键恢复原版。\n"
         "· 不备份：快很多；以后要恢复原版地图，需要在 Steam 中「验证游戏文件完整性」"
         "（Steam 会重新下载改过的 45 个地图文件）。\n\n"
         "无论选哪个，游戏脚本的小备份都会保留；以后更新 HellBox 也不受影响。")
@@ -447,7 +463,7 @@ class App(QWidget):
             return tr("MOD 有新版本，关闭游戏后会自动更新")
         return tr({"on": "已装好", "off": "没开：游戏是原版", "unknown": "无法识别游戏文件"}.get(script, ""))
 
-    def sync(self):
+    def _sync_master_ui(self):
         running = self.state["running"]
         if running is None:
             self.chip_game.set("…", ui.DISABLED)
@@ -455,13 +471,25 @@ class App(QWidget):
             self.chip_game.set("运行中" if running else "未运行", ui.YELLOW if running else ui.DISABLED)
         script = self.state["script"]
         unknown = "unknown" in (script, self.state.get("cursor"))
-
-        self.core_warn.set_text("无法识别游戏文件 →" if unknown else "核心没开 →")
-        self.core_warn.setVisible(not self.busy and (unknown or script == "off"))
-        if not self.busy and self.master_on.get() != self.mod_on():
-            self.master_on.set(self.mod_on())
+        on = self.mod_on()
+        self.btn_vanilla_head.setVisible(not self.busy and unknown)
+        self.btn_vanilla_head.set_enabled(unknown and not self.busy and running is False)
+        if not self.busy:
+            if self.master_on.get() != on:
+                self.master_on.set(on)
+            want_seg = "on" if on else "off"
+            if self.master_seg.get() != want_seg:
+                self.master_seg.set(want_seg)
+        self.master.set_color(ui.MINT if on else ui.SALMON)
+        self.core_label.config(fg=ui.BAD if (script in ("off", "unknown") or unknown) else ui.INK)
         self.master.set_enabled(not self.busy and running is False and script not in (None, "unknown"))
         self.btn_vanilla.set_enabled(unknown and not self.busy and running is False)
+
+    def sync(self):
+        running = self.state["running"]
+        script = self.state["script"]
+        unknown = "unknown" in (script, self.state.get("cursor"))
+        self._sync_master_ui()
         tip = tr(UNKNOWN_HELP) if unknown and not self.busy else ""
         if tip and not self.unknown_told:
             self.unknown_told = True

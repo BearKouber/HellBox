@@ -881,8 +881,17 @@ class Segmented(Clickable):
         self._hover = None
         super().leaveEvent(e)
 
+    def set_color(self, color):
+        if color != self.color:
+            self.color = color
+            self.update()
+
     def mousePressEvent(self, e):
-        if e.button() != Qt.MouseButton.LeftButton or not self.enabled:
+        if e.button() != Qt.MouseButton.LeftButton:
+            return
+        if not self.enabled:
+            if getattr(self, "blocked", None):
+                self.blocked()
             return
         v = self._at(e.position().toPoint())
         if v is not None and self._cell_on(v) and v != self.var.get():
@@ -1218,6 +1227,85 @@ class Chip(QWidget):
             p.setFont(self.vf)
             p.setPen(qc(INK))
             p.drawText(QRect(x, 2, vw, h), Qt.AlignmentFlag.AlignCenter, self.value)
+
+
+class Scope(QWidget):
+    """影响谁 / 例外生效时机的小标签：细黑边、小字。"""
+
+    KINDS = {
+        "self": ("只影响自己", CARD),
+        "host": ("跟随房主", YELLOW),
+        "whenhost": ("你当房主时生效", SKY),
+        "needhost": ("房主要装", SKY),
+        "13p": ("需 13 人房", SALMON),
+        "solo": ("只限单人", SKY),
+        "later": ("", WHITE),
+    }
+
+    def __init__(self, kind, text=None, parent=None):
+        super().__init__(parent)
+        t, self.fill = self.KINDS[kind]
+        self.text = _tr(text or t)
+        self.f = f_zh(8, True)
+        fm = _fm(self.f)
+        self.setFixedSize(fm.horizontalAdvance(self.text) + 12, fm.height() + 4)
+
+    def paintEvent(self, _e):
+        with painter(self) as p:
+            p.fillRect(self.rect(), qc(INK))
+            p.fillRect(self.rect().adjusted(1, 1, -1, -1), qc(self.fill))
+            p.setFont(self.f)
+            p.setPen(qc(INK))
+            p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self.text)
+
+
+def tags(*items):
+    """行名后面的一串小标签（Card.row 的 sub 位置）。"""
+    w, lay = hbox(spacing=4)
+    vc = Qt.AlignmentFlag.AlignVCenter
+    for it in items:
+        if isinstance(it, str):
+            it = Scope(it)
+        lay.addWidget(it, 0, vc)
+    return w
+
+
+class Follow(QWidget):
+    """客机看到的只读状态：和开关一样大，虚一点，写「房主：开」。"""
+
+    def __init__(self, text="", parent=None):
+        super().__init__(parent)
+        self.f = f_zh(9, True)
+        self.text = ""
+        self.set_text(text)
+
+    def set_text(self, text):
+        text = _tr(text or "")
+        if text != self.text or self.width() < 73:
+            self.text = text
+            self.setFixedSize(max(73, _tw(self.f, text) + 18), 31)
+            self.update()
+
+    def paintEvent(self, _e):
+        with painter(self) as p:
+            w, h = self.width() - 3, 28
+            p.fillRect(0, 0, w, h, qc(MUTED))
+            p.fillRect(2, 2, w - 4, h - 4, qc(INSET))
+            p.setFont(self.f)
+            p.setPen(qc(INK))
+            p.drawText(QRect(0, 0, w, h), Qt.AlignmentFlag.AlignCenter, self.text)
+
+
+def banner(text, fill=YELLOW, button=None):
+    b = Box(None, fill=fill, border=2, shadow=4, pad=(14, 9, 14, 9), vertical=False)
+    vc = Qt.AlignmentFlag.AlignVCenter
+    lab = Label(text, font=f_zh(10, True), wrap=True)
+    b.lab = lab
+    b.lay.addWidget(lab, 1, vc)
+    if button is not None:
+        b.lay.addSpacing(10)
+        b.lay.addWidget(button, 0, vc)
+    return b
 
 
 class Card(Box):
@@ -1561,7 +1649,9 @@ class Footer(QWidget):
     def _show(self, title, body, color, fg=INK):
         self.title.config(text=title, fg=fg)
         self._raw_body = (body or "").replace("\n", " ")
-        self.body.config(text=self._fit(self._raw_body))
+        fitted = self._fit(self._raw_body)
+        self.body.config(text=fitted)
+        self.body.setToolTip(tip_html(self._raw_body) if fitted != self._raw_body else "")
 
     def _fit(self, text):
         fm = QFontMetrics(self.body.font())
@@ -1570,7 +1660,9 @@ class Footer(QWidget):
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
-        self.body.config(text=self._fit(self._raw_body))
+        fitted = self._fit(self._raw_body)
+        self.body.config(text=fitted)
+        self.body.setToolTip(tip_html(self._raw_body) if fitted != self._raw_body else "")
 
     def hint(self, title, body):
         self.hinting = True

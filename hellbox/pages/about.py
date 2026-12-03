@@ -87,9 +87,6 @@ class AboutPage(Page):
         a.after(1500, self._update_result)
 
         s = ui.Card(self.view, "SET", "设置", fill=ui.MINT)
-        self.core_note = ui.Label("", font=ui.f_zh(9), fg=ui.MUTED)
-        s.row("核心", a.master, sub=self.core_note,
-              help="「核心」是 HellBox 所有功能的总开关：开启后把 HellBox 的脚本和指针安装进游戏，关闭后换回原版文件。切换前请先退出游戏。")
         self.kon_var = ui.Var(a.kon)
         s.row("K-ON!增强UI定制版", ui.Toggle(None, self.kon_var, command=self._kon_flip),
               help="开启后自动关闭开发者模式，左侧只保留「功能」「玩法」「增强」「指针」「录制」「关于」六页，并在「增强」页提供坦克出兵增强、增加坦克基数、班长和军团增强、敌人可更密集；关闭后恢复原样。")
@@ -109,7 +106,7 @@ class AboutPage(Page):
         self.vanilla_note = ui.Label("", font=ui.f_zh(9), fg=ui.MUTED)
         h.row("无法识别游戏文件", a.btn_vanilla, sub=self.vanilla_note,
               help="HellBox 无法识别游戏脚本（可能装过别的 MOD，或其他版本的 HellBox），为安全起见不会修改。点击「恢复原版」：有原版备份就直接换回，没有就让 Steam 检查并修复游戏文件。")
-        h.row("卸载", ui.Label("关闭游戏 → 关闭「核心」→ 删除 HellBox 文件夹", font=ui.f_zh(9), fg=ui.MUTED))
+        h.row("卸载", ui.Label("关闭游戏 → 关闭顶部「核心」→ 删除 HellBox 文件夹", font=ui.f_zh(9), fg=ui.MUTED))
         self.view.row(h)
 
         t = ui.Card(self.view, "THANKS", "鸣谢", fill=ui.TAN)
@@ -323,9 +320,6 @@ class AboutPage(Page):
             where = drive.upper() + rest
         self.where.config(text=where)
         self.btn_open.set_enabled(bool(st.get("game_dir")))
-        note = self.app.master_note()
-        bad = st.get("script") in ("off", "unknown")
-        self.core_note.config(text=note, fg=ui.BAD if bad else ui.MUTED)
         unknown = "unknown" in (st.get("script"), st.get("cursor"))
         self.vanilla_note.config(text="无法识别：点击右侧「恢复原版」" if unknown else "现在没问题",
                                  fg=ui.BAD if unknown else ui.MUTED)

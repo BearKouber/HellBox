@@ -96,6 +96,8 @@ for mode in modes:
         errors.append(mode + ": App() failed\n" + traceback.format_exc())
         continue
     app.state.update({"running": False, "script": "on", "cursor": "off", "game_dir": fake_game})
+    if hasattr(app, "_sync_master_ui"):
+        app._sync_master_ui()
     app.resize(980, 700)
     app.show()
     for _ in range(4):

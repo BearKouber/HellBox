@@ -30,35 +30,13 @@ def _apply(app, changes, msg_on=None, msg_off=None, want=None):
 class PerfPage(Page):
     key = "perf"
     tab = "性能"
-    when = "立即生效 · 只影响你自己的画面"
+    when = "立即生效"
+    when_note = "只影响你自己的画面"
+    needs_core = True
 
     def build(self):
         self.vars = {}
         self.sub_toggles = {}
-
-        VC = ui.Qt.AlignmentFlag.AlignVCenter
-        self._master_inited = False
-        self.master_on = ui.Var(False)
-        self.master_toggle = ui.Toggle(None, self.master_on, command=self._toggle_all)
-        self.head_lay.addWidget(ui.Label("总开关", font=ui.f_zh(10, True)), 0, VC)
-        self.head_lay.addSpacing(4)
-        self.head_lay.addWidget(
-            ui.Help("一键开启或关闭本页所有开关（不锁定，开启后仍可单独关闭某项；可再次关闭/打开以全关或全开）。"),
-            0,
-            VC,
-        )
-        self.head_lay.addSpacing(8)
-        self.head_lay.addWidget(self.master_toggle, 0, VC)
-
-        self.off_card = ui.Box(None, fill=ui.SALMON, border=2, shadow=4, pad=(14, 10, 14, 10), vertical=False)
-        self.off_card.lay.addWidget(ui.Label("「核心」未开启，本页功能不可用。", font=ui.f_zh(10, True)), 0, VC)
-        self.off_card.lay.addStretch(1)
-        self.off_card.lay.addWidget(
-            ui.Button(None, "去「关于」打开", lambda: self.app.show_page("about"), font=ui.f_zh(9, True), padx=9, pady=2, shadow=2),
-            0,
-            VC,
-        )
-        self.off_row = self.view.row(self.off_card)
 
         # ---- 镜头与视野
         camera = ui.Card(self.view, "CAMERA", "镜头与视野", fill=ui.SKY)
@@ -166,39 +144,14 @@ class PerfPage(Page):
         self.sub_toggles[key] = t
         card.row(title, t, help=help_text)
 
-    def _toggle_all(self):
-        want = bool(self.master_on.get())
-        changes = {k: want for k in perf.SUB_KEYS}
-        _apply(
-            self.app,
-            changes,
-            msg_on="已全部打开（游戏内立即生效）。",
-            msg_off="已全部关闭（游戏内立即生效）。",
-            want=want,
-        )
-
     def sync(self):
-        on = self.app.mod_on()
-        live = on and not self.app.busy
-        self.off_row.setVisible(self.app.state["script"] is not None and not on)
-        self.master_toggle.set_enabled(live)
+        live = not self.app.busy
+        self.sync_core()
         if self.app.busy:
             return
         cfg = perf.load()
-        states = []
         for key, var in self.vars.items():
             val = bool(cfg[key])
             if var.get() != val:
                 var.set(val)
             self.sub_toggles[key].set_enabled(live)
-            states.append(val)
-        if states:
-            if not self._master_inited:
-                self._master_inited = True
-                self.master_on.set(all(states))
-            elif all(states):
-                if not self.master_on.get():
-                    self.master_on.set(True)
-            elif not any(states):
-                if self.master_on.get():
-                    self.master_on.set(False)

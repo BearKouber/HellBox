@@ -50,7 +50,11 @@ ROW_NAMES = {}
 class ModPage(Page):
     key = "mod"
     tab = "功能"
-    when = "立即生效 · 游戏运行时也能修改"
+    when = "立即生效"
+    when_note = "游戏开着也能改"
+    needs_core = True
+
+    FIX_KEYS = ("noslide", "spawn_inside", "seat_exit_fix", "pod_exit_fix", "ime_fix", "dh_qol_fix")
 
     def build(self):
         cfg = options.load()
@@ -61,23 +65,6 @@ class ModPage(Page):
         self.reading_actions = False
 
         VC = ui.Qt.AlignmentFlag.AlignVCenter
-        self._master_inited = False
-        self.master_on = ui.Var(False)
-        self.master_toggle = self._ctl(ui.Toggle(None, self.master_on, command=self._toggle_all))
-        self.head_lay.addWidget(ui.Label("总开关", font=ui.f_zh(10, True)), 0, VC)
-        self.head_lay.addSpacing(4)
-        self.head_lay.addWidget(ui.Help("一键开启或关闭本页所有开关（不锁定，开启后仍可单独关闭某项；可再次关闭/打开以全关或全开）。"), 0, VC)
-        self.head_lay.addSpacing(8)
-        self.head_lay.addWidget(self.master_toggle, 0, VC)
-
-        self.off_card = ui.Box(None, fill=ui.SALMON, border=2, shadow=4, pad=(14, 10, 14, 10), vertical=False)
-        self.off_card.lay.addWidget(ui.Label("「核心」未开启，本页功能不可用。", font=ui.f_zh(10, True)), 0,
-                                    ui.Qt.AlignmentFlag.AlignVCenter)
-        self.off_card.lay.addStretch(1)
-        self.off_card.lay.addWidget(ui.Button(None, "去「关于」打开", lambda: self.app.show_page("about"),
-                                              font=ui.f_zh(9, True), padx=9, pady=2, shadow=2), 0,
-                                    ui.Qt.AlignmentFlag.AlignVCenter)
-        self.off_row = self.view.row(self.off_card)
 
         self.obs_card = ui.Box(None, fill=ui.SKY, border=2, shadow=4, pad=(14, 10, 14, 10))
         self.obs_card.lay.addWidget(ui.Label("游戏里也装着 Obsidian，两边一起用", font=ui.f_zh(10, True)))
@@ -167,6 +154,9 @@ class ModPage(Page):
         self.view.row(coop)
 
         fix = ui.Card(self.view, "FIX", "Bug 修复", fill=ui.MINT)
+        self.btn_fix_all = self._ctl(ui.Button(None, "推荐：全开", self._enable_all_fixes, kind="accent",
+                                               font=ui.f_zh(9, True), padx=7, pady=2, shadow=2))
+        fix.head_lay.addWidget(self.btn_fix_all, 0, VC)
         self._row(fix, "冲刺时换弹不往前滑", "原版冲刺中换弹会锁着方向往前冲一段。启用后换弹时松开摇杆 / 方向键就停。",
                   flag="noslide")
         # 2026-11-26 用户要：出生地优化（刷怪和复活不出图，一个开关），默认关（原版）
@@ -219,40 +209,11 @@ class ModPage(Page):
     def _flag(self, key):
         apply(self.app, {key: bool(self.flags[key].get())})
 
-    def _toggle_states(self, cfg, dh):
-        hcfg = hop.load()
-        given = hop.yielded()
-        states = [bool(build.get_carry_vehicle()), bool(build.get_commend_friends())]
-        for k in self.flags:
-            if not (dh and k in self.dh_rows):
-                states.append(bool(cfg[k]))
-        for k in self.hop.toggles:
-            if k not in given:
-                states.append(bool(hcfg[k]))
-        return states
-
-    def _toggle_all(self):
-        want = bool(self.master_on.get())
+    def _enable_all_fixes(self):
         dh = build.dive_harder_on()
-        given = hop.yielded()
-        opt_changes = {k: want for k in self.flags if not (dh and k in self.dh_rows)}
-        hop_changes = {k: want for k in self.hop.toggles if k not in given}
-
-        def action():
-            build.set_carry_vehicle(want)
-            build.set_commend_friends(want)
-            if opt_changes:
-                options.save(opt_changes)
-            if hop_changes:
-                hop.save(hop_changes)
-            build.write_live_options()
-            if build.game_running():
-                return "已全部打开（游戏内立即生效）。" if want else "已全部关闭（游戏内立即生效）。"
-            if build.status() in ("on", "old"):
-                return "已全部打开，下次进游戏生效。" if want else "已全部关闭，下次进游戏生效。"
-            return "已保存，打开「核心」开关时一起装。"
-
-        self.app.run(action)
+        changes = {k: True for k in self.FIX_KEYS if not (dh and k in self.dh_rows)}
+        if changes:
+            apply(self.app, changes)
 
     # ------------------------------------------------------------ 刷新星球 / 报复关 / 丢装备 / 补给键
     def set_key(self, value):
@@ -405,8 +366,8 @@ class ModPage(Page):
 
     def sync(self):
         on = self.app.mod_on()
-        live = on and not self.app.busy
-        self.off_row.setVisible(self.app.state["script"] is not None and not on)
+        live = not self.app.busy
+        self.sync_core()
         self._sync_obsidian()
         for w in self.controls:
             w.set_enabled(live)
@@ -445,7 +406,7 @@ class ModPage(Page):
         self.seg_key.allowed = self.live_actions if self.live_actions is not None else None
         self.seg_key.set_enabled(live and cfg["refresh"])
         self.seg_key.update()
-        self.btn_refresh.set_enabled(live and bool(self.app.state["running"]))
+        self.btn_refresh.set_enabled(on and live and bool(self.app.state["running"]))
         dh = build.dive_harder_on()
         for key, (toggle, note) in self.dh_rows.items():
             if dh:
@@ -463,14 +424,3 @@ class ModPage(Page):
             hint = ""
         self.key_hint.config(text=hint)
         self.key_hint.setVisible(bool(hint))
-        states = self._toggle_states(cfg, dh)
-        if states:
-            if not self._master_inited:
-                self._master_inited = True
-                self.master_on.set(all(states))
-            elif all(states):
-                if not self.master_on.get():
-                    self.master_on.set(True)
-            elif not any(states):
-                if self.master_on.get():
-                    self.master_on.set(False)
