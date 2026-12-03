@@ -108,10 +108,10 @@ def summary(data):
             owners.add(short)
     parts = []
     if n_common:
-        parts.append(f"全部武器 {n_common} 项")
+        parts.append(T("全部武器 {0} 项", n_common))
     if owners:
-        parts.append(f"{len(owners)} 把武器 {sum(len(f) for f in ov.values())} 项")
-    return "，".join(parts) or "全原版"
+        parts.append(T("{0} 把武器 {1} 项", len(owners), sum(len(f) for f in ov.values())))
+    return tr("，").join(parts) or tr("全原版")
 
 
 def _upgrade_text(items):

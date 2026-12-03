@@ -107,8 +107,8 @@ CURSOR_STATE = {"on": ("已替换", ui.GOOD), "old": ("待更新", ui.WARN), "of
 class CursorPage(Page):
     key = "cursor"
     tab = "指针"
-    when = "需先关闭游戏；装好后重新打开游戏生效"
-    when_color = ui.MINT
+    when = "要先关游戏 · 装好后重新打开游戏生效"
+    when_color = ui.DISABLED
 
     def build(self):
         cfg = cursor_mod.load()
@@ -150,7 +150,7 @@ class CursorPage(Page):
         lay.addStretch(1)
         card.add(w)
 
-        self.btn_install = ui.Button(None, "装到游戏里", self.install, kind="primary")
+        self.btn_install = ui.Button(None, "应用到游戏", self.install, kind="primary")
         self.btn_restore = ui.Button(None, "恢复原版", self.restore)
         card.add(ui.line(self.btn_install, 14, self.btn_restore), top=18)
         self.hint = card.add(ui.text(card.body, "", muted=True, size=9), top=10)

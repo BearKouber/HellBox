@@ -1144,17 +1144,17 @@ class Tag(QWidget):
 
     def __init__(self, parent, text, fill=YELLOW, font=None):
         super().__init__(parent)
-        self._text, self.fill = text, fill
+        self._text, self.fill = _tr(text), fill
         self.setFont(font or f_pixel(9))
         f = self.font()
-        self.setFixedSize(_tw(f, text) + 20 + 4, _lh(f) + 6 + 4)
+        self.setFixedSize(_tw(f, self._text) + 20 + 4, _lh(f) + 6 + 4)
 
     def set_text(self, text, fill=None):
-        self._text = text
+        self._text = _tr(text)
         if fill is not None:
             self.fill = fill
         f = self.font()
-        self.setFixedSize(_tw(f, text) + 20 + 4, _lh(f) + 6 + 4)
+        self.setFixedSize(_tw(f, self._text) + 20 + 4, _lh(f) + 6 + 4)
         self.update()
 
     def paintEvent(self, _e):

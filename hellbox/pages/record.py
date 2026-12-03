@@ -94,7 +94,7 @@ def _when_text(ts):
 class RecordPage(Page):
     key = "record"
     tab = "录制"
-    when = "开着时每局自动录，可在战绩里回放"
+    when = "立即生效 · 开着时每局自动录，可在战绩里回放"
 
     def build(self):
         # 2026-11-28 用户：说明文字删了以后开关那块太空 → Claude 重排：两张通栏卡片，统一用「名字 + 右边控件」的行，

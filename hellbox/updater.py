@@ -20,6 +20,7 @@ import urllib.request
 import zipfile
 
 import places
+from i18n import T, tr
 
 REPO = "BearKouber/HellBox"
 API = f"https://api.github.com/repos/{REPO}/releases/latest"
@@ -54,13 +55,13 @@ def check(current):
         with _get(API) as r:
             data = json.loads(r.read().decode("utf-8"))
     except OSError as e:
-        raise UpdateError(f"连不上 GitHub（{e}）。可以稍后再试，或点「发布页」手动下载。") from e
+        raise UpdateError(T("连不上 GitHub（{0}）。可以稍后再试，或点「发布页」手动下载。", e)) from e
     except ValueError as e:
-        raise UpdateError("GitHub 返回的内容看不懂，稍后再试。") from e
+        raise UpdateError(tr("GitHub 返回的内容看不懂，稍后再试。")) from e
     tag = data.get("tag_name") or ""
     latest = parse_version(tag)
     if latest is None:
-        raise UpdateError(f"认不出最新版本号：{tag}")
+        raise UpdateError(T("认不出最新版本号：{0}", tag))
     asset = None
     for a in data.get("assets") or []:
         name = a.get("name") or ""
@@ -86,7 +87,7 @@ def download(info, progress=None):
     """下载新版 zip 到临时文件夹，核对大小和 sha256。返回 zip 路径。"""
     url = info.get("zip_url")
     if not url:
-        raise UpdateError("最新版里没有安装包，请点「发布页」手动下载。")
+        raise UpdateError(tr("最新版里没有安装包，请点「发布页」手动下载。"))
     os.makedirs(WORK, exist_ok=True)
     path = os.path.join(WORK, os.path.basename(url.split("?")[0]) or "HellBox.zip")
     part = path + ".part"
@@ -105,11 +106,11 @@ def download(info, progress=None):
                 if progress and total:
                     progress(got, total)
     except OSError as e:
-        raise UpdateError(f"下载没完成（{e}）。可以再点一次，或点「发布页」手动下载。") from e
+        raise UpdateError(T("下载没完成（{0}）。可以再点一次，或点「发布页」手动下载。", e)) from e
     if info.get("size") and got != info["size"]:
-        raise UpdateError(f"下载的文件大小不对（{got} / {info['size']} 字节），再点一次试试。")
+        raise UpdateError(T("下载的文件大小不对（{0} / {1} 字节），再点一次试试。", got, info["size"]))
     if info.get("sha256") and h.hexdigest() != info["sha256"]:
-        raise UpdateError("下载的文件和发布页写的校验码对不上，没有安装。再点一次试试。")
+        raise UpdateError(tr("下载的文件和发布页写的校验码对不上，没有安装。再点一次试试。"))
     os.replace(part, path)
     return path
 
@@ -126,29 +127,29 @@ def unpack(zip_path):
             for name in z.namelist():
                 target = os.path.realpath(os.path.join(dest, name))
                 if target != root and not target.startswith(root + os.sep):
-                    raise UpdateError(f"安装包里有奇怪的路径：{name}")
+                    raise UpdateError(T("安装包里有奇怪的路径：{0}", name))
             z.extractall(dest)
     except zipfile.BadZipFile as e:
-        raise UpdateError("安装包坏了，再点一次试试。") from e
+        raise UpdateError(tr("安装包坏了，再点一次试试。")) from e
     for d, _dirs, files in os.walk(dest):
         if "HellBox.exe" in files and os.path.isdir(os.path.join(d, "mod")):
             return d
-    raise UpdateError("安装包里没找到 HellBox.exe。")
+    raise UpdateError(tr("安装包里没找到 HellBox.exe。"))
 
 
 def can_self_update(app_dir):
     """能不能自动更新；不能时返回原因。"""
     if not getattr(sys, "frozen", False):
-        return "现在是源码运行，不能自动更新。"
+        return tr("现在是源码运行，不能自动更新。")
     if os.path.isfile(os.path.join(app_dir, "mod", "data_full")):
-        return "全数据版不自动更新（会被公开版覆盖），请手动换新版。"
+        return tr("全数据版不自动更新（会被公开版覆盖），请手动换新版。")
     probe = os.path.join(app_dir, ".hellbox-write-test")
     try:
         with open(probe, "w") as f:
             f.write("1")
         os.remove(probe)
     except OSError:
-        return "HellBox 所在的文件夹写不进去，请手动换新版（或把 HellBox 放到别的文件夹）。"
+        return tr("HellBox 所在的文件夹写不进去，请手动换新版（或把 HellBox 放到别的文件夹）。")
     return None
 
 

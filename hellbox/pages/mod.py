@@ -50,7 +50,7 @@ ROW_NAMES = {}
 class ModPage(Page):
     key = "mod"
     tab = "功能"
-    when = "游戏运行时也能修改，立即生效"
+    when = "立即生效 · 游戏运行时也能修改"
 
     def build(self):
         cfg = options.load()
@@ -117,7 +117,7 @@ class ModPage(Page):
                  "按着开火时不装；正在装的这一发开枪打断不了（翻滚、冲刺、切枪可以）。不改装填速度和弹药。", credit=HALFSUGAR)
         self._dh_row(mission, "自动定位任务位置", "黄色问号表示的未定位目标一开局就显示在地图上。当客机时：房主也装了 HellBox（或开着分屏）才生效。", "dh_hidden", OCT)
         mission.add(ui.text(mission.body, "带箱子上车、丢支援装备、补给背包自己用、自动定位任务位置、分屏：当客机时，"
-                                          "只在房主也装了 HellBox（或开着分屏）的房间生效；自己当房主、单机、本机多人照常用。",
+                                          "跟随房主（房主装了 HellBox 或开着分屏时生效）；自己当房主、单机、本机多人照常用。",
                             muted=True, size=9), top=8)
         self.view.row(mission)
 

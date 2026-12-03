@@ -67,8 +67,8 @@ def short(item):
 class CharacterPage(Page):
     key = "character"
     tab = "潜兵"
-    when = "需要游戏正在运行才能修改，改完立即保存"
-    when_color = ui.YELLOW
+    when = "立即生效 · 需要游戏正在运行，改完点「应用」保存"
+    when_color = ui.MINT
 
     def build(self):
         self.st = None

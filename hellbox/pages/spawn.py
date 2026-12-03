@@ -46,7 +46,7 @@ CAP_VALUES = tuple(range(16, 301, 4)) + (-1,)
 
 def cap_label(v):
     v = int(v)
-    return "破限 ⚠" if v < 0 else ("16（原版）" if v == 16 else T("{0} 只", v))
+    return tr("破限") if v < 0 else (tr("16（原版）") if v == 16 else T("{0} 只", v))
 
 KEYS = {"g": ("g", "multg", "glogic", "gmap", "gcap"),
         "a": ("a", "mult", "alogic", "amap", "acap"),

@@ -43,7 +43,7 @@ class KeyCap(QWidget):
 class VoicePage(Page):
     key = "voice"
     tab = "语音"
-    when = "游戏运行时也能修改，立即生效"
+    when = "立即生效 · 游戏运行时也能修改"
 
     def build(self):
         cfg = options.load()

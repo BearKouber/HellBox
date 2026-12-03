@@ -9,21 +9,24 @@ from pages.base import Page
 from pages.hop_rows import HopRows, numbers
 from pages.options_widgets import apply
 try:
-    from i18n import tr
+    from i18n import T, tr
 except ImportError:
     def tr(s):
         return s
 
+    def T(template, *args, **kw):
+        return template.format(*args, **kw)
+
 LHGRZR = "来自 Lhgrzr"
 OCT = "来自 Oct0pu5"
 DH_YIELD = "此项已由 DH 提供"
-PING_WINDOWS = [(n, f"{n} 次") for n in options.PING_WINDOWS]
+PING_WINDOWS = [(n, T("{0} 次", n)) for n in options.PING_WINDOWS]
 
 
 class DisplayPage(Page):
     key = "display"
     tab = "显示"
-    when = "游戏运行时也能修改，立即生效；只影响你自己的画面"
+    when = "立即生效 · 只影响你自己的画面"
 
     def build(self):
         h = self.hop = HopRows(self)

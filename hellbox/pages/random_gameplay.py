@@ -10,6 +10,15 @@ import random
 from pages import custom_modifiers as cm
 from pages import mod_registry as mr
 
+try:
+    from i18n import T, tr
+except ImportError:
+    def tr(s):
+        return s
+
+    def T(template, *args, **kw):
+        return template.format(*args, **kw)
+
 # ---------------------------------------------------------------- 14 套官方整合创意模式（极短预设 ID 1..14）
 OFFICIAL_MODES = [
     {
@@ -415,9 +424,10 @@ def generate_random_gameplay(style="chaos", count=None, seed=None, allow_boss=Tr
         payload["rules"] = rules_acc
     payload = cm.normalize_payload(payload)
 
-    prefix = rng.choice(_TITLE_PREFIX.get(style, _TITLE_PREFIX["chaos"]))
-    core_name = "×".join(picked[:2]) if len(picked) >= 2 else (picked[0] if picked else "随机")
-    name = f"{prefix}·{core_name}"[:22]
-    desc = "随机词条：" + "、".join(picked)
-    meta = {"name": name, "desc": desc[:60], "color_idx": rng.randrange(len(cm.CARD_COLORS))}
+    prefix = tr(rng.choice(_TITLE_PREFIX.get(style, _TITLE_PREFIX["chaos"])))
+    picked_t = [tr(x) for x in picked]
+    core_name = " × ".join(picked_t[:2]) if len(picked_t) >= 2 else (picked_t[0] if picked_t else tr("随机"))
+    name = f"{prefix} · {core_name}"[:24]
+    desc = T("随机词条：{0}", tr("、").join(picked_t))
+    meta = {"name": name, "desc": desc[:64], "color_idx": rng.randrange(len(cm.CARD_COLORS))}
     return meta, payload, picked

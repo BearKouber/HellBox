@@ -309,7 +309,7 @@ class AboutPage(Page):
             return [line(r) for r in logbook.entries()[-200:]]
 
         def done(ok, lines):
-            text = "\n".join(head + (lines if ok else [f"(读日志失败：{lines})"]))
+            text = "\n".join(head + (lines if ok else [T("(读日志失败：{0})", lines)]))
             QGuiApplication.clipboard().setText(text)
             self.app.say("诊断信息已复制，可直接粘贴到群聊中。", "ok")
 

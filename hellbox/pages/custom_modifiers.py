@@ -216,33 +216,33 @@ def mech_summary(raw):
         return tr("全原版")
     parts = []
     if m["boss_on"]:
-        trig = (f"每{m['boss_kills']}杀" if m["boss_trigger"] == "kills" else f"每{m['boss_interval']}秒")
-        parts.append(f"Boss入侵({trig}/N{m['boss_min_diff']}+)")
+        trig = (T("每 {0} 杀", m["boss_kills"]) if m["boss_trigger"] == "kills" else T("每 {0} 秒", m["boss_interval"]))
+        parts.append(T("Boss 入侵（{0} / N{1}+）", trig, m["boss_min_diff"]))
     if m["hit_ammo_on"]:
-        mode = "击杀回满" if m["hit_ammo_mode"] == "kill_refill" else f"弹匣×{m['hit_ammo_mag']:g}"
-        parts.append(f"命中补给({mode})")
+        mode = tr("击杀回满") if m["hit_ammo_mode"] == "kill_refill" else T("弹匣 ×{0:g}", m["hit_ammo_mag"])
+        parts.append(T("命中补给（{0}）", mode))
     if m["marksman_on"]:
-        parts.append(f"精确打击(弱点×{m['marksman_crit']:g})")
+        parts.append(T("精确打击（弱点 ×{0:g}）", m["marksman_crit"]))
     if m["boots_on"]:
-        parts.append(f"侦察兵(受伤×{m['boots_dmg_taken']:g})")
+        parts.append(T("侦察兵（受伤 ×{0:g}）", m["boots_dmg_taken"]))
     if m["wga_on"]:
-        parts.append("以牙还牙")
+        parts.append(tr("以牙还牙"))
     if abs(m["ff_mult"] - 1.0) > 1e-6:
-        parts.append(f"友伤×{m['ff_mult']:g}")
+        parts.append(T("友伤 ×{0:g}", m["ff_mult"]))
     if m["reload_surprise"]:
-        parts.append("换弹惊喜")
+        parts.append(tr("换弹惊喜"))
     if m["sidearm"] == "saber":
-        parts.append("副武器军刀")
+        parts.append(tr("副武器军刀"))
     if m["drop_on"]:
-        parts.append(f"空投(每{m['drop_interval']}秒)")
+        parts.append(T("空投（每 {0} 秒）", m["drop_interval"]))
     if m["emp_on"]:
-        parts.append(f"EMP(每{m['emp_interval']}秒)")
+        parts.append(T("EMP（每 {0} 秒）", m["emp_interval"]))
     if m["env_mode"] == "ghost_town":
-        parts.append("鬼城")
+        parts.append(tr("鬼城"))
     elif m["env_mode"] == "blackout":
-        parts.append(f"周期停电({m['blackout_interval']}s/{m['blackout_duration']}s)")
+        parts.append(T("周期停电（{0}s / {1}s）", m["blackout_interval"], m["blackout_duration"]))
     if m["enemy_dense"]:
-        parts.append("敌人密集")
+        parts.append(tr("敌人密集"))
     return tr("、").join(parts) or tr("全原版")
 
 
@@ -401,41 +401,41 @@ def world_summary(raw):
         return tr("全原版")
     parts = []
     if abs(w["time_scale"] - 1.0) > 1e-6 or w["time_mode"] != "fixed":
-        tm_zh = dict(TIME_MODES).get(w["time_mode"], "")
+        tm_zh = tr(dict(TIME_MODES).get(w["time_mode"], ""))
         ts = f"×{w['time_scale']:g}" if abs(w["time_scale"] - 1.0) > 1e-6 else ""
-        parts.append(f"时间流速{ts}" + (f"({tm_zh})" if w["time_mode"] != "fixed" else ""))
+        parts.append(T("时间流速 {0}", ts) + (f" ({tm_zh})" if w["time_mode"] != "fixed" else ""))
     if w["tod_mode"] == "cycle":
-        parts.append(f"昼夜循环({w['tod_cycle_sec']}秒/天)")
+        parts.append(T("昼夜循环（{0} 秒/天）", w["tod_cycle_sec"]))
     elif w["tod_mode"] != "vanilla":
-        parts.append(dict(TOD_MODES).get(w["tod_mode"], w["tod_mode"]))
+        parts.append(tr(dict(TOD_MODES).get(w["tod_mode"], w["tod_mode"])))
     if w["weather"] != "vanilla":
-        parts.append("天气:" + dict(WEATHER_MODES).get(w["weather"], w["weather"]))
+        parts.append(T("天气：{0}", tr(dict(WEATHER_MODES).get(w["weather"], w["weather"]))))
     if w["garrison_mode"] != "off":
-        gm = "接近伏击" if w["garrison_mode"] == "approach" else "开局满驻"
-        gs = {"mixed": "混编", "heavy": "重甲", "rush": "突袭", "boss": "含Boss"}.get(w["garrison_style"], "")
-        parts.append(f"任务点驻军({gm}/{w['garrison_count']}只{gs})")
+        gm = tr("接近伏击" if w["garrison_mode"] == "approach" else "开局满驻")
+        gs = tr({"mixed": "混编", "heavy": "重甲", "rush": "突袭", "boss": "含 Boss"}.get(w["garrison_style"], ""))
+        parts.append(T("任务点驻军（{0} / {1} 只 {2}）", gm, w["garrison_count"], gs))
     if w["extract_time"] != 90:
-        parts.append(f"撤离{w['extract_time']}秒")
+        parts.append(T("撤离 {0} 秒", w["extract_time"]))
     if abs(w["obj_hold_speed"] - 1.0) > 1e-6:
-        parts.append(f"占点速度×{w['obj_hold_speed']:g}")
+        parts.append(T("占点速度 ×{0:g}", w["obj_hold_speed"]))
     if abs(w["patrol_freq"] - 1.0) > 1e-6 or abs(w["patrol_max"] - 1.0) > 1e-6:
-        parts.append(f"巡逻(间隔×{w['patrol_freq']:g}/上限×{w['patrol_max']:g})")
+        parts.append(T("巡逻（间隔 ×{0:g} / 上限 ×{1:g}）", w["patrol_freq"], w["patrol_max"]))
     if abs(w["wave_speed"] - 1.0) > 1e-6:
-        parts.append(f"警报波次×{w['wave_speed']:g}")
+        parts.append(T("警报波次 ×{0:g}", w["wave_speed"]))
     if w["despawn_dist"] != 40:
-        parts.append(f"脱战距离{w['despawn_dist']}m")
+        parts.append(T("脱战距离 {0}m", w["despawn_dist"]))
     if abs(w["terrain_slow"] - 1.0) > 1e-6:
-        parts.append("无视雪水减速" if w["terrain_slow"] == 0 else f"雪水减速×{w['terrain_slow']:g}")
+        parts.append(tr("无视雪水减速") if w["terrain_slow"] == 0 else T("雪水减速 ×{0:g}", w["terrain_slow"]))
     if abs(w["carry_slow"] - 1.0) > 1e-6:
-        parts.append("搬箱不减速" if w["carry_slow"] == 0 else f"搬箱减速×{w['carry_slow']:g}")
+        parts.append(tr("搬箱不减速") if w["carry_slow"] == 0 else T("搬箱减速 ×{0:g}", w["carry_slow"]))
     if w["confuse_mode"] != "off":
-        parts.append(dict(CONFUSE_MODES).get(w["confuse_mode"], w["confuse_mode"]))
+        parts.append(tr(dict(CONFUSE_MODES).get(w["confuse_mode"], w["confuse_mode"])))
     if abs(w["status_mult"] - 1.0) > 1e-6:
-        parts.append(f"火毒状态×{w['status_mult']:g}")
+        parts.append(T("火毒状态 ×{0:g}", w["status_mult"]))
     if w["cam_dist"] != 17:
-        parts.append(f"镜头距离{w['cam_dist']}m")
+        parts.append(T("镜头距离 {0}m", w["cam_dist"]))
     if w["cam_spin"] != "0":
-        parts.append("镜头:" + dict(CAM_SPIN_MODES).get(w["cam_spin"], w["cam_spin"]))
+        parts.append(T("镜头：{0}", tr(dict(CAM_SPIN_MODES).get(w["cam_spin"], w["cam_spin"]))))
     return tr("、").join(parts) or tr("全原版")
 
 
@@ -636,97 +636,97 @@ def clean_rules(raw, limit=MAX_RULES, dedup=False):
 
 
 def rule_text(r):
-    ev = RULE_EVENT_LABEL.get(r["event"], r["event"])
+    ev = tr(RULE_EVENT_LABEL.get(r["event"], r["event"]))
     if r["event"] == "timer":
-        ev = f"每 {max(5, r['cd'] or 30)} 秒"
+        ev = T("每 {0} 秒", max(5, r["cd"] or 30))
     cond = r.get("cond", "always")
     cval = r.get("cond_val", 0)
     ctext = ""
     if cond == "hp_below":
-        ctext = f"且血量<{cval}%"
+        ctext = T(" 且血量 < {0}%", cval)
     elif cond == "var_ge":
-        ctext = f"且变量≥{cval}"
+        ctext = T(" 且变量 ≥ {0}", cval)
     elif cond == "has_tag":
-        ctext = f"且有标签#{cval}"
+        ctext = T(" 且有标签 #{0}", cval)
     elif cond == "dist_teammate_gt":
-        ctext = f"且距队友>{cval}m"
+        ctext = T(" 且距队友 > {0}m", cval)
     elif cond == "dist_extract_gt":
-        ctext = f"且距撤离点>{cval}m"
+        ctext = T(" 且距撤离点 > {0}m", cval)
     elif cond == "night_only":
-        ctext = "且处于黑夜"
+        ctext = tr(" 且处于黑夜")
     elif cond == "is_vip":
-        ctext = "且触发者为VIP"
+        ctext = tr(" 且触发者为 VIP")
     elif cond == "vip_hp_below":
-        ctext = f"且VIP血量<{cval}%"
+        ctext = T(" 且 VIP 血量 < {0}%", cval)
     tgt = r.get("target", "self")
-    ttext = "" if tgt == "self" else f"对[{RULE_TARGET_LABEL.get(tgt, tgt)}]"
+    ttext = "" if tgt == "self" else T("对 [{0}] ", tr(RULE_TARGET_LABEL.get(tgt, tgt)))
     act = r["action"]
     val = r["val"]
     dur = r["dur"]
     if act == "heal_pct":
-        atext = f"回血 {val}%"
+        atext = T("回血 {0}%", val)
     elif act == "refill_mag":
-        atext = "补满当前弹匣" if val >= 100 else f"当前弹匣 +{val}%"
+        atext = tr("补满当前弹匣") if val >= 100 else T("当前弹匣 +{0}%", val)
     elif act == "refill_ammo":
-        atext = f"备弹 +{val} 匣"
+        atext = T("备弹 +{0} 匣", val)
     elif act == "reduce_cd":
-        atext = f"全战备冷却 -{val}秒"
+        atext = T("全战备冷却 -{0} 秒", val)
     elif act == "dmg_buff":
-        atext = f"伤害 +{val}%" + (f"({dur}秒)" if dur > 0 else "(整局叠层)")
+        atext = T("伤害 +{0}%", val) + (T(" ({0} 秒)", dur) if dur > 0 else tr(" (整局叠层)"))
     elif act == "speed_buff":
-        atext = f"移速 +{val}%" + (f"({dur}秒)" if dur > 0 else "(整局叠层)")
+        atext = T("移速 +{0}%", val) + (T(" ({0} 秒)", dur) if dur > 0 else tr(" (整局叠层)"))
     elif act == "drop_strat":
-        sname = RULE_DROP_LABEL.get(RULE_DROP_BY_ID.get(val, ""), "补给箱")
-        atext = f"原地落「{sname}」"
+        sname = tr(RULE_DROP_LABEL.get(RULE_DROP_BY_ID.get(val, ""), "补给箱"))
+        atext = T("原地落「{0}」", sname)
     elif act == "spawn_boss":
-        atext = f"刷出 {max(1, val)} 只 Boss"
+        atext = T("刷出 {0} 只 Boss", max(1, val))
     elif act == "god_brief":
-        atext = f"无敌 {max(1, val)} 秒"
+        atext = T("无敌 {0} 秒", max(1, val))
     elif act == "random_weapon":
-        atext = "随机换枪"
+        atext = tr("随机换枪")
     elif act == "bullet_time":
-        atext = f"子弹时间(0.35×) {max(1, val)} 秒"
+        atext = T("子弹时间 (0.35×) {0} 秒", max(1, val))
     elif act == "confuse_brief":
-        atext = f"精神反转 {max(1, val)} 秒"
+        atext = T("精神反转 {0} 秒", max(1, val))
     elif act == "ambush_here":
-        atext = f"身边伏击刷 {max(1, val)} 只怪"
+        atext = T("身边伏击刷 {0} 只怪", max(1, val))
     elif act == "flash_night":
-        atext = f"瞬间黑夜 {max(1, val)} 秒"
+        atext = T("瞬间黑夜 {0} 秒", max(1, val))
     elif act == "add_var":
-        atext = f"计数器 +{max(1, val)}"
+        atext = T("计数器 +{0}", max(1, val))
     elif act == "set_tag":
-        atext = f"挂上标签#{max(1, val)}" + (f"({dur}s)" if dur > 0 else "")
+        atext = T("挂上标签 #{0}", max(1, val)) + (f" ({dur}s)" if dur > 0 else "")
     elif act == "clear_tag":
-        atext = f"清除标签#{max(1, val)}"
+        atext = T("清除标签 #{0}", max(1, val))
     elif act == "shrink_zone":
-        atext = f"安全圈收缩 {max(5, val)}m"
+        atext = T("安全圈收缩 {0}m", max(5, val))
     elif act == "roll_pool":
-        atext = "抽随机事件奖池"
+        atext = tr("抽随机事件奖池")
     elif act == "swap_pos":
-        atext = "随机互换队友位置"
+        atext = tr("随机互换队友位置")
     elif act == "dive_boom":
-        atext = f"原地冲击波({val}伤)"
+        atext = T("原地冲击波 ({0} 伤)", val)
     elif act == "scale_target":
-        atext = f"体型变为 {max(40, val)}%"
+        atext = T("体型变为 {0}%", max(40, val))
     elif act == "heal_vip":
-        atext = f"治疗 VIP {max(1, val)}%"
+        atext = T("治疗 VIP {0}%", max(1, val))
     elif act == "transfer_vip":
-        atext = "随机更换 VIP"
+        atext = tr("随机更换 VIP")
     elif act == "gravity_push":
-        atext = f"震荡击飞周围敌人({val}伤)"
+        atext = T("震荡击飞周围敌人 ({0} 伤)", val)
     elif act == "spawn_mines":
-        atext = "原地空投地雷阵"
+        atext = tr("原地空投地雷阵")
     elif act == "orbital_rain":
-        atext = f"轨道炮雨 ×{max(1, val)}"
+        atext = T("轨道炮雨 ×{0}", max(1, val))
     else:
         atext = f"{act}({val})"
     extra = []
     if r["chance"] < 100:
-        extra.append(f"{r['chance']}%概率")
+        extra.append(T("{0}% 概率", r["chance"]))
     if r["cd"] > 0 and r["event"] != "timer":
         extra.append(f"CD {r['cd']}s")
-    tail = f"（{'，'.join(extra)}）" if extra else ""
-    return f"当[{ev}]{ctext} → {ttext}{atext}{tail}"
+    tail = T("（{0}）", tr("，").join(extra)) if extra else ""
+    return T("当 [{0}]{1} → {2}{3}{4}", ev, ctext, ttext, atext, tail)
 
 
 def rules_summary(raw):
@@ -953,7 +953,7 @@ def _put_f100(buf, f):
     """常见两位小数倍率/数值用 zigzag varint(round(f*100)) 存，仅 1~2 字节。"""
     v = _safe_float(f)
     if v is None:
-        raise ValueError(f"非法浮点数值：{f}")
+        raise ValueError(T("非法浮点数值：{0}", f))
     q = int(round(v * 100.0))
     if abs(q / 100.0 - v) < 1e-5 and -1000000 <= q <= 1000000:
         buf.append(0)
@@ -963,7 +963,7 @@ def _put_f100(buf, f):
         try:
             buf.extend(struct.pack("<f", v))
         except (OverflowError, struct.error):
-            raise ValueError(f"浮点数值超出范围：{f}")
+            raise ValueError(T("浮点数值超出范围：{0}", f))
 
 
 def _get_f100(data, pos):
@@ -1061,7 +1061,7 @@ def _base_to_bytes(s, amap, base):
     n = 0
     for ch in s:
         if ch not in amap:
-            raise ValueError(f"包含无法识别的字符：{ch}")
+            raise ValueError(T("包含无法识别的字符：{0}", ch))
         n = n * base + amap[ch]
     if n <= 1:
         raise ValueError("代码内容无效")
@@ -1453,7 +1453,7 @@ def _unpack_body(body):
             fid, pos = _get_varint(body, pos)
             spec = MECH_BY_ID.get(fid)
             if not spec:
-                raise ValueError(f"未知机制字段 ID={fid}（请更新 HellBox）")
+                raise ValueError(T("未知机制字段 ID={0}（请更新 HellBox）", fid))
             _id, key, typ, _def, _lab = spec
             if typ == "bool":
                 if pos >= len(body):
@@ -1500,7 +1500,7 @@ def _unpack_body(body):
             fid, pos = _get_varint(body, pos)
             spec = WORLD_BY_ID.get(fid)
             if not spec:
-                raise ValueError(f"未知世界规则字段 ID={fid}（请更新 HellBox）")
+                raise ValueError(T("未知世界规则字段 ID={0}（请更新 HellBox）", fid))
             _id, key, typ, _def, _lab = spec
             if typ == "int":
                 wd[key], pos = _get_varint(body, pos)
@@ -1522,7 +1522,7 @@ def _unpack_body(body):
             pid, pos = _get_varint(body, pos)
             meta2 = mr.PARAM_BY_ID.get(pid)
             if not meta2:
-                raise ValueError(f"未知永久参数 ID={pid}（请升级 HellBox）")
+                raise ValueError(T("未知永久参数 ID={0}（请升级 HellBox）", pid))
             key = meta2["key"]
             typ = meta2["type"]
             if typ == "bool":
@@ -1584,7 +1584,7 @@ def _unpack_body(body):
             tspec = mr.BIND_TARGET_BY_ID.get(tid)
             espec = mr.BIND_EFFECT_BY_ID.get(eid)
             if not tspec or not espec:
-                raise ValueError(f"未知自由合体项 T={tid}/E={eid}（请升级 HellBox）")
+                raise ValueError(T("未知自由合体项 T={0}/E={1}（请升级 HellBox）", tid, eid))
             if espec[3] == "f100":
                 val, pos = _get_f100(body, pos)
             else:
@@ -1620,15 +1620,15 @@ def decode_code(code_str):
     """解码分享码，自动识别 P1（极短预设码）、H1（超短码）与 81（纯数字码）。返回 (meta, payload)。"""
     s = "".join((code_str or "").split()).replace("-", "")
     if len(s) < 3:
-        raise ValueError("代码太短，请粘贴完整的修正参数码。")
+        raise ValueError(tr("分享码太短，请粘贴完整的分享码。"))
     if s.startswith(("P1", "p1")) and s[2:].isdigit():
         from pages import random_gameplay as rg
         pid = int(s[2:])
         preset = rg.OFFICIAL_BY_PID.get(pid)
         if not preset:
-            raise ValueError(f"未找到官方模式预设 P1{pid}。")
+            raise ValueError(T("未找到官方模式预设 P1{0}。", pid))
         return (
-            {"name": preset["name"], "desc": preset["desc"], "color_idx": preset["color_idx"]},
+            {"name": tr(preset["name"]), "desc": tr(preset["desc"]), "color_idx": preset["color_idx"]},
             normalize_payload(copy.deepcopy(preset["payload"])),
         )
     if s.startswith(("H1", "h1")):
@@ -1636,28 +1636,28 @@ def decode_code(code_str):
     elif s.startswith("81") and s.isdigit():
         packet = _base_to_bytes(s[2:], {str(i): i for i in range(10)}, 10)
     else:
-        raise ValueError("无法识别的代码前缀（应以 H1、81 或 P1 开头）。")
+        raise ValueError(tr("无法识别的分享码前缀（应以 H1、81 或 P1 开头）。"))
     if len(packet) < 4:
-        raise ValueError("代码内容损坏。")
+        raise ValueError(tr("分享码内容损坏。"))
     blob, crc_bytes = packet[:-2], packet[-2:]
     want_crc = struct.unpack(">H", crc_bytes)[0]
     if _crc16(blob) != want_crc:
-        raise ValueError("代码校验不通过（可能漏复制了字符或打错字）。")
+        raise ValueError(tr("分享码校验不通过（可能漏复制了字符或打错字）。"))
     hdr = blob[0]
     ver = hdr & 0x0F
     if ver != 1:
-        raise ValueError(f"不支持的代码版本 v{ver}（请升级 HellBox）。")
+        raise ValueError(T("不支持的分享码版本 v{0}（请升级 HellBox）。", ver))
     compressed = bool(hdr & 0x10)
     try:
         raw_body = zlib.decompress(blob[1:]) if compressed else blob[1:]
     except zlib.error:
-        raise ValueError("代码压缩数据损坏。")
+        raise ValueError(tr("分享码压缩数据损坏。"))
     try:
         meta, payload = _unpack_body(raw_body)
     except ValueError:
         raise
     except (UnicodeDecodeError, struct.error, json.JSONDecodeError, KeyError, IndexError, OverflowError):
-        raise ValueError("代码数据格式损坏。")
+        raise ValueError(tr("分享码数据格式损坏。"))
     return meta, payload
 
 
@@ -1760,38 +1760,38 @@ def auto_name(payload):
         tags.extend(x.split(":")[0].split("/")[0].strip() for x in ms[:2])
     w = p.get("world") or {}
     if w.get("garrison_mode") and w["garrison_mode"] != "off":
-        tags.append("任务点驻军")
+        tags.append(tr("任务点驻军"))
     if w.get("tod_mode") == "cycle":
-        tags.append("昼夜循环")
+        tags.append(tr("昼夜循环"))
     if w.get("time_scale") or (w.get("time_mode") and w["time_mode"] != "fixed"):
-        tags.append("时间变速")
+        tags.append(tr("时间变速"))
     if w.get("weather") and w["weather"] != "vanilla":
-        tags.append(dict(WEATHER_MODES).get(w["weather"], "天气"))
+        tags.append(tr(dict(WEATHER_MODES).get(w["weather"], "天气")))
     if w.get("confuse_mode") and w["confuse_mode"] != "off":
-        tags.append("精神混乱")
+        tags.append(tr("精神混乱"))
     m = p.get("mechanics") or {}
     if m.get("boss_on"):
-        tags.append("Boss入侵")
+        tags.append(tr("Boss 入侵"))
     if m.get("hit_ammo_on"):
-        tags.append("命中补给")
+        tags.append(tr("命中补给"))
     if m.get("drop_on"):
-        tags.append("随机空投")
+        tags.append(tr("随机空投"))
     if m.get("env_mode") == "ghost_town":
-        tags.append("鬼城")
+        tags.append(tr("鬼城"))
     elif m.get("env_mode") == "blackout":
-        tags.append("周期停电")
+        tags.append(tr("周期停电"))
     if p.get("bindings"):
-        tags.append(f"{len(p['bindings'])}项合体")
+        tags.append(T("{0} 项合体", len(p["bindings"])))
     if p.get("rules"):
-        tags.append(f"{len(p['rules'])}条规则")
+        tags.append(T("{0} 条规则", len(p["rules"])))
     if p.get("weapon") or any(("strat_" + c) in p for c in ("blue", "red", "green", "vehicle", "yellow")):
-        tags.append("装备改数")
+        tags.append(tr("装备改数"))
     if p.get("enemy") or p.get("spawn"):
-        tags.append("敌军改数")
+        tags.append(tr("敌军改数"))
     if p.get("player"):
-        tags.append("潜兵强化")
+        tags.append(tr("潜兵强化"))
     uniq = list(dict.fromkeys(t for t in tags if t))
-    return " · ".join(uniq[:2]) if uniq else "自定义修正参数"
+    return " · ".join(uniq[:2]) if uniq else tr("自定义修正参数")
 
 
 def describe_modifier(payload):
@@ -1805,45 +1805,46 @@ def describe_modifier(payload):
                 continue
             parts = mr.mods_summary_by_cat(p["mods"], cat=cat_key)
             if parts:
-                lines.append(f"{cat_zh}：" + "；".join(parts))
+                lines.append(tr(cat_zh) + tr("：") + tr("；").join(parts))
     if "world" in p:
-        lines.append("世界：" + world_summary(p["world"]))
+        lines.append(tr("世界：") + world_summary(p["world"]))
     if "player" in p:
         from pages.player_editor import summary as p_sum
-        lines.append("潜兵：" + p_sum(p["player"]))
+        lines.append(tr("潜兵：") + p_sum(p["player"]))
     if "enemy" in p:
         from pages import data_blocks as db
-        lines.append("怪物：" + db.enemy_summary(p["enemy"]))
+        lines.append(tr("怪物：") + db.enemy_summary(p["enemy"]))
     if "spawn" in p:
         from pages import data_blocks as db
-        lines.append("出怪：" + db.spawn_summary(p["spawn"]))
+        lines.append(tr("出怪：") + db.spawn_summary(p["spawn"]))
     if "weapon" in p:
         from pages.weapon_editor import summary as w_sum
-        lines.append("武器：" + w_sum(p["weapon"]))
+        lines.append(tr("武器：") + w_sum(p["weapon"]))
     strat_names = {"blue": "蓝战备", "red": "红战备", "green": "绿战备", "vehicle": "载具", "yellow": "黄战备"}
     for cat, zh in strat_names.items():
         k = "strat_" + cat
         if k in p:
             from pages import strat_editor
-            lines.append(f"{zh}：" + strat_editor.summary(p[k]))
+            lines.append(tr(zh) + tr("：") + strat_editor.summary(p[k]))
     if "mechanics" in p:
-        lines.append("机制：" + mech_summary(p["mechanics"]))
+        lines.append(tr("机制：") + mech_summary(p["mechanics"]))
     for b in (p.get("bindings") or []):
-        lines.append("合体：" + mr.binding_text(b))
+        lines.append(tr("合体：") + mr.binding_text(b))
     for r in (p.get("rules") or []):
-        lines.append("规则：" + rule_text(r))
+        lines.append(tr("规则：") + rule_text(r))
     if not lines:
-        return ["（无改动，与原版相同）"]
+        return [tr("（无改动，与原版相同）")]
     if needs_boss_multi(p):
-        lines.append("联机前置：含 Boss 召唤，单人可直接玩；联机需开启「多人拓展」防野人缺包")
+        lines.append(tr("联机前置：含 Boss 召唤，单人可直接玩；联机需开 13 人房防野人缺包"))
     d_st, c_st = mr.calc_rating(p)
-    lines.append(f"平衡参考：难度 {'★' * d_st}{'☆' * (5 - d_st)}  |  整活混乱度 {'★' * c_st}{'☆' * (5 - c_st)}")
+    lines.append(T("平衡参考：难度 {0}/5 · 混乱度 {1}/5", d_st, c_st))
     return lines
 
 
 def short_desc(payload):
-    lines = [ln for ln in describe_modifier(payload) if not ln.startswith("平衡参考：")]
-    return "；".join(lines[:2]) if lines else "（无改动，与原版相同）"
+    ref = tr("平衡参考：")
+    lines = [ln for ln in describe_modifier(payload) if not ln.startswith(ref)]
+    return tr("；").join(lines[:2]) if lines else tr("（无改动，与原版相同）")
 
 
 # ---------------------------------------------------------------- 从当前数据页快照打包 / 反导

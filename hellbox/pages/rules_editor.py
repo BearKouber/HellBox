@@ -38,8 +38,8 @@ class RulesEditor:
         for start in range(0, len(rg.OFFICIAL_MODES), 5):
             rw, rl = ui.hbox(spacing=6)
             for m in rg.OFFICIAL_MODES[start:start + 5]:
-                btn = small_button(f"P1{m['pid']} {m['name']}", lambda mode=m: self._apply_official(mode))
-                ui.hover_help(btn, f"{m['name']}（极短码 P1{m['pid']}）", m["desc"])
+                btn = small_button(f"P1{m['pid']} {tr(m['name'])}", lambda mode=m: self._apply_official(mode))
+                ui.hover_help(btn, T("{0}（分享码 P1{1}）", tr(m["name"]), m["pid"]), m["desc"])
                 rl.addWidget(btn, 0, VC)
             rl.addStretch(1)
             self.official_card.add(rw, top=6)
@@ -49,13 +49,13 @@ class RulesEditor:
         for start in range(0, len(cm.RULE_TEMPLATES), 4):
             row_w, row_l = ui.hbox(spacing=6)
             for name, rdata in cm.RULE_TEMPLATES[start:start + 4]:
-                row_l.addWidget(small_button("＋ " + name, lambda rd=rdata: self._add_rule(copy.deepcopy(rd))), 0, VC)
+                row_l.addWidget(small_button(name, lambda rd=rdata: self._add_rule(copy.deepcopy(rd))), 0, VC)
             row_l.addStretch(1)
             tpl_card.add(row_w, top=6)
 
         # 规则列表卡片
         self.card = ui.Card(view, "ECA", "ECA 脚本规则（当 [事件] 且 [条件] → 对 [目标] 执行 [动作]）", fill=ui.MINT)
-        self.btn_add = small_button("＋ 空白规则", lambda: self._add_rule({
+        self.btn_add = small_button("空白规则", lambda: self._add_rule({
             "event": "kill", "cond": "always", "cond_val": 0, "target": "self",
             "action": "heal_pct", "val": 15, "dur": 0, "chance": 100, "cd": 1,
         }), kind="primary")
@@ -142,7 +142,7 @@ class RulesEditor:
 
         if not self.rules:
             self.body_lay.addWidget(ui.text(
-                None, "当前还没有触发规则。可以点上方「20 套官方创意模式」或「单条脑洞模板」快速试用，或点「＋ 空白规则」自由组合。",
+                None, "当前还没有触发规则。可以点上方「20 套官方预设」或「单条脑洞模板」快速试用，或点「空白规则」自由组合。",
                 muted=True, size=9))
             return
 

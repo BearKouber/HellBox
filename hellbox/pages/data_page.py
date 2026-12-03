@@ -48,15 +48,15 @@ class KindList(ui.Clickable):
         parts = []
         mods_st = mr.mods_summary_by_cat(self.page.data.get("mods"), cat=k)
         if mods_st:
-            parts.append(f"{len(mods_st)}项特性")
+            parts.append(T("{0}项特性", len(mods_st)))
         if k == "bindings":
             n_b = len(mr.clean_bindings(self.page.data.get("bindings")))
             if n_b:
-                parts.append(f"{n_b}项合体")
+                parts.append(T("{0}项合体", n_b))
         elif k == "strat":
             n_st = sum(1 for c in db.STRAT_CATS if self.page.data["live"].get("strat_" + c) is not None)
             if n_st:
-                parts.append(f"{n_st}类细改")
+                parts.append(T("{0}类细改", n_st))
         elif k in ("player", "enemy", "spawn", "weapon", "rules") and self.page.data["live"].get(k) is not None:
             cell = self.page.data["blocks"][k][self.page.data["live"][k]]
             if cell:
@@ -121,9 +121,9 @@ class DataPage(Page):
 
         self.btn_reset_all = _small("全部恢复原版", self.reset_simple)
         self.head_lay.addWidget(self.btn_reset_all, 0, VC)
-        self.btn_random_play = _small("🎲 随机玩法", self.open_random_gameplay, kind="primary")
-        self.btn_export_code = _small("导出修正参数码", self.export_modifier_code, kind="accent")
-        self.btn_import_code = _small("导入代码编辑", self.import_modifier_code)
+        self.btn_random_play = _small("随机玩法", self.open_random_gameplay, kind="primary")
+        self.btn_export_code = _small("导出分享码", self.export_modifier_code, kind="accent")
+        self.btn_import_code = _small("导入分享码", self.import_modifier_code)
         self.head_lay.addWidget(self.btn_random_play, 0, VC)
         self.head_lay.addSpacing(6)
         self.head_lay.addWidget(self.btn_import_code, 0, VC)
@@ -166,7 +166,7 @@ class DataPage(Page):
                 self.kon_dense_row = card.row(
                     "敌人可更密集",
                     ui.Toggle(None, self.v_kon_dense, command=self._kon_dense_flip),
-                    help="缩小全阵营敌人的排斥散开半径（cohesion=0、separation_radius=1、separation_factor=999、刷新间隔=0），让敌人能更密集扎堆。",
+                    help="让三个阵营的敌人都挤得更紧、更容易扎堆冲过来。",
                     name_w=120,
                 )
             self.simple_rows.append(self.view.row(card))
@@ -186,7 +186,7 @@ class DataPage(Page):
         # 全局搜索 + 只看已修改 + 码长预算条
         self.v_search = ui.Var("")
         self.search_entry = ui.Entry(None, self.v_search, width=22, font=ui.f_zh(9), pad=(6, 3))
-        self.search_entry.edit.setPlaceholderText("搜索全部玩法（支持中文/拼音，如 vip / yuyue / shibao / zhujun）")
+        self.search_entry.edit.setPlaceholderText(tr("搜索全部玩法（支持中文/拼音，如 vip / yuyue / shibao / zhujun）"))
         self.search_entry.edit.textChanged.connect(lambda _t: self.refill())
         self.v_only_mod = ui.Var(False)
         self.cb_only_mod = ui.CheckBox(None, "只看已改", self.v_only_mod, command=self.refill, font=ui.f_zh(9, True))
@@ -332,7 +332,7 @@ class DataPage(Page):
         card.row(
             "坦克增强",
             ui.Toggle(None, self.v_kon_tank, command=self._kon_tank_flip),
-            help="步兵战车移速 2.5→4、冲锋 4.5→5.5、转向 0.5→0.8、炮塔转速 0.2→0.5、警戒 15→40、射程 0~80（首选 40），并瞬间放出 35 只畸变人（吐兵间隔 0.01 秒）。",
+            help="步兵战车跑得更快、转得更快、80 米外就开炮，并一次放出 35 只畸形人。",
             name_w=120,
         )
         self.v_kon_tank_cd = ui.Var(k["tank_cd"])
@@ -348,14 +348,14 @@ class DataPage(Page):
         card.row(
             "出兵频率",
             self.sl_kon_tank_cd, 6, self.btn_kon_tank_cd,
-            help="调整步兵战车释放 35 只畸变人的冷却间隔，默认 16 秒 CD；可拖动调为无间隔、4~60 秒、仅一次或不释放。拖动时若未开「坦克增强」会自动开启。",
+            help="开着「坦克增强」时，坦克每隔多久放一次兵，默认 16 秒。拖动时会自动打开「坦克增强」。",
             name_w=120,
         )
         self.v_kon_tank_base = ui.Var(k["tank_base"])
         card.row(
             "增加坦克基数",
             ui.Toggle(None, self.v_kon_tank_base, command=self._kon_tank_base_flip),
-            help="生化人巡逻坦克同时存在上限从 1 提到 12，且 1 难度起即可刷出（建议配合上方「场上上限」拉大使用）。",
+            help="巡逻坦克同时最多 12 辆，低难度也会刷出（建议把上面的「场上上限」也拉大）。",
             name_w=120,
         )
         return card
@@ -373,10 +373,10 @@ class DataPage(Page):
         card.row(
             "增强模式",
             self.dd_kon_patrol, 8, self.btn_kon_patrol,
-            help="选择班长（榴弹兵）与军团士兵的增强方案，默认原版。非原版自动附带：发现距离 12→24、0 秒立即拉警报、敌人更密集（仅近战仅改军团士兵）。",
+            help="班长和军团士兵的打法，默认原版。非原版时巡逻发现距离翻倍、一发现就拉警报、更容易扎堆（仅近战只改军团士兵）。",
             name_w=120,
         )
-        card.add(ui.text(None, "非原版自动附带：巡逻发现距离 12→24、0 秒立即拉警报、允许更密集扎堆（仅近战只改军团士兵）。",
+        card.add(ui.text(None, "非原版时自动附带：发现距离翻倍、一发现就拉警报、敌人更容易扎堆（仅近战只改军团士兵）。",
                          muted=True, size=9), top=4)
         return card
 
@@ -603,7 +603,7 @@ class DataPage(Page):
         else:
             s = cm.encode_code(payload, None, fmt="short", include_meta=False)
             d_st, c_st = mr.calc_rating(payload)
-            self.budget_lab.config(text=f"超短码 {len(s)} 位 · 难度{'★' * d_st} 整活{'★' * c_st}", fg=ui.GOOD)
+            self.budget_lab.config(text=T("分享码 {0} 位 · 难度 {1}/5 · 混乱 {2}/5", len(s), d_st, c_st), fg=ui.GOOD)
 
     def pick(self, kind):
         self.kind = kind
@@ -627,7 +627,7 @@ class DataPage(Page):
         only_mod = bool(self.v_only_mod.get())
         self._update_budget()
 
-        title = f"搜索结果：{q}" if q else (f"{mr.CAT_NAME.get(cat, cat)} — {mr.CAT_DESC.get(cat, '')}")
+        title = T("搜索结果：{0}", q) if q else (f"{tr(mr.CAT_NAME.get(cat, cat))} — {tr(mr.CAT_DESC.get(cat, ''))}")
         self.list_card.title_lab.config(text=title)
 
         # 1. 上半区：自由合体矩阵 或 三层折叠特性卡片（支持跨分类搜索与只看已改）
@@ -674,7 +674,7 @@ class DataPage(Page):
         cells = self.data["blocks"][k]
         top, tl = ui.hbox()
         tl.setContentsMargins(8, 6, 8, 6)
-        head_lab = "ECA 脚本块：" if k == "rules" else f"{tr(db.TYPE_NAME[k])} 精细块："
+        head_lab = tr("ECA 脚本块：") if k == "rules" else T("{0} 精细块：", tr(db.TYPE_NAME[k]))
         tl.addWidget(ui.Label(head_lab, font=ui.f_zh(10, True)), 0, VC)
         tl.addWidget(ui.Label(cells[live]["name"] if live is not None else tr("原版"), font=ui.f_zh(10, True),
                               fg=ui.GOOD if live is not None else ui.MUTED), 0, VC)
@@ -684,9 +684,9 @@ class DataPage(Page):
         self.list_lay.addWidget(top)
         filled = [(i, c) for i, c in enumerate(cells) if c]
         if not filled:
-            hint = ("还没有 ECA 脚本块：点下面「＋ 新建脚本块」打开完整脚本工坊（内置 20 套官方创意模式一键载入）！"
+            hint = ("还没有 ECA 脚本块：点下面「新建脚本块」打开完整脚本工坊（内置 20 套官方预设一键载入）。"
                     if k == "rules" else
-                    "这一类还没有精细数值块。点「＋ 新建一块」可细改单个单位/武器/战备参数。")
+                    "这一类还没有精细数值块。点「新建一块」可细改单个单位/武器/战备参数。")
             e = ui.text(None, hint, muted=True, size=9)
             e.setContentsMargins(8, 2, 8, 4)
             self.list_lay.addWidget(e)
@@ -711,7 +711,7 @@ class DataPage(Page):
             self.list_lay.addWidget(r)
         bw, bl = ui.hbox()
         bl.setContentsMargins(8, 10, 8, 2)
-        nb = _small("＋ 新建脚本块" if k == "rules" else "＋ 新建一块", lambda bk=k: self.open_editor(bk, None), kind="primary" if k == "rules" else "plain")
+        nb = _small("新建脚本块" if k == "rules" else "新建一块", lambda bk=k: self.open_editor(bk, None), kind="primary" if k == "rules" else "plain")
         nb.set_enabled(len(filled) < db.COUNT)
         bl.addWidget(nb, 0, VC)
         bl.addSpacing(10)
@@ -845,12 +845,12 @@ class DataPage(Page):
         # 清空旧特性卡片并载入新特性
         if "mods" in payload:
             self.data["mods"] = mr.mods_diff(payload["mods"])
-            loaded.append(f"特性卡片({len(self.data['mods'])}项)")
+            loaded.append(T("特性卡片({0}项)", len(self.data["mods"])))
         else:
             self.data["mods"] = {}
         if "bindings" in payload:
             self.data["bindings"] = mr.clean_bindings(payload["bindings"])
-            loaded.append(f"自由合体({len(self.data['bindings'])}项)")
+            loaded.append(T("自由合体({0}项)", len(self.data["bindings"])))
         else:
             self.data["bindings"] = []
         first_block_cat = None
@@ -899,7 +899,7 @@ class DataPage(Page):
             lib = cm.load_library()
             existed = any(x["id"] == item["id"] for x in lib)
             if not existed and len(lib) >= cm.MAX_ITEMS:
-                return (f"最多保存 {cm.MAX_ITEMS} 条自定义修正参数，请先去玩法页删掉不用的卡片。", False)
+                return (T("最多保存 {0} 条自定义修正参数，请先去玩法页删掉不用的卡片。", cm.MAX_ITEMS), False)
             has_workshop = (
                 bool(mr.mods_diff(self.data.get("mods")))
                 or bool(mr.clean_bindings(self.data.get("bindings")))
@@ -928,8 +928,8 @@ class DataPage(Page):
             if play_page is not None and hasattr(play_page, "reload_custom_modifiers"):
                 play_page.reload_custom_modifiers()
             if clear_ws:
-                return (f"已加入并开启「{item['name']}」，工坊已恢复原版避免重复叠加。", True)
-            return (f"已加入「玩法 → 修正参数」（默认关闭，避免与当前工坊重复叠加）：{item['name']}", True)
+                return (T("已加入并开启「{0}」，工坊已恢复原版避免重复叠加。", item["name"]), True)
+            return (T("已加入「玩法 → 修正参数」（默认关闭，避免与当前工坊重复叠加）：{0}", item["name"]), True)
 
         dlg = ExportModifierDialog(self.app, payload, on_add_to_play=on_add_play)
         dlg.exec()

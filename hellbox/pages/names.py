@@ -25,7 +25,7 @@ def _fit(s, limit):
 class NamesPage(Page):
     key = "names"
     tab = "昵称"
-    when = "游戏运行时可修改"
+    when = "立即生效 · 改完点「应用」保存"
 
     def build(self):
         lim = build.PLAYER_NAME_BYTES

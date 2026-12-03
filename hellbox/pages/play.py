@@ -30,7 +30,7 @@ except ImportError:
 POLL_MS = 1000
 COLS = 4
 
-TAG_TEXT = {"team": "共享", "self": "客机需装", "multi": "需开多人", None: "只有试炼场"}
+TAG_TEXT = {"team": "全队（房主定）", "self": "客机也要装", "multi": "需 13 人房", None: "只有试炼场"}
 
 
 def two_lines(text, font, width):
@@ -138,7 +138,8 @@ def grid(cells):
 class PlayPage(Page):
     key = "play"
     tab = "玩法"
-    when = "游戏运行时可修改"
+    when = "下一关生效 · HellBox 开着才生效，关掉就按原版"
+    when_color = ui.YELLOW
 
     def build(self):
         self.cfg = pm.load()
@@ -220,10 +221,10 @@ class PlayPage(Page):
 
         seg = dict(font=ui.f_zh(9, True), padx=9, pady=2, shadow=2)
         self.cm_title = ui.Label("自定义修正参数（导入分享码或一键摇出随机玩法）", font=ui.f_zh(9, True), fg=ui.INK)
-        self.cm_btn_random = ui.Button(None, "🎲 随机玩法", self._cm_random, kind="primary", **seg)
-        self.cm_btn_import = ui.Button(None, "＋ 导入代码", self._cm_import, kind="accent", **seg)
-        self.cm_btn_share = ui.Button(None, "分享选中码", self._cm_share_selected, **seg)
-        self.cm_btn_del = ui.Button(None, "删掉选中", self._cm_delete_selected, kind="danger", **seg)
+        self.cm_btn_random = ui.Button(None, "随机玩法", self._cm_random, kind="primary", **seg)
+        self.cm_btn_import = ui.Button(None, "导入分享码", self._cm_import, kind="accent", **seg)
+        self.cm_btn_share = ui.Button(None, "导出分享码", self._cm_share_selected, **seg)
+        self.cm_btn_del = ui.Button(None, "删除选中", self._cm_delete_selected, kind="danger", **seg)
         parent.add(ui.line(self.cm_title, "<>", self.cm_btn_random, 6, self.cm_btn_import, 6, self.cm_btn_share, 6, self.cm_btn_del), top=8)
 
         self.cm_box, self.cm_lay = ui.vbox(spacing=6)
@@ -242,7 +243,7 @@ class PlayPage(Page):
         self.cm_cells = []
         if not self.cm_items:
             self.cm_lay.addWidget(ui.text(
-                None, "还没有导入自定义修正参数。点击右上角「＋ 导入代码」粘贴超短码（H1...）或纯数字码（81...）即可直接游玩。",
+                None, "还没有导入自定义修正参数。点击右上角「导入分享码」粘贴分享码即可直接游玩。",
                 muted=True, size=9))
             self._cm_sync_btns()
             return
@@ -265,7 +266,8 @@ class PlayPage(Page):
         if not it:
             return ""
         lines = cm.describe_modifier(it["payload"])
-        return "；".join(lines[:4]) + (f"（共 {len(lines)} 项）" if len(lines) > 4 else "")
+        sep = tr("；")
+        return sep.join(lines[:4]) + (T("（共 {0} 项）", len(lines)) if len(lines) > 4 else "")
 
     def _sync_cmod_live(self):
         from pages import data_blocks as db
@@ -1173,7 +1175,7 @@ class PlayPage(Page):
                 if "drop" in evs and (cm_mods.get("drop_on") or cm_mech.get("drop_on")):
                     dup_hints.append("随机掉落")
                 if dup_hints:
-                    sub += T("（提示：「{0}」与自定义修正参数同时开启，建议只留一项）", "、".join(dup_hints))
+                    sub += T("（提示：「{0}」与自定义修正参数同时开启，建议只留一项）", tr("、").join(tr(h) for h in dup_hints))
                 if _cm_chk.needs_boss_multi(cm_m) and not boss_ok:
                     sub += tr("（提示：已启用含 Boss 召唤的自定义修正参数，联机需开启多人拓展，单人可直接玩）")
             running = [e for e in pm.split_list(self.status.get("events")) if e in pm.NAMES]
@@ -1191,7 +1193,7 @@ class PlayPage(Page):
             tag = TAG_TEXT[s]
             if cell.key == "boss_invasion":
                 enabled = enabled and boss_ok
-                tag = "仅多人房" if boss_ok else "需开多人"
+                tag = "需 13 人房"
             cell.set_state(sel and enabled, enabled, tag)
         for cell in self.c_env:
             cell.set_state(cell.key == self._env(), True, TAG_TEXT["self"] if cell.key else "")

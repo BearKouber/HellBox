@@ -106,18 +106,18 @@ class MechanicsEditor:
             if m["boss_trigger"] == "kills":
                 self._slider(plist, "boss_kills", "击杀阈值",
                              [25, 50, 75, 100, 150, 200, 300, 500],
-                             lambda v: f"每 {v} 杀", "全队每累计击杀这么多敌人，触发一次 Boss 入侵（原版 200）。")
+                             lambda v: T("每 {0} 杀", v), "全队每累计击杀这么多敌人，触发一次 Boss 入侵（原版 200）。")
             else:
                 self._slider(plist, "boss_interval", "时间间隔",
                              [45, 60, 90, 120, 180, 240, 300, 420],
-                             lambda v: f"每 {v} 秒", "进入任务后每隔多少秒自动刷新一只 Boss。")
+                             lambda v: T("每 {0} 秒", v), "进入任务后每隔多少秒自动刷新一只 Boss。")
             self._slider(plist, "boss_min_diff", "最低难度",
                          [1, 3, 6, 9, 12, 13, 14, 15],
-                         lambda v: f"N{v}+" + (" 全难度" if v == 1 else ""), "低于该难度的关卡不会触发 Boss 入侵（原版 N12+）。")
+                         lambda v: f"N{v}+" + ((" " + tr("全难度")) if v == 1 else ""), "低于该难度的关卡不会触发 Boss 入侵（原版 N12+）。")
             self._drop(plist, "boss_race", "Boss 类型", cm.BOSS_RACES,
                        "可固定按当前地图阵营刷新，或指定跨阵营 / 随机三族 Boss。")
             self._slider(plist, "boss_max", "同场上限", [1, 2, 3],
-                         lambda v: f"最多 {v} 只", "场上同时存活的入侵 Boss 数量上限。")
+                         lambda v: T("最多 {0} 只", v), "场上同时存活的入侵 Boss 数量上限。")
             self._slider(plist, "boss_hp", "Boss 血量倍率",
                          [0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0],
                          lambda v: f"×{v:g}", "入侵 Boss 的生命值独立缩放倍率。")
@@ -168,27 +168,27 @@ class MechanicsEditor:
         if m["drop_on"]:
             self._slider(plist, "drop_interval", "空投间隔",
                          [5, 10, 15, 20, 30, 45, 60],
-                         lambda v: f"每 {v} 秒", "两次随机空投之间的等待秒数（原版约 20 秒）。")
+                         lambda v: T("每 {0} 秒", v), "两次随机空投之间的等待秒数（原版约 20 秒）。")
             self._drop(plist, "drop_pool", "掉落战备池", cm.DROP_POOL_MODES, "选择随机空投会从哪一类战备里抽取。")
 
         self._toggle(plist, "emp_on", "开启电磁干扰（EMP）", "周期性触发电磁干扰，短时间禁用战略配备。", rebuild=True)
         if m["emp_on"]:
             self._slider(plist, "emp_interval", "EMP 间隔",
                          [20, 30, 45, 55, 75, 90, 120],
-                         lambda v: f"每 {v} 秒", "两次电磁干扰之间的间隔（原版 55 秒）。")
+                         lambda v: T("每 {0} 秒", v), "两次电磁干扰之间的间隔（原版 55 秒）。")
             self._slider(plist, "emp_duration", "EMP 持续",
                          [5, 10, 15, 20, 30],
-                         lambda v: f"{v} 秒", "每次电磁干扰的持续时间（原版 15 秒）。")
+                         lambda v: T("{0} 秒", v), "每次电磁干扰的持续时间（原版 15 秒）。")
 
         self._seg(plist, "env_mode", "环境光照", cm.ENV_MODES,
                   "原版光照 / 鬼城（全程黑夜手电筒） / 周期停电（白天与鬼城交替切换）。", rebuild=True)
         if m["env_mode"] == "blackout":
             self._slider(plist, "blackout_interval", "停电周期",
                          [30, 45, 60, 90, 120],
-                         lambda v: f"每 {v} 秒", "每隔多少秒发生一次全图停电。")
+                         lambda v: T("每 {0} 秒", v), "每隔多少秒发生一次全图停电。")
             self._slider(plist, "blackout_duration", "停电持续",
                          [10, 15, 20, 30, 45],
-                         lambda v: f"{v} 秒", "每次停电进入鬼城光照的持续秒数。")
+                         lambda v: T("{0} 秒", v), "每次停电进入鬼城光照的持续秒数。")
 
         self._toggle(plist, "enemy_dense", "敌人可更密集扎堆",
                      "缩小全阵营敌人的群体排斥半径，允许怪潮更密集压迫（等同 K-ON 密集参数）。")

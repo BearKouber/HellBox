@@ -5,6 +5,15 @@ HellBox V1.20.0 永久参数 ID 注册表 & 特性卡片库（mod_registry.py）
 - 涵盖：潜兵身体、动作畸变、武器弹道、战备呼叫、载具炮台、敌军生态、出怪与任务、队友羁绊、世界与生存、信息与感官
 """
 
+try:
+    from i18n import T, tr
+except ImportError:
+    def tr(s):
+        return s
+
+    def T(template, *args, **kw):
+        return template.format(*args, **kw)
+
 # ---------------------------------------------------------------- 10 大主分类（+ 独立 ECA 工坊 = 11 项左侧导航）
 # 每项：(key, label_zh, color_hex, has_classic_editor, desc_zh)
 CATEGORIES = [
@@ -743,16 +752,17 @@ def clean_bindings(raw, prefer_last=False):
 
 
 def binding_text(b):
-    tlab = BIND_TARGET_LABEL.get(b["target"], b["target"])
+    tlab = tr(BIND_TARGET_LABEL.get(b["target"], b["target"]))
     spec = BIND_EFFECT_BY_KEY.get(b["effect"])
     if not spec:
         return f"[{tlab}] {b['effect']}:{b['val']}"
     _eid, _k, elab, typ, _def, _opts, _ak, suf = spec
+    elab = tr(elab)
     if not suf:
         return f"[{tlab}] {elab}"
     v = b["val"]
     vtxt = f"{float(v):g}" if typ == "f100" else str(int(v))
-    return f"[{tlab}] {elab} {vtxt}{suf}"
+    return f"[{tlab}] {elab} {vtxt}{tr(suf)}"
 
 
 def bindings_summary(raw):
@@ -760,8 +770,8 @@ def bindings_summary(raw):
     if not bs:
         return ""
     if len(bs) <= 2:
-        return "；".join(binding_text(b) for b in bs)
-    return f"{len(bs)}条合体：" + "；".join(binding_text(b) for b in bs[:2]) + "…"
+        return tr("；").join(binding_text(b) for b in bs)
+    return T("{0} 条合体：{1}…", len(bs), tr("；").join(binding_text(b) for b in bs[:2]))
 
 
 def bindings_command(raw, prefer_last=False):
@@ -801,7 +811,7 @@ def detect_conflicts_typed(raw, bindings=None):
         if int(m["social_dist_min"]) >= int(m["umbilical_max"]):
             out.append(("error", "冲突：社交距离下限 ≥ 脐带距离上限，无论怎么站位都会持续掉血！"))
         else:
-            out.append(("info", f"提示：社交下限({m['social_dist_min']}m)与脐带上限({m['umbilical_max']}m)组合出了精准「甜蜜站位环」！"))
+            out.append(("info", T("提示：社交下限({0}m)与脐带上限({1}m)组合出了精准「甜蜜站位环」！", m["social_dist_min"], m["umbilical_max"])))
     if m.get("vip_mode") and m.get("p_scale_on") and m.get("p_scale_target") == "vip" and abs(float(m.get("vip_scale", 1.0)) - 1.0) > 1e-3:
         out.append(("info", "提示：同时设置了「潜兵缩放(仅VIP)」与「VIP专属体型」，两者倍率会相乘（最终自动夹取在 0.4×~2.6×）。"))
     if any(b["target"] in ("vip", "guards") for b in bs) and not m.get("vip_mode"):
@@ -814,12 +824,12 @@ def detect_conflicts_typed(raw, bindings=None):
     unavail_names = []
     for k, v in diff_now.items():
         if is_param_unavailable(k) or is_enum_val_unavailable(k, v):
-            unavail_names.append(PARAM_BY_KEY[k]["label"])
+            unavail_names.append(tr(PARAM_BY_KEY[k]["label"]))
     for b in bs:
         if is_bind_effect_unavailable(b["effect"]):
-            unavail_names.append(f"合体:{BIND_EFFECT_BY_KEY[b['effect']][2]}")
+            unavail_names.append(T("合体:{0}", tr(BIND_EFFECT_BY_KEY[b["effect"]][2])))
     if unavail_names:
-        out.append(("warn", f"暂不可用提醒：{'、'.join(dict.fromkeys(unavail_names))} 受原版引擎限制当前暂不可用，局内将安全跳过。"))
+        out.append(("warn", T("暂不可用提醒：{0} 受原版引擎限制当前暂不可用，局内将安全跳过。", tr("、").join(dict.fromkeys(unavail_names)))))
     return out
 
 
@@ -955,9 +965,9 @@ def card_active(card, state):
 def format_param_value(meta, v):
     typ = meta["type"]
     if typ == "bool":
-        return "开" if v else "关"
+        return tr("开") if v else tr("关")
     if typ == "enum":
-        return dict(meta["opts"]).get(v, str(v))
+        return tr(dict(meta["opts"]).get(v, str(v)))
     if typ == "f100":
         return f"×{float(v):g}"
     return str(v)
@@ -978,9 +988,10 @@ def mods_summary_by_cat(raw, cat=None):
                 meta = PARAM_BY_KEY[key]
                 v = diff[key]
                 if meta["type"] == "bool" and v is True:
-                    hit.append(meta["label"].replace("开启", ""))
+                    lbl = meta["label"].replace("开启", "")
+                    hit.append(tr(lbl))
                 else:
-                    hit.append(f"{meta['label']}:{format_param_value(meta, v)}")
+                    hit.append(f"{tr(meta['label'])}:{format_param_value(meta, v)}")
         if hit:
             parts.append(" / ".join(hit[:3]))
     return parts

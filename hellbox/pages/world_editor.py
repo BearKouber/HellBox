@@ -112,7 +112,7 @@ class WorldEditor:
         if w["tod_mode"] == "cycle":
             self._slider(plist, "tod_cycle_sec", "昼夜循环周期",
                          [40, 60, 90, 120, 180, 240, 360],
-                         lambda v: f"{v} 秒/天", "完成一次 黎明→白天→黄昏→夜晚 完整日夜交替所需秒数。")
+                         lambda v: T("{0} 秒/天", v), "完成一次 黎明→白天→黄昏→夜晚 完整日夜交替所需秒数。")
         self._drop(plist, "weather", "强制天气粒子", cm.WEATHER_MODES,
                    "跨星球强制叠加或清除镜头天气特效（暴风雪、夜雨、火山余烬、沙漠风沙等）。")
 
@@ -124,19 +124,19 @@ class WorldEditor:
         if w["garrison_mode"] != "off":
             self._slider(plist, "garrison_count", "每点守军人数",
                          [4, 6, 8, 12, 16, 20, 30],
-                         lambda v: f"{v} 只/点", "每个任务点周围额外生成的守军数量。")
+                         lambda v: T("{0} 只/点", v), "每个任务点周围额外生成的守军数量。")
             self._drop(plist, "garrison_style", "守军兵种配置", cm.GARRISON_STYLES,
                        "常规混编 / 全重甲精锐（坦克、巨兽、三脚架）/ 高速突袭（狗、猎手、跳虫）/ 含阵营 Boss 镇守。")
             if w["garrison_mode"] == "approach":
                 self._slider(plist, "garrison_radius", "接近触发距离",
                              [15, 22, 28, 36, 48],
-                             lambda v: f"{v} 米", "玩家距离任务点小于该半径时立刻触发驻军现身。")
+                             lambda v: T("{0} 米", v), "玩家距离任务点小于该半径时立刻触发驻军现身。")
 
         # ---- 4. 撤离、占点、巡逻与警报节奏
         plist.section("撤离、任务节奏与巡逻 / 警报生态")
         self._slider(plist, "extract_time", "撤离倒计时",
                      [15, 30, 45, 60, 90, 120, 150, 240],
-                     lambda v: f"{v} 秒" + (" 原版" if v == 90 else ""),
+                     lambda v: T("{0} 秒", v) + ((" " + tr("原版")) if v == 90 else ""),
                      "呼叫撤离飞船后的等待倒计时秒数（原版 90 秒；可做 15 秒极速撤离或 240 秒地狱死守）。")
         self._slider(plist, "obj_hold_speed", "占点 / 防守速度",
                      [0.5, 0.75, 1.0, 1.5, 2.0, 3.0],
@@ -152,7 +152,7 @@ class WorldEditor:
                      lambda v: f"×{v:g}", "拉响警报后各波增援之间的等待间隔倍率（越小越疯狂）。")
         self._slider(plist, "despawn_dist", "敌人远离清理距离",
                      [25, 40, 60, 80, 120, 200],
-                     lambda v: f"{v} 米" + (" 原版" if v == 40 else (" 追杀" if v >= 120 else "")),
+                     lambda v: T("{0} 米", v) + ((" " + tr("原版")) if v == 40 else ((" " + tr("追杀")) if v >= 120 else "")),
                      "敌人离潜兵超过多少米后会被引擎自动清理脱战（原版 40 米；拉大到 200 米 = 甩不掉、死追到底）。")
 
         # ---- 5. 地形、精神污染、异常状态与镜头
@@ -172,7 +172,7 @@ class WorldEditor:
                      lambda v: f"×{v:g}", "所有燃烧与毒素状态的持续时间与伤害缩放倍率。")
         self._slider(plist, "cam_dist", "镜头高度距离",
                      [11, 14, 17, 21, 25, 30],
-                     lambda v: f"{v} 米" + (" 原版" if v == 17 else (" 贴身" if v <= 12 else (" 广角" if v >= 21 else ""))),
+                     lambda v: T("{0} 米", v) + ((" " + tr("原版")) if v == 17 else ((" " + tr("贴身")) if v <= 12 else ((" " + tr("广角")) if v >= 21 else ""))),
                      "调整主相机跟随高度距离（原版 PC 为 17 米；11 米极度压迫，25~30 米超大战术视野）。")
         self._drop(plist, "cam_spin", "镜头旋转视角", cm.CAM_SPIN_MODES,
                    "改变相机水平旋转角（90° / 180° 上下颠倒 / 缓慢自转眩晕挑战）。")

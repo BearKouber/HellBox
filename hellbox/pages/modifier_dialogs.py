@@ -48,7 +48,6 @@ class _BaseDialog(QDialog):
         outer.addWidget(self.box)
 
         head, hl = ui.hbox(spacing=10)
-        hl.addWidget(ui.Tag(None, "V1.20", fill=fill, font=ui.f_pixel(8)), 0, VC)
         hl.addWidget(ui.Label(title, font=ui.f_zh(12, True)), 0, VC)
         hl.addStretch(1)
         hl.addWidget(ui.Button(None, "×", self.reject, font=ui.f_zh(10, True), padx=8, pady=1, shadow=2), 0, VC)
@@ -67,7 +66,7 @@ class _BaseDialog(QDialog):
 
 class ExportModifierDialog(_BaseDialog):
     def __init__(self, parent, payload, on_add_to_play=None, init_meta=None):
-        super().__init__(parent, "导出自定义修正参数码", fill=ui.YELLOW, min_w=560)
+        super().__init__(parent, "导出分享码", fill=ui.YELLOW, min_w=560)
         self.payload = cm.normalize_payload(payload)
         self.on_add_to_play = on_add_to_play
         self.code = ""
@@ -76,11 +75,11 @@ class ExportModifierDialog(_BaseDialog):
         # 作用域 + 自动人话摘要
         scope = cm.modifier_scope(self.payload)
         if scope == "team":
-            scope_tag, scope_fill, scope_text = "共享", ui.MINT, "共享（仅房主生效，野人无需装 HellBox）"
+            scope_tag, scope_fill, scope_text = "全队（房主定）", ui.MINT, "全队生效（房主开即可，队友无需装 HellBox）"
         elif scope == "multi":
-            scope_tag, scope_fill, scope_text = "需多人/单人", ui.YELLOW, "含 Boss 召唤：单人可直接玩，联机需开启多人拓展"
+            scope_tag, scope_fill, scope_text = "需 13 人房", ui.YELLOW, "含 Boss 召唤：单人可直接玩，联机需开 13 人房"
         else:
-            scope_tag, scope_fill, scope_text = "客机需装", ui.SKY, "需全队装 HellBox 并启用同一份分享码（含客户端规则/改数）"
+            scope_tag, scope_fill, scope_text = "客机也要装", ui.SKY, "全队需装 HellBox 并启用同一份分享码（含客户端规则/改数）"
         self.box.lay.addWidget(ui.line(
             ui.Tag(None, scope_tag, fill=scope_fill, font=ui.f_zh(8, True)),
             8, ui.Label(scope_text, font=ui.f_zh(9), fg=ui.MUTED),
@@ -91,7 +90,7 @@ class ExportModifierDialog(_BaseDialog):
         lines = cm.describe_modifier(self.payload)
         sum_box.lay.addWidget(ui.Label("\n".join("· " + x for x in lines[:8]), font=ui.f_zh(9), wrap=True))
         if len(lines) > 8:
-            sum_box.lay.addWidget(ui.Label(f"… 共 {len(lines)} 项改动", font=ui.f_zh(8), fg=ui.MUTED))
+            sum_box.lay.addWidget(ui.Label(T("… 共 {0} 项改动", len(lines)), font=ui.f_zh(8), fg=ui.MUTED))
         self.box.lay.addWidget(sum_box)
         self.box.lay.addSpacing(10)
 
@@ -110,7 +109,7 @@ class ExportModifierDialog(_BaseDialog):
         self.box.lay.addSpacing(6)
 
         e_desc = ui.Entry(None, self.v_desc, width=36, font=ui.f_zh(9), pad=(6, 3))
-        e_desc.edit.setPlaceholderText("可选简介（留空可让导出码更短，导入时会自动生成说明）")
+        e_desc.edit.setPlaceholderText(tr("可选简介（留空可让分享码更短，导入时会自动生成说明）"))
         e_desc.edit.textChanged.connect(lambda _t: self._regen())
         self.box.lay.addWidget(ui.line(ui.Label("简介", font=ui.f_zh(9, True), fg=ui.MUTED), 6, e_desc))
         self.box.lay.addSpacing(10)
@@ -121,12 +120,12 @@ class ExportModifierDialog(_BaseDialog):
                                self.v_fmt, command=lambda _v: self._regen(),
                                font=ui.f_zh(9, True), padx=10, pady=3, shadow=2)
         self.v_meta = ui.Var(False)
-        cb_meta = ui.CheckBox(None, "码内附带名称与简介（取消勾选更短）", self.v_meta,
+        cb_meta = ui.CheckBox(None, "分享码内附带名称与简介（取消勾选更短）", self.v_meta,
                               command=self._regen, font=ui.f_zh(9))
         self.box.lay.addWidget(ui.line(seg_fmt, 12, cb_meta))
         self.box.lay.addSpacing(8)
 
-        # 实时代码框 + 长度提示
+        # 实时分享码框 + 长度提示
         self.len_lab = ui.Label("", font=ui.f_zh(9, True), fg=ui.GOOD)
         self.box.lay.addWidget(self.len_lab)
         self.box.lay.addSpacing(4)
@@ -136,12 +135,12 @@ class ExportModifierDialog(_BaseDialog):
 
         # 底部按钮
         self.tip_lab = ui.Label("", font=ui.f_zh(9, True), fg=ui.GOOD)
-        btn_copy = ui.Button(None, "复制代码", self._copy, kind="accent", font=ui.f_zh(10, True), padx=12, pady=4, shadow=3)
+        btn_copy = ui.Button(None, "复制分享码", self._copy, kind="accent", font=ui.f_zh(10, True), padx=12, pady=4, shadow=3)
         btns = [self.tip_lab, "<>"]
         if self.on_add_to_play is not None:
             btns += [ui.Button(None, "加入「玩法 → 修正参数」", self._add_play, kind="primary",
                                font=ui.f_zh(9, True), padx=10, pady=4, shadow=2), 8]
-        btns += [btn_copy, 8, ui.Button(None, "关闭", self.accept, font=ui.f_zh(9, True), padx=10, pady=4, shadow=2)]
+        btns += [btn_copy, 8, ui.Button(None, "完成", self.accept, font=ui.f_zh(9, True), padx=10, pady=4, shadow=2)]
         self.box.lay.addWidget(ui.line(*btns))
 
         self._regen()
@@ -158,8 +157,8 @@ class ExportModifierDialog(_BaseDialog):
         inc = bool(self.v_meta.get())
         self.code = cm.encode_code(self.payload, self._current_meta(), fmt=fmt, include_meta=inc)
         self.code_ed.setPlainText(self.code)
-        kind_lab = "纯数字" if fmt == "digits" else "超短码（数字+字母，双击可全选）"
-        self.len_lab.config(text=f"导出结果：{len(self.code)} 位 · {kind_lab}")
+        kind_lab = tr("纯数字") if fmt == "digits" else tr("超短码（数字+字母，双击可全选）")
+        self.len_lab.config(text=T("导出结果：{0} 位 · {1}", len(self.code), kind_lab))
 
     def _copy(self):
         QGuiApplication.clipboard().setText(self.code)
@@ -174,29 +173,29 @@ class ExportModifierDialog(_BaseDialog):
             msg, ok = res
             self.tip_lab.config(text=msg, fg=ui.GOOD if ok else ui.WARN)
         else:
-            self.tip_lab.config(text=f"已加入「玩法 → 修正参数」：{item['name']}", fg=ui.GOOD)
+            self.tip_lab.config(text=T("已加入「玩法 → 修正参数」：{0}", item["name"]), fg=ui.GOOD)
 
 
 class ImportModifierDialog(_BaseDialog):
     def __init__(self, parent, mode="play"):
-        title = "导入自定义修正参数" if mode == "play" else "从代码反导回数据编辑器"
+        title = "导入分享码" if mode == "play" else "从分享码载入数据编辑器"
         super().__init__(parent, title, fill=ui.MINT, min_w=540)
         self.mode = mode
         self.parsed = None  # (meta, payload, clean_code)
 
-        hint = ("粘贴开发者分享的「超短码（H1...）」或「纯数字码（81...）」，下面会自动翻译出具体改了什么，确认无误再导入。"
+        hint = ("粘贴别人分享的分享码，下面会自动翻译出具体改了什么，确认无误再导入。"
                 if mode == "play" else
-                "粘贴任意修正参数码，将自动拆解并填入「数据」页对应分类块里，方便继续二次修改。")
+                "粘贴任意分享码，将自动拆解并填入「数据」页对应分类块里，方便继续修改。")
         self.box.lay.addWidget(ui.Label(hint, font=ui.f_zh(9), fg=ui.MUTED, wrap=True))
         self.box.lay.addSpacing(8)
 
         self.code_ed = _code_box(readonly=False, height=76)
-        self.code_ed.setPlaceholderText("在此粘贴 H1... 或 81... 修正参数码")
+        self.code_ed.setPlaceholderText(tr("在此粘贴分享码"))
         self.code_ed.textChanged.connect(self._on_text)
         self.box.lay.addWidget(self.code_ed)
         self.box.lay.addSpacing(6)
 
-        self.status_lab = ui.Label("等待输入代码…", font=ui.f_zh(9, True), fg=ui.MUTED)
+        self.status_lab = ui.Label("等待输入分享码…", font=ui.f_zh(9, True), fg=ui.MUTED)
         btn_paste = ui.Button(None, "从剪贴板粘贴", self._paste, font=ui.f_zh(9, True), padx=10, pady=2, shadow=2)
         self.box.lay.addWidget(ui.line(self.status_lab, "<>", btn_paste))
         self.box.lay.addSpacing(8)
@@ -212,12 +211,12 @@ class ImportModifierDialog(_BaseDialog):
 
         # 人话说明书预览盒
         self.preview_box = ui.Box(None, fill=ui.PANEL, border=2, shadow=2, pad=(10, 8, 10, 8))
-        self.preview_lab = ui.Label("粘贴有效代码后，这里会显示完整改动明细与联机范围。", font=ui.f_zh(9), fg=ui.MUTED, wrap=True)
+        self.preview_lab = ui.Label("粘贴有效分享码后，这里会显示完整改动明细与联机范围。", font=ui.f_zh(9), fg=ui.MUTED, wrap=True)
         self.preview_box.lay.addWidget(self.preview_lab)
         self.box.lay.addWidget(self.preview_box)
         self.box.lay.addSpacing(12)
 
-        ok_text = "导入为修正参数" if mode == "play" else "载入到数据块"
+        ok_text = "导入分享码" if mode == "play" else "载入到数据块"
         self.btn_ok = ui.Button(None, ok_text, self._confirm, kind="accent", font=ui.f_zh(10, True), padx=14, pady=4, shadow=3)
         self.btn_ok.set_enabled(False)
         self.box.lay.addWidget(ui.line("<>", self.btn_ok, 8, ui.Button(None, "取消", self.reject, font=ui.f_zh(9, True), padx=10, pady=4, shadow=2)))
@@ -232,21 +231,21 @@ class ImportModifierDialog(_BaseDialog):
         if not raw:
             self.parsed = None
             self.btn_ok.set_enabled(False)
-            self.status_lab.config(text="等待输入代码…", fg=ui.MUTED)
-            self.preview_lab.config(text="粘贴有效代码后，这里会显示完整改动明细与联机范围。", fg=ui.MUTED)
+            self.status_lab.config(text="等待输入分享码…", fg=ui.MUTED)
+            self.preview_lab.config(text="粘贴有效分享码后，这里会显示完整改动明细与联机范围。", fg=ui.MUTED)
             return
         try:
             meta, payload = cm.decode_code(raw)
         except Exception as e:
             self.parsed = None
             self.btn_ok.set_enabled(False)
-            self.status_lab.config(text=f"解析失败：{e}", fg=ui.BAD)
-            self.preview_lab.config(text="请检查代码是否完整（以 H1、81 或 P1 开头）。", fg=ui.MUTED)
+            self.status_lab.config(text=T("解析失败：{0}", e), fg=ui.BAD)
+            self.preview_lab.config(text="请检查分享码是否完整。", fg=ui.MUTED)
             return
         if cm.payload_empty(payload):
             self.parsed = None
             self.btn_ok.set_enabled(False)
-            self.status_lab.config(text="这份代码里没有任何非原版改动。", fg=ui.WARN)
+            self.status_lab.config(text="这份分享码里没有任何非原版改动。", fg=ui.WARN)
             return
 
         clean_code = "".join(raw.split()).replace("-", "")
@@ -254,14 +253,14 @@ class ImportModifierDialog(_BaseDialog):
         self.btn_ok.set_enabled(True)
         scope = cm.modifier_scope(payload)
         if scope == "team":
-            scope_zh = "共享（房主生效，野人可同玩）"
+            scope_zh = tr("全队（房主定），队友无需装 HellBox")
         elif scope == "multi":
-            scope_zh = "需开多人/单人（含 Boss 召唤）"
+            scope_zh = tr("需 13 人房（单人可直接玩，含 Boss 召唤）")
         else:
-            scope_zh = "需全队装 HellBox（开黑队友导入同一份码同步生效）"
-        self.status_lab.config(text=f"校验通过 · {scope_zh}", fg=ui.GOOD)
+            scope_zh = tr("客机也要装（全队装 HellBox 并用同一份分享码）")
+        self.status_lab.config(text=T("校验通过 · {0}", scope_zh), fg=ui.GOOD)
         if self.mode == "play":
-            self.v_name.set((meta.get("name") or "").strip() or cm.auto_name(payload))
+            self.v_name.set(tr((meta.get("name") or "").strip()) or cm.auto_name(payload))
         lines = cm.describe_modifier(payload)
         self.preview_lab.config(text="\n".join("· " + x for x in lines[:10]), fg=ui.INK)
 
@@ -279,10 +278,10 @@ class ImportModifierDialog(_BaseDialog):
 
 
 class RandomGameplayDialog(_BaseDialog):
-    """🎲 随机玩法生成器弹窗（支持玩法页直接摇出开玩，也支持开发者版摇出后继续微调）。"""
+    """随机玩法生成器弹窗（支持玩法页直接摇出开玩，也支持开发者版摇出后继续微调）。"""
 
     def __init__(self, parent, mode="play"):
-        super().__init__(parent, "🎲 随机玩法生成器 & 官方创意模式", fill=ui.YELLOW, min_w=580)
+        super().__init__(parent, "随机玩法与官方预设", fill=ui.YELLOW, min_w=580)
         self.mode = mode
         self.cur_meta = None
         self.cur_payload = None
@@ -298,13 +297,13 @@ class RandomGameplayDialog(_BaseDialog):
             self.v_style, command=lambda _v: self._roll(),
             font=ui.f_zh(9, True), padx=8, pady=3, shadow=2,
         )
-        btn_roll = ui.Button(None, "🎲 再摇一次", self._roll, kind="accent", font=ui.f_zh(10, True), padx=12, pady=3, shadow=3)
+        btn_roll = ui.Button(None, "再摇一次", self._roll, kind="accent", font=ui.f_zh(10, True), padx=12, pady=3, shadow=3)
         self.box.lay.addWidget(ui.line(seg_style, "<>", btn_roll))
         self.box.lay.addSpacing(8)
 
         # 官方 20 套模式速选
         self.v_official = ui.Var(0)
-        off_opts = [(0, "— 或直接挑选 20 套官方创意模式 —")] + [(m["pid"], f"P1{m['pid']} · {m['name']}") for m in rg.OFFICIAL_MODES]
+        off_opts = [(0, tr("— 或直接挑选 20 套官方预设 —"))] + [(m["pid"], f"P1{m['pid']} · {tr(m['name'])}") for m in rg.OFFICIAL_MODES]
         dd_off = ui.Dropdown(None, off_opts, self.v_official, command=self._pick_official)
         self.box.lay.addWidget(ui.line(ui.Label("官方预设", font=ui.f_zh(9, True), fg=ui.MUTED), 8, dd_off))
         self.box.lay.addSpacing(10)
@@ -337,21 +336,23 @@ class RandomGameplayDialog(_BaseDialog):
         self.cur_payload = payload
         self.cur_preset_code = preset_code
         self.cur_code = preset_code or cm.encode_code(payload, meta, fmt="short", include_meta=False)
-        self.title_lab.config(text=meta.get("name") or cm.auto_name(payload))
+        self.title_lab.config(text=tr(meta.get("name")) or cm.auto_name(payload))
         scope = cm.modifier_scope(payload)
         if scope == "team":
-            self.scope_tag.set_text("共享 · 房主生效", ui.MINT)
+            self.scope_tag.set_text("全队（房主定）", ui.MINT)
         elif scope == "multi":
-            self.scope_tag.set_text("需开多人 / 单人", ui.YELLOW)
+            self.scope_tag.set_text("需 13 人房", ui.YELLOW)
         else:
-            self.scope_tag.set_text("需全队装 HellBox", ui.SKY)
+            self.scope_tag.set_text("客机也要装", ui.SKY)
         lines = cm.describe_modifier(payload)
         self.detail_lab.config(text="\n".join("· " + x for x in lines[:9]))
         d_code = cm.encode_code(payload, meta, fmt="digits", include_meta=False)
         if preset_code:
-            self.code_lab.config(text=f"极短预设码：{preset_code}（仅 {len(preset_code)} 位！）")
+            self.code_lab.config(text=T("预设分享码：{0}（仅 {1} 位）", preset_code, len(preset_code)))
         else:
-            self.code_lab.config(text=f"超短码（{len(self.cur_code)} 位）：{self.cur_code}\n纯数字（{len(d_code)} 位）：{d_code[:56]}{'…' if len(d_code) > 56 else ''}")
+            self.code_lab.config(text=T("分享码（{0} 位）：{1}\n纯数字（{2} 位）：{3}",
+                                        len(self.cur_code), self.cur_code, len(d_code),
+                                        d_code[:56] + ("…" if len(d_code) > 56 else "")))
         self.tip_lab.config(text="")
 
     def _roll(self):
@@ -367,7 +368,7 @@ class RandomGameplayDialog(_BaseDialog):
         m = rg.OFFICIAL_BY_PID.get(int(pid))
         if not m:
             return
-        meta = {"name": m["name"], "desc": m["desc"], "color_idx": m["color_idx"]}
+        meta = {"name": tr(m["name"]), "desc": tr(m["desc"]), "color_idx": m["color_idx"]}
         self._show_result(meta, cm.normalize_payload(m["payload"]), preset_code=f"P1{m['pid']}")
 
     def _copy(self):

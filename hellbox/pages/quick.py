@@ -211,7 +211,7 @@ class SlotButton(ui.Clickable):
 class QuickPage(Page):
     key = "quick"
     tab = "选图"
-    when = "游戏未运行：自行启动游戏进入这一关；在飞船上：单人直接进入，有队友则设为下一局"
+    when = "下一关生效 · 单人在飞船上直接进入，有队友则设为下一局；游戏未运行时会自动启动游戏"
     when_color = ui.YELLOW
 
     def build(self):

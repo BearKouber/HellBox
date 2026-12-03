@@ -42,7 +42,7 @@ RULES = [
 class MultiPage(Page):
     key = "multi"
     tab = "多人"
-    when = "游戏运行时也能修改，立即生效"
+    when = "立即生效 · 游戏运行时也能修改"
 
     def build(self):
         room = ui.Card(self.view, "ROOM", "13 人房间", fill=ui.SKY)

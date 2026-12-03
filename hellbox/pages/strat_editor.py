@@ -85,10 +85,10 @@ def summary(data):
     n_rows = sum(len(f) for f in (data.get("ov") or {}).values())
     parts = []
     if n_common:
-        parts.append(f"本类 {n_common} 项")
+        parts.append(T("本类 {0} 项", n_common))
     if n_strats:
-        parts.append(f"{n_strats} 个战略配备 {n_rows} 项")
-    return "，".join(parts) or "全原版"
+        parts.append(T("{0} 个战略配备 {1} 项", n_strats, n_rows))
+    return tr("，").join(parts) or tr("全原版")
 
 
 class StratEditor:

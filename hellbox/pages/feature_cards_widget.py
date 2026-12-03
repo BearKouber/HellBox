@@ -8,6 +8,7 @@
 from PySide6.QtCore import Qt
 
 import ui
+from i18n import T, tr
 from pages import mod_registry as mr
 from pages.edit_util import ParamList, small_button
 
@@ -28,7 +29,7 @@ class FeatureCardList:
 
     def _set_val(self, key, val, card_id, label_txt, rebuild=False):
         if mr.is_param_unavailable(key) or mr.is_enum_val_unavailable(key, val):
-            self.on_change(f"{label_txt}（当前版本暂不可用）", rebuild=True)
+            self.on_change(T("{0}（当前版本暂不可用）", tr(label_txt)), rebuild=True)
             return
         st = self.state_getter()
         st[key] = val
@@ -40,7 +41,7 @@ class FeatureCardList:
         st = self.state_getter()
         for p in card["params"]:
             st[p[1]] = p[3]
-        self.on_change(f"还原「{card['title']}」", rebuild=True)
+        self.on_change(T("还原「{0}」", tr(card["title"])), rebuild=True)
 
     def _toggle_expand(self, cid, is_open_now, render_fn):
         if is_open_now:
@@ -83,9 +84,8 @@ class FeatureCardList:
         typed = mr.detect_conflicts_typed(state, bs)
         for lvl, w in typed:
             fill = ui.SALMON if lvl == "error" else (ui.YELLOW if lvl == "warn" else ui.SKY)
-            icon = "⛔ " if lvl == "error" else ("⚠ " if lvl == "warn" else "💡 ")
             wbox = ui.Box(None, fill=fill, border=2, shadow=2, pad=(10, 6, 10, 6))
-            wbox.lay.addWidget(ui.Label(icon + w, font=ui.f_zh(9, True), wrap=True))
+            wbox.lay.addWidget(ui.Label(w, font=ui.f_zh(9, True), wrap=True))
             self.layout.addWidget(wbox)
 
         if not cards:
@@ -108,18 +108,18 @@ class FeatureCardList:
             # 顶部折叠标题栏
             scope = card["scope"]
             if scope == "team":
-                scope_zh, scope_col = "房主共享", ui.MINT
+                scope_zh, scope_col = "全队（房主定）", ui.MINT
             elif scope == "multi":
-                scope_zh, scope_col = "需多人/单人", ui.YELLOW
+                scope_zh, scope_col = "需 13 人房", ui.YELLOW
             else:
-                scope_zh, scope_col = "需全队装", ui.SKY
+                scope_zh, scope_col = "客机也要装", ui.SKY
             badge = ui.Tag(None, scope_zh, fill=scope_col, font=ui.f_zh(8, True))
             title_lbl = ui.Label(card["title"], font=ui.f_zh(10, True), fg=ui.INK)
             head_items = [badge, 8, title_lbl]
             if q:
                 head_items += [6, ui.Tag(None, mr.CAT_NAME.get(card["cat"], ""), fill=ui.CARD, font=ui.f_zh(8))]
             if is_mod:
-                head_items += [8, ui.Tag(None, f"已改 {len(changed_keys)} 项", fill=ui.YELLOW, font=ui.f_zh(8, True))]
+                head_items += [8, ui.Tag(None, T("已改 {0} 项", len(changed_keys)), fill=ui.YELLOW, font=ui.f_zh(8, True))]
             head_items += ["<>"]
             if is_mod:
                 head_items += [small_button("还原", lambda c=card: self._reset_card(c)), 6]
@@ -142,11 +142,11 @@ class FeatureCardList:
                         continue
                     cur = state.get(key, default)
                     unavail = mr.is_param_unavailable(key)
-                    row_label = f"{label} [暂不可用]" if unavail else label
+                    row_label = T("{0} [暂不可用]", tr(label)) if unavail else label
                     if typ == "bool":
                         var = ui.Var(bool(cur))
                         w = ui.Toggle(None, var, command=lambda v=var, k=key, c=cid, lb=label:
-                                      self._set_val(k, bool(v.get()), c, f"{lb}：{'开' if v.get() else '关'}", rebuild=True))
+                                      self._set_val(k, bool(v.get()), c, f"{tr(lb)}：{tr('开') if v.get() else tr('关')}", rebuild=True))
                         if unavail:
                             w.set_enabled(False)
                         plist.row(row_label, w, help=help_txt)
@@ -155,12 +155,12 @@ class FeatureCardList:
                         if len(opts) <= 3:
                             w = ui.Segmented(None, opts, var,
                                              command=lambda val, k=key, c=cid, lb=label, o=opts:
-                                             self._set_val(k, val, c, f"{lb}：{dict(o).get(val, val)}", rebuild=True),
+                                             self._set_val(k, val, c, f"{tr(lb)}：{tr(dict(o).get(val, val))}", rebuild=True),
                                              padx=9, pady=2, shadow=2, font=ui.f_zh(9, True))
                         else:
                             w = ui.Dropdown(None, opts, var,
                                             command=lambda val, k=key, c=cid, lb=label, o=opts:
-                                            self._set_val(k, val, c, f"{lb}：{dict(o).get(val, val)}", rebuild=True))
+                                            self._set_val(k, val, c, f"{tr(lb)}：{tr(dict(o).get(val, val))}", rebuild=True))
                         if unavail:
                             w.set_enabled(False)
                         plist.row(row_label, w, help=help_txt)
@@ -170,21 +170,21 @@ class FeatureCardList:
                             vals = sorted(set(vals + [cur]))
                         var = ui.Var(cur)
                         if typ == "f100":
-                            s_opts = [(v, f"×{v:g}" + (" 原版" if abs(v - default) < 1e-6 else "")) for v in vals]
+                            s_opts = [(v, f"×{v:g}" + ((" " + tr("原版")) if abs(v - default) < 1e-6 else "")) for v in vals]
                         else:
                             def _int_txt(v, k=key, d=default):
                                 if v == 0:
                                     if k == "lives_pool":
-                                        base = "0(零复活)"
+                                        base = tr("0(零复活)")
                                     elif k == "dive_boom_cd":
-                                        base = "0秒(无CD)"
+                                        base = tr("0秒(无CD)")
                                     elif d == 0:
-                                        base = "关"
+                                        base = tr("关")
                                     else:
                                         base = "0"
                                 else:
                                     base = f"{v}"
-                                return base + (" 原版" if v == d else "")
+                                return base + ((" " + tr("原版")) if v == d else "")
                             s_opts = [(v, _int_txt(v)) for v in vals]
                         sl = ui.StepSlider(None, s_opts, var, width=230, text_width=86)
                         sl.changed = (abs(float(cur) - float(default)) > 1e-6) if typ == "f100" else (cur != default)
@@ -195,14 +195,14 @@ class FeatureCardList:
                             s.changed = (abs(float(v) - float(d)) > 1e-6) if t == "f100" else (v != d)
                             s.update()
                             txt = f"×{v:g}" if t == "f100" else str(v)
-                            self._set_val(k, v, c, f"{lb}：{txt}", rebuild=True)
+                            self._set_val(k, v, c, f"{tr(lb)}：{txt}", rebuild=True)
 
                         sl.command = on_sl
                         plist.row(row_label, sl, help=help_txt)
 
                 if has_expert:
                     box.lay.addSpacing(4)
-                    eb = small_button("收起专家参数" if show_exp else "⚙ 更多专家参数",
+                    eb = small_button("收起专家参数" if show_exp else "更多专家参数",
                                       lambda c=cid: self._toggle_expert(c, rerender))
                     box.lay.addWidget(ui.line("<>", eb))
 

@@ -10,6 +10,7 @@ import copy
 from PySide6.QtCore import Qt
 
 import ui
+from i18n import T, tr
 from pages import mod_registry as mr
 from pages.edit_util import small_button
 
@@ -28,7 +29,7 @@ class BindingsEditor:
     def _add_binding(self):
         bs = self.bindings_getter()
         if len(bs) >= mr.MAX_BINDINGS:
-            self.on_change(f"最多添加 {mr.MAX_BINDINGS} 条自由合体词条", rebuild=False)
+            self.on_change(T("最多添加 {0} 条自由合体词条", mr.MAX_BINDINGS), rebuild=False)
             return
         used = {(b["target"], b["effect"]) for b in bs}
         cand = None
@@ -69,7 +70,7 @@ class BindingsEditor:
                 bs[existing[key]] = copy.deepcopy(b)
             elif len(bs) < mr.MAX_BINDINGS:
                 bs.append(copy.deepcopy(b))
-        self.on_change(f"套用合体套餐「{title}」", rebuild=True)
+        self.on_change(T("套用合体套餐「{0}」", tr(title)), rebuild=True)
 
     def _update(self, idx, field, val, rebuild=False):
         bs = self.bindings_getter()
@@ -126,19 +127,18 @@ class BindingsEditor:
         typed = mr.detect_conflicts_typed(mods, bs)
         for lvl, msg in typed:
             fill = ui.SALMON if lvl == "error" else (ui.YELLOW if lvl == "warn" else ui.SKY)
-            icon = "⛔ " if lvl == "error" else ("⚠ " if lvl == "warn" else "💡 ")
             wbox = ui.Box(None, fill=fill, border=2, shadow=2, pad=(10, 6, 10, 6))
-            wbox.lay.addWidget(ui.Label(icon + msg, font=ui.f_zh(9, True), wrap=True))
+            wbox.lay.addWidget(ui.Label(msg, font=ui.f_zh(9, True), wrap=True))
             self.layout.addWidget(wbox)
 
         # 1. 一键合体灵感套餐
         pbox = ui.Box(None, fill=ui.SKY, border=2, shadow=3, pad=(10, 8, 10, 8))
-        pbox.lay.addWidget(ui.Label("✨ 一键合体灵感套餐（自动开启对应角色并叠入词条，支持继续魔改）", font=ui.f_zh(10, True)))
+        pbox.lay.addWidget(ui.Label("一键合体灵感套餐（自动开启对应角色并叠入词条，支持继续微调）", font=ui.f_zh(10, True)))
         pbox.lay.addSpacing(4)
         for start in range(0, len(mr.BIND_PRESETS), 3):
             rw, rl = ui.hbox(spacing=6)
             for title, mpatch, blist in mr.BIND_PRESETS[start:start + 3]:
-                btn = small_button("＋ " + title, lambda t=title, mp=mpatch, bl=blist: self._apply_preset(t, mp, bl))
+                btn = small_button(title, lambda t=title, mp=mpatch, bl=blist: self._apply_preset(t, mp, bl))
                 rl.addWidget(btn, 0, VC)
             rl.addStretch(1)
             pbox.lay.addWidget(rw)
@@ -146,12 +146,12 @@ class BindingsEditor:
 
         # 2. 顶部操作栏
         top_box = ui.Box(None, fill=ui.PANEL, border=2, shadow=2, pad=(10, 8, 10, 8))
-        btn_add = small_button("＋ 添加 [目标 × 词条]", self._add_binding, kind="primary")
+        btn_add = small_button("添加 [目标 × 词条]", self._add_binding, kind="primary")
         btn_add.set_enabled(len(bs) < mr.MAX_BINDINGS)
         btn_clr = small_button("清空", self._clear)
         btn_clr.set_enabled(bool(bs))
         top_box.lay.addWidget(ui.line(
-            ui.Label(f"当前自由合体词条（{len(bs)} / {mr.MAX_BINDINGS}）", font=ui.f_zh(10, True)),
+            ui.Label(T("当前自由合体词条（{0} / {1}）", len(bs), mr.MAX_BINDINGS), font=ui.f_zh(10, True)),
             "<>", btn_add, 6, btn_clr,
         ))
         top_box.lay.addWidget(ui.Label(
@@ -163,7 +163,7 @@ class BindingsEditor:
         if not bs:
             self.layout.addWidget(ui.text(
                 None,
-                "还没有添加自由合体词条。可以点上方「一键合体灵感套餐」体验「泰坦VIP + 迷你护卫」「宝宝VIP + 巨人保镖」，或点「＋ 添加 [目标 × 词条]」自由混搭！",
+                "还没有添加自由合体词条。可以点上方「一键合体灵感套餐」体验「泰坦VIP + 迷你护卫」「宝宝VIP + 巨人保镖」，或点「添加 [目标 × 词条]」自由混搭。",
                 muted=True, size=9,
             ))
             return
@@ -174,7 +174,7 @@ class BindingsEditor:
             box = ui.Box(None, fill=ui.WHITE, border=2, shadow=3, pad=(10, 8, 10, 8))
             tkind = mr.BIND_TARGET_BY_KEY[b["target"]][3]
             eff_opts = [
-                (k, f"{lab}（暂不可用）" if mr.is_bind_effect_unavailable(k) else lab)
+                (k, T("{0}（暂不可用）", tr(lab)) if mr.is_bind_effect_unavailable(k) else lab)
                 for _eid, k, lab, _t, _d, _o, ak, _s in mr.BIND_EFFECTS
                 if ak in ("both", tkind) and (not mr.is_bind_effect_unavailable(k) or k == b["effect"])
             ]

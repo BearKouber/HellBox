@@ -436,7 +436,7 @@ def simple_label(row, val, mark="（原版）"):
         base = tr(GOD_LABEL.get(int(val), "关"))
     elif row[0] == "spawn.limit":
         if int(val) < 0:
-            return tr("破限 ⚠")
+            return tr("破限")
         base = T("{0} 只", int(val))
     elif row[0] == "spawn.spread":
         base = tr(SPREAD_LABEL.get(int(val), "原版"))
@@ -605,10 +605,10 @@ def enemy_summary(d):
     n_rows = sum(len(f) for f in (d.get("ov") or {}).values())
     parts = []
     if n_common:
-        parts.append(f"全体 {n_common} 项")
+        parts.append(T("全体 {0} 项", n_common))
     if n_units:
-        parts.append(f"{n_units} 只怪 {n_rows} 项")
-    return "，".join(parts) or "全原版"
+        parts.append(T("{0} 只怪 {1} 项", n_units, n_rows))
+    return tr("，").join(parts) or tr("全原版")
 
 
 def spawn_summary(d):
@@ -618,8 +618,8 @@ def spawn_summary(d):
     for race in RACES:
         s = spawn.summary((d or {}).get(race))
         if s:
-            parts.append(zh[race] + "：" + "/".join(s))
-    return "；".join(parts) or "全原版"
+            parts.append(tr(zh[race]) + tr("：") + "/".join(s))
+    return tr("；").join(parts) or tr("全原版")
 
 
 def summary(kind, cell):
