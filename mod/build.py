@@ -86,6 +86,7 @@ PATCHES = {
         "src/front_unlock.lua",  # 2026-10-22：没开放的战线照样能选（front_unlock.txt）+ 报复打击概率（genocide.txt）
         "src/hellbox_qol.lua",
         "src/hellbox_dh.lua",  # 2026-11-21 HD1-038：来自 Dive Harder（Oct0pu5）的四项，开关在 HellBoxOptions，要在 hellbox_qol 后面
+        "src/hellbox_block.lua",  # 2026-12-03：Steam 屏蔽（拒接拉黑玩家进房 + 选房藏起被屏蔽者房间），开关在 HellBoxOptions，要在 hellbox_qol 后面
         "src/hellbox_hop.lua",  # 2026-11-20 HD1-035：半糖 HelldiversOptimization + BetterHUD（tools/make_hop.py 生成，设置 hop.txt 热生效）
         "src/hellbox_name_font.lua",  # 2026-11-26：「显示」页「名字不乱码」：字体里没有的字改用聊天字体画（字表 glyphs.py 装的时候从玩家游戏里读），要在 hellbox_hop 后面
         "src/hellbox_net_conflict.lua",  # 2026-11-29：「显示」页「网络冲突显示」：网络不稳定掉出房间时将「失去连接」显示为具体与哪位玩家断开连接（hop.txt 热生效）

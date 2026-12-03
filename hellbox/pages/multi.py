@@ -89,6 +89,33 @@ class MultiPage(Page):
                          muted=True, size=9), top=6)
         self.view.row(room, rule)
 
+        # ---- 第 2 行：屏蔽（拉黑）
+        blk = ui.Card(self.view, "BLOCK", "屏蔽（拉黑）", fill=ui.SALMON, note="按 Steam 屏蔽名单生效")
+        self.block_join_var = ui.Var(cfg["block_join"])
+        self.block_join_toggle = ui.Toggle(
+            None, self.block_join_var,
+            command=lambda: apply(self.app, {"block_join": bool(self.block_join_var.get())}),
+        )
+        blk.row(
+            "屏蔽的人进不了房", self.block_join_toggle, sub=ui.tags("whenhost"),
+            help="你当房主时，在 Steam 上被你屏蔽（屏蔽所有通信）的人申请加入会被拒绝。其他人照原版。",
+        )
+        self.block_hide_var = ui.Var(cfg["block_hide_rooms"])
+        self.block_hide_toggle = ui.Toggle(
+            None, self.block_hide_var,
+            command=lambda: apply(self.app, {"block_hide_rooms": bool(self.block_hide_var.get())}),
+        )
+        blk.row(
+            "选房藏起屏蔽的人的房间", self.block_hide_toggle, sub=ui.tags("self"),
+            help="公开房间列表里，Steam 能查到你屏蔽的人所在的房间就不显示。查不到（对方隐私设置）的照常显示。",
+        )
+        blk.add(ui.text(
+            blk.body,
+            "在 Steam 玩家资料里选「屏蔽所有通信」即可拉黑；这里控制拦不拦他进你的房、找房时藏不藏他的房。",
+            muted=True, size=9,
+        ), top=6)
+        self.view.row(blk)
+
         # ---- 第 2 行：状态栏 + 好友
         h = self.hop = HopRows(self)
         hud = ui.Card(self.view, "HUD", "状态栏", fill=ui.MINT, note="只影响自己")
@@ -345,7 +372,9 @@ class MultiPage(Page):
                 self.cf_on.set(cf)
             cfg = options.load()
             for var, val in ((self.ping_var, cfg["dh_ping"]), (self.friends_var, cfg["dh_friends"]),
-                             (self.voice_on, cfg["voice"])):
+                             (self.voice_on, cfg["voice"]),
+                             (self.block_join_var, cfg["block_join"]),
+                             (self.block_hide_var, cfg["block_hide_rooms"])):
                 if var.get() != val:
                     var.set(val)
             for key, box in self.voice_boxes.items():
@@ -362,6 +391,8 @@ class MultiPage(Page):
                     lbl.setVisible(bool(dh_txt))
         self.cf_toggle.set_enabled(live)
         self.voice_toggle.set_enabled(live)
+        self.block_join_toggle.set_enabled(live)
+        self.block_hide_toggle.set_enabled(live)
         if self.app.mod_on() and not build.eight_capable_now():
             self.hint.config(text=tr("当前游戏脚本被其他 MOD（如 QoL / Dive Harder）改过，13 人拓展不可用。"))
             self.hint.setVisible(True)

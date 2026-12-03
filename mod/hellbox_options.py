@@ -48,6 +48,8 @@ DEFAULT = {
     "seat_exit_fix": True,  # 2026-11-30 下车防穿地：脚下有实心地面时将低于地表的下车点抬回地面，悬崖外无地面仍照原版掉出（src/hellbox_seat_exit_fix.lua）
     "pod_exit_fix": True,  # 2026-12-02 飞船出舱防卡（HalfSugar）：出舱动画卡住超过时长 +3 秒就替原版收尾（src/hellbox_pod_exit_fix.lua），修卡死的默认开
     "xp_freeze": False,  # 2026-11-25 经验冻结（需求来自 Oct0pu5）：打完一局不加经验，src/profile_tool.lua 的 install_xp_freeze
+    "block_join": False,  # 2026-12-03 Steam 屏蔽：你当房主时拒绝被屏蔽的人加入（src/hellbox_block.lua）
+    "block_hide_rooms": False,  # 2026-12-03 Steam 屏蔽：选房列表藏起被屏蔽的人所在的房间（src/hellbox_block.lua）
 }
 
 

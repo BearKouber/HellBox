@@ -22,7 +22,9 @@ do
                        commend_friends = true,  -- 2026-11-30 热切换：好友点赞（profile_tool.lua）
                        eight_players = true,  -- 2026-11-30 热切换：13 人房间（hellbox_8p.lua）
                        cursor_on = true,  -- 2026-11-30 热切换：软光标指针改色（cursor_color.lua）
-                       cursor_outline = true}
+                       cursor_outline = true,
+                       block_join = true,  -- 2026-12-03 Steam 屏蔽：拒接加入（hellbox_block.lua）
+                       block_hide_rooms = true}  -- 2026-12-03 Steam 屏蔽：选房隐藏（hellbox_block.lua）
     -- 2026-11-19 补给热键 / 样本描边（Lhgrzr）、输入法防闪退（HalfSugar）
     local ACTION_OK = {reload = true, switch_weapon = true, [""] = true}
     local DROP_KEY_OK = {x = true, z = true, c = true, b = true, h = true, t = true}

@@ -5671,5 +5671,9 @@
 "固定：{0}": "Fixed: {0}",
 "房主没装 HellBox": "Vanilla Host",
 "房主开了 {0} 张": "Host active: {0}",
-"房主未开启": "Host: None"
+"房主未开启": "Host: None",
+"屏蔽（拉黑）": "Steam Blocklist",
+"按 Steam 屏蔽名单生效": "Uses your Steam blocklist",
+"公开房间列表里，Steam 能查到你屏蔽的人所在的房间就不显示。查不到（对方隐私设置）的照常显示。": "Public lobbies that Steam reports contain someone you blocked are hidden. Rooms Steam cannot detect (due to privacy settings) still appear.",
+"在 Steam 玩家资料里选「屏蔽所有通信」即可拉黑；这里控制拦不拦他进你的房、找房时藏不藏他的房。": "Choose 'Block All Communication' on a player's Steam profile to block them; toggle here whether to block them from joining you or hide their lobbies."
 }
