@@ -69,7 +69,7 @@ CUSTOM_EVENTS = [
     ("what_goes_around", "以牙还牙", "你打到队友的伤害，同样打回你自己。", "self"),
     ("sidearm_saber", "军刀", "把副武器替换为军刀。", "self"),
     ("boss_invasion", "Boss 入侵", "≥N12 关卡每杀 200 敌人出现阵营 Boss。", "multi"),
-    ("better_loadout", "更好的战略配备", "副武器/手雷独立可选，新增天赋并全面重做天赋与战备。", "self"),
+    ("better_loadout", "更自由的战备选择", "把手枪、手雷、天赋拆开独立选择，不改任何数值或平衡。", "self"),
     # 2026-12-02 用户定：原「分屏」页改成这一项，跟随房主（客机自己开不了）；游戏端 camera_link.lua 问 HellBoxPlay.split_on()
     ("split", "分头行动", "镜头只跟着自己，全队能各自走开。", "self"),
 ]
@@ -276,6 +276,24 @@ def update_keys(updates):
     return cfg
 
 
+def split_on(cfg=None):
+    if cfg is None:
+        cfg = load()
+    return "split" in split_list(cfg.get("event"))
+
+
+def set_split(on):
+    cfg = load()
+    evs = split_list(cfg.get("event"))
+    if on and "split" not in evs:
+        evs.append("split")
+    elif not on and "split" in evs:
+        evs = [e for e in evs if e != "split"]
+    new_event = ",".join(e for e in CUSTOM_KEYS if e in evs)
+    update_keys({"event": new_event})
+    return new_event
+
+
 def clear_split():
     """2026-12-03 用户定（从 HalfSugar 的 PR #5 改过来）：「分头行动」只在这次 HellBox 开着时有效。
     HellBox 启动时和正常退出时把它从 play.txt 的 event 里去掉，其余设置一个字不动。
@@ -349,8 +367,8 @@ def parse_host_follow(raw):
 def guest_info(running=True):
     """读取客机看到的房主状态（游戏未运行时一律返回 guest=False，防止残留状态文件误锁界面）。"""
     empty = {
-        "guest": False, "host_name": "", "host_state": "", "host_hb": False,
-        "follow": {}, "host_play": None, "host_cmod_cards_raw": "",
+        "guest": False, "host_name": "", "host_state": "", "host_hb": False, "plain_room": False,
+        "follow": {}, "host_play": None, "host_cmod_cards_raw": "", "host_cmod_code": "", "host_cam": 0,
     }
     if not running:
         return empty
@@ -361,13 +379,55 @@ def guest_info(running=True):
     host_play = parse_host(st.get("host") or "")
     host_state = st.get("host_state") or "none"
     cards_raw = st.get("host_cmod_cards") or ""
-    host_hb = (host_state == "ok") or bool(follow) or bool(cards_raw)
+    code_raw = (st.get("host_cmod_code") or "").strip()
+    host_hb = (host_state == "ok") or bool(follow) or bool(cards_raw) or bool(code_raw)
+    room = (st.get("room") or "").strip()
+    plain_room = (room in ("vanilla", "hellbox_off", "camera")) if room else (not host_hb)
+    # 2026-12-04（批次 0c）：房主开着单独版分屏（CameraCTRL）时的模式（1 / 3），客机照「分头行动」那样跟着分屏
+    try:
+        host_cam = int((st.get("host_cam") or "0").strip() or 0)
+    except ValueError:
+        host_cam = 0
     return {
         "guest": True,
         "host_name": (st.get("host_name") or "").strip(),
         "host_state": host_state,
         "host_hb": host_hb,
+        "plain_room": plain_room,
         "follow": follow,
         "host_play": host_play,
         "host_cmod_cards_raw": cards_raw,
+        "host_cmod_code": code_raw,
+        "host_cam": host_cam if host_cam in (1, 3) else 0,
     }
+
+
+def room_mixed(running=True):
+    """游戏在跑、本机当房主、且房里有普通玩家（mixed=1）时返回 True。"""
+    if not running:
+        return False
+    st = read_status()
+    return st.get("role") == "host" and st.get("mixed") == "1"
+
+
+def room_inherit(running=True):
+    """游戏在跑、本机当房主、且这一局是中途换我当房主、沿用原房主配置（inherit=1，2026-12-04 批次 0d）时返回 True。"""
+    if not running:
+        return False
+    st = read_status()
+    return st.get("role") == "host" and st.get("inherit") == "1"
+
+
+INHERIT_TEXT = "这一局中途换你当房主：照原房主的配置打完这一局，回到飞船后换成你自己的设置"
+MIXED_TEXT = "房间有普通玩家，不支持开启玩法"
+MIXED_ROUND_TEXT = "这一局有普通玩家参与过，本局按原版到底，回到飞船后恢复"
+
+
+def mixed_text(running=True):
+    """红条文字（2026-12-04 批次 0c）：房里现在有普通玩家 / 这一局有过普通玩家（已经走了）但整局锁定。"""
+    if not running:
+        return MIXED_TEXT
+    st = read_status()
+    if st.get("role") == "host" and st.get("mixed") == "1" and st.get("mixed_round") == "1":
+        return MIXED_ROUND_TEXT
+    return MIXED_TEXT

@@ -4,7 +4,7 @@
 import json
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import QComboBox, QWidget
+from PySide6.QtWidgets import QComboBox, QSizePolicy, QWidget
 
 import ui
 
@@ -277,7 +277,7 @@ class PickGrid(ui.Clickable):
 
 class ParamList:
 
-    NAME_W = 190
+    NAME_W = 220
 
     def __init__(self, lay, color=None):
         self.lay, self.color = lay, color or ui.SALMON
@@ -309,7 +309,14 @@ class ParamList:
         r = ui.HoverRow(label, help)
         r.lay.setContentsMargins(8, 5, 8, 5)
         lab = ui.Label(label, font=ui.f_zh(10))
+        lab.setWordWrap(True)
         lab.setFixedWidth(self.NAME_W)
+        sp = QSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Minimum)
+        sp.setHeightForWidth(True)
+        lab.setSizePolicy(sp)
+        h = lab.heightForWidth(self.NAME_W)
+        if h > 0:
+            lab.setMinimumHeight(h)
         r.lay.addWidget(lab, 0, Qt.AlignmentFlag.AlignVCenter)
         if widget is not None:
             r.lay.addWidget(widget, 0, Qt.AlignmentFlag.AlignVCenter)

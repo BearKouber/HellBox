@@ -188,6 +188,14 @@ def installed(contents, bundle):
     return bool(r and not r.get("empty"))
 
 
+def record_of(contents, bundle):
+    """返回这个包当前有效且可达的我们补丁记录；缺失、被替换、占位空补丁或不可达返回 None。"""
+    r = _ours(contents, bundle, quick=True)
+    if not r or r.get("empty") or not reachable(contents, bundle, r["slot"]):
+        return None
+    return r
+
+
 def _write(path, data):
     safe_write.write_bytes(path, data)
 

@@ -148,7 +148,7 @@ local function players_of(peers)
 end
 
 local function router(denied)
-	return { transmit_to = function(_, peer, name) denied[#denied + 1] = peer .. ":" .. name end }
+	return { transmit_to = function(_, peer, name, reason) denied[#denied + 1] = peer .. ":" .. name .. ":" .. tostring(reason) end }
 end
 
 -- ========== 1. 难度
@@ -330,19 +330,21 @@ do
 	henv.StateMenu.rpc_on_join_request(hmenu, P13[9], "hash", "eh|hb8|hb13", "np", 1)
 	check(#haccepted == 1 and haccepted[1] == P13[9], "全员新版允许第 9 人加入")
 
-	-- 老版 8 人客户端试图进已有第 9 号位的房间：必须拒绝防对方闪退
+	-- 老版 8 人客户端试图进已有第 9 号位的房间：必须拒绝防对方闪退，发版本不符
 	hmenu.players = players_of({ P13[1], P13[2], P13[3], P13[4], P13[5], P13[6], P13[7], P13[8], P13[9] })
 	henv.StateMenu.rpc_on_join_request(hmenu, LEGACY8, "hash", "eh|hb8", "np", 1)
 	check(#hdenied == 1, "9 号位有人时拒绝老版 8 人客户端")
+	check(hdenied[1]:find("network_join_denied_wrong_version", 1, true) ~= nil, "9 号位拒老版 8 人客户端发 wrong_version: " .. tostring(hdenied[1]))
 
-	-- 房里有老版 8 人客户端（在 1～8 号内）：上限降为 8，第 9 人被拒
+	-- 房里有老版 8 人客户端（在 1～8 号内）：上限降为 8，第 9 人（新版）被拒。2026-12-04 批次 0c：房间自己的上限坐满 = 真满，发房间已满
 	henv.HellBox8P.peer_cap[LEGACY8] = 8
 	henv.HellBox8P.peers[LEGACY8] = true
 	hmenu.players = players_of({ P13[1], P13[2], P13[3], P13[4], P13[5], P13[6], P13[7], LEGACY8 })
 	henv.StateMenu.rpc_on_join_request(hmenu, P13[10], "hash", "eh|hb8|hb13", "np", 1)
 	check(#hdenied == 2, "房里有老版 8 人玩家时按 8 人上限拒第 9 人")
+	check(hdenied[2]:find("network_join_denied_game_full", 1, true) ~= nil, "房间上限（8）坐满拒新版第 9 人发 game_full: " .. tostring(hdenied[2]))
 
-	-- 全员新版 13 人已满：第 14 人被拒
+	-- 全员新版 13 人已满：第 14 人被拒（真满了，发房间已满 game_full）
 	local full13 = {}
 
 	for i = 1, 13 do
@@ -354,6 +356,28 @@ do
 	hmenu.players = players_of(full13)
 	henv.StateMenu.rpc_on_join_request(hmenu, P13[14], "hash", "eh|hb8|hb13", "np", 1)
 	check(#hdenied == 3, "13 人满员时拒第 14 人")
+	check(hdenied[3]:find("network_join_denied_game_full", 1, true) ~= nil, "13 人真满拒第 14 人发 game_full: " .. tostring(hdenied[3]))
+
+	-- 2026-12-04 批次 0c：房里 8 个新版玩家（房间上限 13 没满），老版 8 人客户端来当第 9 人：是它自己版本上限不够，发版本不符
+	local LEGACY8B = "legacy8b"
+	hmenu.players = players_of({ P13[1], P13[2], P13[3], P13[4], P13[5], P13[6], P13[7], P13[8] })
+	henv.StateMenu.rpc_on_join_request(hmenu, LEGACY8B, "hash", "eh|hb8", "np", 1)
+	check(#hdenied == 4, "老版 8 人客户端当第 9 人被拒")
+	check(hdenied[4]:find("network_join_denied_wrong_version", 1, true) ~= nil, "对方版本上限不够发 wrong_version: " .. tostring(hdenied[4]))
+
+	-- 仅限 HellBox（hb_only）拒原版玩家：发版本不符
+	local hb_only_src = src:gsub('"@HELLBOX_8P_ONLY@"', '"1"')
+	local hl_o = new_lobby({ P13[1], P13[2] }, P13[1], P13[1])
+	local o_denied = {}
+	local o_env = make_env(P13[1], hl_o)
+	local o_chunk = assert(loadstring(hb_only_src, "hellbox_8p_only"))
+	o_env.StateMenu._hb8_join = nil
+	setfenv(o_chunk, o_env)
+	o_chunk()
+	local o_menu = setmetatable({ players = players_of({ P13[1], P13[2] }), network_router = router(o_denied) }, { __index = o_env.StateMenu })
+	o_env.StateMenu.rpc_on_join_request(o_menu, VANILLA, "hash", "eh", "np", 1)
+	check(#o_denied == 1 and o_denied[1]:find("network_join_denied_wrong_version", 1, true) ~= nil,
+		"hb_only 拒原版玩家发 wrong_version: " .. tostring(o_denied[1]))
 
 	-- 新版房主迁移后通过 hb13p 认得 13p 玩家，可继续放进第 9 人
 	local cl13 = new_lobby({ P13[2], P13[3], P13[4], P13[5], P13[6], P13[7], P13[8], P13[9], P13[10] }, P13[1], P13[2])
@@ -407,6 +431,18 @@ do
 	local menu = setmetatable({ players = players_of({ P[1], P[2], P[3], P[4] }), network_router = router(hdenied) }, { __index = henv.StateMenu })
 	henv.StateMenu.rpc_on_join_request(menu, P[5], "hash", "eh|hb8|hb13", "np", 1)
 	check(#haccepted == 0 and #hdenied == 1, "HellBox 关闭后第 5 人（即使有 HellBox）也被拒")
+	check(hdenied[1]:find("network_join_denied_game_full", 1, true) ~= nil, "HellBox 关闭后超过 4 人发 game_full: " .. tostring(hdenied[1]))
+
+	-- HellBox 关闭后 <=4 人但占着 >4 号槽位（hb_off_high_slot）：2026-12-04 批次 0d 用户定改发 game_full（房间已满）
+	local hi_players = players_of({ P[1] })
+	hi_players[2] = { player_go = { exists = function() return false end } }
+	hi_players[3] = { player_go = { exists = function() return false end } }
+	hi_players[4] = { player_go = { exists = function() return false end } }
+	hi_players[5] = { player_go = { exists = function() return true end, owner = function() return P[2] end } }
+	menu.players = hi_players
+	henv.StateMenu.rpc_on_join_request(menu, P[6], "hash", "eh|hb8|hb13", "np", 1)
+	check(#hdenied == 2 and hdenied[2]:find("network_join_denied_game_full", 1, true) ~= nil,
+		"HellBox 关闭后高槽位拦截发 game_full（批次 0d）: " .. tostring(hdenied[2]))
 
 	menu.players = players_of({ P[1], P[2], P[3] })
 	henv.StateMenu.rpc_on_join_request(menu, VANILLA, "hash", "eh", "np", 1)

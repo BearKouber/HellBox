@@ -323,6 +323,12 @@ class QuickPage(Page):
         cfg = options.load()
         seg_kw = dict(font=ui.f_zh(9, True), padx=7, pady=2, shadow=2)
         star = ui.Card(self.view, "STAR", "星图", fill=ui.YELLOW, note="你当房主时管用")
+        self.star_card = star
+        self._star_open = False
+        self.btn_star_fold = ui.Button(None, "展开 ▾", self._toggle_star_fold,
+                                       font=ui.f_zh(9, True), padx=8, pady=1, shadow=2)
+        star.head_lay.addSpacing(8)
+        star.head_lay.addWidget(self.btn_star_fold, 0, ui.Qt.AlignmentFlag.AlignVCenter)
         self.refresh_on = ui.Var(bool(cfg["refresh"]))
         self.refresh_key = ui.Var(cfg["action"] if cfg["action"] in options.ACTIONS else "reload")
         self.seg_refresh_key = ui.Segmented(None, REFRESH_KEYS, self.refresh_key, command=self._set_refresh_key, **seg_kw)
@@ -353,7 +359,18 @@ class QuickPage(Page):
         self.se_race_row.setVisible(mode.startswith("se"))
         if self.se_race_row.sep is not None:
             self.se_race_row.sep.setVisible(mode.startswith("se"))
+        self._apply_star_fold()
         return star
+
+    def _apply_star_fold(self):
+        opened = bool(getattr(self, "_star_open", False))
+        self.star_card.body.setVisible(opened)
+        self.star_card.head_lay.setContentsMargins(16, 13 if opened else 11, 16, 0 if opened else 11)
+        self.btn_star_fold.set_text("收起 ▴" if opened else "展开 ▾")
+
+    def _toggle_star_fold(self):
+        self._star_open = not bool(getattr(self, "_star_open", False))
+        self._apply_star_fold()
 
     def _toggle_refresh(self):
         apply_opt(self.app, {"refresh": bool(self.refresh_on.get())})

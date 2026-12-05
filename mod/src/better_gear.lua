@@ -16,10 +16,52 @@ do
 		end
 	end
 
+	-- 门控：由官方修正参数「更好的战备平衡」（better_gear_balance -> HellBoxRoomGate）统一控制，与纯分槽彻底解耦
 	local function active()
 		local bl = rawget(_G, "BetterLoadout")
 
+		if type(bl) == "table" and type(bl.is_balance_game) == "function" then
+			return bl.is_balance_game() == true
+		end
+
+		local cm = rawget(_G, "CustomModifiersMod")
+
+		if type(cm) == "table" and type(cm.param_on) == "function" then
+			local ok, on = pcall(cm.param_on, "better_gear_balance")
+
+			if ok and on == true then
+				return true
+			end
+		end
+
 		return type(bl) == "table" and type(bl.is_active_game) == "function" and bl.is_active_game() == true
+	end
+
+	BG.is_active = active
+
+	-- 回放期只读视觉门控：录像开启了「更好的战备平衡」时仅还原电塔范围光圈与烟雾雷粒子等纯视觉附带效果，不改动任何数值表
+	local function replay_visual_active()
+		local np = rawget(_G, "HellBoxNetPlayState")
+
+		if type(np) ~= "table" or np.active ~= true then
+			return false
+		end
+
+		local bl = rawget(_G, "BetterLoadout")
+
+		if type(bl) == "table" and type(bl.is_balance_replay) == "function" then
+			return bl.is_balance_replay() == true
+		end
+
+		return np.replay_bal == true
+	end
+
+	BG.is_replay_visual_active = replay_visual_active
+
+	local function ctl_on(key)
+		local c = rawget(_G, "HellBoxControls")
+
+		return type(c) == "table" and type(c.on) == "function" and c.on(key, false) == true
 	end
 
 	local function game_state()
@@ -150,6 +192,22 @@ do
 		return parent[k]
 	end
 
+	-- 只读导出：供 StratParamsMod 的 vmult 查询「更好的战略配备」修改之前的原版值；未生效或未改过返回 nil
+	BG.orig_value = function(parent_table, key)
+		if not BG.applied or type(parent_table) ~= "table" or key == nil then
+			return nil
+		end
+
+		local p = inner(parent_table)
+		local rec = BG.saved[p]
+
+		if rec and rec[key] ~= nil and rec[key][1] then
+			return rec[key][2]
+		end
+
+		return nil
+	end
+
 	local function mul_val(tbl, path, mult, round_int, min_val)
 		local orig = get_orig(tbl, path)
 
@@ -262,8 +320,39 @@ do
 		end
 	end
 
-	-- 同步修改 InventoryComponent 局部手榴弹上限 upvalue (var_0_0: 2 <-> 3)
+	-- 与 K11 手雷携带上限协调：K11 非默认(≠2) 时优先取 K11 值，否则沿用更好的战略配备(开=3，关=2)
+	BG._desired_grenade_cap = function(bg_on)
+		local ctl = rawget(_G, "HellBoxControls")
+
+		if type(ctl) == "table" and type(ctl.grenade_cap_override) == "function" then
+			local ok, ov = pcall(ctl.grenade_cap_override)
+
+			if ok and type(ov) == "number" then
+				local n = math.floor(ov + 0.5)
+
+				if n < 1 then
+					n = 1
+				elseif n > 12 then
+					n = 12
+				end
+
+				return n
+			end
+		end
+
+		return bg_on and 3 or 2
+	end
+
+	-- 同步修改 InventoryComponent 局部手榴弹上限 upvalue (var_0_0，支持 1~12 与 2/3 互相切换)
 	local function set_inventory_grenade_upvalue(cap)
+		cap = math.floor((tonumber(cap) or 2) + 0.5)
+
+		if cap < 1 then
+			cap = 1
+		elseif cap > 12 then
+			cap = 12
+		end
+
 		local dbg = rawget(_G, "debug")
 		local ic = rawget(_G, "InventoryComponent")
 
@@ -279,20 +368,57 @@ do
 		end
 
 		pcall(function()
-			for i = 1, 16 do
-				local name, val = dbg.getupvalue(orig_hf, i)
+			local idx = (rawget(ic, "_hb_gren_cap_upv_fn") == orig_hf) and rawget(ic, "_hb_gren_cap_upv_idx") or nil
 
-				if not name then
-					break
-				end
+			if type(idx) == "number" then
+				local name, val = dbg.getupvalue(orig_hf, idx)
 
-				if type(val) == "number" and (val == 2 or val == 3) then
-					dbg.setupvalue(orig_hf, i, cap)
-
-					break
+				if not (name and type(val) == "number") then
+					idx = nil
 				end
 			end
+
+			if not idx then
+				local cur_cap = rawget(_G, "_hb_grenade_cap")
+				local fallback_idx = nil
+
+				for i = 1, 16 do
+					local name, val = dbg.getupvalue(orig_hf, i)
+
+					if not name then
+						break
+					end
+
+					if type(val) == "number" then
+						if val == 2 or val == 3 or (type(cur_cap) == "number" and val == cur_cap) then
+							idx = i
+
+							break
+						elseif not fallback_idx and val >= 1 and val <= 15 then
+							fallback_idx = i
+						end
+					end
+				end
+
+				idx = idx or fallback_idx
+			end
+
+			if idx then
+				ic._hb_gren_cap_upv_fn = orig_hf
+				ic._hb_gren_cap_upv_idx = idx
+				dbg.setupvalue(orig_hf, idx, cap)
+				_G._hb_grenade_cap = cap
+				BG.current_grenade_cap = cap
+			end
 		end)
+	end
+
+	BG.sync_grenade_cap = function()
+		local cap = BG._desired_grenade_cap(active())
+
+		set_inventory_grenade_upvalue(cap)
+
+		return cap
 	end
 
 	local function restore_all_tables()
@@ -306,7 +432,7 @@ do
 			end
 		end
 
-		set_inventory_grenade_upvalue(2)
+		set_inventory_grenade_upvalue(BG._desired_grenade_cap(false))
 		BG.applied = false
 	end
 
@@ -318,8 +444,8 @@ do
 			return
 		end
 
-		-- ============ 0. 手榴弹上限改为 3 颗（燃烧模板保持原版不改全局，避免敌军火焰秒人；我方燃烧在 hook_burn_priority 动态结算） ============
-		set_inventory_grenade_upvalue(3)
+		-- ============ 0. 手榴弹上限改为 3 颗（若 K11 覆盖则优先用 K11 上限；燃烧模板保持原版不改全局） ============
+		set_inventory_grenade_upvalue(BG._desired_grenade_cap(true))
 
 		-- ============ A. 主武器 ============
 		-- 1) AR-19 解放者：基础伤害 75 -> 100，暴击伤害 100 -> 120
@@ -861,9 +987,10 @@ do
 
 			ic.set_loadout = function(self, unit, ctx, ...)
 				local res = { orig_sl(self, unit, ctx, ...) }
+				local cap = BG._desired_grenade_cap(active())
 
-				if active() and type(ctx) == "table" and type(ctx.state) == "table" then
-					pcall(self.set_protected, self, ctx.state, "num_grenades", 3)
+				if cap ~= 2 and type(ctx) == "table" and type(ctx.state) == "table" then
+					pcall(self.set_protected, self, ctx.state, "num_grenades", cap)
 				end
 
 				return unpack(res)
@@ -875,9 +1002,10 @@ do
 
 			ic.ammo_pickup = function(self, unit, ctx, ...)
 				local res = { orig_ap(self, unit, ctx, ...) }
+				local cap = BG._desired_grenade_cap(active())
 
-				if active() and type(ctx) == "table" and type(ctx.state) == "table" then
-					pcall(self.set_protected, self, ctx.state, "num_grenades", 3)
+				if cap ~= 2 and type(ctx) == "table" and type(ctx.state) == "table" then
+					pcall(self.set_protected, self, ctx.state, "num_grenades", cap)
 				end
 
 				return unpack(res)
@@ -897,7 +1025,9 @@ do
 			local orig_hf = ic.has_full_ammo
 
 			ic.has_full_ammo = function(inv_state, ...)
-				if active() and type(inv_state) == "table" and (tonumber(inv_state.num_grenades) or 0) < 3 then
+				local cap = BG._desired_grenade_cap(active())
+
+				if cap ~= 2 and type(inv_state) == "table" and (tonumber(inv_state.num_grenades) or 0) < cap then
 					return false
 				end
 
@@ -1426,7 +1556,7 @@ do
 			local orig_pe = fc.particle_effect_world_aligned
 
 			fc.particle_effect_world_aligned = function(arg, ...)
-				if active() and type(arg) == "table"
+				if (active() or replay_visual_active()) and type(arg) == "table"
 						and arg.effect == "effects/generated/wep_handgrenade_smoke"
 						and arg.unit and Unit.alive(arg.unit)
 						and unit_path_of(arg.unit):find("grenade_smoke") then
@@ -1874,6 +2004,26 @@ do
 	-- 8) 特斯拉电塔范围圈原版蓝圈粒子驱动（与 68e5a323f59aa64c.patch_N 配套）
 	local tesla_ring_cd = setmetatable({}, { __mode = "k" })
 
+	-- 和 better_icons.py 的 TESLA_RING_VARIANTS 一致（相对原版 8 米的倍数）
+	local TESLA_RING_BASE = 8
+	local TESLA_RING_SIZES = {
+		{ 0.75, "effects/hb_tesla_ring_075x" },
+		{ 0.9375, "effects/hb_tesla_ring_094x" },
+		{ 1.0, "effects/hb_tesla_ring_1x" },
+		{ 1.25, "effects/hb_tesla_ring_125x" },
+		{ 1.5625, "effects/hb_tesla_ring_156x" },
+	}
+
+	local function tesla_ring_effect_for(r)
+		local want = (tonumber(r) or TESLA_RING_BASE) / TESLA_RING_BASE
+		local best, best_d = "effects/hb_tesla_ring_1x", math.huge
+		for _, s in ipairs(TESLA_RING_SIZES) do
+			local d = math.abs(s[1] - want)
+			if d < best_d then best, best_d = s[2], d end
+		end
+		return best
+	end
+
 	local function update_tesla_range_rings(state, dt, gear_on)
 		local em = state and state.entity_manager
 		local tg = em and em.component_name_to_contexts and em.component_name_to_contexts.tesla
@@ -1908,7 +2058,8 @@ do
 							if left <= 0 then
 								tesla_ring_cd[unit] = 0.50
 
-								local eff = (gear_on and r > 8.5) and "effects/hb_tesla_ring_125x" or "effects/hb_tesla_ring_1x"
+								-- 按电塔当前射程（含更好的战略配备 ×1.25、阵地核心 ×1.25 / ×0.75）挑最接近的一档圈
+								local eff = tesla_ring_effect_for(r)
 								local okp, pos = pcall(Unit.world_position, unit, 0)
 
 								if okp and pos then
@@ -1941,7 +2092,7 @@ do
 			hc.setup_master = function(self, unit, ctx, data, ...)
 				local res = { orig_sm(self, unit, ctx, data, ...) }
 
-				if active() and unit and Unit.alive(unit) and unit_path_of(unit):find("orbital_strike")
+				if (active() or ctl_on("k13_orbital_hunt_on")) and unit and Unit.alive(unit) and unit_path_of(unit):find("orbital_strike")
 						and type(ctx) == "table" and type(ctx.state) == "table"
 						and type(ctx.state.nearby_targets_callback) == "function" then
 					local st = ctx.state
@@ -1950,7 +2101,7 @@ do
 					st.nearby_targets_callback = function(actors)
 						orig_cb(actors)
 
-						if not active() or not Unit.alive(unit) then
+						if not (active() or ctl_on("k13_orbital_hunt_on")) or not Unit.alive(unit) then
 							return
 						end
 
@@ -2039,7 +2190,7 @@ do
 			hc.update_masters = function(self, entities, dt, ...)
 				local pre = nil
 
-				if active() and type(entities) == "table" and type(dt) == "number" and dt > 0 then
+				if (active() or ctl_on("k13_orbital_hunt_on")) and type(entities) == "table" and type(dt) == "number" and dt > 0 then
 					for u, ctx in pairs(entities) do
 						if u and Unit.alive(u) and unit_path_of(u):find("orbital_strike")
 								and type(ctx) == "table" and type(ctx.state) == "table" then
@@ -2060,7 +2211,7 @@ do
 
 				local res = { orig_um(self, entities, dt, ...) }
 
-				if pre and active() then
+				if pre and (active() or ctl_on("k13_orbital_hunt_on")) then
 					for u, old in pairs(pre) do
 						local ctx = entities[u]
 						local st = type(ctx) == "table" and ctx.state or nil
@@ -3146,7 +3297,7 @@ do
 			local orig_odtm = hc.on_damage_taken_master
 
 			hc.on_damage_taken_master = function(self, unit, ctx, dmg, ...)
-				if active() and unit and Unit.alive(unit) and type(ctx) == "table" and type(ctx.state) == "table"
+				if (active() or ctl_on("k13_hellbomb_fragile_on")) and unit and Unit.alive(unit) and type(ctx) == "table" and type(ctx.state) == "table"
 						and type(dmg) == "number" and dmg > 0 and not ctx.state.invincible
 						and EntityAux.has_component_master and EntityAux.has_component_master(unit, "hellbomb") then
 					local hbst = EntityAux.state_master(unit, "hellbomb")
@@ -3193,7 +3344,7 @@ do
 			local orig_um = hb.update_masters
 
 			hb.update_masters = function(self, entities, dt, ...)
-				if active() and type(entities) == "table" then
+				if (active() or ctl_on("k13_hellbomb_fragile_on")) and type(entities) == "table" then
 					for u, ctx in pairs(entities) do
 						local st = type(ctx) == "table" and ctx.state
 
@@ -3227,7 +3378,7 @@ do
 			local orig_us = hb.update_slaves
 
 			hb.update_slaves = function(self, entities, dt, ...)
-				if active() and type(entities) == "table" then
+				if (active() or ctl_on("k13_hellbomb_fragile_on")) and type(entities) == "table" then
 					for u, ctx in pairs(entities) do
 						local st = type(ctx) == "table" and ctx.state
 
@@ -3248,6 +3399,30 @@ do
 	-- ----------------------------------------------------------------------
 	-- 主循环：开关切换时自动热应用 / 无损恢复，并驱动机制更新
 	-- ----------------------------------------------------------------------
+	local function run_with_onion(fn)
+		local wp = rawget(_G, "WeaponParamsMod")
+		local sp = rawget(_G, "StratParamsMod")
+		local run = fn
+
+		if type(sp) == "table" and type(sp.around) == "function" then
+			local prev = run
+
+			run = function()
+				return sp.around(prev)
+			end
+		end
+
+		if type(wp) == "table" and type(wp.around) == "function" then
+			local prev = run
+
+			run = function()
+				return wp.around(prev)
+			end
+		end
+
+		return run()
+	end
+
 	local function tick(dt)
 		hook_state_game_exit()
 		hook_burn_priority()
@@ -3285,9 +3460,9 @@ do
 		local on = active()
 
 		if on and not BG.applied then
-			apply_all_tables()
+			run_with_onion(apply_all_tables)
 		elseif not on and BG.applied then
-			restore_all_tables()
+			run_with_onion(restore_all_tables)
 			restore_bug_patrol_groups()
 		end
 
@@ -3311,7 +3486,58 @@ do
 		sync_multiplayer_enemy_speed(st, on)
 
 		if not on then
-			update_tesla_range_rings(st, d, false)
+			if replay_visual_active() then
+				-- 回放期只运行纯视觉附带效果（电塔范围光圈 + 烟雾雷 3s 视觉粒子续播/清理），绝不触碰烟雾区逻辑与任何数值表
+				local wp = st.world_proxy
+				local cur_world = wp and type(wp.get_world) == "function" and wp:get_world() or nil
+				if type(d) == "number" and d > 0 and #grenade_smoke_vfx > 0 then
+					for i = #grenade_smoke_vfx, 1, -1 do
+						local rec = grenade_smoke_vfx[i]
+						rec.elapsed = (rec.elapsed or 0) + d
+						if cur_world and rec.world == cur_world then
+							if not rec.stopped and rec.elapsed < (rec.active_end - 0.35) and rec.elapsed >= rec.next_emit then
+								rec.next_emit = rec.next_emit + GRENADE_SMOKE_REEMIT_INTERVAL
+								pcall(function()
+									local ang = math.random() * math.pi * 2
+									local pos = Vector3(rec.x, rec.y, rec.z)
+									local rot = Quaternion(Vector3.up(), ang)
+									local pid = World.create_particles(cur_world, rec.effect, pos, rot)
+									if pid then rec.pids[#rec.pids + 1] = pid end
+								end)
+							end
+							if not rec.stopped and rec.elapsed >= rec.active_end then
+								rec.stopped = true
+								if type(World.stop_spawning_particles) == "function" then
+									for j = 1, #rec.pids do
+										local pid = rec.pids[j]
+										pcall(function()
+											if not World.are_particles_playing or World.are_particles_playing(cur_world, pid) then
+												World.stop_spawning_particles(cur_world, pid)
+											end
+										end)
+									end
+								end
+							end
+							if rec.elapsed >= rec.cleanup_end then
+								for j = 1, #rec.pids do
+									local pid = rec.pids[j]
+									pcall(function()
+										if not World.are_particles_playing or World.are_particles_playing(cur_world, pid) then
+											World.destroy_particles(cur_world, pid)
+										end
+									end)
+								end
+								table.remove(grenade_smoke_vfx, i)
+							end
+						elseif rec.elapsed >= rec.cleanup_end then
+							table.remove(grenade_smoke_vfx, i)
+						end
+					end
+				end
+				update_tesla_range_rings(st, d, true)
+			else
+				update_tesla_range_rings(st, d, false)
+			end
 
 			return
 		end

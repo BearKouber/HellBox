@@ -9,6 +9,15 @@
 --     当客机、本机 HellBox 开着、且房主发过 hellbox_follow 里这个键时，返回 (房主的值, true)；
 --     否则（单机、房主、回放、本机 HellBox 关闭、或房主是原版 / 旧版没发过）返回 (本机值, false)。
 --   - 哪些项需要跟随，统一在下面的登记表 REGISTRY 里逐项登记。
+-- 2026-12-04：
+--   - 登记表末尾加 hb_on 键：不是功能开关，用来告诉客机「房主 HellBox 开没开」（开着 = 1，关着 = 0）。
+--   - 当客机处于普通房间（HellBoxRoomGate.plain_guest() 为真）时，所有跟随主机的功能一律按原版：
+--     G.get 对已登记键返回 (entry.off, true)、未登记键返回 (local_val, false)；G.has_host 返回 false。
+-- 2026-12-04（批次 0d，用户定「中途换房主这一局沿用老房主的配置」）：
+--   - 当客机（HellBox 房间、不是普通房间）时一直留一份房主发的跟随项（G.inherit_values）。
+--   - 这一局中途换我当房主（HellBoxRoomGate.inherit_round() 为真）：广播的是留着的那份（hb_on 照本机 HellBox 开没开），
+--     G.get 也返回那份（from_host = true），所以带箱子上车、丢支援装备、13 人房、分头行动等这一局照老房主的走；
+--     回到飞船（inherit_round 为假）再按自己的设置，留着的那份清掉。
 -- 注意：本文件拼进 character_state_machine，严禁顶层 return。
 do
 	local G = HellBoxFollow or {}
@@ -114,6 +123,7 @@ do
 	--   dh_hidden     自动定位任务位置（Mod 页）
 	--   eight_players 13 人房（多人 / 联机页）
 	--   split         分头行动（玩法 / 联机页）
+	--   hb_on         房主 HellBox 开着没（不是功能开关，专给客机认「房主 HellBox 开没开」）
 	G.register({
 		key = "carry",
 		kind = "bool",
@@ -166,6 +176,15 @@ do
 			end
 
 			return false
+		end,
+	})
+	-- 这一项不是功能开关，是给客机认「房主 HellBox 开没开」的（房主关掉 HellBox 时 collect_host_values 会自动写成 off = 0）
+	G.register({
+		key = "hb_on",
+		kind = "bool",
+		off = false,
+		read = function()
+			return true
 		end,
 	})
 
@@ -232,9 +251,38 @@ do
 		return out
 	end
 
+	-- 批次 0d：这一局中途换我当房主、要沿用老房主的跟随项（每秒在 refresh 里算一次，G.get 只读这个标记）
+	local function inherit_now()
+		local gate = rawget(_G, "HellBoxRoomGate")
+
+		if type(G.inherit_values) ~= "table" or type(gate) ~= "table" or type(gate.inherit_round) ~= "function" then
+			return false
+		end
+
+		local ok, yes = pcall(gate.inherit_round)
+
+		return ok and yes == true
+	end
+
 	local function collect_host_values()
 		local off = alive_off()
 		local vals = {}
+
+		if not off and G.inherit_on and type(G.inherit_values) == "table" then
+			for _, entry in ipairs(G.registry) do
+				local v = G.inherit_values[entry.key]
+
+				if v == nil then
+					v = entry.off
+				end
+
+				vals[entry.key] = v
+			end
+
+			vals.hb_on = true
+
+			return vals
+		end
 
 		for _, entry in ipairs(G.registry) do
 			if off then
@@ -265,6 +313,8 @@ do
 			G.host_raw = ""
 			G.published = nil
 			G.pub_at = 0
+			G.inherit_values = nil
+			G.inherit_on = false
 
 			return
 		end
@@ -275,6 +325,8 @@ do
 			G.pub_at = 0
 			G.host_values = nil
 			G.host_raw = ""
+			G.inherit_values = nil
+			G.inherit_on = false
 		end
 
 		local ok_host, is_host = pcall(lobby.is_host, lobby)
@@ -294,6 +346,29 @@ do
 			G.host_values = nil
 			G.host_raw = ""
 
+			local was = G.inherit_on == true
+
+			G.inherit_on = inherit_now()
+
+			if not G.inherit_on and type(G.inherit_values) == "table" then
+				-- 回到飞船（不在一局里）才清掉；换房主刚发生、还没认出来的那一下不清
+				local gate_c = rawget(_G, "HellBoxRoomGate")
+				local ok_r, in_round = false, false
+
+				if type(gate_c) == "table" and type(gate_c.in_round) == "function" then
+					ok_r, in_round = pcall(gate_c.in_round)
+				end
+
+				if not (ok_r and in_round == true) then
+					G.inherit_values = nil
+				end
+			end
+
+			if G.inherit_on ~= was and rawget(_G, "HellBoxLog") then
+				pcall(HellBoxLog, "hellbox_follow", G.inherit_on and "这一局换我当房主：跟随项沿用原房主的，回飞船再换成我的"
+					or "回到飞船：跟随项换成我自己的设置", "INFO")
+			end
+
 			local text = G.encode(collect_host_values())
 			local t = now()
 
@@ -311,6 +386,7 @@ do
 
 		G.role = "guest"
 		G.published = nil
+		G.inherit_on = false
 
 		if type(api) == "table" and type(api.data) == "function" then
 			local ok_d, raw = pcall(api.data, lobby.lobby, G.KEY)
@@ -327,6 +403,32 @@ do
 		else
 			G.host_raw = ""
 			G.host_values = nil
+		end
+
+		-- 批次 0d：HellBox 房间里留一份房主的跟随项（换我当房主时这一局照它走）；读不到时留着上一份；普通房间 / 房主关着不留
+		if type(G.host_values) == "table" and G.host_values.hb_on ~= false and not alive_off() then
+			local gate = rawget(_G, "HellBoxRoomGate")
+			local plain = false
+
+			if type(gate) == "table" and type(gate.plain_guest) == "function" then
+				local ok_p, yes = pcall(gate.plain_guest)
+
+				plain = ok_p and yes == true
+			end
+
+			if not plain then
+				local copy = {}
+
+				for k, v in pairs(G.host_values) do
+					copy[k] = v
+				end
+
+				G.inherit_values = copy
+			else
+				G.inherit_values = nil
+			end
+		elseif type(G.host_values) == "table" then
+			G.inherit_values = nil
 		end
 	end
 
@@ -348,6 +450,18 @@ do
 		return G.role == "guest"
 	end
 
+	local function is_plain_guest()
+		local gate = rawget(_G, "HellBoxRoomGate")
+
+		if type(gate) == "table" and type(gate.plain_guest) == "function" then
+			local ok, yes = pcall(gate.plain_guest)
+
+			return ok and yes == true
+		end
+
+		return false
+	end
+
 	function G.has_host(key)
 		if is_replaying() or alive_off() then
 			return false
@@ -355,7 +469,7 @@ do
 
 		ensure_fresh()
 
-		if G.role ~= "guest" or type(G.host_values) ~= "table" then
+		if G.role ~= "guest" or is_plain_guest() or type(G.host_values) ~= "table" then
 			return false
 		end
 
@@ -366,7 +480,8 @@ do
 		return true
 	end
 
-	-- 通用查询接口：当客机且房主发过这个键（且本机 HellBox 开着）时返回 (房主的值, true)；否则返回 (本机值, false)
+	-- 通用查询接口：当客机且处于普通房间时，已登记项一律返回 (entry.off, true) 按原版；
+	-- 当客机在 HellBox 房间且房主发过这个键（且本机 HellBox 开着）时返回 (房主的值, true)；否则返回 (本机值, false)
 	function G.get(key, local_val)
 		if is_replaying() or alive_off() then
 			return local_val, false
@@ -374,8 +489,46 @@ do
 
 		ensure_fresh()
 
+		if G.role == "guest" and is_plain_guest() then
+			local entry = G.reg_by_key[key]
+
+			if entry then
+				return entry.off, true
+			end
+
+			return local_val, false
+		end
+
 		if G.role == "guest" and type(G.host_values) == "table" and G.host_values[key] ~= nil then
 			return G.host_values[key], true
+		end
+
+		-- 批次 0d：这一局中途换了别人当房主、新房主的跟随项还没发过来：照留着的老房主那份
+		if G.role == "guest" and type(G.host_values) ~= "table" and type(G.inherit_values) == "table"
+			and G.inherit_values[key] ~= nil and key ~= "hb_on" then
+			local gate = rawget(_G, "HellBoxRoomGate")
+
+			if type(gate) == "table" and type(gate.hold_round) == "function" then
+				local ok_h, yes_h = pcall(gate.hold_round)
+
+				if ok_h and yes_h == true then
+					return G.inherit_values[key], true
+				end
+			end
+		end
+
+		-- 批次 0d：这一局中途换我当房主，照留着的老房主跟随项走（hb_on 不在这里返回，它只是给客机看的记号）
+		if G.role == "host" and G.inherit_on and type(G.inherit_values) == "table" and key ~= "hb_on" then
+			local entry = G.reg_by_key[key]
+			local v = G.inherit_values[key]
+
+			if v == nil and entry then
+				v = entry.off
+			end
+
+			if v ~= nil then
+				return v, true
+			end
 		end
 
 		return local_val, false

@@ -1,13 +1,28 @@
-HellBox V1.19.9
+HellBox V1.20.0
 =============
 
 作者：07
-发布页（下载新版、看更新、反馈问题）：https://www.nexusmods.com/helldivers/mods/63
-也可以在 GitHub 下载：https://github.com/BearKouber/HellBox/releases
+官网主页：https://hellbox.auroraascent.cyou
+使用说明书（安装 / 生效规则 / 导入教程 / FAQ）：https://hellbox.auroraascent.cyou/guide
+在线参数工坊：https://hellbox.auroraascent.cyou/workshop
+社区玩法排行榜：https://hellbox.auroraascent.cyou/leaderboard
+发布页（Nexus Mods）：https://www.nexusmods.com/helldivers/mods/63
+GitHub 下载：https://github.com/BearKouber/HellBox/releases
 
-HELLDIVERS（1 代）MOD 工具：带箱子上车、给好友点赞、刷新星球、报复关数量、
-选图（报复关 / 大图 / 首领战）、玩法（试炼场联机版、修正参数、武装配置、鬼城）、
-数据修改（怪物属性 / 出怪逻辑）、各种显示、指针颜色、快捷语音、战绩等（选图、分屏在开发者模式里）。
+HELLDIVERS（1 代）免费开源 MOD 工具箱：200+ 项自定义修正参数、网页工坊与分享码、
+13 人联机与分头行动、原版引擎对局回放、选图、其他战线、指针替换、光圈配色与 QoL 修复。
+
+【V1.20.0 改了什么】（和 V1.19.9 比）
+- 完整 200+ 元素自定义修正参数体系（K01～K29 控件卡 + 特性卡），「更好的战备平衡」与「更自由的战备选择」双门控解耦，
+  阵地核心支持阵地目标 30m 触发与 ±10% 移速加成。
+- 话题 C 新增「★ 自定义天赋」（预埋 8 枚战术徽章槽位 + 35 条词条积木，含按持枪人独立生效的穿甲/反重甲、元素弹头、
+  射速、精准散布、弹匣容量、实弹穿透与阵地/架枪/残血等 6 种触发条件，不污染队友同款枪，主客机双端同步）。
+- 官网在线工坊（https://hellbox.auroraascent.cyou/workshop）全面开放四大定制模块：
+  ★ 自定义天赋、⚔ 武器改造（39 把武器）、🛰 战备改造（55 项红/绿/蓝/载具/黄战备）、☠ 自定义难度（不分难度直接替换巡逻/增援 + 37 种单怪精调），
+  均可一键生成 H1 / 81 分享码导入到客户端「玩法」页。
+- 联机门禁与换房主规则完善：启用任何修正参数或玩法时自动拦下未开 HellBox 的普通玩家；客机进 HellBox 房自动同步房主镜像（免手动导码）；
+  进普通玩家房自动暂停全部魔改按原版运行；中途房主掉线换房主自动沿用原房主配置打完本局。
+- 官网新增「使用说明」页面（https://hellbox.auroraascent.cyou/guide），涵盖安装、生效时机与常见问答。
 
 【V1.19.9 改了什么】（和 V1.10 比，1.11～1.19.8 的改动一起算）
 - 界面重新排过：左边分「出发前（选图 / 玩法 / 难度 / 联机）」「常驻（Mod / 画面 / 指针）」「我的（昵称 / 潜兵 / 战绩）」三组，

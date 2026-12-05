@@ -1030,6 +1030,10 @@ do
 		end
 	end
 	check(saw_pod_busy, "因 2 号座位有人拒原版时日志写清 reason=pod_busy")
+	-- 2026-12-04 批次 0d 用户定：出发舱座位占满被拒提示「房间已满」
+	local pb = hf.rpcs_router[#hf.rpcs_router]
+	check(pb and pb.name == "rpc_on_join_denied" and pb.args[1] == "network_join_denied_game_full",
+		"出发舱座位有人拒原版发 game_full（房间已满）: " .. tostring(pb and pb.args[1]))
 
 	-- 离开飞船（StateMenu.update 停跑超过 POD_STALE）后在 StateGame 收到原版进房申请 → 不应被陈旧 extra_busy 误拒
 	hf.set_time(hf.get_time() + 2.0)
@@ -1154,6 +1158,9 @@ do
 	local denied_n = #h.rpcs_router
 	h.menu:rpc_on_join_request(LEGACY8, "gh", "eh|hb8", "np", 1)
 	check(#h.rpcs_router == denied_n + 1, "3/4 号座有人时拒绝老版 8 人客户端")
+	local pb8 = h.rpcs_router[#h.rpcs_router]
+	check(pb8 and pb8.name == "rpc_on_join_denied" and pb8.args[1] == "network_join_denied_game_full",
+		"3/4 号座有人拒老版 8 人客户端发 game_full（批次 0d）: " .. tostring(pb8 and pb8.args[1]))
 
 	-- 房里有老版 8 人玩家时，safe_cap 降到 2，请出 3、4 号座位的人
 	h.env.HellBox8P.peer_cap[LEGACY8] = 8

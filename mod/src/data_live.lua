@@ -14,9 +14,21 @@
 --   所以 HellBox 开着改 = 下一秒生效；HellBox 关着 = 全部按原版（2026-11-25 用户定，以前是照样套上），再打开就套回去。
 -- 处理结果写回 data-live-ack.txt（HellBox 用来显示「游戏已收到」）：
 --     seq=收到的数字 \n where=game|menu|boot \n race=... \n params=结果 \n spawn=结果
+-- 2026-12-04（批次 0d，用户定「中途换房主这一局沿用老房主的配置直到这局结束」）：
+--   当客机（HellBox 房间、没被挡）时每秒把这一秒实际用的那份（客机的 data-live.txt 是 HellBox 照房主分享码写的镜像，
+--   含数据页、修正参数 / 控件、难度增强、怪物属性、出怪）留在 G.inherit_data。这一局中途换我当房主
+--   （HellBoxRoomGate.inherit_round()）时不再读文件，照这份执行（新房主管怪了，怪物属性 / 出怪也照它），
+--   CustomModifiersMod 的 sync_code / cards_str 也就还是老房主那份，hellbox_play 照它广播给其他客机；
+--   回到飞船（或不回飞船直接下一关）再读文件按自己的设置。ack 多一项 inherit=1。
 do
 	local G = HellBoxDataLive or {}
 	local STRAT_CATS = { "blue", "red", "green", "vehicle", "yellow" }
+	local HEX_KEYS = {
+		"params", "weapon", "player",
+		"strat.blue", "strat.red", "strat.green", "strat.vehicle", "strat.yellow",
+		"mech", "world", "mods", "bindings", "rules",
+	}
+	local SPAWN_KEYS = { "spawn.bugs", "spawn.cyborgs", "spawn.illuminates" }
 
 	HellBoxDataLive = G
 	G.last = G.last or -100
@@ -80,6 +92,8 @@ do
 			"guest=" .. ((G.guest or (type(rawget(_G, "EnemyParamsMod")) == "table" and EnemyParamsMod.guest)) and "1" or "0"),
 			"cmod_match=" .. (G.cmod_match and "1" or "0"),
 			"off=" .. (G.off and "1" or "0"),
+			"plain=" .. (G.plain and "1" or "0"),
+			"inherit=" .. (G.inherit_on and "1" or "0"),
 			"params=" .. clean(G.params_res),
 			"spawn=" .. clean(G.spawn_res),
 			"weapon=" .. clean(G.weapon_res),
@@ -153,6 +167,92 @@ do
 		return ok and host == false
 	end
 
+	local function trim(s)
+		return (tostring(s or ""):match("^%s*(.-)%s*$"))
+	end
+
+	local function non_reset(v)
+		if type(v) ~= "string" then
+			return false
+		end
+
+		local s = trim(v)
+
+		return s ~= "" and s ~= "reset"
+	end
+
+	-- 移植自 hellbox/pages/room_desc.py 的 spawn_mods()：返回 changed, uncapped
+	function G.spawn_changed(cmd)
+		local kv = {}
+
+		for part in (tostring(cmd or "") .. ";"):gmatch("([^;]*);") do
+			local eq = part:find("=", 1, true)
+
+			if eq then
+				kv[trim(part:sub(1, eq - 1))] = trim(part:sub(eq + 1))
+			else
+				kv[trim(part)] = ""
+			end
+		end
+
+		local changed = (kv.g == "mult" or kv.g == "none" or kv.a == "mult" or kv.a == "none" or kv.p == "mult" or kv.p == "none")
+		changed = changed or (kv.gmap ~= nil and kv.gmap ~= "") or (kv.amap ~= nil and kv.amap ~= "") or (kv.pmap ~= nil and kv.pmap ~= "")
+		changed = changed or (kv.v == "only" or kv.v == "none")
+
+		local function num(k)
+			local s = kv[k]
+
+			if not s or s == "" then
+				return 0
+			end
+
+			local n = tonumber(s)
+
+			if not n then
+				return 0
+			end
+
+			return n >= 0 and math.floor(n) or math.ceil(n)
+		end
+
+		changed = changed or (kv.v ~= "none" and num("vn") > 0) or num("spread") > 0
+
+		local cap = num("cap")
+
+		return (changed or (cap > 16 and cap <= 300)), (cap == -1)
+	end
+
+	-- 判断本机 data-live.txt 原样数据里有没有开启实际数据 / 修正参数修改（供 HellBoxRoomGate.hex_room() 查询）
+	function G.hex_data()
+		local raw = G.raw
+
+		if type(raw) ~= "table" then
+			return false, ""
+		end
+
+		local out = {}
+
+		for _, k in ipairs(HEX_KEYS) do
+			if non_reset(raw[k]) then
+				out[#out + 1] = k
+			end
+		end
+
+		for _, k in ipairs(SPAWN_KEYS) do
+			local v = raw[k]
+
+			if non_reset(v) then
+				local ch, unc = G.spawn_changed(v)
+
+				if ch or unc then
+					out[#out + 1] = k
+				end
+			end
+		end
+
+		return #out > 0, table.concat(out, ",")
+	end
+
 	local function step()
 		local d = dir()
 
@@ -161,12 +261,62 @@ do
 		end
 
 		local data = parse(read_file(d .. "data-live.txt"))
+		local guest = is_guest()
+
+		-- 批次 0d：这一局中途换我当房主 → 照客机时留着的老房主那份（文件读不到也照它）
+		local inherit = false
+
+		if not guest and type(G.inherit_data) == "table" then
+			local gate_i = rawget(_G, "HellBoxRoomGate")
+
+			if type(gate_i) == "table" and type(gate_i.inherit_round) == "function" then
+				local ok_i, yes_i = pcall(gate_i.inherit_round)
+
+				inherit = ok_i and yes_i == true
+			end
+		end
+
+		if inherit ~= (G.inherit_on == true) and rawget(_G, "HellBoxLog") then
+			HellBoxLog("data_live", inherit and "这一局换我当房主：数据和修正参数沿用原房主的，回飞船再换成我的"
+				or "回到飞船：数据和修正参数换成我自己的设置", "INFO")
+		end
+
+		G.inherit_on = inherit
+
+		if inherit then
+			local copy = {}
+
+			for k, v in pairs(G.inherit_data) do
+				copy[k] = v
+			end
+
+			copy.seq = data and data.seq or copy.seq
+			data = copy
+		elseif not guest and type(G.inherit_data) == "table" then
+			-- 回到飞船（不在一局里）才清掉；换房主刚发生、还没认出来的那一下不清
+			local gate_c = rawget(_G, "HellBoxRoomGate")
+			local ok_r, in_round = false, false
+
+			if type(gate_c) == "table" and type(gate_c.in_round) == "function" then
+				ok_r, in_round = pcall(gate_c.in_round)
+			end
+
+			if not (ok_r and in_round == true) then
+				G.inherit_data = nil
+			end
+		end
 
 		if not data then
 			return
 		end
 
-		local guest = is_guest()
+		local raw_copy = {}
+
+		for k, v in pairs(data) do
+			raw_copy[k] = v
+		end
+
+		G.raw = raw_copy
 
 		if guest ~= (G.guest or false) then
 			G.guest = guest
@@ -176,19 +326,42 @@ do
 			end
 		end
 
+		-- 2026-12-04（批次 0b）：普通房间客机或房主房里有普通玩家，数据与修正参数全部按原版
+		local gate = rawget(_G, "HellBoxRoomGate")
+		local plain = false
+
+		if type(gate) == "table" then
+			local fn = type(gate.play_blocked) == "function" and gate.play_blocked
+				or (guest and type(gate.plain_guest) == "function" and gate.plain_guest)
+
+			if fn then
+				local ok_p, yes = pcall(fn)
+
+				plain = ok_p and yes == true
+			end
+		end
+
+		if plain ~= (G.plain or false) then
+			G.plain = plain
+
+			if rawget(_G, "HellBoxLog") then
+				HellBoxLog("data_live", plain and "普通房间 / 房里有普通玩家：数据、修正参数全部按原版" or "恢复", "INFO")
+			end
+		end
+
 		-- 2026-11-25 用户定：HellBox 关了（hellbox_alive.lua 心跳过期）= 这一页全部按原版，下面每一项都走 reset；再打开就套回去
 		local alive = rawget(_G, "HellBoxAlive")
 
 		G.off = type(alive) == "table" and type(alive.off) == "function" and alive.off() or false
 
-		if G.off then
+		if G.off or plain then
 			data = { seq = data.seq }
 		end
 
 		local hp = rawget(_G, "HellBoxPlay")
 		local cmod_match = false
 
-		if guest and not G.off and type(hp) == "table" and type(hp.cmod_match) == "function" then
+		if guest and not G.off and not plain and type(hp) == "table" and type(hp.cmod_match) == "function" then
 			local ok_m, matched = pcall(hp.cmod_match, data.cmod_sync or "")
 
 			cmod_match = ok_m and matched == true
@@ -202,7 +375,28 @@ do
 			end
 		end
 
-		if guest and not cmod_match then
+		-- 批次 0d：这一局中途换了别人当房主、新房主的分享码还没发过来（读到空）时，照留着的那份，不在局中退回原版
+		local held = false
+
+		if guest and not cmod_match and not G.off and not plain and type(G.inherit_data) == "table"
+			and type(hp) == "table" and (hp.host_cmod_hash == nil or hp.host_cmod_hash == "")
+			and type(gate) == "table" and type(gate.hold_round) == "function" then
+			local ok_h, yes_h = pcall(gate.hold_round)
+
+			if ok_h and yes_h == true then
+				local copy = {}
+
+				for k, v in pairs(G.inherit_data) do
+					copy[k] = v
+				end
+
+				copy.seq = data.seq
+				data = copy
+				held = true
+			end
+		end
+
+		if guest and not cmod_match and not held then
 			data.weapon, data.player = "reset", "reset"
 			data.mech, data.world, data.mods, data.bindings, data.rules, data.cmod_sync, data.cmod_cards = "reset", "reset", "reset", "reset", "reset", "", ""
 
@@ -211,9 +405,31 @@ do
 			end
 		end
 
-		-- 怪物属性：和上次套的不一样才套
+		-- 批次 0d：客机（HellBox 房间、没被挡、本机开着）留一份这一秒实际用的（只在和房主对上时留，对不上时留着上一份）
+		if guest then
+			if not G.off and not plain and cmod_match then
+				local keep = {}
+
+				for k, v in pairs(data) do
+					keep[k] = v
+				end
+
+				G.inherit_data = keep
+			elseif G.off or plain then
+				G.inherit_data = nil
+			end
+		end
+
+		-- 2026-12-05（批次 5）：客机在开了玩法的 HellBox 房间里跟上房主时，数据页怪物属性也照房主镜像套
+		local follow = guest and not G.off and not plain and (cmod_match or held)
 		local params = rawget(_G, "EnemyParamsMod")
-		local pcmd = data.params or "reset"
+
+		if type(params) == "table" then
+			params.follow = follow
+		end
+
+		-- 怪物属性：和上次套的不一样才套
+		local pcmd = (guest and not follow) and "reset" or (data.params or "reset")
 
 		if params and type(params.apply) == "function" and pcmd ~= G.params_cmd then
 			local ok, res = pcall(params.apply, pcmd)

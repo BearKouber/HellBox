@@ -48,6 +48,8 @@ SKY = "#c8d2e3"
 TAN = "#e3b38c"
 PLAIN_HOVER = "#f6f2ea"
 DISABLED = "#d6cfc3"
+DISABLED_ON = "#b3cdb9"   # 灰掉但原本开着（灰中带绿，2026-12-04 批次 0c）
+DISABLED_MARK = "#ddd0a2"  # 灰掉但原本改过（灰中带黄，2026-12-04 批次 0c）
 GOOD = "#2e8a56"      # 文字里的绿（成功）
 BAD = "#c4432a"       # 文字里的红（失败）
 WARN = "#9a6b00"
@@ -658,7 +660,7 @@ class Toggle(Clickable):
             on = bool(self.var.get())
             w, h, b, m = self.W, self.H, 2, 5
             p.fillRect(3, 3, w, h, qc(INK))  # 阴影
-            fill = (MINT if on else WHITE) if self.enabled else DISABLED
+            fill = (MINT if on else WHITE) if self.enabled else (DISABLED_ON if on else DISABLED)
             p.fillRect(0, 0, w, h, qc(INK))
             p.fillRect(b, b, w - 2 * b, h - 2 * b, qc(fill))
             k = h - 2 * m
@@ -2102,3 +2104,32 @@ def clear_layout(lay):
             w.deleteLater()
         elif it.layout() is not None:
             clear_layout(it.layout())
+
+
+def lock_clickables(root, locked, skip=()):
+    """将 root 下所有 Clickable 后代（排除 skip 中任意控件的子树）锁灰并记住原状态；locked=False 时还原。"""
+    if root is None:
+        return
+    skip_set = set(skip or ())
+    targets = ([root] if isinstance(root, Clickable) else []) + root.findChildren(Clickable)
+    for w in targets:
+        if skip_set:
+            cur, skipped = w, False
+            while cur is not None:
+                if cur in skip_set:
+                    skipped = True
+                    break
+                cur = cur.parentWidget()
+            if skipped:
+                continue
+        if locked:
+            if getattr(w, "_hb_lock_saved", None) is None:
+                w._hb_lock_saved = bool(w.enabled)
+            elif w.enabled:
+                w._hb_lock_saved = True
+            w.set_enabled(False)
+        else:
+            saved = getattr(w, "_hb_lock_saved", None)
+            if saved is not None:
+                delattr(w, "_hb_lock_saved")
+                w.set_enabled(saved)

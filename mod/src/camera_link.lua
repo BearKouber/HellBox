@@ -16,6 +16,13 @@
 --      （1 = 仅解视角，3 = 视角 + 位置），自动跟着房主开分屏；房主关掉后客机跟着关。
 --   2) 分屏模块 runtime.luac 里的人质保护（escort.tick 挂在 NpcEscortComponent.update_derived_master）原本只要有任何队友开分屏就保护人质；
 --      现在在外面包一层门控：只有当房主（或本机单人）自己开着分屏时才放行，房主没开分屏时直接走原版函数。
+-- 2026-12-04 用户定（批次 0b）：当客机进普通房间（plain_guest() 为真：房主没装 HellBox、关着 HellBox、或只开单独版 CameraCTRL）时，
+--   分屏默认关闭且不能开启（分头行动与跟随单独版 CameraCTRL 均关，人质保护也按原版）。
+-- 2026-12-04 用户定（批次 0c）：房主开的是单独版分屏（CameraCTRL，不是 HellBox 的「分头行动」）时，客机恢复 12-03 的跟随，
+--   照「分头行动」那样自动跟着房主开 / 关分屏（模式跟房主一样：1 = 仅解视角，3 = 视角 + 位置），哪怕这个房主算普通房间；
+--   普通房间里只放行这一项，房主的「分头行动」设置和其他跟随房主的功能仍按普通房间关掉。
+-- 2026-12-04 用户定（批次 0d）：跟随单独版分屏一律用完整模式（3 = 视角 + 位置），不再照房主的模式（房主只解视角也一样）；
+--   房主开 / 关照旧跟着开 / 关。
 do
 	local G = HellBoxCameraLink or {}
 
@@ -59,18 +66,31 @@ do
 			return 0, 4, 4, 0
 		end
 
-		local play = rawget(_G, "HellBoxPlay")
-		local on = type(play) == "table" and type(play.split_on) == "function" and play.split_on()
+		local gate = rawget(_G, "HellBoxRoomGate")
+		local plain = false
 
-		if on and room_ok() then
-			return 7, 4, 4, 0
+		if type(gate) == "table" and type(gate.plain_guest) == "function" then
+			local ok_p, yes = pcall(gate.plain_guest)
+
+			plain = ok_p and yes == true
 		end
 
-		-- 全部分屏：房主没开 HellBox 分头行动、但开着单独版 CameraCTRL 分屏时，客机也跟着房主的分屏模式走
+		-- 普通房间客机：不看「分头行动」，只在下面跟随房主的单独版分屏
+		if not plain then
+			local play = rawget(_G, "HellBoxPlay")
+			local on = type(play) == "table" and type(play.split_on) == "function" and play.split_on()
+
+			if on and room_ok() then
+				return 7, 4, 4, 0
+			end
+		end
+
+		-- 全部分屏：房主没开 HellBox 分头行动、但开着单独版 CameraCTRL 分屏时，客机也跟着开分屏；
+		-- 2026-12-04（批次 0d）一律用完整模式 3（视角 + 位置），不照房主的模式
 		local cam_mode = host_standalone_cam_mode()
 
 		if cam_mode > 0 then
-			return cam_mode, 4, 4, 0
+			return 3, 4, 4, 0
 		end
 
 		return 0, 4, 4, 0

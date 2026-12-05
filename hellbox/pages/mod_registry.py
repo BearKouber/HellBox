@@ -17,16 +17,16 @@ except ImportError:
 # ---------------------------------------------------------------- 10 大主分类（+ 独立 ECA 工坊 = 11 项左侧导航）
 # 每项：(key, label_zh, color_hex, has_classic_editor, desc_zh)
 CATEGORIES = [
-    ("player", "潜兵身体", "#8fd3c1", True, "血量/移速/护甲/无敌 + 体型缩放（可选作用目标）与复活规则"),
-    ("action", "动作畸变", "#80cbc4", False, "人肉炸弹鱼跃(magplask)/倒地主武器/搬箱冲刺/换弹赌命/跳包冲击波"),
-    ("weapon", "武器与弹道", "#a9bccf", True, "全武器细改 + 万物霰弹/爆炸畸变/连锁殉爆/背刺/末发超伤/治疗弹/命中补给"),
-    ("strat", "战备呼叫", "#7fa8e0", True, "蓝/红/绿/载具/黄 5 色页签 + 搓招魔改/空投散射/战备轮盘/禁战备干扰区"),
-    ("vehicle", "载具与炮台", "#b5ada0", False, "开局送机甲/炮台敌我不分或叛变/载具强化/永久无人机/地雷连锁"),
-    ("enemy", "敌军生态", "#c3a6e0", True, "怪物细改 + 越打越大/精英隐身/受击闪现/延迟尸爆/死亡分裂/永久仇恨"),
-    ("spawn", "出怪与任务", "#e3b38c", True, "出怪表 + 任务点驻军/Boss入侵与连战/撤离时长/巡逻警报/任务目标参数"),
-    ("squad", "队友与角色", "#f48fb1", False, "VIP总统自由定制(体型/血量/移速/光环/阵亡后果) + 护卫 + 膨胀山芋 + 玩家大魔王 + 血量链接"),
-    ("world", "世界与生存", "#64b5f6", False, "时间流速/昼夜循环/天气粒子/怒火攻心/鲨鱼模式/地板岩浆/样本黑市"),
-    ("sense", "信息与感官", "#90a4ae", False, "盲区硬核HUD/镜头距离俯角自转/光能精神反转/周期停电/鬼城/侦察兵"),
+    ("player", "潜兵身体", "#8fd3c1", True, "血量/移速/护甲/无敌 + 体型缩放（可选作用目标）"),
+    ("action", "动作畸变", "#80cbc4", False, "步法与冲刺/鱼跃与跳包/近战格斗/搬箱冲刺"),
+    ("weapon", "武器与弹道", "#a9bccf", True, "弹头魔改/射击手感/条件增伤/弹匣换枪/手雷 + 全武器细改/万物霰弹/爆炸畸变"),
+    ("strat", "战备呼叫", "#7fa8e0", True, "节奏冷却/次数槽位/搓招/信标/空投轰炸/增援仓/战备平衡 + 战备细改"),
+    ("vehicle", "载具与炮台", "#b5ada0", False, "爆车保命/车体护盾/冲撞踩踏/开局载具/炮台寿命/特斯拉/无人机/雷区"),
+    ("enemy", "敌军生态", "#c3a6e0", True, "攻防免控/回血速攻/附魔枪法/成长光环/冠军词缀/招牌兵种 + 怪物细改"),
+    ("spawn", "出怪与任务", "#e3b38c", True, "出怪表 + 巡逻警报/兵种池/上限/驻军/任务机关/撤离/判负 + Boss入侵"),
+    ("squad", "队友与角色", "#f48fb1", False, "倒地救援/队友羁绊/友伤物理 + VIP总统/护卫/灵魂乱换/山芋/大魔王"),
+    ("world", "世界与生存", "#64b5f6", False, "行星天灾/重力/时间昼夜气候/补给箱/样本经济增援 + 生存限制/地形火毒"),
+    ("sense", "信息与感官", "#90a4ae", False, "镜头俯角醉酒/震屏/眨眼低血/精神反转/停电/故障雷达/赏金目标"),
     ("bindings", "自由合体矩阵", "#f48fb1", False, "万物自由组合：[目标(VIP/护卫/大魔王/山芋/残血/重甲…)] × [词条(体型/血量/移速/吸血/反伤/越杀越大…)]"),
     ("rules", "ECA 脚本工坊", "#ffb74d", False, "ECA v3：14 事件 × 9 条件 × 9 目标 × 27 动作 + 20 套官方整合创意模式"),
 ]
@@ -72,79 +72,19 @@ FEATURE_CARDS = [
              "自由决定谁变大/变小！例如选「仅 VIP 对象」即可直接和 VIP 模式合体。"),
         ],
     },
-    {
-        "id": "shared_lives",
-        "cat": "player",
-        "sub": "复活与命数",
-        "title": "一命共享池 / 硬核复活规则",
-        "desc": "限制全队共享增援次数，或取消倒地直接一击必杀。",
-        "scope": "self",
-        "tags": "fuhuo ming yiming yijibisha lives respawn 复活 命数 一击必杀",
-        "params": [
-            (102, "lives_pool_on", "bool", False, "开启共享命数池", None, "全队共享固定增援次数，用完无法再复活。"),
-            (103, "lives_pool", "int", 4, "初始共享命数", [0, 1, 2, 4, 6, 10, 15], "0 = 零复活一命通关！"),
-            (104, "no_downed", "bool", False, "一击必杀（跳过倒地）", None, "血量归零不再进入倒地状态，直接阵亡。"),
-            (105, "auto_revive_downed", "bool", False, "倒地自动自救", None, "倒地后无需连打按键，数秒后自动爬起。", True),
-        ],
-    },
+    # 原 shared_lives (102..105) 已拆分并入控件 K28 (102..103) 与 K23 (104..105)
 
     # ==================== 2. 动作畸变 ====================
     {
-        "id": "dive_magplask",
-        "master": "dive_boom_on",
+        "id": "carry_sprint",
         "cat": "action",
-        "sub": "鱼跃畸变",
-        "title": "人肉炸弹鱼跃（官方隐藏 magplask）",
-        "desc": "解锁源码内隐藏机制：每次鱼跃扑地瞬间引发爆炸冲击波！",
+        "sub": "搬运冲刺",
+        "title": "快递冲刺（搬箱不减速）",
+        "desc": "搬运黑匣子或炮弹时解除减速，允许直接冲刺。",
         "scope": "self",
-        "tags": "yuyue baozha magplask dive boom 鱼跃 爆炸 人肉炸弹 肚皮砸地",
+        "tags": "banxiang kuaidi carry sprint 搬箱 快递 冲刺",
         "params": [
-            (150, "dive_boom_on", "bool", False, "开启鱼跃落地爆炸", None, "每次鱼跃落地触发原生 ExplosionManager 爆炸冲击波。"),
-            (151, "dive_boom_dmg", "int", 350, "爆炸伤害", [150, 350, 600, 1000, 1800], "鱼跃落地冲击波的核心伤害。"),
-            (152, "dive_boom_rad", "f100", 5.0, "爆炸半径（米）", [3.0, 5.0, 8.0, 12.0], "冲击波影响半径。"),
-            (153, "dive_boom_cd", "int", 2, "触发冷却（秒）", [0, 1, 2, 4, 8], "防止连续鱼跃无限引爆的冷却时间。", True),
-            (154, "dive_boom_self", "bool", False, "爆炸伤害自己", None, "勾选后鱼跃自爆会炸伤自己（真·自爆特快）。", True),
-        ],
-    },
-    {
-        "id": "dive_bowling",
-        "master": "dive_bowling_on",
-        "cat": "action",
-        "sub": "鱼跃畸变",
-        "title": "鱼跃保龄球 & 超远飞扑",
-        "desc": "大幅强化鱼跃距离，扑击路径直接撞飞沿途敌人。",
-        "scope": "self",
-        "tags": "baolingqiu feipu dive bowling 鱼跃 保龄球 飞扑",
-        "params": [
-            (155, "dive_bowling_on", "bool", False, "开启鱼跃保龄球", None, "鱼跃撞击沿途敌人施加击倒/击飞。"),
-            (156, "dive_dist_mult", "f100", 1.5, "鱼跃速度倍率", [1.0, 1.5, 2.0, 3.0], "鱼跃初速度与飞扑距离倍率。"),
-        ],
-    },
-    {
-        "id": "downed_primary",
-        "cat": "action",
-        "sub": "倒地与搬运",
-        "title": "倒地主武器 & 快递冲刺",
-        "desc": "倒地时允许继续使用主武器，或搬运黑匣子/炮弹时直接冲刺。",
-        "scope": "self",
-        "tags": "daodi banxiang kuaidi carry downed 倒地 主武器 搬箱 快递 冲刺",
-        "params": [
-            (157, "downed_primary", "bool", False, "倒地允许开主武器", None, "暂不可用：原版 3 个倒地状态均硬编码限制副武器且无双手倒地开火动画。"),
             (158, "carry_sprint", "bool", False, "快递冲刺（搬箱不减速）", None, "搬运黑匣子/哑弹时解除减速并允许高速奔跑。"),
-        ],
-    },
-    {
-        "id": "reload_gamble",
-        "cat": "action",
-        "sub": "换弹与跳包",
-        "title": "换弹即赌命 & 跳包冲击波",
-        "desc": "战术换弹强制丢弃弹匣剩余子弹，或给跳包赋予无限连跳与落地冲击。",
-        "scope": "self",
-        "tags": "huandan tiaobao reload jump 换弹 丢子弹 跳包 冲击波",
-        "params": [
-            (159, "reload_waste_mag", "bool", False, "换弹丢弃剩余弹药", None, "非空仓换弹时直接浪费掉当前弹匣未打完的子弹（拟真硬核）。"),
-            (160, "jump_inf", "bool", False, "跳包无限充能", None, "喷气跳包冷却归零，空中落地立刻可再跳。"),
-            (161, "jump_slam", "bool", False, "跳包落地冲击波", None, "跳包着陆瞬间在脚下触发震荡爆炸。", True),
         ],
     },
 
@@ -178,177 +118,31 @@ FEATURE_CARDS = [
             (205, "exp_chain", "bool", False, "开启连锁殉爆", None, "被爆炸杀死的敌人会立刻在原地再触发一次爆炸（带上限防卡死）。"),
         ],
     },
-    {
-        "id": "special_hits",
-        "cat": "weapon",
-        "sub": "特殊命中",
-        "title": "末发超伤 / 背刺暴击 / 治疗弹 / 血换弹",
-        "desc": "彻底改写枪械输出逻辑：弹匣最后一发爆伤、打队友变治疗、空弹扣血开火。",
-        "scope": "self",
-        "tags": "mofa beici zhiliaodan xuehuandan crit heal 末发 背刺 治疗弹 弹药即生命",
-        "params": [
-            (206, "last_round_mult", "f100", 1.0, "弹匣最后一发伤害倍率", [1.0, 2.0, 3.0, 5.0, 10.0], "仅剩最后 1 发子弹时触发毁灭级增伤。"),
-            (207, "backstab_mult", "f100", 1.0, "背刺增伤倍率", [1.0, 1.5, 2.0, 3.0], "从敌人背后命中时额外放大伤害。"),
-            (208, "heal_bullets", "bool", False, "治疗弹（打队友回血）", None, "友军伤害反转为治疗：拿枪扫射队友帮他回血！"),
-            (209, "ammo_is_hp", "bool", False, "弹药即生命", None, "弹匣打空后继续开火会消耗自身生命值代替子弹。", True),
-            (210, "laser_no_heat", "bool", False, "激光武器永不过热", None, "所有光束/激光武器热量锁定为 0。", True),
-            (211, "laser_overheat_boom", "bool", False, "激光过热自爆", None, "激光武器一旦过热立刻在自身引发爆炸。", True),
-        ],
-    },
-    {
-        "id": "classic_gun_mods",
-        "cat": "weapon",
-        "sub": "经典玩法机制",
-        "title": "命中补给 / 精确打击 / 换弹惊喜 / 副武器军刀",
-        "desc": "参数化的经典试炼场枪械规则，可自由调弹匣、弱点与非弱点伤害。",
-        "scope": "self",
-        "tags": "mingzhongbuji jingquedaji huandanjingxi jundao 命中补给 精确打击 换弹惊喜 军刀",
-        "params": [
-            (212, "hit_ammo_on", "bool", False, "开启命中补给", None, "命中敌人回子弹或击杀回满弹匣。"),
-            (213, "hit_ammo_mode", "enum", "vanilla", "回弹方式", [("vanilla", "原版命中回弹"), ("kill_refill", "击杀回满弹匣")], "选择回弹触发方式。"),
-            (214, "hit_ammo_mag", "f100", 0.5, "弹匣容量倍率", [0.25, 0.5, 0.75, 1.0, 1.5, 2.0], "原版命中补给为 0.5×。", True),
-            (215, "marksman_on", "bool", False, "开启精确打击", None, "强化弱点伤害并控制非弱点伤害。"),
-            (216, "marksman_crit", "f100", 2.0, "弱点伤害倍率", [1.5, 2.0, 3.0, 5.0], "击中弱点时的倍率。", True),
-            (217, "marksman_body", "f100", 0.0, "非弱点伤害比例", [0.0, 0.25, 0.5, 1.0], "0 = 仅弱点有伤。", True),
-            (218, "reload_surprise", "bool", False, "开启换弹惊喜", None, "每次换弹随机换一把新枪。"),
-            (219, "sidearm_saber", "bool", False, "副武器替换为军刀", None, "把副武器格强制替换成近战军刀。"),
-        ],
-    },
 
     # ==================== 4. 战备呼叫 ====================
+    # 原 strat_input_chaos (300..302) 与 strat_drop_chaos (303..311) 已并入控件 K12 / K13
     {
-        "id": "strat_input_chaos",
+        "id": "better_gear_balance",
+        "master": "better_gear_balance",
         "cat": "strat",
-        "sub": "搓招魔改",
-        "title": "搓招魔改（走动搓招 / 打乱指令 / 按错惩罚）",
-        "desc": "支持一边走动一边搓招，或者每局打乱指令、按错一步扣血或招来巡逻！",
+        "sub": "战备与天赋平衡重做",
+        "title": "更好的战备平衡",
+        "desc": "重做武器、背包、载具、炮台、战备与天赋数值机制，新增 6 项专属天赋（不含更自由的战备选择）。",
         "scope": "self",
-        "tags": "cuozhao zhiling stratagem input 搓招 打乱 按错 走动",
+        "tags": "zhanbei pingheng better gear perks 战备 平衡 重做 天赋 阵地核心 装填大师 静默协议",
         "params": [
-            (300, "strat_move_input", "bool", False, "允许走动中搓招", None, "搓战备指令时不再原地罚站，可慢走躲怪。"),
-            (301, "strat_scramble", "bool", False, "每局随机打乱搓招码", None, "所有战备的方向序列每局重新洗牌，肌肉记忆彻底作废！"),
-            (302, "strat_mistake", "enum", "none", "搓招按错惩罚",
-             [("none", "无惩罚（原版）"), ("hurt", "按错扣 20 血"), ("boom", "按错原地炸自己"), ("patrol", "按错招来一队巡逻")],
-             "手残党噩梦：输错一个方向立刻触发惩罚。"),
-        ],
-    },
-    {
-        "id": "strat_drop_chaos",
-        "cat": "strat",
-        "sub": "空投、轮盘与干扰",
-        "title": "空投仓砸击×5 / 呼叫散射 / 战备轮盘 / 禁战备光环",
-        "desc": "空投砸地小型核爆、战备落点随机偏移、定时重洗战备、或让 Boss/任务点自带禁战备圈！",
-        "scope": "self",
-        "tags": "kongtou lunpan jammer drop emp 空投 散射 轮盘 干扰 禁战备",
-        "params": [
-            (303, "hellpod_boom", "bool", False, "空投仓落地小型核爆", None, "任何空投仓砸地瞬间附带大范围冲击波。"),
-            (304, "strat_scatter", "int", 0, "战备落点随机偏移（米）", [0, 5, 10, 16, 25], "战备落地前随机偏离信标位置（天命轰炸）。"),
-            (305, "strat_roulette_sec", "int", 0, "战备轮盘间隔（秒，0=关）", [0, 30, 60, 90, 120], "每隔 N 秒随机重洗玩家手上的 4 格战备。"),
-            (306, "jammer_aura", "enum", "off", "禁战备干扰光环",
-             [("off", "关闭"), ("boss", "Boss 周围 22m 禁战备"), ("objective", "任务点周围 15m 禁战备"), ("both", "Boss 与任务点双禁")],
-             "基于原生 StratagemsDisabledArea 逻辑，在目标周围形成无法呼叫战备的盲区。"),
-            (307, "drop_on", "bool", False, "开启周期随机空投", None, "每隔固定时间在活着的队友身边自动空投战备。"),
-            (308, "drop_interval", "int", 20, "空投间隔（秒）", [5, 10, 15, 20, 30, 45], "两次空投间隔。", True),
-            (309, "drop_pool", "enum", "red", "空投掉落池",
-             [("red", "全部红色进攻"), ("blue", "全部蓝色补给"), ("green", "全部绿色防御"), ("mixed", "红/蓝/绿混合")], "空投抽取池。", True),
-            (310, "emp_on", "bool", False, "开启周期电磁干扰（EMP）", None, "周期性触发全队 EMP 禁战备。"),
-            (311, "emp_interval", "int", 55, "EMP 间隔（秒）", [25, 40, 55, 75, 100], "两次 EMP 间隔。", True),
+            (1900, "better_gear_balance", "bool", False, "开启更好的战备平衡", None, "开启武器、背包、载具、炮台、战备与天赋平衡重做（含 6 项新天赋与 4 项原版天赋增强）；可与更自由的战备选择及 K01～K29 叠加。"),
         ],
     },
 
     # ==================== 5. 载具与炮台 ====================
-    {
-        "id": "vehicle_starter",
-        "cat": "vehicle",
-        "sub": "机甲与载具",
-        "title": "开局空投载具 & 载具强化",
-        "desc": "落地即送一台指定机甲/战车，支持无限弹药、高速飙车与载具自回血！",
-        "scope": "self",
-        "tags": "jijia zaiju mech vehicle 机甲 载具 坦克 无限弹 飙车",
-        "params": [
-            (350, "starter_veh", "enum", "none", "开局空投赠送载具",
-             [("none", "不赠送"), ("walker", "践踏者机甲"), ("obsidian", "黑曜石机甲"), ("lumberer", "伐木工机甲"), ("apc", "装甲运兵车"), ("hav", "重型坦克 HAV"), ("bike", "摩托车")],
-             "进图 5 秒后在队首自动空投一台指定载具。"),
-            (351, "veh_speed_mult", "f100", 1.0, "全载具移速倍率", [0.75, 1.0, 1.35, 1.75, 2.5], "让装甲车/机甲健步如飞。"),
-            (352, "veh_regen", "bool", False, "载具脱战自动回血", None, "载具/机甲缓慢自动修复装甲。"),
-            (353, "veh_inf_ammo", "bool", False, "载具/机甲无限弹药", None, "机甲和载具车载武器不再耗尽弹药。", True),
-        ],
-    },
-    {
-        "id": "turret_drone_mine",
-        "cat": "vehicle",
-        "sub": "炮台、无人机与地雷",
-        "title": "智能防友伤炮台 / 永久护卫犬 / 超级地雷",
-        "desc": "改写防线与辅助装备：炮台防误伤队友、地雷不炸队友，或开局全员白嫖护卫犬。",
-        "scope": "self",
-        "tags": "paotai wurenji dilei turret drone mine 炮台 叛变 无人机 护卫犬 地雷",
-        "params": [
-            (354, "turret_mode", "enum", "vanilla", "炮台敌我识别模式",
-             [("vanilla", "原版"), ("safe", "智能停火（尽量不误伤队友）"), ("rogue", "叛变炮台（暂不可用）")],
-             "控制炮台防误伤；叛变模式因原版无动态改阵营机制暂不可用。"),
-            (355, "free_drone", "enum", "none", "开局全员自带无人机",
-             [("none", "无"), ("guard_dog", "护卫犬（自动打怪）"), ("angel", "天使（自动奶人）"), ("uav", "蜜蜂（雷达侦察）")],
-             "不占背包格，开局赠送无人机支援。"),
-            (356, "mine_safe", "bool", False, "地雷不炸队友", None, "己方反步兵/反坦克地雷只对敌军触发。", True),
-        ],
-    },
+    # 原 vehicle_starter (350..353) 与 turret_drone_mine (354..356) 已并入控件 K14 / K15
 
     # ==================== 6. 敌军生态 ====================
-    {
-        "id": "enemy_mutations",
-        "cat": "enemy",
-        "sub": "敌军异变（缩放/隐身/闪现）",
-        "title": "巨物时代 / 越打越大 / 精英隐身 / 受击闪现",
-        "desc": "利用 ScaleManager 与 CloakingComponent 赋予敌军科幻级变异特性！",
-        "scope": "self",
-        "tags": "juwu bianyi yinshen shanxian scale cloak blink 巨物 变大 隐身 闪现 变异",
-        "params": [
-            (400, "enemy_scale", "f100", 1.0, "敌军基础体型倍率", [0.5, 0.75, 1.0, 1.35, 1.75, 2.5], "0.5× 迷你怪群 ~ 2.5× 进击的泰坦怪。"),
-            (401, "enemy_grow_hit", "bool", False, "越打越大（残血狂暴膨胀）", None, "敌人受伤或存活越久，体型与伤害逐步膨胀！"),
-            (402, "enemy_cloak", "enum", "off", "隐身怪潮",
-             [("off", "原版"), ("elites", "仅精英/重甲隐身"), ("all", "全体敌人隐身")],
-             "暂不可用：原版仅 5 种天生隐身轻怪带 cloaking 组件，重甲与生化人无此组件。"),
-            (403, "enemy_blink_pct", "int", 0, "受击闪现概率（%）", [0, 10, 20, 35, 50], "敌人挨打时有概率瞬间闪现位移。"),
-        ],
-    },
-    {
-        "id": "enemy_death_chaos",
-        "cat": "enemy",
-        "sub": "尸爆、分裂与仇恨",
-        "title": "延迟尸爆 / 死亡分裂 / 永久全图仇恨 / 密集怪潮",
-        "desc": "房主生效（野人同玩）：怪死后原地自爆或分裂出小怪，或出生即全图死追到底！",
-        "scope": "team",
-        "tags": "shibao fenlie chouhen dense split corpse 尸爆 分裂 仇恨 密集",
-        "params": [
-            (404, "corpse_boom", "enum", "off", "死亡尸爆",
-             [("off", "关闭"), ("small", "全员死后小型爆炸"), ("heavy", "仅重甲/精英死后大爆炸"), ("poison", "死后释放剧毒毒云")],
-             "敌人阵亡后原地引爆或留下毒区，贴脸近战高危！"),
-            (405, "death_split", "int", 0, "重甲死亡分裂小怪数", [0, 2, 3, 4, 6], "大型敌人阵亡后原地分裂出 N 只同阵营小怪（防递归，仅分裂 1 层）。"),
-            (406, "perma_aggro", "bool", False, "永久全图仇恨", None, "暂不可用：原版巡逻警报仅影响未接战巡逻队，无法令全图已交战敌人持续索敌。"),
-            (407, "enemy_dense", "bool", False, "敌人可更密集扎堆", None, "缩小群体排斥半径，允许恐怖怪海压境。"),
-        ],
-    },
+    # 原 enemy_mutations (400..403) 与 enemy_death_chaos (404..407) 已并入控件 K17
 
     # ==================== 7. 出怪与任务 ====================
-    {
-        "id": "obj_garrison",
-        "cat": "spawn",
-        "sub": "任务点驻军",
-        "title": "任务点重兵驻守",
-        "desc": "让地图上每个任务点都有一堆重兵把守（接近伏击或开局满驻），野人无缝同玩！",
-        "scope": "team",
-        "tags": "zhujun renwudian fujie garrison objective 任务点 驻军 伏击 守军",
-        "params": [
-            (500, "garrison_mode", "enum", "off", "驻军方式",
-             [("off", "原版（无额外驻军）"), ("approach", "接近任务点伏击"), ("start", "开局全部任务点满驻")],
-             "控制任务点守军的出现时机。"),
-            (501, "garrison_count", "int", 12, "每点守军人数", [4, 6, 8, 12, 16, 20, 30], "每个任务点周围额外刷出的敌军数。"),
-            (502, "garrison_style", "enum", "mixed", "守军兵种配置",
-             [("mixed", "常规混编"), ("heavy", "重甲精锐"), ("rush", "高速突袭（狗/跳虫/猎手）"), ("boss", "含阵营 Boss 镇守")],
-             "定制任务点守军的兵种风格。"),
-            (503, "garrison_radius", "int", 28, "接近触发半径（米）", [15, 22, 28, 36, 48], "接近伏击模式下的警戒半径。", True),
-        ],
-    },
+    # 原 obj_garrison (500..503) 与 mission_pacing (513..519) 已并入控件 K19 / K20 / K21
     {
         "id": "boss_invasion_pro",
         "master": "boss_on",
@@ -371,42 +165,9 @@ FEATURE_CARDS = [
             (512, "boss_rush", "bool", False, "Boss Rush 模式（杀完立刻刷下一只）", None, "击杀一只 Boss 后自动补给并立即召唤下一只！", True),
         ],
     },
-    {
-        "id": "mission_pacing",
-        "cat": "spawn",
-        "sub": "撤离、占点与生态",
-        "title": "撤离倒计时 / 占点速度 / 巡逻警报 / 追杀距离",
-        "desc": "自由拉长或缩短撤离时间（15s~240s）、占点速度、巡逻密度与脱战清理距离。",
-        "scope": "team",
-        "tags": "cheli zhandian xunluo jingbao extract patrol wave 撤离 占点 巡逻 警报 脱战",
-        "params": [
-            (513, "extract_time", "int", 90, "撤离倒计时（秒）", [15, 30, 45, 60, 90, 120, 150, 240], "原版 90 秒；15s 极速撤离 / 240s 地狱死守。"),
-            (514, "obj_hold_speed", "f100", 1.0, "占点/防守速度倍率", [0.5, 0.75, 1.0, 1.5, 2.0, 3.0], "升旗、防空、发射台进度速度。"),
-            (515, "patrol_freq", "f100", 1.0, "巡逻刷新间隔倍率", [0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0], "越小巡逻队刷得越勤。"),
-            (516, "patrol_max", "f100", 1.0, "巡逻最大支数倍率", [0.5, 1.0, 1.5, 2.0, 3.0, 4.0], "同时活跃巡逻队上限倍率。", True),
-            (517, "wave_speed", "f100", 1.0, "警报波次间隔倍率", [0.25, 0.5, 0.75, 1.0, 1.5, 2.0], "警报增援波次节奏。", True),
-            (518, "despawn_dist", "int", 40, "敌人远离清理距离（米）", [25, 40, 60, 80, 120, 200], "原版 40m；200m = 甩不掉追杀到底。", True),
-            (519, "sample_reveal", "bool", False, "全图样本显形（免蜜蜂）", None, "小地图直接显示全部研究样本位置。", True),
-        ],
-    },
 
     # ==================== 8. 队友羁绊 ====================
-    {
-        "id": "squad_bond",
-        "cat": "squad",
-        "sub": "生命链接与距离惩罚",
-        "title": "血量链接 / 社交距离电击 / 脐带惩罚",
-        "desc": "开黑神级整活：伤害全队平摊、靠太近掉血、离太远掉血（组合出精准甜蜜区间）！",
-        "scope": "self",
-        "tags": "xueliang lianjie shejiao qidai link distance 血量链接 社交距离 脐带 队友",
-        "params": [
-            (600, "hp_link", "enum", "off", "血量链接模式",
-             [("off", "关闭"), ("share", "伤害均摊（一人挨打全队分摊）"), ("soul", "命运共同体（一人阵亡全队重伤）")],
-             "将全队生命绑在一起，考验终极配合！"),
-            (601, "social_dist_min", "int", 0, "社交距离下限（米，0=关）", [0, 3, 5, 7, 10], "两名队友距离小于该值时持续静电减速并掉血。"),
-            (602, "umbilical_max", "int", 0, "脐带距离上限（米，0=关）", [0, 8, 12, 16, 22], "远离最近队友超过该距离时持续掉血。"),
-        ],
-    },
+    # 原 squad_bond (600..602) 与 squad_party_chaos 友伤项 (606..607) 已并入控件 K24
     {
         "id": "vip_system",
         "master": "vip_mode",
@@ -428,11 +189,10 @@ FEATURE_CARDS = [
             (614, "vip_dmg_mult", "f100", 1.0, "VIP 输出伤害倍率", [0.0, 0.5, 1.0, 1.5, 2.0, 3.0], "0 = 纯脆皮零输出总统，全靠护卫！", True),
             (615, "vip_regen", "int", 0, "VIP 每秒自回血", [0, 3, 8, 15, 30], "VIP 持续恢复生命值（HP/秒）。", True),
             (616, "vip_dive_boom", "bool", False, "VIP 专属鱼跃核爆", None, "VIP 每次鱼跃扑地自带高伤爆炸冲击波！", True),
-            (617, "vip_on_death", "enum", "penalize", "VIP 阵亡后果",
-             [("penalize", "全队重伤 + 原地爆炸"), ("wipe", "全队直接团灭！"),
+            (617, "vip_on_death", "enum", "wipe", "VIP 阵亡后果",
+             [("penalize", "全队重伤 + 原地爆炸"), ("wipe", "任务直接失败（游戏结束）"),
               ("transfer", "王权交接（最近护卫继位）"), ("boss", "立刻召唤 Boss 惩罚"), ("lose_life", "额外扣除 2 条共享命")],
              "自定义 VIP 倒下后触发的戏剧性后果。"),
-            (618, "vip_aggro", "bool", False, "VIP 仇恨磁铁", None, "暂不可用：原版巡逻警报无法令已交战敌人优先转火 VIP。", True),
             (619, "vip_hud_mark", "bool", True, "局内 HUD 显示 VIP 血量标记", None, "在屏幕左上角状态栏实时显示 VIP 名字与血量百分比。", True),
         ],
     },
@@ -463,10 +223,10 @@ FEATURE_CARDS = [
         "id": "squad_party_chaos",
         "cat": "squad",
         "sub": "整蛊、膨胀山芋与玩家大魔王",
-        "title": "灵魂乱换 / 膨胀山芋 / 玩家大魔王 / 以牙还牙 / 友伤",
-        "desc": "派对核弹：定时互换站位、越快炸越大的膨胀山芋、或选出 1 人变身超高血量吸血大魔王！",
+        "title": "灵魂乱换 / 膨胀山芋 / 玩家大魔王",
+        "desc": "定时互换站位、越快炸越大的膨胀山芋、或选出 1 人变身超高血量吸血大魔王。",
         "scope": "self",
-        "tags": "linghun huhuan shanyu damowang juggernaut yiyahuanya swap potato 灵魂乱换 烫手山芋 大魔王 暴君 以牙还牙 友伤",
+        "tags": "linghun huhuan shanyu damowang juggernaut swap potato 灵魂乱换 烫手山芋 大魔王 暴君",
         "params": [
             (603, "soul_swap_sec", "int", 0, "灵魂乱换周期（秒，0=关）", [0, 20, 35, 45, 60, 90], "每隔 N 秒随机交换队友的站位！"),
             (604, "hot_potato_sec", "int", 0, "烫手山芋倒计时（秒，0=关）", [0, 15, 25, 35, 45], "随机 1 人身背炸弹，靠近队友自动传递，归零原地核爆！"),
@@ -478,39 +238,17 @@ FEATURE_CARDS = [
             (629, "jugg_scale", "f100", 2.0, "魔王体型倍率", [1.4, 1.8, 2.0, 2.2, 2.5], "玩家大魔王体型大小。"),
             (630, "jugg_hp_mult", "f100", 5.0, "魔王血量倍率", [3.0, 5.0, 8.0, 10.0], "玩家大魔王生命倍率。"),
             (631, "jugg_vampire_pct", "int", 15, "魔王击杀吸血（%）", [0, 5, 10, 15, 25, 35], "大魔王每次击杀回复最大血量的百分比。", True),
-            (606, "wga_on", "bool", False, "开启以牙还牙", None, "打中队友的伤害同样反弹给自己。"),
-            (607, "ff_mult", "f100", 1.0, "友军伤害倍率", [0.0, 0.25, 0.5, 1.0, 1.5, 2.0, 3.0], "0 = 免友伤；3 = 擦枪即死。"),
         ],
     },
 
     # ==================== 9. 世界与生存 ====================
-    {
-        "id": "time_control",
-        "cat": "world",
-        "sub": "时间与昼夜天气",
-        "title": "时间流速 / 实时昼夜循环 / 跨星球强制天气",
-        "desc": "改写引擎原生 TIME_SCALE、平滑过渡黎明→白天→黄昏→夜晚、跨星球强加暴风雪/夜雨！",
-        "scope": "self",
-        "tags": "shijian zhouye tianqi time day night weather 时间 流速 昼夜 天气 暴风雪",
-        "params": [
-            (700, "time_scale", "f100", 1.0, "全局时间流速", [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0], "直接改变物理、弹道、AI 与冷却的全局流速。"),
-            (701, "time_mode", "enum", "fixed", "时间变化模式",
-             [("fixed", "固定倍速"), ("ramp", "渐进加速（越打越快）"), ("wave", "波浪变速（快慢交替）")], "动态时间波动曲线。"),
-            (702, "tod_mode", "enum", "vanilla", "地图昼夜模式",
-             [("vanilla", "原版时段"), ("dawn", "固定黎明"), ("day", "固定白天"), ("dusk", "固定黄昏"),
-              ("night", "固定夜晚"), ("ghost_town", "固定鬼城"), ("cycle", "实时昼夜循环")], "锁定时间段或实时昼夜交替。"),
-            (703, "tod_cycle_sec", "int", 120, "昼夜一整天周期（秒）", [40, 60, 90, 120, 180, 300], "实时昼夜循环一圈时长。", True),
-            (704, "weather", "enum", "vanilla", "强制天气粒子",
-             [("vanilla", "原版天气"), ("clear", "强制晴朗"), ("blizzard", "暴风雪"), ("snow", "飘雪"),
-              ("rain", "森林夜雨"), ("embers", "火山余烬"), ("sandstorm", "沙漠风沙")], "跨星球加载镜头天气粒子。"),
-        ],
-    },
+    # 原 time_control (700..704) 已并入控件 K26；terrain_and_economy 的 sample_shop (713) 已并入 K28
     {
         "id": "ghost_lights",
         "cat": "world",
-        "sub": "鬼城灯光（仅开发者工坊）",
+        "sub": "鬼城灯光",
         "title": "鬼城三盏灯开关与亮度",
-        "desc": "调整鬼城模式下的无人机探照灯、战备信标补光与载具车灯（普通玩家固定默认值，房主广播给全队）。",
+        "desc": "调整鬼城模式下的无人机探照灯、战备信标补光与载具车灯（房主广播给全队）。",
         "scope": "self",
         "tags": "guicheng dengguang ghost light drone beacon vehicle 鬼城 灯光 探照灯 信标 车灯",
         "params": [
@@ -540,98 +278,69 @@ FEATURE_CARDS = [
     {
         "id": "terrain_and_economy",
         "cat": "world",
-        "sub": "地形、火毒与经济成长",
-        "title": "地形阻力 / 火毒强化 / 杀敌爆装 / 样本黑市",
-        "desc": "全员免费雪地靴或泥潭陷脚、杀重甲随机掉支援武器、捡样本直接换全队补给！",
+        "sub": "地形与火毒",
+        "title": "地形阻力 / 火毒强化 / 杀敌爆装",
+        "desc": "调整雪地泥潭与搬箱减速、燃烧毒素威力，或击杀重甲随机掉落补给武器。",
         "scope": "self",
-        "tags": "dixing huodu baozhuang heishi terrain sample loot 地形 减速 火毒 爆装 样本",
+        "tags": "dixing huodu baozhuang terrain loot 地形 减速 火毒 爆装",
         "params": [
             (709, "terrain_slow", "f100", 1.0, "雪地/深水减速倍率", [0.0, 0.5, 1.0, 1.4, 1.8], "0 = 全员免费全地形军靴。"),
             (710, "carry_slow", "f100", 1.0, "搬箱负重减速倍率", [0.0, 0.5, 1.0, 2.0], "0 = 搬箱健步如飞。"),
             (711, "status_mult", "f100", 1.0, "火/毒状态伤害时长倍率", [0.5, 1.0, 1.5, 2.0, 3.0, 4.0], "燃烧与毒素威力缩放。"),
             (712, "kill_loot_pct", "int", 0, "杀重甲掉落补给/武器概率（%）", [0, 15, 30, 50, 100], "击杀大型敌人时在原地空投补给或随机支援武器。"),
-            (713, "sample_shop", "bool", False, "样本黑市（每捡 3 样本全队回满+减CD）", None, "把研究样本变成局内即时战力补给！"),
         ],
     },
 
     # ==================== 10. 信息与感官 ====================
-    {
-        "id": "hardcore_hud",
-        "cat": "sense",
-        "sub": "信息战与硬核拟真",
-        "title": "盲区生存（隐藏地图 / 雷达 / 血条 / 准星）",
-        "desc": "关闭关键战场情报 UI，打造极度紧张的沉浸拟真硬核模式！",
-        "scope": "self",
-        "tags": "mangqu hud ditv leida xuetiao hardcore 盲区 隐藏 地图 雷达 血条 拟真",
-        "params": [
-            (800, "hud_no_map", "bool", False, "禁用战术小地图", None, "暂不可用：原版 Hud 不存在按玩家禁地图字段。"),
-            (801, "hud_minimal", "bool", False, "极简盲打模式（隐藏血条与弹药提示）", None, "暂不可用：原版 Hud 不支持仅隐藏血条与弹药（self.hidden 会连插件与回放 UI 一并隐藏）。"),
-        ],
-    },
-    {
-        "id": "camera_mind",
-        "cat": "sense",
-        "sub": "镜头畸变、精神反转与停电",
-        "title": "镜头距离与俯角 / 视角自转 / 精神反转 / 周期停电 / 侦察兵",
-        "desc": "贴身压迫或 30m 上帝视角、电影低俯角、视角缓慢旋转、周期停电与光能按键反转！",
-        "scope": "self",
-        "tags": "jingtou shijiao jingshen tingdian zhenchabing camera confuse blackout 镜头 距离 俯角 旋转 精神反转 停电 侦察兵",
-        "params": [
-            (802, "cam_dist", "int", 17, "镜头高度距离（米）", [11, 14, 17, 21, 25, 30], "原版 17m；11m 贴身压迫 / 30m 上帝视角。"),
-            (803, "cam_angle", "int", 65, "镜头俯仰角（度）", [35, 45, 55, 65, 78, 88], "原版 65°；35° 电影斜视角 / 88° 纯顶视平面！"),
-            (804, "cam_spin", "enum", "0", "镜头旋转视角",
-             [("0", "0° 原版"), ("90", "90° 侧视"), ("180", "180° 上下颠倒"), ("spin", "缓慢自转（眩晕挑战）")], "旋转整个战场朝向。"),
-            (805, "confuse_mode", "enum", "off", "精神反转模式",
-             [("off", "关闭"), ("periodic", "周期反转（每45秒反转10秒）"), ("always", "全程按键反转"), ("strat_only", "仅搓招方向反转")],
-             "复用光能者原生精神混乱状态。"),
-            (806, "blackout_interval", "int", 0, "周期停电间隔（秒，0=关）", [0, 30, 45, 60, 90], "每隔 N 秒全图陷入 15 秒鬼城停电！"),
-            (807, "boots_on", "bool", False, "开启侦察兵（心肺+受伤缩放）", None, "无限冲刺体力，同时自定义受伤倍率。"),
-            (808, "boots_dmg_taken", "f100", 1.5, "侦察兵受击倍率", [0.5, 1.0, 1.5, 2.0, 3.0], "侦察兵状态下承受伤害倍率。", True),
-        ],
-    },
+    # 原 camera_mind (802..806) 已并入控件 K29；原 hardcore_hud (800..801) 已退役
 ]
-
-# 暂不可用项清单（保留永久 ID 与枚举下标以兼容旧分享码，UI 禁选并从随机池与官方预设排除）
-UNAVAILABLE_KEYS = {
-    "downed_primary",
-    "enemy_cloak",
-    "perma_aggro",
-    "vip_aggro",
-    "hud_no_map",
-    "hud_minimal",
-}
-UNAVAILABLE_ENUMS = {
-    "turret_mode": {"rogue"},
-}
-UNAVAILABLE_BIND_EFFECTS = {"cloak"}
-
-
-def is_param_unavailable(key):
-    return key in UNAVAILABLE_KEYS
-
-
-def is_enum_val_unavailable(key, val):
-    return val in UNAVAILABLE_ENUMS.get(key, ())
-
-
-def is_bind_effect_unavailable(eff):
-    return eff in UNAVAILABLE_BIND_EFFECTS
-
 
 # 单参数级作用域覆盖（区分纯房主共享 team / 需多人拓展 multi / 客户端本地 self）
 PARAM_SCOPE_OVERRIDE = {
     "drop_on": "team", "drop_interval": "team", "drop_pool": "team",
     "emp_on": "team", "emp_interval": "team",
     "starter_veh": "team", "veh_regen": "team", "free_drone": "team",
+    "corpse_boom": "team", "death_split": "team", "enemy_dense": "team",
+    "k16_spawn_mult": "team",
+    "garrison_mode": "team", "garrison_count": "team", "garrison_style": "team", "garrison_radius": "team",
+    "extract_time": "team", "obj_hold_speed": "team", "patrol_freq": "team", "patrol_max": "team",
+    "wave_speed": "team", "despawn_dist": "team",
     "kill_loot_pct": "team",
     "sample_reveal": "self",
 }
+
+from pages import mod_controls as mc
 
 # 索引表：pid -> param_meta, key -> param_meta
 PARAM_BY_ID = {}
 PARAM_BY_KEY = {}
 CARD_BY_ID = {}
 CARDS_BY_CAT = {c[0]: [] for c in CATEGORIES}
+CONTROLS = mc.CONTROLS
+CONTROL_BY_ID = mc.CONTROL_BY_ID
+CONTROLS_BY_CAT = {c[0]: [] for c in CATEGORIES}
+
+# 已退役的旧永久参数 / 合体效果类型表（用于兼容旧分享码跳过已删除的字段，绝不删除登记）：
+# 以后删掉的老 pid 必须登记进来 {pid: "bool"|"int"|"f100"|"enum"}，否则旧码读不了。
+RETIRED_PARAMS = {
+    157: "bool",   # downed_primary
+    402: "enum",   # enemy_cloak
+    406: "bool",   # perma_aggro
+    618: "bool",   # vip_aggro
+    800: "bool",   # hud_no_map
+    801: "bool",   # hud_minimal
+}
+# 以后删掉的老合体效果必须登记进来 {eid: "int"|"f100"}，否则旧码读不了。
+RETIRED_BIND_EFFECTS = {
+    16: "int",     # cloak
+}
+
+# 折算型老参数：不属于任何卡片或控件，任何界面/随机/摘要/预设都不显示，
+# 仅留在 PARAM_BY_ID / PARAM_BY_KEY 供旧分享码第 13 节解码后由 fold_legacy_mods 折算进新控件。
+FOLDED_LEGACY_PARAMS = [
+    (807, "boots_on", "bool", False, "开启侦察兵（心肺+受伤缩放）", None, "已并入 K01 受击倍率与 K04 无限冲刺体力。"),
+    (808, "boots_dmg_taken", "f100", 1.5, "侦察兵受击倍率", [0.5, 1.0, 1.5, 2.0, 3.0], "已并入 K01 受击倍率。"),
+]
 
 for _card in FEATURE_CARDS:
     CARD_BY_ID[_card["id"]] = _card
@@ -653,10 +362,59 @@ for _card in FEATURE_CARDS:
             "card_id": _card["id"],
             "cat": _card["cat"],
             "scope": PARAM_SCOPE_OVERRIDE.get(key, _card["scope"]),
-            "unavailable": key in UNAVAILABLE_KEYS,
         }
         PARAM_BY_ID[pid] = meta
         PARAM_BY_KEY[key] = meta
+
+for _ctl in CONTROLS:
+    CONTROLS_BY_CAT[_ctl["cat"]].append(_ctl)
+    for _f in _ctl["fields"]:
+        pid = _f["pid"]
+        key = _f["key"]
+        assert pid not in PARAM_BY_ID, f"Duplicate permanent param ID: {pid}"
+        assert key not in PARAM_BY_KEY, f"Duplicate param key: {key}"
+        meta = {
+            "id": pid,
+            "key": key,
+            "type": _f["type"],
+            "default": _f["default"],
+            "label": _f["label"],
+            "opts": _f.get("opts"),
+            "help": _f.get("help", ""),
+            "expert": False,
+            "card_id": _ctl["id"],
+            "control_id": _ctl["id"],
+            "cat": _ctl["cat"],
+            "scope": PARAM_SCOPE_OVERRIDE.get(key, _ctl["scope"]),
+            "range": _f.get("range"),
+            "values": _f.get("values"),
+            "legacy": bool(_f.get("legacy")),
+            "unit": _f.get("unit"),
+            "show_if": _f.get("show_if"),
+        }
+        PARAM_BY_ID[pid] = meta
+        PARAM_BY_KEY[key] = meta
+
+for _fp in FOLDED_LEGACY_PARAMS:
+    pid, key, typ, default, label, opts, help_txt = _fp[:7]
+    assert pid not in PARAM_BY_ID, f"Duplicate permanent param ID: {pid}"
+    assert key not in PARAM_BY_KEY, f"Duplicate param key: {key}"
+    meta = {
+        "id": pid,
+        "key": key,
+        "type": typ,
+        "default": default,
+        "label": label,
+        "opts": opts,
+        "help": help_txt,
+        "expert": False,
+        "card_id": None,
+        "cat": None,
+        "scope": "self",
+        "folded": True,
+    }
+    PARAM_BY_ID[pid] = meta
+    PARAM_BY_KEY[key] = meta
 
 DEFAULT_MODS = {k: m["default"] for k, m in PARAM_BY_KEY.items()}
 
@@ -699,11 +457,204 @@ BIND_EFFECTS = [
     (13, "grow_on_kill", "越杀越大(每杀体型+%)", "int", 5, [3, 5, 8, 12, 20], "player", "%/杀"),
     (14, "grow_on_hit", "越挨打越大(每击体型+%)", "int", 8, [4, 8, 12, 20], "both", "%/击"),
     (15, "berserk_low_hp", "残血狂暴(最高增伤%)", "int", 120, [50, 100, 150, 250], "player", "%"),
-    (16, "cloak", "光学隐身", "int", 1, [1], "enemy", ""),
     (17, "blink_pct", "受击闪现概率", "int", 25, [15, 25, 40, 60], "enemy", "%"),
 ]
 BIND_EFFECT_BY_ID = {r[0]: r for r in BIND_EFFECTS}
 BIND_EFFECT_BY_KEY = {r[1]: r for r in BIND_EFFECTS}
+
+# 全体潜兵的血量 / 伤害 / 受伤 / 移速并入 K01，残血狂暴并入 K03，战备冷却并入 K12；
+# 全体敌军的血量并入 K16，体型与受击闪现并入 K17，合体矩阵不再重复提供
+K01_BIND_FOLD = {
+    "hp_mult": "k01_hp_mult",
+    "dmg_mult": "k01_dmg_out",
+    "dmg_taken": "k01_dmg_in",
+    "speed_mult": "k01_move",
+}
+K03_BIND_FOLD = {
+    "berserk_low_hp": "k03_berserk",
+}
+K12_BIND_FOLD = {
+    "cd_mult": "k12_cd_mult",
+}
+ENEMY_BIND_FOLD = {
+    "hp_mult": "k16_hp_mult",
+    "scale": "enemy_scale",
+    "blink_pct": "enemy_blink_pct",
+}
+
+
+def is_bind_combo_forbidden(target, effect):
+    if target == "all_players":
+        return effect in K01_BIND_FOLD or effect in K03_BIND_FOLD or effect in K12_BIND_FOLD
+    if target == "all_enemies":
+        return effect in ENEMY_BIND_FOLD
+    return False
+
+
+def fold_legacy_mods(mods, mech=None):
+    """将折算型老参数（侦察兵 807/808 与旧 mechanics.boots_*）安静折算进 K01 / K04，返回 (mods2, notes)。"""
+    raw_mods = mods if isinstance(mods, dict) else {}
+    raw_mech = mech if isinstance(mech, dict) else {}
+    m = clean_mods(raw_mods)
+    notes = []
+
+    mod_boots = bool(m.get("boots_on"))
+    mech_boots = bool(raw_mech.get("boots_on"))
+    if mod_boots or mech_boots:
+        # 无限冲刺体力：mech 里 boots_stamina 明确为假时不设
+        if raw_mech.get("boots_stamina") is not False:
+            m["k04_inf_stamina_on"] = True
+
+        # 受击伤害倍率：mods 开启了侦察兵且显式提供了 boots_dmg_taken 时优先用 mods，其次用 mech，再没有默认 1.5
+        dmg_mult = None
+        if mod_boots and "boots_dmg_taken" in raw_mods and raw_mods["boots_dmg_taken"] is not None:
+            dmg_mult = float(m["boots_dmg_taken"])
+        elif mech_boots and "boots_dmg_taken" in raw_mech and raw_mech["boots_dmg_taken"] is not None:
+            try:
+                dmg_mult = float(raw_mech["boots_dmg_taken"])
+            except (TypeError, ValueError):
+                dmg_mult = None
+        if dmg_mult is None:
+            dmg_mult = 1.5
+
+        meta_in = PARAM_BY_KEY["k01_dmg_in"]
+        raw_in = float(m["k01_dmg_in"]) * float(dmg_mult)
+        snapped_in = mc.snap(meta_in, raw_in)
+        lo, hi = meta_in["range"][0], meta_in["range"][1]
+        if raw_in > hi + 1e-6:
+            notes.append(T("侦察兵已并入 K01/K04，受击倍率钳到上限 {0}", format_param_value(meta_in, snapped_in)))
+        elif raw_in < lo - 1e-6:
+            notes.append(T("侦察兵已并入 K01/K04，受击倍率钳到下限 {0}", format_param_value(meta_in, snapped_in)))
+        else:
+            notes.append(T("侦察兵已并入 K01/K04（受击倍率 {0}）", format_param_value(meta_in, snapped_in)))
+        m["k01_dmg_in"] = snapped_in
+
+    m["boots_on"] = DEFAULT_MODS["boots_on"]
+    m["boots_dmg_taken"] = DEFAULT_MODS["boots_dmg_taken"]
+    return mods_diff(m), notes
+
+
+def fold_all_players_bindings(mods, bindings, prefer_last=False, mech=None):
+    """先折算老侦察兵参数，再把全体潜兵六项并入 K01/K03/K12、全体敌军三项并入 K16/K17，返回 (mods2, bindings2, notes)。"""
+    m_leg, legacy_notes = fold_legacy_mods(mods, mech=mech)
+    m = clean_mods(m_leg)
+    raw_items = bindings.get("bindings") if isinstance(bindings, dict) else bindings
+    if not isinstance(raw_items, list):
+        return mods_diff(m), [], legacy_notes
+
+    folded = {}
+    enemy_folded = {}
+    kept_raw = []
+    for it in raw_items:
+        c = clean_binding(it)
+        if not c:
+            continue
+        if c["target"] == "all_players" and (
+            c["effect"] in K01_BIND_FOLD or c["effect"] in K03_BIND_FOLD or c["effect"] in K12_BIND_FOLD
+        ):
+            folded.setdefault(c["effect"], []).append(float(c["val"]))
+        elif c["target"] == "all_enemies" and c["effect"] in ENEMY_BIND_FOLD:
+            enemy_folded.setdefault(c["effect"], []).append(float(c["val"]))
+        else:
+            kept_raw.append(c)
+
+    notes = list(legacy_notes)
+    for eff, vals in folded.items():
+        if eff in K03_BIND_FOLD:
+            k03_key = K03_BIND_FOLD[eff]
+            meta = PARAM_BY_KEY[k03_key]
+            total_mult = 1.0 + float(m[k03_key])
+            for b in vals:
+                total_mult *= (1.0 + float(b) / 100.0)
+            raw_val = total_mult - 1.0
+            snapped = mc.snap(meta, raw_val)
+            lo, hi = meta["range"][0], meta["range"][1]
+            if raw_val > hi + 1e-6:
+                notes.append(T("全体潜兵「{0}」并入 K03 并钳到上限 {1}", tr(BIND_EFFECT_BY_KEY[eff][2]), format_param_value(meta, snapped)))
+            elif raw_val < lo - 1e-6:
+                notes.append(T("全体潜兵「{0}」并入 K03 并钳到下限 {1}", tr(BIND_EFFECT_BY_KEY[eff][2]), format_param_value(meta, snapped)))
+            else:
+                notes.append(T("全体潜兵「{0}」已并入 K03（{1}）", tr(BIND_EFFECT_BY_KEY[eff][2]), format_param_value(meta, snapped)))
+            m[k03_key] = snapped
+            continue
+
+        if eff in K12_BIND_FOLD:
+            k12_key = K12_BIND_FOLD[eff]
+            meta = PARAM_BY_KEY[k12_key]
+            raw_val = float(m[k12_key])
+            for v in vals:
+                raw_val *= float(v)
+            snapped = mc.snap(meta, raw_val)
+            lo, hi = meta["range"][0], meta["range"][1]
+            if raw_val > hi + 1e-6:
+                notes.append(T("全体潜兵「{0}」并入 K12 并钳到上限 {1}", tr(BIND_EFFECT_BY_KEY[eff][2]), format_param_value(meta, snapped)))
+            elif raw_val < lo - 1e-6:
+                notes.append(T("全体潜兵「{0}」并入 K12 并钳到下限 {1}", tr(BIND_EFFECT_BY_KEY[eff][2]), format_param_value(meta, snapped)))
+            else:
+                notes.append(T("全体潜兵「{0}」已并入 K12（{1}）", tr(BIND_EFFECT_BY_KEY[eff][2]), format_param_value(meta, snapped)))
+            m[k12_key] = snapped
+            continue
+
+        k01_key = K01_BIND_FOLD[eff]
+        meta = PARAM_BY_KEY[k01_key]
+        if eff == "hp_mult" and m.get("k01_hp_mode") == "fixed":
+            notes.append(T("跳过全体潜兵「{0}」合体（K01 当前为固定锁血模式）", tr(BIND_EFFECT_BY_KEY[eff][2])))
+            continue
+        raw_val = float(m[k01_key])
+        for v in vals:
+            raw_val *= float(v)
+        snapped = mc.snap(meta, raw_val)
+        lo, hi = meta["range"][0], meta["range"][1]
+        if raw_val > hi + 1e-6:
+            notes.append(T("全体潜兵「{0}」并入 K01 并钳到上限 {1}", tr(BIND_EFFECT_BY_KEY[eff][2]), format_param_value(meta, snapped)))
+        elif raw_val < lo - 1e-6:
+            notes.append(T("全体潜兵「{0}」并入 K01 并钳到下限 {1}", tr(BIND_EFFECT_BY_KEY[eff][2]), format_param_value(meta, snapped)))
+        else:
+            notes.append(T("全体潜兵「{0}」已并入 K01（{1}）", tr(BIND_EFFECT_BY_KEY[eff][2]), format_param_value(meta, snapped)))
+        m[k01_key] = snapped
+
+    for eff, vals in enemy_folded.items():
+        ekey = ENEMY_BIND_FOLD[eff]
+        meta = PARAM_BY_KEY[ekey]
+        if eff == "hp_mult":
+            raw_val = float(m[ekey])
+            for v in vals:
+                raw_val *= float(v)
+            snapped = mc.snap(meta, raw_val)
+            lo, hi = meta["range"][0], meta["range"][1]
+            if raw_val > hi + 1e-6:
+                notes.append(T("全体敌军「{0}」并入 K16 并钳到上限 {1}", tr(BIND_EFFECT_BY_KEY[eff][2]), format_param_value(meta, snapped)))
+            elif raw_val < lo - 1e-6:
+                notes.append(T("全体敌军「{0}」并入 K16 并钳到下限 {1}", tr(BIND_EFFECT_BY_KEY[eff][2]), format_param_value(meta, snapped)))
+            else:
+                notes.append(T("全体敌军「{0}」已并入 K16（{1}）", tr(BIND_EFFECT_BY_KEY[eff][2]), format_param_value(meta, snapped)))
+            m[ekey] = snapped
+        elif eff == "scale":
+            raw_val = float(m[ekey])
+            for v in vals:
+                raw_val *= float(v)
+            snapped = mc.snap(meta, raw_val)
+            lo, hi = meta["values"][0], meta["values"][-1]
+            if raw_val > hi + 1e-6:
+                notes.append(T("全体敌军「{0}」并入 K17 并钳到上限 {1}", tr(BIND_EFFECT_BY_KEY[eff][2]), format_param_value(meta, snapped)))
+            elif raw_val < lo - 1e-6:
+                notes.append(T("全体敌军「{0}」并入 K17 并钳到下限 {1}", tr(BIND_EFFECT_BY_KEY[eff][2]), format_param_value(meta, snapped)))
+            else:
+                notes.append(T("全体敌军「{0}」已并入 K17（{1}）", tr(BIND_EFFECT_BY_KEY[eff][2]), format_param_value(meta, snapped)))
+            m[ekey] = snapped
+        elif eff == "blink_pct":
+            raw_val = max([float(m[ekey])] + [float(v) for v in vals])
+            snapped = mc.snap(meta, raw_val)
+            lo, hi = meta["values"][0], meta["values"][-1]
+            if raw_val > hi + 1e-6:
+                notes.append(T("全体敌军「{0}」并入 K17 并钳到上限 {1}", tr(BIND_EFFECT_BY_KEY[eff][2]), format_param_value(meta, snapped)))
+            elif raw_val < lo - 1e-6:
+                notes.append(T("全体敌军「{0}」并入 K17 并钳到下限 {1}", tr(BIND_EFFECT_BY_KEY[eff][2]), format_param_value(meta, snapped)))
+            else:
+                notes.append(T("全体敌军「{0}」已并入 K17（{1}）", tr(BIND_EFFECT_BY_KEY[eff][2]), format_param_value(meta, snapped)))
+            m[ekey] = snapped
+
+    return mods_diff(m), clean_bindings(kept_raw, prefer_last=prefer_last), notes
 
 # 一键合体灵感套餐（追加到自由合体矩阵，自动同时勾起对应角色开关）
 BIND_PRESETS = [
@@ -816,16 +767,14 @@ def detect_conflicts_typed(raw, bindings=None):
     bs = clean_bindings(bindings)
     out = []
 
-    if m.get("no_downed") and m.get("downed_primary"):
-        out.append(("error", "冲突：「一击必杀（跳过倒地）」开启后不会进入倒地状态，「倒地主武器」将不会触发。"))
     if m.get("no_downed") and m.get("auto_revive_downed"):
         out.append(("error", "冲突：「一击必杀（跳过倒地）」开启后不会进入倒地状态，「倒地自动自救」将不会触发。"))
     if m.get("death_split", 0) >= 4 and m.get("corpse_boom") != "off" and m.get("garrison_count", 0) >= 20:
         out.append(("warn", "性能提醒：高数量驻军 + 死亡分裂 + 尸爆同时开启非常激烈（引擎已内置 55 怪硬上限与每帧 4 爆护栏防崩）。"))
     if m.get("vip_mode") and m.get("vip_on_death") == "wipe" and float(m.get("vip_hp_mult", 3.0)) <= 0.5:
-        out.append(("warn", "极难提醒：VIP 设为「阵亡即团灭」且血量 ≤0.5×，强烈建议搭配「护卫替伤光环」或给 VIP 加移速！"))
+        out.append(("warn", "极难提醒：VIP 设为「阵亡即任务失败」且血量 ≤0.5×，强烈建议搭配「护卫替伤光环」或给 VIP 加移速！"))
     if m.get("vip_mode") and int(m.get("hot_potato_sec", 0)) > 0 and m.get("vip_on_death") == "wipe":
-        out.append(("warn", "高危派对：烫手山芋可能抽中 VIP，若来不及甩锅会直接触发团灭！"))
+        out.append(("warn", "高危派对：烫手山芋可能抽中 VIP，若来不及甩锅会直接任务失败！"))
     if m.get("lives_pool_on") and int(m.get("lives_pool", 4)) == 0 and m.get("no_downed"):
         out.append(("warn", "地狱硬核：0 命共享池 + 一击必杀，容错率为零！"))
     if int(m.get("shark_sec", 0)) > 0 and not m.get("strat_move_input"):
@@ -843,16 +792,41 @@ def detect_conflicts_typed(raw, bindings=None):
         out.append(("warn", "提示：自由合体矩阵里有「大魔王」词条，请先开启「玩家大魔王」模式。"))
     if any(b["target"] == "potato" for b in bs) and int(m.get("hot_potato_sec", 0)) == 0:
         out.append(("warn", "提示：自由合体矩阵里有「持山芋者」词条，请先开启「烫手山芋」倒计时。"))
-    diff_now = mods_diff(m)
-    unavail_names = []
-    for k, v in diff_now.items():
-        if is_param_unavailable(k) or is_enum_val_unavailable(k, v):
-            unavail_names.append(tr(PARAM_BY_KEY[k]["label"]))
-    for b in bs:
-        if is_bind_effect_unavailable(b["effect"]):
-            unavail_names.append(T("合体:{0}", tr(BIND_EFFECT_BY_KEY[b["effect"]][2])))
-    if unavail_names:
-        out.append(("warn", T("暂不可用提醒：{0} 受原版引擎限制当前暂不可用，局内将安全跳过。", tr("、").join(dict.fromkeys(unavail_names)))))
+    if m.get("reload_surprise") and m.get("k10_empty_swap_on"):
+        out.append(("info", "换弹惊喜和打空换枪同时开，打空时只换一次"))
+    if m.get("k08_bipod_on") and (m.get("k04_never_stop_on") or int(m.get("shark_sec", 0)) > 0):
+        out.append(("warn", "提醒：「站定架枪稳枪」需要站立不动，与「永不停步」或「鲨鱼模式」互相矛盾。"))
+    if m.get("k09_overheat_on") and m.get("laser_no_heat"):
+        out.append(("warn", "提醒：「过热/蓄力超频」与「激光武器永不过热」互斥，激光热量为 0 时无法触发激光超频。"))
+    if float(m.get("k08_jam_chance", 0.0)) > 1e-6 and m.get("k10_mag_mode") == "single":
+        out.append(("info", "提示：「开火随机卡壳」与「强制单发」同开时几乎每枪都可能卡壳，操作难度极高。"))
+    if m.get("k07_explosive_on") and (m.get("shotgun_on") or float(m.get("exp_rad_mult", 1.0)) > 1.0 + 1e-6):
+        out.append(("warn", "性能提醒：「爆裂弹头」搭配「万物皆霰弹」或「全局爆炸半径倍率」爆炸数量激增，可能影响帧率并提高自伤风险。"))
+    if int(m.get("k13_blind_pct", 0)) > 0 and int(m.get("strat_roulette_sec", 0)) > 0:
+        out.append(("info", "盲盒空投和战备轮盘同时开，随机组合时只会抽一个"))
+    if int(m.get("k22_time_limit", 0)) > 0 and int(m.get("mission_limit_min", 0)) > 0:
+        out.append(("info", "提示：「绝对限时竞速」与「全局限时核爆」同时开启，建议二选一。"))
+    if int(m.get("k22_death_limit", -1)) == 0 and (int(m.get("k17_grow_hp", 0)) > 0 or int(m.get("k17_grow_scale", 0)) > 0):
+        out.append(("info", "提示：「阵亡红线 0 次（零死通关）」与「死一次怪强一点」同时开启，阵亡即判负无法触发敌军成长。"))
+    if int(m.get("k22_kill_limit", 0)) > 0 and int(m.get("k21_need_kills", 0)) > int(m.get("k22_kill_limit", 0)) and not m.get("k21_instant_win_on"):
+        out.append(("error", "冲突：「解锁撤离所需杀敌数」高于「全队杀敌数红线」，无法达成撤离条件！"))
+    if m.get("k19_patrol_mode") == "off" and (float(m.get("k19_alarm_delay", 0.0)) > 1e-6 or abs(float(m.get("k19_detect", 1.0)) - 1.0) > 1e-6 or m.get("k19_ignore_prone_on")):
+        out.append(("warn", "提醒：「巡逻全程禁用」开启后没有巡逻队，拉警报前摇与巡逻侦测强化不会触发。"))
+    if int(m.get("k24_lone_r", 0)) > 0 and int(m.get("umbilical_max", 0)) > 0 and int(m["k24_lone_r"]) >= int(m["umbilical_max"]):
+        out.append(("warn", "提醒：「孤狼起效距离」不小于「脐带距离上限」，远离队友增伤时会持续掉血。"))
+    if m.get("k24_medic_on") and m.get("heal_bullets"):
+        out.append(("warn", "提醒：「唯一医生」与「治疗弹」同时开启，全员子弹都会治疗，唯一医生失去专属意义。"))
+    if m.get("lives_pool_on") and (int(m.get("k28_solo_start", 1)) > 1 or int(m.get("k28_solo_cap", 2)) > 2):
+        out.append(("warn", "提醒：「共享命数池」开启时会覆盖单人多命银行的命数设置。"))
+    if int(m.get("k26_weather_cycle", 0)) > 0 and m.get("weather") != "vanilla":
+        out.append(("info", "提示：「气候光影轮盘」与「强制天气粒子」同时开启，轮盘会定时切换天气。"))
+    if m.get("k23_self_revive_mode") == "ban" and m.get("auto_revive_downed"):
+        out.append(("warn", "提醒：「禁止自救」与「倒地自动自救」同时开启，倒地自动自救优先生效。"))
+    if m.get("k23_self_revive_mode") == "ban" and not m.get("no_downed") and not m.get("auto_revive_downed"):
+        out.append(("warn", "提醒：单人模式下开启「禁止自救」后倒地将无法自行爬起，只能流血阵亡。"))
+    if int(m.get("k24_ff_push", 0)) > 0 and (m.get("heal_bullets") or float(m.get("ff_mult", 1.0)) <= 1e-6):
+        out.append(("warn", "提醒：「友伤击飞」与「治疗弹」或「关闭友伤」同时开启时，友伤伤害被抵消会影响击飞触发。"))
+    out.extend(mc.controls_conflicts(m))
     return out
 
 
@@ -872,18 +846,16 @@ def calc_rating(payload):
     # 难度加权
     if m.get("no_downed"): diff += 1.0
     if m.get("lives_pool_on") and int(m.get("lives_pool", 4)) <= 2: diff += 1.0
-    if m.get("garrison_mode") != "off": diff += 0.8 + (0.4 if m.get("garrison_style") in ("heavy", "boss") else 0)
+    if m.get("garrison_mode") != "off": diff += 0.8 + (0.4 if m.get("garrison_style") in ("heavy", "boss", "elite") else 0)
     if m.get("boss_on"): diff += 1.0 + (0.5 if m.get("boss_rush") else 0)
     if int(m.get("cranked_sec", 0)) > 0: diff += 0.8
     if int(m.get("shark_sec", 0)) > 0: diff += 0.7
     if int(m.get("floor_lava_sec", 0)) > 0: diff += 0.8
     if m.get("corpse_boom") != "off": diff += 0.5
     if int(m.get("death_split", 0)) > 0: diff += 0.7
-    if m.get("enemy_cloak") != "off": diff += 0.6
     if m.get("strat_scramble") or m.get("strat_mistake") != "none": diff += 0.7
     if m.get("jammer_aura") != "off": diff += 0.6
     if m.get("vip_mode") and m.get("vip_on_death") == "wipe": diff += 0.9
-    if m.get("hud_no_map") or m.get("hud_minimal"): diff += 0.5
     if m.get("juggernaut_mode"): diff -= 0.4
     if m.get("starter_veh") != "none": diff -= 0.4
     if m.get("heal_bullets"): diff -= 0.3
@@ -914,6 +886,9 @@ def clean_mods(raw):
         if key not in raw:
             continue
         v = raw[key]
+        if m.get("control_id") is not None:
+            out[key] = mc.snap(m, v)
+            continue
         typ = m["type"]
         default = m["default"]
         if typ == "bool":
@@ -949,17 +924,11 @@ def mods_diff(raw):
     parent_deps = {
         "p_scale_on": ("p_scale", "p_scale_target"),
         "lives_pool_on": ("lives_pool",),
-        "dive_boom_on": ("dive_boom_dmg", "dive_boom_rad", "dive_boom_cd", "dive_boom_self"),
-        "dive_bowling_on": ("dive_dist_mult",),
         "shotgun_on": ("shotgun_pellets", "shotgun_dmg"),
-        "hit_ammo_on": ("hit_ammo_mode", "hit_ammo_mag"),
-        "marksman_on": ("marksman_crit", "marksman_body"),
-        "drop_on": ("drop_interval", "drop_pool"),
-        "emp_on": ("emp_interval",),
         "boss_on": ("boss_trigger", "boss_kills", "boss_interval", "boss_min_diff", "boss_race", "boss_max", "boss_hp", "boss_rush"),
         "boots_on": ("boots_dmg_taken",),
         "vip_mode": ("vip_pick", "vip_hp_mult", "vip_scale", "vip_speed_mult", "vip_dmg_mult",
-                     "vip_regen", "vip_dive_boom", "vip_on_death", "vip_aggro", "vip_hud_mark",
+                     "vip_regen", "vip_dive_boom", "vip_on_death", "vip_hud_mark",
                      "guard_scale", "guard_hp_mult", "guard_dmg_mult", "guard_speed_mult",
                      "guard_aura_range", "guard_aura_effect"),
         "juggernaut_mode": ("jugg_scale", "jugg_hp_mult", "jugg_vampire_pct"),
@@ -971,11 +940,12 @@ def mods_diff(raw):
     if int(m.get("hot_potato_sec") or 0) == 0:
         diff.pop("potato_grow", None)
         diff.pop("potato_pass_mode", None)
-    if m.get("garrison_mode") == "off":
-        for ch in ("garrison_count", "garrison_style", "garrison_radius"):
-            diff.pop(ch, None)
     if m.get("tod_mode") != "cycle":
         diff.pop("tod_cycle_sec", None)
+    # 控件字段不满足 show_if 时从 diff 中移除
+    for key, meta in PARAM_BY_KEY.items():
+        if meta.get("show_if") and key in diff and not mc.field_visible(meta, m):
+            diff.pop(key, None)
     return diff
 
 
@@ -991,16 +961,87 @@ def format_param_value(meta, v):
         return tr("开") if v else tr("关")
     if typ == "enum":
         return tr(dict(meta["opts"]).get(v, str(v)))
+    unit = meta.get("unit")
+    if unit == "pct":
+        return f"{round(float(v) * 100, 2):g}%"
+    if unit == "pct_num":
+        return f"{float(v):g}%"
+    if unit == "mult":
+        return f"{float(v):g}×"
+    if unit == "deg":
+        return f"{int(round(float(v)))}°"
+    if unit == "pt":
+        return T("{0} 点", int(round(float(v))))
+    if unit in ("s", "sec"):
+        return T("{0} 秒", f"{float(v):g}" if typ == "f100" else int(round(float(v))))
+    if unit == "min":
+        return T("{0} 分钟", int(round(float(v))))
+    if unit == "hp_s":
+        return f"{int(round(float(v)))} HP/s"
+    if unit == "m":
+        return f"{float(v):g}m" if typ == "f100" else f"{int(round(float(v)))}m"
     if typ == "f100":
         return f"×{float(v):g}"
     return str(v)
 
 
+ZERO_MEANS_VANILLA = {"k19_alarm_delay", "k19_spawn_dist", "k19_gen_skip"}
+ZERO_MEANS_UNLIMITED = {"k21_need_samples", "k21_need_kills", "k22_kill_limit", "k22_time_limit"}
+ZERO_KEEP_NUMERIC = {"marksman_body", "k24_alive_dmg", "k24_down_dmg"}
+
+
+def format_slider_option(meta, v):
+    """格式化滑条单档标签：把 0 = 关闭 / 0 = 原版 / -1 = 不限 清晰展示，不再出现「0 秒 原版」。"""
+    key = meta["key"]
+    typ = meta["type"]
+    default = meta["default"]
+    is_def = (abs(float(v) - float(default)) < 1e-6) if typ == "f100" else (v == default)
+    if key == "lives_pool" and v == 0:
+        return tr("0(零复活)") + ((" " + tr("原版")) if is_def else "")
+    if default == -1 and v == -1:
+        return tr("不限")
+    if is_def and abs(float(v)) < 1e-6:
+        if key in ZERO_MEANS_VANILLA:
+            return tr("原版")
+        if key in ZERO_MEANS_UNLIMITED:
+            return tr("不限")
+        if key not in ZERO_KEEP_NUMERIC:
+            off_txt = tr("关闭")
+            return "Off" if off_txt == "off" else off_txt
+    txt = format_param_value(meta, v)
+    if is_def:
+        return txt + " " + tr("原版")
+    return txt
+
+
 def mods_summary_by_cat(raw, cat=None):
-    diff = mods_diff(raw)
+    m = clean_mods(raw)
+    diff = mods_diff(m)
     if not diff:
         return []
     parts = []
+    for ctl in CONTROLS:
+        if cat and ctl["cat"] != cat:
+            continue
+        if not mc.control_active(ctl, m):
+            continue
+        title = f"{ctl['id']} {tr(ctl['title'])}"
+        mp = mc.match_preset(ctl, m)
+        if isinstance(mp, dict):
+            parts.append(f"{title}:{tr(mp['name'])}")
+            continue
+        hit = []
+        for f in ctl["fields"]:
+            key = f["key"]
+            if key in diff:
+                meta = PARAM_BY_KEY[key]
+                v = diff[key]
+                if meta["type"] == "bool" and v is True:
+                    hit.append(tr(meta["label"]))
+                else:
+                    hit.append(f"{tr(meta['label'])} {format_param_value(meta, v)}")
+        if hit:
+            parts.append(f"{title}:{' / '.join(hit[:3])}")
     for card in FEATURE_CARDS:
         if cat and card["cat"] != cat:
             continue

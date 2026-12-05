@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import time
 import zipfile
 from datetime import datetime
@@ -34,6 +35,7 @@ except ImportError:
 FOLDER = Path(os.getenv("LOCALAPPDATA") or Path.home()) / "HellBox"
 FILE = FOLDER / "results.json"
 DELETED_FILE = FOLDER / "deleted_results.json"
+AI_NOTICE_OFF = FOLDER / "results-ai-notice-off.txt"
 FEED = Path(places.GAME_DATA) / "hellbox-results-feed.txt"
 SHARE_FORMAT = "hellbox-match"
 SHARE_VERSION = 1
@@ -1341,6 +1343,38 @@ class ResultsPage(Page):
     def on_show(self):
         if self.opened is not None:
             self._update_replay_bar(keep_feedback=True)
+        self._maybe_show_ai_notice()
+
+    def _maybe_show_ai_notice(self):
+        """2026-12-05 用户定：第一次点开战绩页弹窗提醒作者在做 AI 潜兵，可上传精彩战斗回放帮忙；可勾「不再提醒」。"""
+        if "--check-ui" in sys.argv or getattr(self, "_ai_notice_shown", False):
+            return
+        try:
+            if AI_NOTICE_OFF.exists():
+                self._ai_notice_shown = True
+                return
+        except OSError:
+            return
+        self._ai_notice_shown = True
+        self.app.after(150, self._show_ai_notice_dialog)
+
+    def _show_ai_notice_dialog(self):
+        try:
+            if AI_NOTICE_OFF.exists():
+                return
+        except OSError:
+            return
+        d = ui.MessageDialog(
+            self.app,
+            "作者正在做一个 AI 潜兵，需要高质量的真人战斗回放数据。如果你有打得好的精彩对局，可以把回放上传给作者帮忙（在「关于」页或「录制」页可打开上传入口），传不传完全由你决定。",
+            "info", "知道了", check="不再提醒", title="AI 潜兵回放征集")
+        d.exec()
+        if d.check_var.get():
+            try:
+                FOLDER.mkdir(parents=True, exist_ok=True)
+                safe_write.write_text(AI_NOTICE_OFF, "1\n")
+            except OSError:
+                pass
 
     def sync(self):
         if self.opened is not None:

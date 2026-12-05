@@ -89,6 +89,10 @@
 --   race=bugs  tod=night  diff=2  chal=survivors  pcond=reload_surprise  pmod=emp  terrain=12345
 -- 结果写 play-status.txt：trial=串、state=armed / used / done / none / not_host / bad、why=、events=（这一关在跑的事件）、
 --   role= / follow= / host_state= / host=（第 ⑥ 步，见上）
+-- 2026-12-04（批次 0d，用户定「中途换房主这一局沿用老房主的配置」）：当客机跟随房主时一直留一份房主的玩法（G.inherit_play）；
+--   这一局中途换我当房主（HellBoxRoomGate.inherit_round()）时 live() 返回这份：广播、事件、hex_play、分头行动都照老房主的，
+--   关卡里本来就用这一关定下的 G.frozen（客机时定的 = 老房主的），这份补上结算画面那段；回飞船再按自己的 play.txt。
+--   play-status.txt 多一项 inherit=1 给界面显示「这一局沿用原房主的配置」。
 do
 	local G = HellBoxPlay or {}
 
@@ -191,7 +195,7 @@ do
 
 		local parts = { "HBPLAYST1" }
 
-		for _, k in ipairs({ "trial", "state", "why", "events", "role", "follow", "host_state", "host", "host_cmod_cards", "host_name", "host_follow" }) do
+		for _, k in ipairs({ "trial", "state", "why", "events", "role", "follow", "host_state", "host", "host_cmod_cards", "host_cmod_code", "host_name", "host_follow", "room", "mixed", "mixed_round", "host_cam", "inherit" }) do
 			parts[#parts + 1] = k .. "=" .. tostring(fields[k] or "")
 		end
 
@@ -512,6 +516,17 @@ do
 	local CMOD = {
 		KEY = "hellbox_cmod",
 		CARDS_KEY = "hellbox_cmod_cards",
+		CODE_KEY = "hellbox_cmod_code",
+		CODE_N_KEY = "hellbox_cmod_code_n",
+		CODE_CHUNK_KEYS = {
+			"hellbox_cmod_code_1",
+			"hellbox_cmod_code_2",
+			"hellbox_cmod_code_3",
+			"hellbox_cmod_code_4"
+		},
+		CODE_CHUNK_SIZE = 1800,
+		CODE_MAX_CHUNKS = 4,
+		VIP_KEY = "hellbox_cmod_vip",
 		RACES = { "bugs", "cyborgs", "illuminates" },
 		WEAPON_FILTER = {
 			specialistweapon = "specialistweapon",
@@ -521,6 +536,74 @@ do
 			support = "support"
 		}
 	}
+
+	-- 2026-12-04 批次 2：房间分享码分片（<=1800 走单键兼容老客机；1801..7200 走 2~4 片且单键置空；>7200 全空退回卡片同步）
+	function CMOD.split_code(scode, now)
+		local sz = CMOD.CODE_CHUNK_SIZE
+		local max_n = CMOD.CODE_MAX_CHUNKS
+		local chunks = { "", "", "", "" }
+		local ccode, cn = "", ""
+
+		if type(scode) ~= "string" or scode == "" then
+			-- 空码：单键与分片全空
+		elseif #scode <= sz then
+			ccode = scode
+		elseif #scode <= sz * max_n then
+			local n = math.ceil(#scode / sz)
+
+			cn = tostring(n)
+
+			for i = 1, n do
+				chunks[i] = scode:sub((i - 1) * sz + 1, i * sz)
+			end
+		else
+			local t = tonumber(now) or 0
+
+			if CMOD._over_log_len ~= #scode or t >= (CMOD._over_log_at or 0) then
+				CMOD._over_log_len = #scode
+				CMOD._over_log_at = t + 60
+
+				local log_fn = rawget(_G, "HellBoxLog")
+
+				if type(log_fn) == "function" then
+					pcall(log_fn, "play", string.format("同步分享码超长（%d > %d），分片键已置空，客机将退回卡片同步", #scode, sz * max_n), "WARN")
+				end
+			end
+		end
+
+		local sig = ccode .. "\0" .. cn .. "\0" .. chunks[1] .. "\0" .. chunks[2] .. "\0" .. chunks[3] .. "\0" .. chunks[4]
+
+		return ccode, cn, chunks, sig
+	end
+
+	function CMOD.read_code(lobby, read_fn)
+		local single = read_fn(lobby, CMOD.CODE_KEY)
+
+		if type(single) == "string" and single ~= "" then
+			return single
+		end
+
+		local cn_s = read_fn(lobby, CMOD.CODE_N_KEY)
+		local n = tonumber(cn_s)
+
+		if not n or n < 2 or n > CMOD.CODE_MAX_CHUNKS or n ~= math.floor(n) then
+			return ""
+		end
+
+		local parts = {}
+
+		for i = 1, n do
+			local seg = read_fn(lobby, CMOD.CODE_CHUNK_KEYS[i])
+
+			if type(seg) ~= "string" or seg == "" then
+				return ""
+			end
+
+			parts[i] = seg
+		end
+
+		return table.concat(parts)
+	end
 
 	function CMOD.hash(s)
 		if type(s) ~= "string" or s == "" then
@@ -573,7 +656,7 @@ do
 				return true, true
 			end
 
-			if cm.param_on("vip_mode") and tostring(cm.param("vip_on_death", "penalize")) == "boss" then
+			if cm.param_on("vip_mode") and tostring(cm.param("vip_on_death", "wipe")) == "boss" then
 				return true, true
 			end
 		end
@@ -683,6 +766,11 @@ do
 			return G.eff
 		end
 
+		-- 批次 0d：这一局中途换我当房主，照留着的老房主玩法（回飞船清掉）
+		if G.role == "host" and G.inherit_on and type(G.inherit_play) == "table" then
+			return G.inherit_play
+		end
+
 		return CMOD.overlay(G.cfg)
 	end
 
@@ -701,6 +789,7 @@ do
 			boss_min_diff = src.boss_min_diff,
 			boss_race = src.boss_race,
 			boss_on_demand = src.boss_on_demand,
+			lights = src.lights, -- 批次 0d：客机定下的这一关带着房主的鬼城灯（换我当房主时照它广播）
 			gl = gl
 		}
 
@@ -886,8 +975,15 @@ do
 			return "1|0|||"
 		end
 
+		-- 批次 0d：沿用老房主的玩法时（c 是房主广播解出来的，带 lights）照老房主的鬼城灯广播
+		local lstr = lights_string()
+
+		if type(c.lights) == "table" and tonumber(c.lights[1]) and tonumber(c.lights[2]) and tonumber(c.lights[3]) then
+			lstr = string.format("%d,%d,%d", tonumber(c.lights[1]), tonumber(c.lights[2]), tonumber(c.lights[3]))
+		end
+
 		local fields = { "1", "1", c.cond == "reload_surprise" and c.cond or "", table.concat(names, ","),
-			env_now == GHOST and GHOST or "", lights_string() }
+			env_now == GHOST and GHOST or "", lstr }
 
 		if has_boss then
 			local md = tonumber(c.boss_min_diff)
@@ -915,13 +1011,43 @@ do
 		end
 
 		if not lobby or not ok_host then
-			G.role, G.eff, G.host_state, G.host_raw, G.host_cmod_cards, G.host_name, G.published, G.published_cmod_cards = "none", nil, nil, nil, "", "", nil, nil
+			G.inherit_on, G.inherit_play = false, nil
+			G.role, G.eff, G.host_state, G.host_raw, G.host_cmod_cards, G.host_cmod_code, G.host_vip_idx, G.host_name, G.published, G.published_cmod_cards, G.published_cmod_code, G.published_vip_idx = "none", nil, nil, nil, "", "", nil, "", nil, nil, nil, nil
 
 			return
 		end
 
 		if is_host then
-			G.role, G.eff, G.host_state, G.host_raw, G.host_cmod_hash, G.host_cmod_cards, G.host_name = "host", nil, nil, nil, "", "", ""
+			G.role, G.eff, G.host_state, G.host_raw, G.host_cmod_hash, G.host_cmod_cards, G.host_cmod_code, G.host_vip_idx, G.host_name = "host", nil, nil, nil, "", "", "", nil, ""
+
+			-- 批次 0d：这一局中途换我当房主 → 沿用留着的老房主玩法；不是（回飞船 / 本来就是房主）→ 清掉
+			local gate_i = rawget(_G, "HellBoxRoomGate")
+			local inh = false
+
+			if type(G.inherit_play) == "table" and type(gate_i) == "table" and type(gate_i.inherit_round) == "function" then
+				local ok_i, yes_i = pcall(gate_i.inherit_round)
+
+				inh = ok_i and yes_i == true
+			end
+
+			if inh ~= (G.inherit_on == true) then
+				log(inh and "这一局换我当房主：玩法沿用原房主的，回飞船再换成我的" or "回到飞船：玩法换成我自己的设置")
+			end
+
+			G.inherit_on = inh
+
+			if not inh and type(G.inherit_play) == "table" then
+				-- 回到飞船（不在一局里）才清掉；换房主刚发生、还没认出来的那一下不清
+				local ok_r, in_round = false, false
+
+				if type(gate_i) == "table" and type(gate_i.in_round) == "function" then
+					ok_r, in_round = pcall(gate_i.in_round)
+				end
+
+				if not (ok_r and in_round == true) then
+					G.inherit_play = nil
+				end
+			end
 
 			if name then
 				local c = live()
@@ -948,18 +1074,31 @@ do
 				local ccards = (not G.off and type(cm) == "table" and type(cm.cards_str) == "string") and cm.cards_str or ""
 				local now = Application.time_since_launch()
 
-				if text ~= G.published or chash ~= G.published_cmod or ccards ~= G.published_cmod_cards or now >= (G.pub_at or 0) then
+				local ccode, cn, chunks, ccode_sig = CMOD.split_code(scode, now)
+				local vip_s = (not G.off and type(cm) == "table" and tonumber(cm.vip_slot_idx)) and tostring(math.floor(tonumber(cm.vip_slot_idx))) or ""
+
+				if text ~= G.published or chash ~= G.published_cmod or ccards ~= G.published_cmod_cards or ccode_sig ~= G.published_cmod_code or vip_s ~= G.published_vip_idx or now >= (G.pub_at or 0) then
 					local api = lobby_api(lobby)
 
 					if api and type(api.set_data) == "function" then
 						pcall(api.set_data, lobby.lobby, KEY, text)
 						pcall(api.set_data, lobby.lobby, CMOD.KEY, chash)
 						pcall(api.set_data, lobby.lobby, CMOD.CARDS_KEY, ccards)
+						pcall(api.set_data, lobby.lobby, CMOD.CODE_KEY, ccode)
+						pcall(api.set_data, lobby.lobby, CMOD.CODE_N_KEY, cn)
+
+						for i = 1, CMOD.CODE_MAX_CHUNKS do
+							pcall(api.set_data, lobby.lobby, CMOD.CODE_CHUNK_KEYS[i], chunks[i])
+						end
+
+						pcall(api.set_data, lobby.lobby, CMOD.VIP_KEY, vip_s)
 					end
 
 					G.published = text
 					G.published_cmod = chash
 					G.published_cmod_cards = ccards
+					G.published_cmod_code = ccode_sig
+					G.published_vip_idx = vip_s
 					G.pub_at = now + 30
 				end
 			end
@@ -967,12 +1106,15 @@ do
 			return
 		end
 
-		G.role, G.published, G.published_cmod, G.published_cmod_cards = "guest", nil, nil, nil
+		G.role, G.published, G.published_cmod, G.published_cmod_cards, G.published_cmod_code, G.published_vip_idx = "guest", nil, nil, nil, nil, nil
+		G.inherit_on = false
 
 		local raw, why = lobby_read(lobby, KEY)
 		local parsed = raw and parse_play(raw)
 		local ch, _ = lobby_read(lobby, CMOD.KEY)
 		local cc, _ = lobby_read(lobby, CMOD.CARDS_KEY)
+		local ccode_in = CMOD.read_code(lobby, lobby_read)
+		local vip_in, _ = lobby_read(lobby, CMOD.VIP_KEY)
 		local rn, _ = lobby_read(lobby, "name")
 
 		if type(rn) ~= "string" or rn == "" then
@@ -984,6 +1126,8 @@ do
 		G.host_raw = raw or ""
 		G.host_cmod_hash = type(ch) == "string" and ch or ""
 		G.host_cmod_cards = type(cc) == "string" and cc or ""
+		G.host_cmod_code = type(ccode_in) == "string" and ccode_in or ""
+		G.host_vip_idx = tonumber(vip_in)
 		G.host_name = tostring(rn or ""):gsub("[\r\n]+", " "):match("^%s*(.-)%s*$") or ""
 
 		if why then
@@ -997,10 +1141,29 @@ do
 			G.host_state = why2 and "err" or (hb and "old" or "none")
 		end
 
-		if G.cfg.follow ~= false and parsed then
+		local gate = rawget(_G, "HellBoxRoomGate")
+		local plain = false
+
+		if type(gate) == "table" and type(gate.plain_guest) == "function" then
+			local ok_p, yes = pcall(gate.plain_guest)
+
+			plain = ok_p and yes == true
+		end
+
+		if plain then
+			-- 2026-12-04：普通房间（房主没装 / 关了 HellBox）马上按原版，这一关定下的也不再沿用（和本机关 HellBox 一样）
+			G.eff = NOTHING
+			G.frozen = nil
+			G.inherit_play = nil
+		elseif G.cfg.follow ~= false and parsed then
 			G.eff = parsed
+			G.inherit_play = parsed -- 批次 0d：留一份，换我当房主时这一局照它走
 		else
 			G.eff = NOTHING
+			-- 读不到房主的串（换房主那一下）时留着上一份；客机自己选了不跟随时不留
+			if G.cfg.follow == false then
+				G.inherit_play = nil
+			end
 		end
 	end
 
@@ -1701,6 +1864,11 @@ do
 
 			if type(hs) == "table" and type(hs.max_hitpoints) == "number" and hs.max_hitpoints > 0 then
 				local new_max = math.max(1, math.floor(hs.max_hitpoints * hp_mult + 0.5))
+				local bus = rawget(_G, "HellBoxBus")
+
+				if type(bus) == "table" and type(bus.hp_cap) == "function" then
+					new_max = math.min(new_max, bus.hp_cap(boss))
+				end
 
 				hs.max_hitpoints = new_max
 				hs.hitpoints = new_max
@@ -2201,6 +2369,11 @@ do
 
 					if type(hs) == "table" and type(hs.max_hitpoints) == "number" and hs.max_hitpoints > 0 then
 						local new_max = math.max(1, math.floor(hs.max_hitpoints * mult + 0.5))
+						local bus = rawget(_G, "HellBoxBus")
+
+						if type(bus) == "table" and type(bus.hp_cap) == "function" then
+							new_max = math.min(new_max, bus.hp_cap(bu))
+						end
 
 						hs.max_hitpoints = new_max
 						hs.hitpoints = new_max
@@ -2384,6 +2557,24 @@ do
 		return c.custom == true and type(c.events) == "table" and c.events.split == true
 	end
 
+	-- 2026-12-04：供 HellBoxRoomGate.hex_room() 判断本机（房主）这一关实际是否开了玩法自定义项
+	function G.hex_play()
+		if G.off then
+			return false
+		end
+
+		local c = live()
+		local boot = rawget(_G, "Boot")
+		local sm = type(boot) == "table" and boot.state_machine
+
+		if type(sm) == "table" and sm.current_state_name == "game" and type(sm.state) == "table"
+			and G.frozen and G.frozen.gl == sm.state.generated_level then
+			c = G.frozen
+		end
+
+		return c.custom == true and ((type(c.events) == "table" and next(c.events) ~= nil) or (c.env or "") ~= "" or (c.cond or "") ~= "")
+	end
+
 	-- 2026-12-02 用户定：分屏改成玩法「修正参数」里的「分头行动」，跟随房主（客机自己开不了）。
 	-- 2026-12-03：改走 HellBoxFollow.get("split", ...)；若房主是老版 HellBox（没发 hellbox_follow），退回读 hellbox_play 里的 split。
 	function G.split_on()
@@ -2412,10 +2603,19 @@ do
 	function G.light_config()
 		local l
 
-		if G.off then
+		local gate = rawget(_G, "HellBoxRoomGate")
+		local plain = G.role == "guest" and type(gate) == "table" and type(gate.plain_guest) == "function"
+			and select(2, pcall(gate.plain_guest)) == true
+
+		if G.off or plain then
+			-- 2026-12-04：普通房间客机（房主没装 / 关了 HellBox）三盏灯也按原版
 			l = { 0, 0, 0 }
 		elseif G.role == "guest" and not is_replaying() then
 			l = (G.eff and G.eff.lights) or { 80, 30, 100 }
+		elseif G.role == "host" and G.inherit_on and not is_replaying()
+			and type((G.frozen and G.frozen.lights) or (G.inherit_play and G.inherit_play.lights)) == "table" then
+			-- 批次 0d：这一局中途换我当房主，鬼城灯照老房主的
+			l = (G.frozen and G.frozen.lights) or G.inherit_play.lights
 		else
 			l = own_lights()
 		end
@@ -2636,13 +2836,13 @@ do
 		end
 	end
 
-	-- 本机潜兵挨怪打：这一次 command_master 期间把 calculate_damage 换成乘 1.5 的（只乘打这个单位的那一下）
-	local function boots_hit(self, unit, data)
+	-- 本机潜兵挨怪打：通过 HellBoxBus 伤害总线在护甲之后乘以 1.5（或 CustomModifiersMod.boots_dmg_mult）
+	local function boots_hit(state, unit, data)
 		if not self_on("super_boots") or type(data) ~= "table" then
 			return false
 		end
 
-		local gl = ctx_level(self)
+		local gl = type(state) == "table" and state.generated_level or nil
 		local pg = type(gl) == "table" and gl.provinggrounds_params
 
 		if pg and FAKE[pg.sub_modifier] ~= pg then
@@ -2655,64 +2855,45 @@ do
 			and enemy ~= nil and Unit.alive(enemy) and EntityAux.has_component(enemy, "enemy")
 	end
 
-	local function wrap_boots_damage(hc)
-		local orig = type(hc) == "table" and rawget(hc, "command_master")
-
-		if type(orig) ~= "function" or rawget(hc, "_hb_play_boots") then
+	local function register_boots_bus()
+		if G._boots_bus_registered then
 			return
 		end
 
-		hc.command_master = function(self, unit, ctx, cmd, data, ...)
-			if cmd ~= "do_damage" then
-				return orig(self, unit, ctx, cmd, data, ...)
-			end
+		local bus = rawget(_G, "HellBoxBus")
 
-			local ok, hit = pcall(boots_hit, self, unit, data)
-			local calc = rawget(hc, "calculate_damage")
-
-			if not (ok and hit) or type(calc) ~= "function" then
-				return orig(self, unit, ctx, cmd, data, ...)
-			end
-
-			local function scaled(d, ...)
-				if type(d) == "number" then
-					local mult = BOOTS_DAMAGE
-					local cm = rawget(_G, "CustomModifiersMod")
-
-					if type(cm) == "table" and type(cm.param_on) == "function" and cm.param_on("boots_on")
-						and type(cm.boots_dmg_mult) == "function" then
-						local ok_m, v = pcall(cm.boots_dmg_mult)
-
-						if ok_m and type(v) == "number" and v > 0 then
-							mult = v
-						end
-					end
-
-					d = d * mult
-				end
-
-				return d, ...
-			end
-
-			hc.calculate_damage = function(target, ...)
-				if target == unit then
-					return scaled(calc(target, ...))
-				end
-
-				return calc(target, ...)
-			end
-
-			local r = { pcall(orig, self, unit, ctx, cmd, data, ...) }
-
-			hc.calculate_damage = calc
-
-			if not r[1] then
-				error(r[2], 0)
-			end
-
-			return unpack(r, 2, table.maxn(r))
+		if type(bus) ~= "table" or type(bus.add) ~= "function" then
+			return
 		end
-		hc._hb_play_boots = true
+
+		bus.add("damage", "play_boots", function(state, victim, data, comp)
+			if comp ~= "health" then
+				return 1.0
+			end
+
+			local ok, hit = pcall(boots_hit, state, victim, data)
+
+			if not (ok and hit) then
+				return 1.0
+			end
+
+			local mult = BOOTS_DAMAGE
+			local cm = rawget(_G, "CustomModifiersMod")
+
+			if type(cm) == "table" and type(cm.param_on) == "function" and cm.param_on("boots_on")
+				and type(cm.boots_dmg_mult) == "function" then
+				local ok_m, v = pcall(cm.boots_dmg_mult)
+
+				if ok_m and type(v) == "number" and v > 0 then
+					mult = v
+				end
+			end
+
+			return mult
+		end, function()
+			return self_on("super_boots") == true
+		end)
+		G._boots_bus_registered = true
 	end
 
 	-- 换弹惊喜（填弹惊喜）提箱子修复（合自 3374a08d）：原版 CharacterStateCarry 换弹不走 CharacterStateReload，
@@ -2892,7 +3073,7 @@ do
 		wrap(bw, "reload_slave", pick_marksman, ctx_level)
 		wrap(hc, "command_master", pick_health, ctx_level)
 		wrap(hc, "filter_slave_command", pick_wga, ctx_level)
-		wrap_boots_damage(hc)
+		register_boots_bus()
 		wrap_ammo_init(fa)
 		wrap_ammo_init(fl)
 		wrap_carry_surprise(rawget(_G, "CharacterStateCarry"))
@@ -3090,6 +3271,75 @@ do
 		return units, lights
 	end
 
+	-- 供 custom_modifiers.lua 周期停电（blackout_interval）动态开关地图时间段灯光（整局鬼城时不干预）
+	local function set_tod_lights_enabled(enabled)
+		if G.frozen and G.frozen.env == GHOST then
+			return false
+		end
+
+		if enabled then
+			for _, it in ipairs(G.blackout_lights or {}) do
+				if it.u and Unit.alive(it.u) and it.l then
+					pcall(Light.set_enabled, it.l, true)
+				end
+			end
+
+			for _, u in ipairs(G.blackout_units or {}) do
+				if u and Unit.alive(u) then
+					pcall(Unit.set_unit_visibility, u, true)
+				end
+			end
+
+			G.blackout_lights = nil
+			G.blackout_units = nil
+
+			return true
+		end
+
+		local loaded = G.tod_loaded
+		local LR = rawget(_G, "LevelResource")
+		local get = type(LR) == "table" and LR.unit_indices_in_object_set
+
+		if type(loaded) ~= "table" or #loaded == 0 or type(get) ~= "function" then
+			return false
+		end
+
+		local saved_u, saved_l = {}, {}
+
+		for _, it in ipairs(loaded) do
+			for _, set in ipairs(it[3]) do
+				local ok, idx = pcall(get, it[2], set)
+
+				for _, i in ipairs(ok and type(idx) == "table" and idx or {}) do
+					local ok_u, u = pcall(Level.unit_by_index, it[1], i)
+
+					if ok_u and u and Unit.alive(u) then
+						local ok_n, nl = pcall(Unit.num_lights, u)
+
+						if ok_n and type(nl) == "number" then
+							for li = 0, nl - 1 do
+								local ok_l, light = pcall(Unit.light, u, li)
+
+								if ok_l and light and pcall(Light.set_enabled, light, false) then
+									saved_l[#saved_l + 1] = { u = u, l = light }
+								end
+							end
+						end
+
+						if pcall(Unit.set_unit_visibility, u, false) then
+							saved_u[#saved_u + 1] = u
+						end
+					end
+				end
+			end
+		end
+
+		G.blackout_units = saved_u
+		G.blackout_lights = saved_l
+
+		return #saved_l > 0 or #saved_u > 0
+	end
+
 	local function wrap_spawn_levels(cls)
 		local orig = type(cls) == "table" and rawget(cls, "spawn_levels")
 
@@ -3105,11 +3355,53 @@ do
 			local snap = snapshot(live(), self)
 
 			G.frozen = snap
+			G.tod_loaded = {}
+			G.blackout_units = nil
+			G.blackout_lights = nil
 
 			if not ghost_on(self) then
 				snap.env = ""
 
-				return orig(self, ...)
+				local wp, tod = self.world_proxy, self.time_of_day
+				local had = type(wp) == "table" and rawget(wp, "load_level_with_object_sets") or nil
+				local base = type(wp) == "table" and wp.load_level_with_object_sets or nil
+
+				if type(base) ~= "function" then
+					return orig(self, ...)
+				end
+
+				-- 轻量记下每块地图加载的时间段灯光物体，供周期停电（blackout_interval）开关灯，不改原版加载流程
+				local loaded = {}
+				local ok_set = pcall(function()
+					rawset(wp, "load_level_with_object_sets", function(w, name, res, flag, sets, ...)
+						local lr = { base(w, name, res, flag, sets, ...) }
+						local hide = tod_sets(sets, tod)
+
+						if lr[1] and #hide > 0 then
+							loaded[#loaded + 1] = { lr[1], res, hide }
+						end
+
+						return unpack(lr)
+					end)
+				end)
+
+				if not ok_set then
+					return orig(self, ...)
+				end
+
+				local r = { pcall(orig, self, ...) }
+
+				pcall(function()
+					rawset(wp, "load_level_with_object_sets", had)
+				end)
+
+				if r[1] then
+					G.tod_loaded = loaded
+
+					return unpack(r, 2)
+				end
+
+				error(r[2], 0)
 			end
 
 			local wp, tod = self.world_proxy, self.time_of_day
@@ -3266,10 +3558,22 @@ do
 		pcall(read_cfg)
 		pcall(install)
 
-		-- 2026-11-25：HellBox 开没开着（hellbox_alive.lua）；关了 live() / eff() 都按原版，见 live() 上面的说明
+		-- 2026-11-25：HellBox 开没开着（hellbox_alive.lua）；2026-12-04（批次 0b）：房主房里有普通玩家时同样按原版暂停
 		local alive = rawget(_G, "HellBoxAlive")
 
-		G.off = type(alive) == "table" and type(alive.off) == "function" and alive.off() or false
+		G.alive_off = type(alive) == "table" and type(alive.off) == "function" and alive.off() or false
+
+		local gate = rawget(_G, "HellBoxRoomGate")
+		local blocked = false
+
+		if type(gate) == "table" and type(gate.mixed) == "function" then
+			local ok_m, yes = pcall(gate.mixed)
+
+			blocked = ok_m and yes == true
+		end
+
+		G.blocked = blocked
+		G.off = G.alive_off or G.blocked
 
 		local boot = rawget(_G, "Boot")
 		local sm = type(boot) == "table" and boot.state_machine
@@ -3344,11 +3648,49 @@ do
 		st.host_state = G.host_state or ""
 		st.host = G.host_raw or ""
 		st.host_cmod_cards = G.host_cmod_cards or ""
+		st.host_cmod_code = G.host_cmod_code or ""
 		st.host_name = G.host_name or ""
 
 		local hf = rawget(_G, "HellBoxFollow")
 
 		st.host_follow = (G.role == "guest" and type(hf) == "table" and type(hf.host_raw) == "string") and hf.host_raw or ""
+
+		local rkind = ""
+
+		if type(gate) == "table" and type(gate.room_kind) == "function" then
+			local ok_rk, rk = pcall(gate.room_kind)
+
+			if ok_rk and type(rk) == "string" then
+				rkind = rk
+			end
+		end
+
+		st.room = rkind
+		st.mixed = G.blocked and "1" or ""
+
+		-- 2026-12-04（批次 0c）：房主这一局因为「有过普通玩家」整局锁着（普通玩家已经走了）；
+		-- 客机：房主开着单独版分屏（CameraCTRL）时的模式（1 / 3），界面显示「跟着房主分屏」
+		local mround = false
+
+		if G.blocked and type(gate) == "table" and type(gate.mixed_round) == "function" then
+			local ok_mr, yes_mr = pcall(gate.mixed_round)
+
+			mround = ok_mr and yes_mr == true
+		end
+
+		st.mixed_round = mround and "1" or ""
+
+		local hcam = 0
+
+		if G.role == "guest" and type(gate) == "table" and type(gate.host_camera_mode) == "function" then
+			local ok_hc, m = pcall(gate.host_camera_mode)
+
+			hcam = ok_hc and tonumber(m) or 0
+		end
+
+		st.host_cam = hcam > 0 and tostring(hcam) or ""
+		-- 批次 0d：这一局中途换我当房主、沿用原房主的配置（界面显示一条说明）
+		st.inherit = (G.role == "host" and G.inherit_on) and "1" or ""
 
 		write_status(st)
 	end
@@ -3356,6 +3698,7 @@ do
 	G.drop_update = drop_update  -- 离线测试用
 	G.drop_ground = drop_ground
 	G.spawn_custom_drop = spawn_custom_drop
+	G.set_tod_lights_enabled = set_tod_lights_enabled
 	G.request_boss_spawn = function(state, count)
 		if type(G.boss) == "table" and type(state) == "table" and state.is_server == true and CMOD.boss_host_ok() then
 			G.boss.pending = math.min(3, (G.boss.pending or 0) + math.max(1, tonumber(count) or 1))
@@ -3432,6 +3775,16 @@ do
 	end
 	G.cmod_hash = CMOD.hash
 	G.cmod_match = function(code)
+		local gate = rawget(_G, "HellBoxRoomGate")
+
+		if type(gate) == "table" and type(gate.plain_guest) == "function" then
+			local ok_p, yes = pcall(gate.plain_guest)
+
+			if ok_p and yes == true then
+				return false
+			end
+		end
+
 		if G.role ~= "guest" or G.off or G.cfg.follow == false then return false end
 		if type(G.host_cmod_hash) ~= "string" or G.host_cmod_hash == "" then return false end
 		if type(code) ~= "string" or code == "" then return false end

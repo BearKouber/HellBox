@@ -19,6 +19,8 @@ except ImportError:
 
 COUNT = 8
 FILE = Path(paths.MOD) / "data_blocks.json"
+# 房间同步分享码最大长度：单键上限 1800，mod/src/hellbox_play.lua 支持最多 4 片分片发送（hellbox_cmod_code_1..4）
+SYNC_CODE_MAX = 4 * 1800
 GAME_DIR = Path(places.HB_DIR)
 LIVE = GAME_DIR / "data-live.txt"
 ACK = GAME_DIR / "data-live-ack.txt"
@@ -468,8 +470,7 @@ def load():
     out["veh"] = clean_veh(data.get("veh"))
     out["kon"] = clean_kon(data.get("kon"))
     from pages import mod_registry as mr
-    out["mods"] = mr.mods_diff(data.get("mods"))
-    out["bindings"] = mr.clean_bindings(data.get("bindings"))
+    out["mods"], out["bindings"], _notes = mr.fold_all_players_bindings(data.get("mods"), data.get("bindings"))
     return out
 
 
@@ -558,8 +559,7 @@ def simple_label(row, val, mark="（原版）"):
 def save(data):
     from pages import mod_registry as mr
     to_save = dict(data)
-    to_save["mods"] = mr.mods_diff(data.get("mods"))
-    to_save["bindings"] = mr.clean_bindings(data.get("bindings"))
+    to_save["mods"], to_save["bindings"], _notes = mr.fold_all_players_bindings(data.get("mods"), data.get("bindings"))
     safe_write.write_text(FILE, json.dumps(to_save, ensure_ascii=False, indent=1), crlf=True)
 
 
@@ -645,6 +645,16 @@ def live_text(data, custom_merged=None, custom_sync_code=None, custom_cards_sync
     mech_base = cm.clean_mech(cell_data("mechanics"))
     for k, v in (custom_merged.get("mechanics") or {}).items():
         mech_base[k] = v
+    boots_mech = None
+    if mech_base.get("boots_on"):
+        boots_mech = {
+            "boots_on": True,
+            "boots_stamina": mech_base.get("boots_stamina", True),
+            "boots_dmg_taken": mech_base.get("boots_dmg_taken", 1.5),
+        }
+    mech_base["boots_on"] = False
+    mech_base["boots_stamina"] = True
+    mech_base["boots_dmg_taken"] = 1.5
     lines.append("mech=" + cm.mech_command(mech_base))
 
     world_base = cm.clean_world(cell_data("world"))
@@ -657,10 +667,23 @@ def live_text(data, custom_merged=None, custom_sync_code=None, custom_cards_sync
     mods_acc = mr.clean_mods(data.get("mods"))
     for k, v in (custom_merged.get("mods") or {}).items():
         mods_acc[k] = v
-    lines.append("mods=" + mr.mods_command(mods_acc))
-
-    bindings_all = list(mr.clean_bindings(data.get("bindings"))) + list(mr.clean_bindings(custom_merged.get("bindings")))
-    lines.append("bindings=" + mr.bindings_command(bindings_all, prefer_last=True))
+    raw_bindings = list(data.get("bindings") or []) + list(custom_merged.get("bindings") or [])
+    mods_folded, bindings_folded, _notes = mr.fold_all_players_bindings(
+        mods_acc, raw_bindings, prefer_last=True, mech=boots_mech
+    )
+    mods_cmd = mr.mods_command(mods_folded)
+    from pages import custom_perks_spec as cps
+    extra_parts = []
+    cperks_cmd = cps.custom_perks_command(custom_merged.get("custom_perks"))
+    if cperks_cmd:
+        extra_parts.append("hb_cperks=" + cperks_cmd)
+    cweps_cmd = cps.weapon_mods_command(custom_merged.get("weapon_mods"))
+    if cweps_cmd:
+        extra_parts.append("hb_cweps=" + cweps_cmd)
+    if extra_parts:
+        mods_cmd = ";".join(extra_parts) if mods_cmd == "reset" else (mods_cmd + ";" + ";".join(extra_parts))
+    lines.append("mods=" + mods_cmd)
+    lines.append("bindings=" + mr.bindings_command(bindings_folded, prefer_last=True))
 
     rules_all = list(cm.clean_rules(cell_data("rules"))) + list(cm.clean_rules(custom_merged.get("rules"), limit=cm.MAX_RULES * 2))
     lines.append("rules=" + cm.rules_command(rules_all, limit=cm.MAX_RULES * 2))
@@ -670,7 +693,7 @@ def live_text(data, custom_merged=None, custom_sync_code=None, custom_cards_sync
         if sync_payload:
             try:
                 c = cm.encode_code(sync_payload, None, fmt="short", include_meta=False)
-                custom_sync_code = c if len(c) <= 1800 else ""
+                custom_sync_code = c if len(c) <= SYNC_CODE_MAX else ""
             except Exception:
                 custom_sync_code = ""
         else:
@@ -685,11 +708,54 @@ def live_text(data, custom_merged=None, custom_sync_code=None, custom_cards_sync
     return "\n".join(lines) + "\n"
 
 
+def _read_live_meta():
+    """读取当前 data-live.txt 的 seq 和是否为客机临时镜像。"""
+    seq = 0
+    mirror = False
+    try:
+        text = LIVE.read_text(encoding="utf-8")
+    except OSError:
+        return seq, mirror
+    for line in text.splitlines():
+        k, _, v = line.partition("=")
+        ks = k.strip()
+        if ks == "seq":
+            try:
+                seq = int(v.strip())
+            except ValueError:
+                pass
+        elif ks == "guest_mirror":
+            mirror = v.strip() == "1"
+    return seq, mirror
+
+
+def is_guest_mirror_live():
+    return _read_live_meta()[1]
+
+
 def write_live(data, custom_merged=None):
-    data["seq"] = int(data.get("seq") or 0) + 1
+    cur_seq, _ = _read_live_meta()
+    data["seq"] = max(int(data.get("seq") or 0), cur_seq) + 1
     GAME_DIR.mkdir(parents=True, exist_ok=True)
     safe_write.write_text(LIVE, live_text(data, custom_merged=custom_merged), crlf=True)
     save(data)
+
+
+def write_guest_live(host_payload, host_code="", host_cards_raw=""):
+    """客机自动跟随房主自定义修正参数：仅写临时 data-live.txt，绝不改写本地 data_blocks.json 与 custom_modifiers.json。"""
+    cur_seq, _ = _read_live_meta()
+    base = blank()
+    base["seq"] = max(cur_seq, int(load().get("seq") or 0)) + 1
+    code = (host_code or "").strip() or None
+    text = live_text(
+        base,
+        custom_merged=host_payload or {},
+        custom_sync_code=code,
+        custom_cards_sync=host_cards_raw or "",
+    )
+    text = text + "guest_mirror=1\n"
+    GAME_DIR.mkdir(parents=True, exist_ok=True)
+    safe_write.write_text(LIVE, text, crlf=True)
 
 
 def sync_live_from_disk():
@@ -697,6 +763,23 @@ def sync_live_from_disk():
     data = load()
     write_live(data)
     return data
+
+
+def _strip_seq_lines(text):
+    return "\n".join(
+        line.rstrip("\r") for line in (text or "").splitlines()
+        if not line.strip().startswith("seq=")
+    )
+
+
+def is_live_stale():
+    """判断共享 data-live.txt 是否与本目录当前配置不一致（切新版本目录、残留客机镜像或尚未写出）。"""
+    want = live_text(load())
+    try:
+        cur = LIVE.read_text(encoding="utf-8")
+    except OSError:
+        return True
+    return _strip_seq_lines(cur) != _strip_seq_lines(want)
 
 
 def read_ack():

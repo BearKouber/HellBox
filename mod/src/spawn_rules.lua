@@ -100,6 +100,13 @@ do
 	G.plogic_want = G.plogic_want or ""
 	G.awl = G.awl or {}
 	G.alias = G.alias or setmetatable({}, { __mode = "k" })
+	G.ctl = G.ctl or nil
+	G.ctl_sig = G.ctl_sig or ""
+	G.ctl_ver = G.ctl_ver or 0
+	G.merged_cfg = nil
+	G.merged_base = nil
+	G.merged_cfg_ver = -1
+	G.merged_ctl_ver = -1
 
 	local t = G.t
 	local timer = 0
@@ -390,6 +397,7 @@ do
 			set_logic("p", "off")
 			sync_ifv_base(nil)
 			G.cfg_ver = (G.cfg_ver or 0) + 1
+			G.merged_cfg = nil
 
 			return "ok:reset"
 		end
@@ -511,6 +519,7 @@ do
 
 		G.cfg = cfg
 		G.cfg_ver = (G.cfg_ver or 0) + 1
+		G.merged_cfg = nil
 		sync_ifv_base(active())
 
 		if has_glogic then
@@ -567,6 +576,190 @@ do
 		return type(st) == "table" and st.is_server == true
 	end
 
+	local function is_finite_num(v)
+		return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
+	end
+
+	local function clamp_num(v, lo, hi)
+		if v < lo then return lo end
+		if v > hi then return hi end
+		return v
+	end
+
+	local function normalize_ctl_pool(list)
+		if type(list) ~= "table" or #list == 0 then
+			return nil
+		end
+		local out = {}
+		for i = 1, #list do
+			local item = list[i]
+			if type(item) == "table" and type(item.path) == "string" and item.path ~= "" then
+				local n = math.floor(tonumber(item.n) or 1)
+				if n < 1 then n = 1 end
+				out[#out + 1] = { path = item.path, n = n }
+			end
+		end
+		return #out > 0 and out or nil
+	end
+
+	local function fmt_ctl_pool_sig(list)
+		if type(list) ~= "table" or #list == 0 then
+			return ""
+		end
+		local parts = {}
+		for i = 1, #list do
+			parts[i] = list[i].path .. "*" .. tostring(list[i].n or 1)
+		end
+		return table.concat(parts, ",")
+	end
+
+	local set_global
+
+	-- 2026-12-05 批次 6 控件层：与数据页 G.cfg 合成，数据页 reset 不清控件层；内容未变不递增版本号
+	local function set_ctl(layer)
+		local mult = 1.0
+		local cap = 0
+		local pool_a, pool_p = nil, nil
+		local onscreen = false
+
+		if type(layer) == "table" then
+			local m = tonumber(layer.mult)
+			if is_finite_num(m) and m > 0 then
+				m = clamp_num(m, 0.1, 20.0)
+				if math.abs(m - 1.0) > 1e-4 then
+					mult = m
+				end
+			end
+			local c = tonumber(layer.cap)
+			if is_finite_num(c) then
+				c = math.floor(c)
+				if c > 16 then
+					cap = math.min(c, 48)
+				end
+			end
+			if type(layer.pool) == "table" then
+				pool_a = normalize_ctl_pool(layer.pool.a)
+				pool_p = normalize_ctl_pool(layer.pool.p)
+			end
+			onscreen = (layer.onscreen == true)
+		end
+
+		local is_empty = (mult == 1.0 and cap == 0 and pool_a == nil and pool_p == nil and not onscreen)
+		local sig = is_empty and "" or string.format("m=%.4f|c=%d|o=%d|a=%s|p=%s",
+			mult, cap, onscreen and 1 or 0, fmt_ctl_pool_sig(pool_a), fmt_ctl_pool_sig(pool_p))
+
+		if sig == (G.ctl_sig or "") then
+			return false
+		end
+
+		if is_empty then
+			G.ctl = nil
+		else
+			G.ctl = {
+				mult = mult,
+				cap = cap,
+				pool_a = pool_a,
+				pool_p = pool_p,
+				onscreen = onscreen,
+			}
+		end
+		G.ctl_sig = sig
+		G.ctl_ver = (G.ctl_ver or 0) + 1
+		G.cfg_ver = (G.cfg_ver or 0) + 1
+		G.merged_cfg = nil
+		if type(set_global) == "function" then
+			pcall(set_global, active())
+		end
+
+		return true
+	end
+
+	local function build_merged_cfg(base, ctl)
+		if type(base) ~= "table" or type(ctl) ~= "table" then
+			return base
+		end
+		if ctl.mult == 1.0 and (ctl.cap or 0) <= 16 and ctl.pool_a == nil and ctl.pool_p == nil then
+			return base
+		end
+
+		local out = {}
+		for k, v in pairs(base) do
+			out[k] = v
+		end
+
+		local bm = {
+			a = base.a or "vanilla",
+			p = base.p or "vanilla",
+			g = base.g or "vanilla",
+		}
+		local hmap = {
+			a = next(G.amap) ~= nil,
+			p = next(G.pmap) ~= nil,
+			g = next(G.gmap) ~= nil,
+		}
+		local from_mult = {}
+
+		-- 1) 兵种池：仅作用于警报(a)与巡逻(p)，数据页为 vanilla/mult 且未配 amap/pmap 时转 only；数据页 only/none/map 优先
+		for _, s in ipairs({ "a", "p" }) do
+			local plist = ctl["pool_" .. s]
+			if plist and (bm[s] == "vanilla" or bm[s] == "mult") and not hmap[s] then
+				out[s] = "only"
+				out["u" .. s] = plist
+				if bm[s] == "mult" then
+					local bmult = (s == "p") and (tonumber(base.multp) or tonumber(base.mult) or 2) or (tonumber(base.mult) or 2)
+					from_mult[s] = bmult
+					out["only_mult_" .. s] = clamp_num(bmult, 0.01, 20.0)
+				end
+			end
+		end
+
+		-- 2) 数量倍率 mult：作用于 a/p/g（载具放兵 v/vn 不乘）
+		local cm = tonumber(ctl.mult) or 1.0
+		if math.abs(cm - 1.0) > 1e-4 then
+			local mult_keys = { a = "mult", p = "multp", g = "multg" }
+			for _, s in ipairs({ "a", "p", "g" }) do
+				local mode = out[s] or "vanilla"
+				if mode == "vanilla" then
+					if hmap[s] then
+						if s == "g" then
+							out.g = "mult"
+							out.multg = clamp_num(cm, 0.01, 20.0)
+						else
+							out["map_mult_" .. s] = clamp_num(cm, 0.01, 20.0)
+						end
+					else
+						out[s] = "mult"
+						out[mult_keys[s]] = clamp_num(cm, 0.01, 20.0)
+					end
+				elseif mode == "mult" then
+					local bmult
+					if s == "p" then
+						bmult = tonumber(base.multp) or tonumber(base.mult) or 2
+					elseif s == "g" then
+						bmult = tonumber(base.multg) or 2
+					else
+						bmult = tonumber(base.mult) or 2
+					end
+					out[mult_keys[s]] = clamp_num(bmult * cm, 0.01, 20.0)
+				elseif mode == "only" then
+					local base_om = from_mult[s] or 1.0
+					out["only_mult_" .. s] = clamp_num(base_om * cm, 0.01, 20.0)
+				end
+			end
+		end
+
+		-- 3) 同屏上限 cap：数据页破限(-1)不变，否则取大值（gcap 不动）
+		local bcap = tonumber(base.cap) or 0
+		if bcap ~= -1 and (ctl.cap or 0) > 16 then
+			out.cap = math.max(bcap, ctl.cap)
+			out.ctl_cap = ctl.cap
+		end
+
+		return out
+	end
+
+	G.set_ctl = set_ctl
+
 	active = function()
 		local _, st = game_state()
 
@@ -579,8 +772,31 @@ do
 			return nil
 		end
 
-		return G.cfg
+		local base = G.cfg
+		local ctl = G.ctl
+
+		if not ctl or (ctl.mult == 1.0 and (ctl.cap or 0) <= 16 and ctl.pool_a == nil and ctl.pool_p == nil) then
+			return base
+		end
+
+		local cv = G.cfg_ver or 0
+		local lv = G.ctl_ver or 0
+
+		if G.merged_cfg and G.merged_base == base and G.merged_cfg_ver == cv and G.merged_ctl_ver == lv then
+			return G.merged_cfg
+		end
+
+		local m = build_merged_cfg(base, ctl)
+
+		G.merged_cfg = m
+		G.merged_base = base
+		G.merged_cfg_ver = cv
+		G.merged_ctl_ver = lv
+
+		return m
 	end
+
+	G.active = active
 
 	--------------------------------------------------------------------------
 	-- 自动上限（2026-11-16 用户定，代替手填的 gcap / acap / pcap）
@@ -613,8 +829,11 @@ do
 		end
 
 		local map = (s == "g" and G.gmap) or (s == "a" and G.amap) or (s == "p" and G.pmap) or {}
+		local mm = tonumber(cfg["map_mult_" .. s])
 
-		return (cfg[s] ~= nil and cfg[s] ~= "vanilla") or next(map) ~= nil
+		return (cfg[s] ~= nil and cfg[s] ~= "vanilla")
+			or (mm ~= nil and math.abs(mm - 1.0) > 1e-4)
+			or next(map) ~= nil
 	end
 
 	local function drops_changed()
@@ -643,11 +862,23 @@ do
 	local function lift(cfg, s)
 		local L = lim(cfg)
 
-		return L and src_mod(cfg, s) and L or nil
+		if not L then
+			return nil
+		end
+
+		if src_mod(cfg, s) then
+			return L
+		end
+
+		if type(cfg) == "table" and (tonumber(cfg.ctl_cap) or 0) > 16 and (tonumber(cfg.cap) or 0) > 0 then
+			return L
+		end
+
+		return nil
 	end
 
 	-- 每帧（警报 update 里）摆好全局上限的底：固定 N = N；破限 = 改过放到 1000；原版 = 16
-	local function set_global(cfg)
+	set_global = function(cfg)
 		local gs = rawget(_G, "GameSettings")
 
 		if type(gs) ~= "table" or type(gs.MAX_NUM_ALLOWED_ENEMIES) ~= "number" then
@@ -766,7 +997,24 @@ do
 		elseif mode == "none" then
 			return nil
 		elseif mode == "only" then
-			return spread(selected(unit_list(cfg, source), r), sum_amount(group)) or group
+			local total = sum_amount(group)
+			local om = tonumber(cfg["only_mult_" .. source])
+
+			if om and math.abs(om - 1.0) > 1e-4 then
+				total = math.max(1, math.floor(total * om + 0.5))
+			end
+
+			local out = spread(selected(unit_list(cfg, source), r), total)
+
+			if out then
+				return out
+			end
+
+			if om and math.abs(om - 1.0) > 1e-4 then
+				return scale_group(group, om) or group
+			end
+
+			return group
 		elseif mode == "mult" then
 			local m = source == "g" and cfg.multg or cfg.mult
 
@@ -830,9 +1078,21 @@ do
 
 		if cfg.a == "vanilla" then
 			local list = G.amap[egs_key(group) or ""]
+			local mm = tonumber(cfg.map_mult_a)
+			local has_mm = mm ~= nil and math.abs(mm - 1.0) > 1e-4
 
 			if list then
-				return make_group(group, list)
+				local mg = make_group(group, list)
+
+				if mg and has_mm then
+					return scale_group(mg, mm) or mg
+				end
+
+				return mg
+			end
+
+			if has_mm then
+				return scale_group(group, mm) or group
 			end
 
 			return group
@@ -884,8 +1144,10 @@ do
 			end
 
 			local source = wave_id and "a" or "g"
+			local mm = tonumber(cfg["map_mult_" .. source])
+			local has_mm = mm ~= nil and math.abs(mm - 1.0) > 1e-4
 
-			if cfg[source] == "vanilla" and (source == "g" or G.alias[group] or not next(G.amap)) then
+			if cfg[source] == "vanilla" and not has_mm and (source == "g" or G.alias[group] or not next(G.amap)) then
 				return orig(self, pos, group, wave_id, cost, unpack(extra))
 			end
 
@@ -1053,17 +1315,39 @@ do
 
 					return false
 				elseif cfg.p == "only" then
-					g = spread(selected(unit_list(cfg, "p"), race()), sum_amount(old))
+					local total = sum_amount(old)
+					local om = tonumber(cfg.only_mult_p)
+
+					if om and math.abs(om - 1.0) > 1e-4 then
+						total = math.max(1, math.floor(total * om + 0.5))
+					end
+
+					g = spread(selected(unit_list(cfg, "p"), race()), total)
+
+					if not g and om and math.abs(om - 1.0) > 1e-4 then
+						g = scale_group(old, om)
+					end
 				elseif cfg.p == "mult" then
 					g = scale_group(old, cfg.multp or cfg.mult)
-				elseif cfg.p == "vanilla" and G.pmap[info] then
-					-- 自己改：只换巡逻刷的这一捆，警报那边用同名捆不受影响
-					g = make_group(old, G.pmap[info])
+				elseif cfg.p == "vanilla" then
+					local mm = tonumber(cfg.map_mult_p)
+					local has_mm = mm ~= nil and math.abs(mm - 1.0) > 1e-4
 
-					if not g then
-						G.blocked = (G.blocked or 0) + 1
+					if G.pmap[info] then
+						-- 自己改：只换巡逻刷的这一捆，警报那边用同名捆不受影响
+						g = make_group(old, G.pmap[info])
 
-						return false
+						if not g then
+							G.blocked = (G.blocked or 0) + 1
+
+							return false
+						end
+
+						if has_mm then
+							g = scale_group(g, mm) or g
+						end
+					elseif has_mm then
+						g = scale_group(old, mm)
 					end
 				end
 			end
@@ -1251,16 +1535,26 @@ do
 	end
 
 	-- 排队里一包比上限还大的（原版会永远降不下来、波数卡死）：拆成几小包，每包不超过上限一半
-	local function split_queue(st, cap)
+	local function split_queue(st, cap, cfg_in)
 		local q = st.queued_wave_groups
 
 		if type(q) ~= "table" then
 			return
 		end
 
-		-- 「倍数」模式：刷的时候每捆再乘倍数，按乘完的只数判断、拆的时候按原只数折回去
-		local cfg = G.cfg or {}
-		local m = (cfg.g == "mult" and tonumber(cfg.multg)) or 1
+		-- 「倍数」/「only+控件倍率」模式：刷的时候每捆再乘倍数，按乘完的只数判断、拆的时候按原只数折回去
+		local cfg = cfg_in or active() or G.cfg or {}
+		local m = 1
+		if cfg.g == "mult" then
+			m = tonumber(cfg.multg) or 1
+		elseif cfg.g == "only" then
+			m = tonumber(cfg.only_mult_g) or 1
+		elseif tonumber(cfg.map_mult_g) then
+			m = tonumber(cfg.map_mult_g) or 1
+		end
+		if not is_finite_num(m) or m <= 0 then
+			m = 1
+		end
 		local size = math.max(1, math.floor(math.floor(cap / 2) / m))
 		local i = 1
 
@@ -1393,7 +1687,8 @@ do
 			end
 
 			-- 自动上限：报复关改过且上限放开 = 按上限整波下（lift）；没改 = 原版 16（全局被抬高时这一步也压回原版）
-			local use = lift(G.cfg, "g") or G.cap_orig or 16
+			local cfg = active()
+			local use = lift(cfg, "g") or G.cap_orig or 16
 			local cap = (base and base ~= use) and use or 0
 
 			G.gcapnow = use
@@ -1420,7 +1715,7 @@ do
 				end
 			end
 
-			each_state(function(st) split_queue(st, use) end)
+			each_state(function(st) split_queue(st, use, cfg) end)
 
 			-- 上限只在报复关刷波这一步换掉，调完马上还原（警报 / 巡逻 / 载具放兵照旧）
 			if base and cap > 0 then
@@ -1436,7 +1731,7 @@ do
 			-- 这一帧刚抽的新波也马上拆（下一次刷之前），顺便记账
 			each_state(function(st)
 				note_wave(st)
-				split_queue(st, use)
+				split_queue(st, use, cfg)
 			end)
 
 			local ok_alive, alive = pcall(count_alive, self)
@@ -1945,6 +2240,12 @@ do
 			tonumber(G.cap_orig) or 16, G.anum or 0, G.asplit or 0)
 		lines[#lines + 1] = "awl=" .. clean(table.concat(G.awl or {}, " "))
 		lines[#lines + 1] = string.format("spawned=%d;blocked=%d", G.spawned or 0, G.blocked or 0)
+		local ctl = G.ctl
+		lines[#lines + 1] = string.format("ctl=mult:%s;cap:%d;pa:%d;pp:%d",
+			tostring(ctl and ctl.mult or 1),
+			tonumber(ctl and ctl.cap) or 0,
+			(ctl and type(ctl.pool_a) == "table") and #ctl.pool_a or 0,
+			(ctl and type(ctl.pool_p) == "table") and #ctl.pool_p or 0)
 		lines[#lines + 1] = "seq=" .. tostring(G.seq or 0)
 		lines[#lines + 1] = "res=" .. clean(G.result)
 
@@ -2098,7 +2399,7 @@ do
 						local a = off + i * 2 * math.pi / count
 						local p = c + Vector3(math.cos(a) * ring * s, math.sin(a) * ring * s, 0)
 
-						if group.force_outside_screen and CameraManager then
+						if group.force_outside_screen and not (G.ctl and G.ctl.onscreen) and CameraManager then
 							local inside = CameraManager:is_position_inside_frustum(p, 0, 0, 0, 0)
 
 							if inside then

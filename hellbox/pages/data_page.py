@@ -8,6 +8,7 @@ from PySide6.QtWidgets import QGridLayout, QVBoxLayout, QWidget
 
 import ui
 from pages import data_blocks as db
+from pages import play_modes as pm
 from pages.base import Page
 try:
     from i18n import T, tr
@@ -117,6 +118,7 @@ class DataPage(Page):
         self.waiting_since = None
         self.kind = "action"
         self.strat_sub = "blue"
+        self.strat_seg = None
         self.dev = None
 
         self.btn_random_play = _small("随机玩法", self.open_random_gameplay, kind="primary")
@@ -127,6 +129,14 @@ class DataPage(Page):
         self.head_lay.addWidget(self.btn_import_code, 0, VC)
         self.head_lay.addSpacing(6)
         self.head_lay.addWidget(self.btn_export_code, 0, VC)
+
+        self.inherit_banner = ui.banner(tr(pm.INHERIT_TEXT), ui.SKY)
+        self.inherit_row = self.view.row(self.inherit_banner)
+        self.inherit_row.setVisible(False)
+
+        self.mixed_banner = ui.banner("房间有普通玩家，不支持开启玩法", ui.SALMON)
+        self.mixed_row = self.view.row(self.mixed_banner)
+        self.mixed_row.setVisible(False)
 
         # ---------------- 编辑时顶上固定的一条：名字 确定 返回 …… 删除
         edit = QWidget()
@@ -203,7 +213,22 @@ class DataPage(Page):
         self.app.say(T("这个模式看不到的数据修改已恢复原版：{0}。要用的话在对应模式里重新点。",
                        tr("开发者模式的数据块、特性卡片与自由合体")), "info")
 
+    def _is_mixed(self):
+        return pm.room_mixed(running=bool(self.app.state.get("running")))
+
+    def _apply_mixed_lock(self, mixed=None):
+        if mixed is None:
+            mixed = self._is_mixed()
+        for btn in (self.btn_random_play, self.btn_import_code, self.btn_export_code):
+            ui.lock_clickables(btn, mixed)
+        ui.lock_clickables(self.edit_bar, mixed, skip=(self.btn_cancel,))
+        skip = tuple(w for w in (self.inherit_row, self.mixed_row, self.kinds, self.cb_only_mod, self.strat_seg) if w is not None)
+        ui.lock_clickables(self.view.canvas, mixed, skip=skip)
+
     def reset_simple(self):
+        if self._is_mixed():
+            self.sync()
+            return
         hard_page = next((p for p in getattr(self.app, "pages", ()) if p.key == "hard"), None)
         if hard_page is not None and hasattr(hard_page, "reset_all"):
             hard_page.reset_all()
@@ -233,6 +258,9 @@ class DataPage(Page):
         return st
 
     def _on_mod_changed(self, what, rebuild=False):
+        if self._is_mixed():
+            self.sync()
+            return
         from pages import mod_registry as mr
         self.data["mods"] = mr.mods_diff(self.data.get("mods"))
         self._write(what)
@@ -246,14 +274,22 @@ class DataPage(Page):
         from pages import mod_registry as mr
         if not isinstance(self.data.get("bindings"), list):
             self.data["bindings"] = []
-        bs = mr.clean_bindings(self.data["bindings"])
+        raw_bs = self.data["bindings"]
+        if any(isinstance(b, dict) and mr.is_bind_combo_forbidden(b.get("target"), b.get("effect")) for b in raw_bs):
+            self.data["mods"], bs, _notes = mr.fold_all_players_bindings(self.data.get("mods"), raw_bs)
+        else:
+            bs = mr.clean_bindings(raw_bs)
         self.data["bindings"] = bs
         return bs
 
     def _on_binding_changed(self, what, rebuild=False):
+        if self._is_mixed():
+            self.sync()
+            return
         from pages import mod_registry as mr
-        self.data["mods"] = mr.mods_diff(self.data.get("mods"))
-        self.data["bindings"] = mr.clean_bindings(self.data.get("bindings"))
+        self.data["mods"], self.data["bindings"], _notes = mr.fold_all_players_bindings(
+            self.data.get("mods"), self.data.get("bindings")
+        )
         self._write(what)
         if rebuild:
             self.refill()
@@ -262,6 +298,9 @@ class DataPage(Page):
             self.kinds.update()
 
     def _reset_all_workshop(self):
+        if self._is_mixed():
+            self.sync()
+            return
         from pages import mod_registry as mr
         has_any = (
             bool(mr.mods_diff(self.data.get("mods")))
@@ -333,6 +372,7 @@ class DataPage(Page):
 
     def refill(self):
         from pages import mod_registry as mr
+        self.strat_seg = None
         ui.clear_layout(self.list_lay)
         cat = self.kind
         q = (self.v_search.get() or "").strip()
@@ -346,6 +386,8 @@ class DataPage(Page):
         if cat == "bindings" and not q and not only_mod:
             self.feat_box.setVisible(True)
             self.bind_ed.render()
+            if self._is_mixed():
+                self._apply_mixed_lock(True)
             return
         if cat != "rules" or q or only_mod:
             self.feat_box.setVisible(True)
@@ -355,6 +397,8 @@ class DataPage(Page):
             ui.clear_layout(self.feat_lay)
 
         if q or only_mod:
+            if self._is_mixed():
+                self._apply_mixed_lock(True)
             return
 
         # 2. 下半区：该分类对应的细改数据块（5 色战备收进内部页签！）
@@ -369,10 +413,13 @@ class DataPage(Page):
             v_sub = ui.Var(self.strat_sub)
             sub_opts = [("blue", "蓝·补给"), ("red", "红·进攻"), ("green", "绿·防御"), ("vehicle", "车辆"), ("yellow", "黄·特殊")]
             seg = ui.Segmented(None, sub_opts, v_sub, command=self._pick_strat_sub, font=ui.f_zh(9, True), padx=10, pady=3, shadow=2)
+            self.strat_seg = seg
             self.list_lay.addWidget(ui.line(ui.Label("战备细改表", font=ui.f_zh(10, True)), 10, seg))
             block_kind = "strat_" + self.strat_sub
 
         if not block_kind or block_kind not in self.data["blocks"]:
+            if self._is_mixed():
+                self._apply_mixed_lock(True)
             return
 
         if cat != "rules" and cat != "strat":
@@ -440,6 +487,8 @@ class DataPage(Page):
             rl.addWidget(_small("滑条全部恢复原版", self.reset_simple), 0, VC)
             rl.addStretch(1)
             self.list_lay.addWidget(rb)
+        if self._is_mixed():
+            self._apply_mixed_lock(True)
 
     def _sync_mode(self):
         dev = bool(self.dev)
@@ -460,6 +509,9 @@ class DataPage(Page):
         self._sync_mode()
 
     def put(self, kind, idx):
+        if self._is_mixed():
+            self.sync()
+            return
         if kind not in db.READY or kind not in db.OPEN_KINDS or self.data["live"].get(kind) == idx:
             return
         self.data["live"][kind] = idx
@@ -519,6 +571,9 @@ class DataPage(Page):
         self._load_payload_into_workshop({"name": mode["name"]}, mode["payload"])
 
     def open_random_gameplay(self):
+        if self._is_mixed():
+            self.sync()
+            return
         from pages.modifier_dialogs import RandomGameplayDialog
         dlg = RandomGameplayDialog(self.app, mode="data")
         if not dlg.exec() or not getattr(dlg, "result_data", None):
@@ -580,6 +635,9 @@ class DataPage(Page):
 
     # ---------------- 导出 / 反导 自定义修正参数码（V1.20.0）
     def export_modifier_code(self):
+        if self._is_mixed():
+            self.sync()
+            return
         from pages import custom_modifiers as cm
         from pages import mod_registry as mr
         from pages.modifier_dialogs import ExportModifierDialog
@@ -628,6 +686,9 @@ class DataPage(Page):
         dlg.exec()
 
     def import_modifier_code(self):
+        if self._is_mixed():
+            self.sync()
+            return
         from pages.modifier_dialogs import ImportModifierDialog
         dlg = ImportModifierDialog(self.app, mode="data")
         if not dlg.exec() or not getattr(dlg, "result_data", None):
@@ -636,6 +697,9 @@ class DataPage(Page):
         self._load_payload_into_workshop(meta, payload)
 
     def open_editor(self, kind, idx):
+        if self._is_mixed():
+            self.sync()
+            return
         if kind not in db.READY:
             return
         cells = self.data["blocks"][kind]
@@ -682,6 +746,9 @@ class DataPage(Page):
         return True
 
     def commit(self):
+        if self._is_mixed():
+            self.sync()
+            return
         if not self.editing:
             return
         kind, idx, _new = self.editing
@@ -707,6 +774,9 @@ class DataPage(Page):
         self.close_editor(ask=False)
 
     def delete_block(self):
+        if self._is_mixed():
+            self.sync()
+            return
         if not self.editing:
             return
         kind, idx, new = self.editing
@@ -729,7 +799,10 @@ class DataPage(Page):
 
     def _tick(self):
         if self.app.current is self:
-            self._show_status()
+            if self.app.state.get("running"):
+                self.sync()
+            else:
+                self._show_status()
         self.app.after(POLL_MS, self._tick)
 
     def _sync_disk_seq(self):
@@ -743,7 +816,7 @@ class DataPage(Page):
 
     def on_show(self):
         self._sync_disk_seq()
-        self._show_status()
+        self.sync()
 
     def _show_status(self):
         if not self.app.state.get("running"):
@@ -778,5 +851,16 @@ class DataPage(Page):
 
     def sync(self):
         self.sync_core()
+        running = bool(self.app.state.get("running"))
+        guest = pm.guest_info(running=running)["guest"]
+        inherit = (not guest) and pm.room_inherit(running=running)
+        self.inherit_row.setVisible(inherit)
+        if inherit:
+            self.inherit_banner.lab.config(text=tr(pm.INHERIT_TEXT))
+        mixed = self._is_mixed()
+        self.mixed_row.setVisible(mixed)
+        if mixed:
+            self.mixed_banner.lab.config(text=pm.mixed_text(running=running))
         self.kinds.update()
         self._show_status()
+        self._apply_mixed_lock(mixed)

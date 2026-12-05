@@ -99,7 +99,8 @@ class ModeCell(ui.Clickable):
     def paintEvent(self, _e):
         with ui.painter(self) as p:
             if not self.enabled:
-                fill = ui.DISABLED
+                # 2026-12-04（批次 0c）：灰掉时开着的卡仍带一点绿（灰绿），和关着的灰卡分得清
+                fill = ui.DISABLED_ON if self.selected else ui.DISABLED
             elif self.locked:
                 fill = ui.MINT if self.selected else ui.INSET
             elif self.selected:
@@ -120,7 +121,7 @@ class ModeCell(ui.Clickable):
                 dy = 5 + len(tl) * th + 2
                 f = ui.f_zh(8)
                 p.setFont(f)
-                p.setPen(ui.qc(ui.MUTED if not self.selected else ui.INK))
+                p.setPen(ui.qc(ui.MUTED if (not self.enabled or not self.selected) else ui.INK))
                 lh = QFontMetrics(f).lineSpacing()
                 for i, s in enumerate(two_lines(tr(self.desc), f, w)):
                     p.drawText(QRect(x, r.y() + dy + i * lh, w, lh), Qt.AlignmentFlag.AlignLeft | VC, s)
@@ -173,9 +174,8 @@ class PlayPage(Page):
         "off_marksman": "只有打中弱点才有伤害，打中弱点时伤害翻倍。只对安装了 HellBox 的玩家有效。",
         "off_boots": "自带心肺加速器（体力不消耗），但怪物打你的伤害 +50%。只对安装了 HellBox 的玩家有效。",
         "off_wga": "你打到队友：队友照样受伤，同样大小的伤害也会打回你自己身上。只对安装了 HellBox 的玩家有效。",
-        "off_saber": "每次出生把手枪换成试炼场「只有近战」里的那把军刀。只对安装了 HellBox 的玩家有效。",
         "off_boss_invasion": "在难度 ≥ N12 的普通关卡中，全队每击杀 200 名敌人就会刷出一只对应阵营的 Boss（虫族 / 生化人 / 光能者），并在小地图显示 Boss 图标与血条。联机需先在「联机」页开启 13 人房间。",
-        "off_blackout": "每 60 秒全图进入 20 秒鬼城停电，之后恢复原版光照，循环交替。",
+        "off_better_gear_balance": "开启武器、背包、载具、炮台、战备与天赋的全面平衡重做，并解锁 6 项新增专属天赋与 4 项原版天赋增强（含更新后的阵地核心）；可与下方「更自由的战备选择」及各类修正参数自由叠加，受房间门禁保护。",
     }
 
     def build(self):
@@ -184,14 +184,22 @@ class PlayPage(Page):
         self.cfg = pm.load()
         self.status = {}
         self._guest_sig = None
+        self._guest_live_sig = None
 
         self.cm_items, did_init = cm.ensure_official_cards(
             migrate_play=True, write=("--check-ui" not in sys.argv)
         )
         if did_init:
             self.cfg = pm.load()
-            if any(it.get("enabled") for it in self.cm_items):
-                self._sync_cmod_live()
+        if "--check-ui" not in sys.argv:
+            # 启动时核对共享 data-live.txt 与本目录本地配置是否一致：
+            # 防止从旧版本/另一目录切换过来，或上次客机退出残留旧修正参数。
+            try:
+                from pages import data_blocks as db
+                if not self._is_guest() and db.is_live_stale():
+                    self._sync_cmod_live()
+            except OSError:
+                pass
 
         self._build_custom()
         migrated_cfg = self.cfg.pop("_was_off", None)
@@ -207,8 +215,14 @@ class PlayPage(Page):
         self.app.after(500, self._tick)
 
     # ------------------------------------------------------------ 玩法页主体
+    def _is_mixed(self):
+        return pm.room_mixed(running=bool(self.app.state.get("running")))
+
     def _cm_more(self):
         """玩法热度排行网站，用默认浏览器打开。"""
+        if self._is_mixed():
+            self.sync()
+            return
         import webbrowser
         import hub_telemetry
         webbrowser.open(hub_telemetry.HUB_URL)
@@ -217,6 +231,10 @@ class PlayPage(Page):
         self.guest_banner = ui.banner("", ui.SKY)
         self.guest_row = self.view.row(self.guest_banner)
         self.guest_row.setVisible(False)
+
+        self.mixed_banner = ui.banner("房间有普通玩家，不支持开启玩法", ui.SALMON)
+        self.mixed_row = self.view.row(self.mixed_banner)
+        self.mixed_row.setVisible(False)
 
         c2 = ui.Card(self.view, "EVENT", "修正参数", fill=ui.SKY, note=" ")
         self.mod_card = c2
@@ -231,10 +249,20 @@ class PlayPage(Page):
         c2.head_lay.addSpacing(6)
         c2.head_lay.addWidget(self.cm_btn_more, 0, VC)
 
+        # 分头行动（从联机页挪进修正参数顶部）
+        self.split_var = ui.Var(pm.split_on(self.cfg))
+        self.split_toggle = ui.Toggle(None, self.split_var, command=self._toggle_split)
+        self.split_follow = ui.Follow("房主：关")
+        self.split_follow.setVisible(False)
+        self.split_row = c2.row(
+            "分头行动", self.split_toggle, self.split_follow, sub=ui.tags("host"),
+            help="镜头只跟着自己，全队能各自走开。死后按 W / A 看上一位、S / D 看下一位。画面比例跟游戏设置走。",
+        )
+
         # 房主卡片区
         self.cm_box, self.cm_lay = ui.vbox(spacing=6)
         self.cm_cells = []
-        c2.add(self.cm_box)
+        c2.add(self.cm_box, top=8)
 
         # 房主底部提示 + 找回官方卡片
         self.cm_foot, foot_lay = ui.hbox()
@@ -251,12 +279,28 @@ class PlayPage(Page):
         # 客机只读卡片区（仅客机时显示）
         self.guest_cm_box, self.guest_cm_lay = ui.vbox(spacing=6)
         self.guest_cm_box.setVisible(False)
-        c2.add(self.guest_cm_box)
+        c2.add(self.guest_cm_box, top=8)
 
         self._cm_rebuild()
 
         self.view.row(c2)
         self.view.row(self._build_loadout())
+
+    def _toggle_split(self):
+        if self._is_mixed() or self._is_guest():
+            self.sync()
+            return
+        on = bool(self.split_var.get())
+        try:
+            new_event = pm.set_split(on)
+        except OSError as e:
+            self.app.say(T("「分头行动」保存失败：{0}", e), "err")
+            self.sync()
+            return
+        self.cfg["event"] = new_event
+        room_desc.refresh()
+        self.app.say(tr("「分头行动」已打开。") if on else tr("「分头行动」已关闭。"), "ok")
+        self.sync()
 
     # ------------------------------------------------------------ 修正参数卡库
     def reload_custom_modifiers(self):
@@ -305,7 +349,19 @@ class PlayPage(Page):
             if pg is not None and isinstance(getattr(pg, "data", None), dict):
                 pg.data["seq"] = synced["seq"]
 
+    def _lo_refresh_after_cmod(self):
+        if getattr(self, "lo_drops", None):
+            if self._lo_sanitize_for_mode():
+                try:
+                    hl.save(self.lo)
+                except OSError:
+                    pass
+            self._lo_fill()
+
     def _cm_toggle(self, item_id):
+        if self._is_mixed():
+            self.sync()
+            return
         from pages import custom_modifiers as cm
         it = next((x for x in self.cm_items if x["id"] == item_id), None)
         if not it:
@@ -322,6 +378,7 @@ class PlayPage(Page):
         except OSError as e:
             self.app.say(T("保存修正参数失败：{0}", e), "err")
             return
+        self._lo_refresh_after_cmod()
         room_desc.refresh()
         self._badge()
         self.sync()
@@ -329,6 +386,9 @@ class PlayPage(Page):
         self.app.say(T("修正参数「{0}」{1}。", tr(it["name"]), state), "ok")
 
     def _cm_restore_official(self):
+        if self._is_mixed():
+            self.sync()
+            return
         from pages import custom_modifiers as cm
         merged, added = cm.restore_official_cards(self.cm_items)
         if added <= 0:
@@ -345,6 +405,9 @@ class PlayPage(Page):
         self.app.say(T("已找回 {0} 张官方卡片。", added), "ok")
 
     def _cm_random(self):
+        if self._is_mixed():
+            self.sync()
+            return
         from pages import custom_modifiers as cm
         from pages.modifier_dialogs import RandomGameplayDialog
         dlg = RandomGameplayDialog(self.app, mode="play")
@@ -364,10 +427,14 @@ class PlayPage(Page):
             self.app.say(T("保存随机玩法失败：{0}", e), "err")
             return
         self._cm_rebuild()
+        self._lo_refresh_after_cmod()
         self.sync()
         self.app.say(T("已摇出并开启随机玩法「{0}」！", item["name"]), "ok")
 
     def _cm_import(self):
+        if self._is_mixed():
+            self.sync()
+            return
         from pages import custom_modifiers as cm
         from pages.modifier_dialogs import ImportModifierDialog
         dlg = ImportModifierDialog(self.app, mode="play")
@@ -387,10 +454,14 @@ class PlayPage(Page):
             self.app.say(T("导入保存失败：{0}", e), "err")
             return
         self._cm_rebuild()
+        self._lo_refresh_after_cmod()
         self.sync()
         self.app.say(T("已导入并开启自定义修正参数「{0}」。", item["name"]), "ok")
 
     def _cm_share_one(self, item_id):
+        if self._is_mixed():
+            self.sync()
+            return
         from pages.modifier_dialogs import ExportModifierDialog
         it = next((x for x in self.cm_items if x["id"] == item_id), None)
         if not it:
@@ -399,6 +470,9 @@ class PlayPage(Page):
         ExportModifierDialog(self.app, it["payload"], on_add_to_play=None, init_meta=init_meta).exec()
 
     def _cm_delete_one(self, item_id):
+        if self._is_mixed():
+            self.sync()
+            return
         from pages import custom_modifiers as cm
         it = next((x for x in self.cm_items if x["id"] == item_id), None)
         if not it:
@@ -413,6 +487,7 @@ class PlayPage(Page):
             self.app.say(T("删除失败：{0}", e), "err")
             return
         self._cm_rebuild()
+        self._lo_refresh_after_cmod()
         self.sync()
         self.app.say(T("已删掉：{0}。", tr(it["name"])), "ok")
 
@@ -571,8 +646,8 @@ class PlayPage(Page):
         self.better_lo_follow = ui.Follow("房主：关")
         self.better_lo_follow.setVisible(False)
         card.row(
-            "更好的战略配备", self.better_lo_toggle, self.better_lo_follow,
-            help="副武器、手雷单独可选，新增并重做天赋；开着时下面多出副武器、手雷两格。",
+            "更自由的战备选择", self.better_lo_toggle, self.better_lo_follow,
+            help="把手枪、手雷、天赋拆开独立选择，不改任何数值或平衡；开启时下方多出副武器与手雷两格。",
         )
         seg = dict(font=ui.f_zh(9, True), padx=7, pady=2, shadow=2)
         self.lo_vars, self.lo_drops, self.lo_follows, self.lo_rows = {}, {}, {}, {}
@@ -599,6 +674,9 @@ class PlayPage(Page):
         return card
 
     def _toggle_better_lo(self):
+        if self._is_mixed():
+            self.sync()
+            return
         evs = self._events()
         if "better_loadout" in evs:
             evs.remove("better_loadout")
@@ -616,6 +694,12 @@ class PlayPage(Page):
 
     def _is_better_lo(self):
         return "better_loadout" in self._events()
+
+    def _is_better_balance(self):
+        for it in getattr(self, "cm_items", ()) or ():
+            if it.get("enabled") and bool((it.get("payload") or {}).get("mods", {}).get("better_gear_balance")):
+                return True
+        return False
 
     def _lo_active_slots(self):
         return hl.SLOTS if self._is_better_lo() else hl.BASE_SLOTS
@@ -636,30 +720,40 @@ class PlayPage(Page):
     def _lo_sanitize_for_mode(self):
         changed = False
         better = self._is_better_lo()
+        bal = self._is_better_balance()
         if not better:
             for slot in ("sidearm", "grenade"):
                 if self.lo.get(slot) or self.lo.get("name." + slot):
                     self.lo[slot] = ""
                     self.lo["name." + slot] = ""
                     changed = True
-            if self.lo.get("perk") in hl.EXTRA_PERK_KEYS or self.lo.get("perk") == "perk_mysterious":
-                self.lo["perk"] = ""
-                self.lo["name.perk"] = ""
-                changed = True
         else:
             if self.lo.get("perk") in hl.SPLIT_PERKS:
                 self.lo["perk"] = ""
                 self.lo["name.perk"] = ""
                 changed = True
+            if not bal and self.lo.get("sidearm") == "weapon_saber":
+                self.lo["sidearm"] = ""
+                self.lo["name.sidearm"] = ""
+                changed = True
+        if not bal and (self.lo.get("perk") in hl.EXTRA_PERK_KEYS or self.lo.get("perk") == "perk_mysterious"):
+            self.lo["perk"] = ""
+            self.lo["name.perk"] = ""
+            changed = True
         return changed
 
     def _lo_options(self, slot):
         opts = [("", "自由（队友自己选）"), (hl.RANDOM, "随机（显示 ???）")]
         items = list(self.lo_items.get(hl.kind_of(slot)) or [])
         better = self._is_better_lo()
-        if slot == "perk" and better:
-            items = [(k, n) for k, n in items if k not in hl.SPLIT_PERKS]
-            items.extend(self.lo_items.get("extra_perk") or [])
+        bal = self._is_better_balance()
+        if slot == "perk":
+            if better:
+                items = [(k, n) for k, n in items if k not in hl.SPLIT_PERKS]
+            if bal:
+                items.extend(self.lo_items.get("extra_perk") or [])
+        elif slot == "sidearm" and not bal:
+            items = [(k, n) for k, n in items if k != "weapon_saber"]
         un = pm.read_unlocks()
         if un is not None:
             items = [(k, n) for k, n in items if k in un or k in hl.FREE_ITEMS]
@@ -717,12 +811,18 @@ class PlayPage(Page):
         self.sync()
 
     def _lo_pick(self, slot, value):
+        if self._is_mixed():
+            self.sync()
+            return
         if value == self.lo[slot]:
             return
         self._lo_set(slot, value)
         self._lo_save()
 
     def _lo_copy(self):
+        if self._is_mixed():
+            self.sync()
+            return
         cur = self.lo_items.get("loadout")
         if not (self.app.state.get("running") and cur and len(cur) >= 6):
             self.app.say(tr("读不到你现在的武装配置：需要游戏正在运行，位于主菜单或飞船。"), "err")
@@ -734,9 +834,15 @@ class PlayPage(Page):
         self._lo_save(tr("已抄下你现在这套武装配置。"))
 
     def _lo_clear(self):
+        if self._is_mixed():
+            self.sync()
+            return
         self._lo_all("", tr("已全部改成「自由」。"))
 
     def _lo_all_random(self):
+        if self._is_mixed():
+            self.sync()
+            return
         self._lo_all(hl.RANDOM, tr("已全部改成「随机」。"))
 
     def _lo_all(self, value, msg):
@@ -821,11 +927,70 @@ class PlayPage(Page):
         self._badge()
         self.sync()
 
+    def _sync_guest_cmod_live(self):
+        """客机进房主房间时自动解码并临时镜像房主自定义修正参数到 data-live.txt；离房自动恢复本地设置。"""
+        if "--check-ui" in sys.argv:
+            return
+        from pages import custom_modifiers as cm
+        from pages import data_blocks as db
+
+        ginfo = self._guest_info()
+        guest = ginfo["guest"]
+        follow_on = self.cfg.get("follow", True) is not False
+        host_code = (ginfo.get("host_cmod_code") or "").strip() if (guest and ginfo.get("host_hb") and follow_on) else ""
+        cards_raw = (ginfo.get("host_cmod_cards_raw") or "").strip() if (guest and ginfo.get("host_hb") and follow_on) else ""
+
+        if guest and ginfo.get("host_hb") and follow_on and (host_code or cards_raw):
+            sig = (True, host_code, cards_raw)
+            if sig == self._guest_live_sig:
+                return
+            payload = None
+            sync_code = ""
+            if host_code:
+                try:
+                    _meta, payload = cm.decode_code(host_code)
+                    sync_code = host_code
+                except Exception:
+                    payload = None
+            if payload is None and cards_raw:
+                payloads = []
+                for card in cm.decode_cards_sync(cards_raw):
+                    ccode = (card.get("code") or "").strip()
+                    cid = card.get("id") or ""
+                    if ccode:
+                        try:
+                            _m, p = cm.decode_code(ccode)
+                            if p:
+                                payloads.append(p)
+                                continue
+                        except Exception:
+                            pass
+                    spec = cm.OFFICIAL_BY_ID.get(cid)
+                    if spec:
+                        payloads.append(spec[4])
+                if payloads:
+                    payload = cm.merge_payloads(payloads)
+            if payload:
+                try:
+                    db.write_guest_live(payload, host_code=sync_code, host_cards_raw=cards_raw)
+                    self._guest_live_sig = sig
+                except OSError:
+                    pass
+                return
+
+        if self._guest_live_sig is not None or db.is_guest_mirror_live():
+            try:
+                self._sync_cmod_live()
+            except OSError:
+                pass
+            self._guest_live_sig = None
+
     def _tick(self):
         if self.app.state.get("running"):
             self.status = pm.read_status()
         else:
             self.status = {}
+        self._sync_guest_cmod_live()
         self._badge()
         room_desc.refresh()
         if self.app.current is self:
@@ -864,7 +1029,47 @@ class PlayPage(Page):
 
         ginfo = self._guest_info()
         guest = ginfo["guest"]
-        self.guest_row.setVisible(guest)
+        plain_room = bool(ginfo.get("plain_room"))
+        mixed = self._is_mixed()
+        # 2026-12-04（批次 0d）：这一局中途换我当房主、沿用原房主的配置：借客机那条蓝条说明一下
+        inherit = (not guest) and pm.room_inherit(running=bool(self.app.state.get("running")))
+        live = not self.app.busy
+        self.guest_row.setVisible(guest or inherit)
+        if inherit:
+            self.guest_banner.lab.config(text=tr(pm.INHERIT_TEXT))
+        self.mixed_row.setVisible(mixed)
+        if mixed:
+            self.mixed_banner.lab.config(text=pm.mixed_text(running=bool(self.app.state.get("running"))))
+        if not mixed:
+            ui.lock_clickables(self.mod_card, False)
+            ui.lock_clickables(self.lo_card, False)
+
+        # ---- 分头行动（修正参数卡顶部）
+        if not guest:
+            self.split_toggle.setVisible(True)
+            self.split_follow.setVisible(False)
+            sp = pm.split_on(self.cfg)
+            if self.split_var.get() != sp:
+                self.split_var.set(sp)
+            self.split_toggle.set_enabled(live and build.camera_enabled() and not mixed)
+        elif plain_room and ginfo.get("host_cam"):
+            # 2026-12-04（批次 0c）：房主开着单独版分屏（CameraCTRL）：照「分头行动」那样跟着房主分屏
+            self.split_toggle.setVisible(False)
+            self.split_follow.setVisible(True)
+            self.split_follow.set_text(tr("房主：开（单独版分屏）"))
+        elif plain_room:
+            self.split_toggle.setVisible(True)
+            self.split_follow.setVisible(False)
+            if self.split_var.get() is not False:
+                self.split_var.set(False)
+            self.split_toggle.set_enabled(False)
+        else:
+            self.split_toggle.setVisible(False)
+            self.split_follow.setVisible(True)
+            fl = ginfo["follow"]
+            hp = ginfo.get("host_play") or {}
+            on_sp = bool(fl["split"]) if "split" in fl else ("split" in (hp.get("events") or ()))
+            self.split_follow.set_text(tr("房主：开") if on_sp else tr("房主：关"))
 
         # ---- 修正参数卡区：客机只读 vs 房主编辑
         self.cm_btn_random.setVisible(not guest)
@@ -954,3 +1159,7 @@ class PlayPage(Page):
         lo_text, lo_color = self._lo_text(guest=guest, ginfo=ginfo, host_rule=host_rule)
         if self.lo_card.note_lab is not None:
             self.lo_card.note_lab.config(text=lo_text, fg=lo_color)
+
+        if mixed:
+            ui.lock_clickables(self.mod_card, True)
+            ui.lock_clickables(self.lo_card, True)

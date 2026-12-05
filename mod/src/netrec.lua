@@ -23,6 +23,7 @@ do
 		SAMPLE_INTERVAL_MS = 30,       --【源码】同上，0.03 秒 = 30 毫秒
 		KEYFRAME_INTERVAL = 10.0,      --【暂定】关键帧周期（秒），供回放端拖进度条用
 		KEYFRAME_INTERVAL_MS = 10000,  --【暂定】同上，10000 毫秒
+		HB_STATE_INTERVAL = 0.25,      --【暂定】HellBox 修正参数与状态栏快照节流采样周期（秒，仅变化或关键帧落盘）
 		FLUSH_BYTES = 32768,           --【暂定】写盘缓冲刷新阈值（32 KB）
 		INLINE_STR_MIN_LEN = 128,      --【暂定】超过此字节数的一次性字符串不入字典，走 INLINE_STR
 		INVALID_GO_ID = 65535,         --【源码】foundation__lua__util__network_util.lua:1 INVALID_GAME_OBJECT_ID = 65535
@@ -40,6 +41,7 @@ do
 		RPC = 7,
 		KEYFRAME = 8,
 		PLAYER_META = 9,
+		HB_STATE = 10,
 		FOOTER = 255,
 	}
 
@@ -164,8 +166,11 @@ do
 			return false
 		end
 		-- 2026-11-30：关闭 HellBox 后停止录像功能
+		-- 2026-12-04（批次 0d）：对局中关掉 / 闪退时这一局别的照开着打完，但自动录像要 HellBox 程序在跑，看心跳本身（live_off）
 		local alive = rawget(_G, "HellBoxAlive")
-		if raw_type(alive) == "table" and raw_type(alive.off) == "function" and alive.off() then
+		local alive_off = raw_type(alive) == "table" and (raw_type(alive.live_off) == "function" and alive.live_off
+			or (raw_type(alive.off) == "function" and alive.off)) or nil
+		if alive_off and alive_off() then
 			return false
 		end
 		-- 2026-11-27：HellBox 默认开录制后，回放局本身不能再录一遍
@@ -1781,6 +1786,218 @@ do
 		end)
 	end
 
+	-- =========================================================================
+	-- HellBox 修正参数 / 战备平衡 / 状态栏实时快照录制（REC.HB_STATE = 0x0A）
+	-- =========================================================================
+	local color_cal = nil
+
+	local function calibrate_color_reader()
+		if color_cal ~= nil then
+			return color_cal
+		end
+		color_cal = { mode = "fallback" }
+		local col_fn = rawget(_G, "Color")
+		local q_cls = rawget(_G, "Quaternion")
+		if raw_type(col_fn) == "function" and raw_type(q_cls) == "table" and raw_type(q_cls.to_elements) == "function" then
+			local ok_c, sample = pcall(col_fn, 251, 13, 67, 199)
+			if ok_c and sample ~= nil then
+				local ok_e, e1, e2, e3, e4 = pcall(q_cls.to_elements, sample)
+				if ok_e and raw_type(e1) == "number" and raw_type(e2) == "number" and raw_type(e3) == "number" and raw_type(e4) == "number" then
+					local scale = (e1 <= 1.01 and e2 <= 1.01 and e3 <= 1.01 and e4 <= 1.01) and 255 or 1
+					local a1, a4 = floor(e1 * scale + 0.5), floor(e4 * scale + 0.5)
+					if a1 >= 249 and a1 <= 253 then
+						color_cal = { mode = "q_argb", scale = scale }
+					elseif a4 >= 249 and a4 <= 253 then
+						color_cal = { mode = "q_rgba", scale = scale }
+					else
+						color_cal = { mode = "q_argb", scale = scale }
+					end
+				end
+			end
+		end
+		return color_cal
+	end
+
+	local function extract_rgba(col)
+		if col == nil then
+			return 255, 240, 220, 140
+		end
+		if raw_type(col) == "table" then
+			local a = tonumber(col[1] or col.a) or 255
+			local r = tonumber(col[2] or col.r) or 240
+			local g = tonumber(col[3] or col.g) or 220
+			local b = tonumber(col[4] or col.b) or 140
+			return floor(a + 0.5), floor(r + 0.5), floor(g + 0.5), floor(b + 0.5)
+		end
+		local cal = calibrate_color_reader()
+		if cal.mode == "q_argb" or cal.mode == "q_rgba" then
+			local q_cls = rawget(_G, "Quaternion")
+			local ok_e, e1, e2, e3, e4 = pcall(q_cls.to_elements, col)
+			if ok_e and raw_type(e1) == "number" and raw_type(e2) == "number" and raw_type(e3) == "number" and raw_type(e4) == "number" then
+				local sc = cal.scale or 1
+				if cal.mode == "q_rgba" then
+					return floor(e4 * sc + 0.5), floor(e1 * sc + 0.5), floor(e2 * sc + 0.5), floor(e3 * sc + 0.5)
+				end
+				return floor(e1 * sc + 0.5), floor(e2 * sc + 0.5), floor(e3 * sc + 0.5), floor(e4 * sc + 0.5)
+			end
+		end
+		return 255, 240, 220, 140
+	end
+
+	local function emit_hb_state(force)
+		if not active or not S then
+			return
+		end
+		local sg = S.state_game
+		if raw_type(sg) ~= "table" then
+			return
+		end
+		local bp = rawget(_G, "BetterPerks")
+		local bl = rawget(_G, "BetterLoadout")
+		local cm = rawget(_G, "CustomModifiersMod")
+		local bus = rawget(_G, "HellBoxBus")
+
+		local bal_on = false
+		if raw_type(bp) == "table" and raw_type(bp.is_active) == "function" then
+			local ok_b, b = pcall(bp.is_active)
+			if ok_b and b == true then bal_on = true end
+		elseif raw_type(bl) == "table" and raw_type(bl.is_balance_game) == "function" then
+			local ok_b, b = pcall(bl.is_balance_game)
+			if ok_b and b == true then bal_on = true end
+		end
+
+		local cmod_on = false
+		if raw_type(cm) == "table" and raw_type(cm.export_replay_ext) == "function" then
+			local ok_e, ex = pcall(cm.export_replay_ext)
+			if ok_e and raw_type(ex) == "table" then cmod_on = true end
+		end
+
+		-- 采集各玩家 better_perks 状态（静默协议/阵地核心/拾荒者等）
+		local perks = {}
+		if bal_on and raw_type(sg.players) == "table" and raw_type(bp) == "table" and raw_type(bp.export_replay_perk_state) == "function" then
+			for _, p in pairs(sg.players) do
+				local go = raw_type(p) == "table" and p.player_go or nil
+				local ok_e, exists = pcall(function() return go and go:exists() end)
+				if ok_e and exists then
+					local ok_a, av = pcall(function() return go:has("avatar_unit") and go:get("avatar_unit") end)
+					if ok_a and av then
+						local ok_ps, ps = pcall(bp.export_replay_perk_state, av, sg)
+						if ok_ps and raw_type(ps) == "table" and raw_type(ps.perk) == "string" and ps.perk ~= "" then
+							local ok_i, si = pcall(function() return go:has("index") and go:get("index") end)
+							local ok_o, po = pcall(function() return go:owner() end)
+							perks[#perks + 1] = {
+								slot = (ok_i and tonumber(si)) or 0,
+								peer_id = (ok_o and po ~= nil) and tostring(po) or "",
+								perk = ps.perk,
+								pflags = tonumber(ps.pflags) or 0,
+								val_a = tonumber(ps.val_a) or 0,
+								val_b = tonumber(ps.val_b) or 0,
+							}
+						end
+					end
+				end
+			end
+			tsort(perks, function(a, b)
+				if a.slot ~= b.slot then return a.slot < b.slot end
+				return a.peer_id < b.peer_id
+			end)
+		end
+
+		-- 采集 HellBoxBus 全量 200+ 修正参数实时 HUD 状态栏行
+		local hud_lines = {}
+		if raw_type(bus) == "table" and raw_type(bus._hud_providers) == "table" then
+			local ordered = {}
+			for id, prov in pairs(bus._hud_providers) do
+				if id ~= "netplay_replay_hud" and raw_type(prov) == "table" and raw_type(prov.fn) == "function" then
+					ordered[#ordered + 1] = prov
+				end
+			end
+			tsort(ordered, function(a, b)
+				local oa, ob = tonumber(a.order) or 500, tonumber(b.order) or 500
+				if oa ~= ob then return oa < ob end
+				return tostring(a.id) < tostring(b.id)
+			end)
+			local app = rawget(_G, "Application")
+			local now_t = (raw_type(app) == "table" and raw_type(app.time_since_launch) == "function")
+				and (select(2, pcall(app.time_since_launch)) or now_sec()) or now_sec()
+			for i = 1, #ordered do
+				if #hud_lines >= 24 then break end
+				local ok_h, res = pcall(ordered[i].fn, sg, now_t)
+				if ok_h and raw_type(res) == "table" then
+					for j = 1, #res do
+						if #hud_lines >= 24 then break end
+						local item = res[j]
+						if raw_type(item) == "table" and item[1] ~= nil then
+							local txt = tostring(item[1])
+							if txt ~= "" then
+								if #txt > 240 then txt = txt:sub(1, 240) end
+								local a, r, g, b = extract_rgba(item[2])
+								hud_lines[#hud_lines + 1] = { txt, a, r, g, b }
+							end
+						end
+					end
+				end
+			end
+		end
+
+		-- 采集动态世界视觉态（昼夜/停电/天气）
+		local flags = bal_on and 1 or 0
+		local tod_s = ""
+		local weather_s = ""
+		if cmod_on and raw_type(cm) == "table" then
+			if (tonumber(cm.blackout_rem) or 0) > 0 then
+				flags = flags + 2
+			end
+			if cm.tod_dirty then
+				local p_tod = raw_type(cm.param) == "function" and select(2, pcall(cm.param, "tod", "vanilla")) or "vanilla"
+				if raw_type(p_tod) == "string" and p_tod ~= "" and p_tod ~= "vanilla" then
+					tod_s = p_tod
+				elseif cm.tod_used_ghost then
+					tod_s = "ghost_town"
+				end
+			end
+			if raw_type(cm.active_weather) == "string" and cm.active_weather ~= "" and cm.active_weather ~= "vanilla" then
+				weather_s = cm.active_weather
+			end
+		end
+
+		-- 纯原版空局且无任何状态行时零写入
+		if not bal_on and not cmod_on and #perks == 0 and #hud_lines == 0 and tod_s == "" and weather_s == "" then
+			if S.last_hb_state_payload == nil then
+				return
+			end
+		end
+
+		local parts = {}
+		local pn = 1
+		parts[1] = ENC.u8(1) .. ENC.u8(flags) .. ENC.raw_str(tod_s) .. ENC.raw_str(weather_s) .. ENC.u8(#perks)
+		for i = 1, #perks do
+			local pk = perks[i]
+			pn = pn + 1
+			parts[pn] = ENC.u8(pk.slot)
+				.. ENC.raw_str(pk.peer_id)
+				.. ENC.raw_str(pk.perk)
+				.. ENC.u8(pk.pflags)
+				.. ENC.u16(pk.val_a)
+				.. ENC.u16(pk.val_b)
+		end
+		pn = pn + 1
+		parts[pn] = ENC.u8(#hud_lines)
+		for i = 1, #hud_lines do
+			local hl = hud_lines[i]
+			pn = pn + 1
+			parts[pn] = ENC.raw_str(hl[1]) .. ENC.u8(hl[2]) .. ENC.u8(hl[3]) .. ENC.u8(hl[4]) .. ENC.u8(hl[5])
+		end
+
+		local payload = concat(parts, "", 1, pn)
+		if not force and payload == S.last_hb_state_payload then
+			return
+		end
+		S.last_hb_state_payload = payload
+		ensure_frame_anchor()
+		emit_record(REC.HB_STATE, payload)
+	end
+
 	local function abort_recording(err)
 		local msg = "error: " .. tostring(err)
 		log_msg("本局录制异常中止：" .. msg, "ERROR")
@@ -1883,12 +2100,49 @@ do
 		-- 读的一方（netplay.lua parse_header、HellBox 录像列表）按 body 长度跳到末尾，旧版本读新录像不受影响；
 		-- 旧录像没有这一段 = 没有扩展项。
 		--   hb_obj：这一关的「选图」自选任务（"名字:个数,..."），会改地图生成；回放要照它生成同一张图。
+		--   hb_cmod_*：本局生效的 200+ 修正参数只读快照（含更好的战备平衡），供回放还原视觉与状态栏。
+		--   hb_bl_*：出击槽位拆分 / 更好的战备平衡标志及各玩家真实天赋映射（含新天赋）。
 		local ext = {}
 		local hs = rawget(_G, "HellBoxStart")
 		if raw_type(hs) == "table" and raw_type(hs.custom_obj_spec_for) == "function" then
 			local ok_o, spec = pcall(hs.custom_obj_spec_for, seed)
 			if ok_o and raw_type(spec) == "string" and spec ~= "" then
 				ext[#ext + 1] = { "hb_obj", spec }
+			end
+		end
+		local cm = rawget(_G, "CustomModifiersMod")
+		if raw_type(cm) == "table" and raw_type(cm.export_replay_ext) == "function" then
+			local ok_cm, cm_ext = pcall(cm.export_replay_ext)
+			if ok_cm and raw_type(cm_ext) == "table" then
+				local cm_keys = { "hb_cmod_mods", "hb_cmod_world", "hb_cmod_mech", "hb_cmod_bind", "hb_cmod_rules", "hb_cmod_cards" }
+				for i = 1, #cm_keys do
+					local ck = cm_keys[i]
+					local cv = cm_ext[ck]
+					if raw_type(cv) == "string" and cv ~= "" then
+						ext[#ext + 1] = { ck, cv }
+					end
+				end
+			end
+		end
+		local bl = rawget(_G, "BetterLoadout")
+		if raw_type(bl) == "table" then
+			if raw_type(bl.is_split_game) == "function" then
+				local ok_sp, sp_on = pcall(bl.is_split_game)
+				if ok_sp and sp_on == true then
+					ext[#ext + 1] = { "hb_bl_split", "1" }
+				end
+			end
+			if raw_type(bl.is_balance_game) == "function" then
+				local ok_bl, bl_on = pcall(bl.is_balance_game)
+				if ok_bl and bl_on == true then
+					ext[#ext + 1] = { "hb_bl_bal", "1" }
+				end
+			end
+			if raw_type(bl.collect_replay_perks) == "function" then
+				local ok_pk, pk_str = pcall(bl.collect_replay_perks, state_game)
+				if ok_pk and raw_type(pk_str) == "string" and pk_str ~= "" then
+					ext[#ext + 1] = { "hb_bl_perks", pk_str }
+				end
 			end
 		end
 		hn = hn + 1
@@ -1935,6 +2189,8 @@ do
 			last_sample_time = -1,
 			is_sample_frame = true,
 			last_kf_time = -1,
+			last_hb_state_t = -1,
+			last_hb_state_payload = nil,
 			want_keyframe = false,
 			initial_kf_done = false,
 			in_remote_create = 0,
@@ -2647,7 +2903,9 @@ do
 			sg.pre_update = function(self, dt, ...)
 				if active and S and S.state_game == self then
 					local alive = rawget(_G, "HellBoxAlive")
-					if raw_type(alive) == "table" and raw_type(alive.off) == "function" and alive.off() then
+					local alive_off = raw_type(alive) == "table" and (raw_type(alive.live_off) == "function" and alive.live_off
+						or (raw_type(alive.off) == "function" and alive.off)) or nil
+					if alive_off and alive_off() then
 						pcall(finish_session, "hellbox_closed")
 						return orig_pre(self, dt, ...)
 					end
@@ -2698,8 +2956,16 @@ do
 							S.want_keyframe = false
 							S.initial_kf_done = true
 							write_keyframe()
-						elseif S.buf_bytes >= CFG.FLUSH_BYTES then
-							flush_buffer()
+							S.last_hb_state_t = S.sim_time
+							emit_hb_state(true)
+						else
+							if S.sim_time - (S.last_hb_state_t or -1) >= CFG.HB_STATE_INTERVAL then
+								S.last_hb_state_t = S.sim_time
+								emit_hb_state(false)
+							end
+							if S.buf_bytes >= CFG.FLUSH_BYTES then
+								flush_buffer()
+							end
 						end
 					end)
 					if S then

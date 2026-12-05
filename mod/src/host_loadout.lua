@@ -155,14 +155,19 @@ do
 		local xf = type(opts) == "table" and opts.xp_freeze == true
 		local hp = rawget(_G, "HellBoxPlay")
 		local bl_on = type(hp) == "table" and type(hp.is_better_loadout_live) == "function" and hp.is_better_loadout_live() == true
+		local bl = rawget(_G, "BetterLoadout")
+		local cm = rawget(_G, "CustomModifiersMod")
+		local bal_on = (type(bl) == "table" and type(bl.is_balance_live) == "function" and bl.is_balance_live() == true)
+			or (type(cm) == "table" and type(cm.param_on) == "function" and cm.param_on("better_gear_balance") == true)
 
-		if text == G.file_text and xf == G.file_xf and bl_on == G.file_bl then
+		if text == G.file_text and xf == G.file_xf and bl_on == G.file_bl and bal_on == G.file_bal then
 			return
 		end
 
 		G.file_text = text
 		G.file_xf = xf
 		G.file_bl = bl_on
+		G.file_bal = bal_on
 
 		local kv = {}
 
@@ -178,8 +183,12 @@ do
 		local kv_sidearm = bl_on and kv.sidearm or nil
 		local kv_grenade = bl_on and kv.grenade or nil
 
-		if not bl_on and kv_perk and EXTRA_PERKS[kv_perk] then
+		if not bal_on and kv_perk and EXTRA_PERKS[kv_perk] then
 			kv_perk = nil
+		end
+
+		if not bal_on and kv_sidearm == "weapon_saber" then
+			kv_sidearm = nil
 		end
 
 		local rule = text:match("^HBLO1") and kv.on == "1"
@@ -416,17 +425,28 @@ do
 		--   当房主时广播「没有规则」；HellBox 再打开，选装备界面马上照规则，这一关定下的等下一关
 		local alive = rawget(_G, "HellBoxAlive")
 		local off = type(alive) == "table" and type(alive.off) == "function" and alive.off() or false
+		local lobby = lobby_now()
+		local is_host = lobby ~= nil and lobby:is_host()
+		local blocked = false
 
-		if off and G.frozen and (G.frozen.rule or next(G.frozen.draws or {})) then
+		if is_host then
+			local gate = rawget(_G, "HellBoxRoomGate")
+
+			if type(gate) == "table" and type(gate.mixed) == "function" then
+				local ok_m, yes = pcall(gate.mixed)
+
+				blocked = ok_m and yes == true
+			end
+		end
+
+		if (off or blocked) and G.frozen and (G.frozen.rule or next(G.frozen.draws or {})) then
 			G.frozen.rule, G.frozen.draws = nil, {}
 		end
 
-		local lobby = lobby_now()
-
-		if lobby and lobby:is_host() then
+		if is_host then
 			G.role = "host"
 			G.host_rule = nil
-			G.rule = not off and G.file_rule or nil
+			G.rule = not off and not blocked and G.file_rule or nil
 
 			-- 在一关里广播这一关用的（迟加入的客机和房主一致），回飞船才按最新的
 			local text = to_string(G.frozen and G.frozen.rule or (not G.frozen and G.rule) or nil)
@@ -442,7 +462,16 @@ do
 			G.role = "guest"
 			G.published = nil
 			G.host_rule = from_string(read_lobby(lobby))
-			G.rule = not off and follow_on() and G.host_rule or nil
+
+			local gate = rawget(_G, "HellBoxRoomGate")
+			local ok_p, plain = false, false
+
+			if type(gate) == "table" and type(gate.plain_guest) == "function" then
+				ok_p, plain = pcall(gate.plain_guest)
+			end
+
+			plain = ok_p and plain == true
+			G.rule = not off and not plain and follow_on() and G.host_rule or nil
 			G.room_rule = G.host_rule
 		else
 			-- 没有房间（主菜单）：按自己的文件（之后开房就是房主）

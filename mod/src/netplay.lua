@@ -203,6 +203,7 @@ do
 		RPC = 0x07,
 		KEYFRAME = 0x08,
 		PLAYER_META = 0x09,
+		HB_STATE = 0x0A,
 		FOOTER = 0xFF,
 	}
 
@@ -1530,6 +1531,52 @@ do
 			local kf, kerr = self:decode_keyframe_payload(payload_end)
 			if kerr then return nil, kerr end
 			return rtype, kf, rec_off, payload_end
+		elseif rtype == REC.HB_STATE then
+			local ver = s:read_u8() or 0
+			local flags = s:read_u8() or 0
+			local tod = s:read_raw_str() or ""
+			local weather = s:read_raw_str() or ""
+			local pcnt = s:read_u8() or 0
+			local perks = {}
+			for i = 1, pcnt do
+				if (s:tell() or payload_end) >= payload_end then break end
+				local slot = s:read_u8() or 0
+				local peer_id = s:read_raw_str() or ""
+				local perk = s:read_raw_str() or ""
+				local pflags = s:read_u8() or 0
+				local val_a = s:read_u16le() or 0
+				local val_b = s:read_u16le() or 0
+				perks[i] = {
+					slot = slot,
+					peer_id = peer_id,
+					perk = perk,
+					pflags = pflags,
+					val_a = val_a,
+					val_b = val_b,
+				}
+			end
+			local hcnt = ((s:tell() or payload_end) < payload_end) and (s:read_u8() or 0) or 0
+			local hud = {}
+			for i = 1, hcnt do
+				if (s:tell() or payload_end) >= payload_end then break end
+				local txt = s:read_raw_str() or ""
+				local a = s:read_u8() or 255
+				local r = s:read_u8() or 240
+				local g = s:read_u8() or 220
+				local b = s:read_u8() or 140
+				hud[i] = { text = txt, a = a, r = r, g = g, b = b }
+			end
+			s:seek(payload_end)
+			return rtype, {
+				version = ver,
+				flags = flags,
+				bal_on = (flags % 2) >= 1,
+				blackout = (floor(flags / 2) % 2) >= 1,
+				tod = tod,
+				weather = weather,
+				perks = perks,
+				hud = hud,
+			}, rec_off, payload_end
 		else
 			-- PLAYER_META 或未知扩展记录：安全跳过
 			s:seek(payload_end)
@@ -3377,6 +3424,19 @@ do
 			if ad.on_rpc then
 				ad.on_rpc(rname, sender, rec.args, rec.arg_count)
 			end
+		elseif rtype == REC.HB_STATE and raw_type(rec) == "table" then
+			if raw_type(rec.perks) == "table" then
+				for i = 1, #rec.perks do
+					local pe = rec.perks[i]
+					if raw_type(pe) == "table" and raw_type(pe.peer_id) == "string" and pe.peer_id ~= "" then
+						pe.mapped_peer = self.map_peer(pe.peer_id)
+					end
+				end
+			end
+			self.current_hb_state = rec
+			if ad.on_hb_state then
+				ad.on_hb_state(rec)
+			end
 		end
 	end
 
@@ -3554,6 +3614,7 @@ do
 		-- 2) 纯 Lua 内存快进 kf -> target_ms（零 3D 实体折腾）
 		local pending_frame = nil
 		local hit_eof = false
+		local ff_hb_state = nil
 		while true do
 			local rtype, rec = self.nrec:read_next_record(true)
 			if not rtype then
@@ -3604,6 +3665,16 @@ do
 				fortify_map[gid] = nil
 				ff_seats[gid] = nil
 				ff_shield_walls[gid] = nil
+			elseif rtype == REC.HB_STATE and raw_type(rec) == "table" then
+				if raw_type(rec.perks) == "table" then
+					for i = 1, #rec.perks do
+						local pe = rec.perks[i]
+						if raw_type(pe) == "table" and raw_type(pe.peer_id) == "string" and pe.peer_id ~= "" then
+							pe.mapped_peer = self.map_peer(pe.peer_id)
+						end
+					end
+				end
+				ff_hb_state = rec
 			elseif rtype == REC.RPC then
 				local rname = rec.rpc_name
 				local rcls = classify_rpc(rname)
@@ -3989,8 +4060,12 @@ do
 		self.ended = hit_eof and (self.duration_ms > 0 and target_ms >= self.duration_ms)
 		self.mission_outcome = ff_mission_outcome
 		self.last_camera_pos = camera_pos
+		self.current_hb_state = ff_hb_state
 		self.is_seeking = false
 
+		if ad.on_hb_state then
+			ad.on_hb_state(ff_hb_state)
+		end
 		if ad.on_finish_seek then
 			ad.on_finish_seek(target_ms, camera_pos, ff_mission_outcome)
 		end
@@ -4083,6 +4158,81 @@ do
 		return want_visible, hover_bar, moved
 	end
 
+	-- 解析文件头 ext 中的 hb_bl_perks（格式：slot:peer=perk;...）并同时按 slot 与映射后 peer 建索引
+	function CoreUtil.parse_replay_perks(raw_str, map_peer_fn)
+		local by_slot, by_peer = {}, {}
+		if raw_type(raw_str) ~= "string" or raw_str == "" then
+			return { by_slot = by_slot, by_peer = by_peer }
+		end
+		for seg in raw_str:gmatch("[^;]+") do
+			local sp, pk = seg:match("^([^=]+)=(.+)$")
+			if sp and pk and pk ~= "" then
+				local slot_s, peer_s = sp:match("^(%d*):(.*)$")
+				local slot_n = tonumber(slot_s)
+				if slot_n and slot_n > 0 then
+					by_slot[slot_n] = pk
+				end
+				if peer_s and peer_s ~= "" then
+					by_peer[peer_s] = pk
+					if raw_type(map_peer_fn) == "function" then
+						local mp = map_peer_fn(peer_s)
+						if raw_type(mp) == "string" and mp ~= "" then
+							by_peer[mp] = pk
+						end
+					end
+				end
+			end
+		end
+		return { by_slot = by_slot, by_peer = by_peer }
+	end
+
+	-- 构建回放期左侧统一状态栏行（摘要徽章 + 录制的 200+ 修正参数实时 HUD 状态行）
+	function CoreUtil.build_replay_hud_lines(replay_state, is_zh)
+		if raw_type(replay_state) ~= "table" or replay_state.active ~= true or replay_state.hud_hidden == true then
+			return nil
+		end
+		local col_fn = rawget(_G, "Color")
+		local function mk_col(a, r, g, b)
+			if raw_type(col_fn) == "function" then
+				return col_fn(a, r, g, b)
+			end
+			return { a, r, g, b }
+		end
+		local lines = {}
+		local rc = replay_state.replay_cmod
+		local bal = replay_state.replay_bal == true
+		local hs = replay_state.hb_state
+		if not bal and raw_type(hs) == "table" and hs.bal_on == true then
+			bal = true
+		end
+		local cmod_n = raw_type(rc) == "table" and (tonumber(rc.active_count) or 0) or 0
+		local cards = raw_type(rc) == "table" and raw_type(rc.cards_str) == "string" and rc.cards_str or ""
+		if bal or cmod_n > 0 or cards ~= "" then
+			local segs = {}
+			if bal then
+				segs[#segs + 1] = is_zh and "更好的战备平衡" or "Better Gear Balance"
+			end
+			if cmod_n > 0 then
+				segs[#segs + 1] = is_zh and sformat("修正参数(%d项)", cmod_n) or sformat("Modifiers(%d)", cmod_n)
+			end
+			if cards ~= "" then
+				local short_c = CoreUtil.utf8_truncate(cards, 36)
+				segs[#segs + 1] = short_c
+			end
+			local prefix = is_zh and "[回放状态] " or "[REPLAY] "
+			lines[#lines + 1] = { prefix .. tconcat(segs, " · "), mk_col(255, 255, 220, 110) }
+		end
+		if raw_type(hs) == "table" and raw_type(hs.hud) == "table" then
+			for i = 1, #hs.hud do
+				local h = hs.hud[i]
+				if raw_type(h) == "table" and raw_type(h.text) == "string" and h.text ~= "" then
+					lines[#lines + 1] = { h.text, mk_col(h.a or 255, h.r or 240, h.g or 220, h.b or 140) }
+				end
+			end
+		end
+		return #lines > 0 and lines or nil
+	end
+
 	-- 导出纯 Lua 核心层供离线校验脚本 tools/netplay_check.lua 直接调用
 	local Core = {
 		CFG = CFG,
@@ -4103,6 +4253,8 @@ do
 		compute_toast_y = compute_toast_y,
 		eval_bar_visibility = eval_bar_visibility,
 		CoreUtil = CoreUtil,
+		parse_replay_perks = CoreUtil.parse_replay_perks,
+		build_replay_hud_lines = CoreUtil.build_replay_hud_lines,
 		should_accept_client_rpc = CoreUtil.should_accept_client_rpc,
 		chat_upto = CoreUtil.chat_upto,
 		utf8_truncate = CoreUtil.utf8_truncate,
@@ -4182,6 +4334,11 @@ do
 		hud_was_hidden_by_us = false, -- 标记上帧由回放隐藏了 HUD，切回时调一次 Hud:show()
 		hud_panel_rects = {}, -- [slot] = { slot, x, y, w, h } 当帧各玩家状态栏屏幕像素矩形（供回放点击切换视角）
 		cur_hud_slot = nil, -- draw_hud 期间临时记录当前绘制的玩家槽位号
+		replay_cmod = nil, -- 录像头解析的 200+ 修正参数只读配置（绝不污染本机 CustomModifiersMod.mods）
+		replay_bal = false, -- 本局录像是否开启「更好的战备平衡」
+		replay_split = false, -- 本局录像是否开启「出击槽位拆分」
+		replay_perks = nil, -- 本局录像各玩家真实天赋映射 { by_slot = {}, by_peer = {} }
+		hb_state = nil, -- 当前回放时刻的 REC.HB_STATE 实时状态快照（better_perks 状态 + 200+ HUD 行 + 视觉态）
 		logged_light_err = false, -- 开灯/恢复失败只记一次日志
 		chat_open = false, -- 回车/聊天键打开的消息记录框状态
 		logged_chat_seek_err = false, -- Seek 重建聊天记录失败只记一次日志
@@ -5009,6 +5166,15 @@ do
 		R.hud_was_hidden_by_us = false
 		R.hud_panel_rects = {}
 		R.cur_hud_slot = nil
+		R.replay_cmod = nil
+		R.replay_bal = false
+		R.replay_split = false
+		R.replay_perks = nil
+		R.hb_state = nil
+		local cm_c = rawget(_G, "CustomModifiersMod")
+		if raw_type(cm_c) == "table" and raw_type(cm_c.cleanup_replay_visuals) == "function" then
+			pcall(cm_c.cleanup_replay_visuals, R.state_game)
+		end
 		R.logged_light_err = false
 		R.chat_open = false
 		R.logged_chat_seek_err = false
@@ -5561,6 +5727,9 @@ do
 				end
 				R.has_faded_in = true
 			end,
+			on_hb_state = function(hb_st)
+				R.hb_state = hb_st
+			end,
 			on_finish_seek = function(target_ms, camera_pos, _outcome)
 				R.post_seek_nudge_frames = 2 -- 【暂定】暂停态拖进度条后给 2 帧微步进让新单位完成组件注册与位姿渲染
 				R.suppress_obj_banner_frames = CFG.SEEK_OBJ_BANNER_SUPPRESS_FRAMES
@@ -5713,6 +5882,29 @@ do
 		R.has_faded_in = false
 		R.fade_in_timer = 0
 		R.has_8p_slots = (need_slots > CFG.VANILLA_MAX_PLAYERS)
+		-- 解析录像头扩展项中的 200+ 修正参数、更好的战备平衡标志及玩家真实天赋映射（只读回放视图）
+		local ext_map = raw_type(hdr.ext) == "table" and hdr.ext or {}
+		local cm_mod = rawget(_G, "CustomModifiersMod")
+		if raw_type(cm_mod) == "table" and raw_type(cm_mod.parse_replay_ext) == "function" then
+			local ok_pe, parsed = pcall(cm_mod.parse_replay_ext, ext_map)
+			R.replay_cmod = (ok_pe and raw_type(parsed) == "table") and parsed or nil
+		else
+			R.replay_cmod = nil
+		end
+		local bal_from_cmod = raw_type(R.replay_cmod) == "table"
+			and raw_type(R.replay_cmod.mods) == "table"
+			and R.replay_cmod.mods.better_gear_balance == true
+		R.replay_bal = (ext_map.hb_bl_bal == "1") or bal_from_cmod
+		R.replay_split = (ext_map.hb_bl_split == "1")
+		R.replay_perks = CoreUtil.parse_replay_perks(ext_map.hb_bl_perks, player.map_peer)
+		R.hb_state = nil
+		-- 幂等注册回放状态栏提供者到 HellBoxBus（零修改 hellbox_bus.lua）
+		local bus_r = rawget(_G, "HellBoxBus")
+		if raw_type(bus_r) == "table" and raw_type(bus_r.hud_add) == "function" then
+			pcall(bus_r.hud_add, "netplay_replay_hud", 50, function(_st, _now)
+				return CoreUtil.build_replay_hud_lines(R, R.ui and R.ui.is_chinese == true)
+			end)
+		end
 		-- 2026-12-02 用户定：默认公共视角（原游戏同屏，全员分屏分散时优先锚定录像拥有者/1号位），
 		-- 支持点底部按钮/V 键在「公共↔跟随」切换，点任意玩家 HUD 卡片直接跟随该玩家
 		local def_slot = CoreUtil.default_cam_slot(nrec.roster)
@@ -8281,6 +8473,14 @@ do
 
 	pcall(hook_foundation)
 	pcall(hook_game_classes)
+	do
+		local bus_init = rawget(_G, "HellBoxBus")
+		if raw_type(bus_init) == "table" and raw_type(bus_init.hud_add) == "function" then
+			pcall(bus_init.hud_add, "netplay_replay_hud", 50, function(_st, _now)
+				return CoreUtil.build_replay_hud_lines(R, R.ui and R.ui.is_chinese == true)
+			end)
+		end
+	end
 
 	-- WorldManager.update：延迟补挂游戏类钩子 + 飞船大厅低频轮询 netplay.txt
 	local wm = rawget(_G, "WorldManager")

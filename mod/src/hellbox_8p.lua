@@ -335,6 +335,10 @@ do
 							return nil
 						end
 
+						if n > MAX then
+							return "full_max"
+						end
+
 						if pcap <= OLD_MAX then
 							if HB_ONLY then
 								return "hb_only"
@@ -363,7 +367,15 @@ do
 							end
 						end
 
-						local eff_cap = math.min(min_cap, pcap, MAX)
+						-- 2026-12-04（批次 0c）：房间本身的上限（房里有老版 8 人玩家时是 8）已经坐满 = 真满，发「房间已满」；
+						-- 只是对方自己的版本上限不够才发「版本不符」（谁能进不变，只改提示）
+						local room_cap = math.min(min_cap, MAX)
+
+						if n > room_cap then
+							return "full_room"
+						end
+
+						local eff_cap = math.min(room_cap, pcap)
 
 						if n > eff_cap then
 							return "full"
@@ -377,8 +389,14 @@ do
 					end
 
 					if not ok or deny_reason then
-						log(string.format("%s deny %s (cap=%d, reason=%s)", tag, tostring(peer), pcap, ok and deny_reason or "error"))
-						pcall(self.network_router.transmit_to, self.network_router, peer, "rpc_on_join_denied", "network_join_denied_game_full")
+						-- 2026-12-04（批次 0d，用户定）：出发舱额外座位有人（pod_busy）、HellBox 关着时高号位有人（hb_off_high_slot）
+						-- 也是「房间已满」（最新版的人来了也进不去）；只有拦原版 / 老版本、检查出错才是「版本不符」
+						local rpc_reason = (ok and (deny_reason == "full_max" or deny_reason == "full_room" or deny_reason == "hb_off_full"
+							or deny_reason == "pod_busy" or deny_reason == "hb_off_high_slot"))
+							and "network_join_denied_game_full" or "network_join_denied_wrong_version"
+
+						log(string.format("%s deny %s (cap=%d, reason=%s, rpc=%s)", tag, tostring(peer), pcap, ok and deny_reason or "error", rpc_reason))
+						pcall(self.network_router.transmit_to, self.network_router, peer, "rpc_on_join_denied", rpc_reason)
 
 						return
 					end
@@ -1054,6 +1072,25 @@ do
 			return type(np) == "table" and np.active == true
 		end
 
+		-- 「联机 → 状态栏」多人置中地图 HUD 不透明度（hop.txt 的 center_map_opacity，10..100，默认 40%）
+		local function center_map_alpha_ratio()
+			local hop = rawget(_G, "HellBoxHop")
+			local cfg = type(hop) == "table" and hop.config
+			local raw = type(cfg) == "table" and tonumber(cfg.center_map_opacity) or nil
+
+			if not raw or raw ~= raw then
+				return 0.40
+			end
+
+			if raw < 10 then
+				raw = 10
+			elseif raw > 100 then
+				raw = 100
+			end
+
+			return raw / 100.0
+		end
+
 		-- 「显示」页「简化 HUD」开关（hop.txt 的 simple_hud，默认关闭 = 常驻显示所有人完整 HUD；开启 = 平时隐藏存活队友，按 Tab 展开）
 		local function is_simple_hud()
 			local hop = rawget(_G, "HellBoxHop")
@@ -1436,6 +1473,11 @@ do
 			local orig_rot = map_gui.rotated_image
 			local mk_color = rawget(_G, "Color")
 			local has_color = mk_color ~= nil
+			local map_ratio = center_map_alpha_ratio()
+			local bg_alpha = math.min(255, math.floor(175 * map_ratio + 0.5))
+			local bd_alpha = math.min(255, math.floor(235 * map_ratio + 0.5))
+			local terrain_alpha = map_ratio
+			local grid_alpha = map_ratio
 
 			map_gui.image = function(g, mat, pos, size, color, ...)
 				if mat == "map_background_01" then
@@ -1443,8 +1485,8 @@ do
 
 					if has_color and type(g.rect) == "function" and pos and size then
 						-- 用 Gui.rect 替代原版厚重底图，确保真正半透明不挡视野，再描 1px 细边框方便辨认范围
-						local bg_a = math.floor(MAP_BG_ALPHA * fade)
-						local bd_a = math.floor(MAP_BORDER_ALPHA * fade)
+						local bg_a = math.floor(bg_alpha * fade)
+						local bd_a = math.floor(bd_alpha * fade)
 						local z = pos.z or 1
 
 						g:rect(pos, size, mk_color(bg_a, 10, 16, 22))
@@ -1455,13 +1497,13 @@ do
 
 						return
 					elseif has_color then
-						color = mk_color(math.floor(MAP_BG_ALPHA * fade), 16, 22, 26)
+						color = mk_color(math.floor(bg_alpha * fade), 16, 22, 26)
 					end
 				elseif mat == "icon_map_dropzone_selection_01" then
 					pos = Vector3(cx - 16, cy - 16, 20)
 				elseif mat == "hud_map_dottedlines_01" then
 					if has_color then
-						color = mk_color(math.floor(150 * (info.fade or 1) * MAP_GRID_ALPHA), 255, 255, 255)
+						color = mk_color(math.floor(150 * (info.fade or 1) * grid_alpha), 255, 255, 255)
 					end
 				end
 
@@ -1470,7 +1512,7 @@ do
 
 			map_gui.rotated_image = function(g, mat, pos, size, angle, color, ...)
 				if (mat == "map" or mat == "custom_map") and has_color then
-					color = mk_color(math.floor(255 * (info.fade or 1) * MAP_TERRAIN_ALPHA), 255, 255, 255)
+					color = mk_color(math.floor(255 * (info.fade or 1) * terrain_alpha), 255, 255, 255)
 				end
 
 				return orig_rot(g, mat, pos, size, angle, color, ...)

@@ -38,6 +38,9 @@ do
 		G.ready = true
 		G.ov = {}
 		G.common = {}
+		G.ctl = {}
+		G.ctl_sig = ""
+		G._cm_outer = nil
 		G.base = setmetatable({}, { __mode = "k" })     -- 设置表 -> {路径 = {has, v}}（原值）
 		G.touched = setmetatable({}, { __mode = "k" })  -- 设置表 -> 武器短名（改过 / 认出来的表）
 		G.ident = setmetatable({}, { __mode = "k" })    -- 设置表 -> 武器短名 / false
@@ -47,6 +50,9 @@ do
 		G.errors = 0
 		G.result = ""
 	end
+
+	G.ctl = G.ctl or {}
+	G.ctl_sig = G.ctl_sig or ""
 
 	-- 认得的单位（武器 + 它们的弹头 / 炸药包）；和 ai/weapon_fields.json 对应
 	local KEYS = {
@@ -62,10 +68,26 @@ do
 		"equipment_impact_grenade_toxic", "gameobject_homing_missile_01", "gameobject_homing_missile_02",
 		"equipment_satchelcharge_01", "equipment_satchelcharge_02",
 	}
+	-- 仅给控件层用的玩家手雷白名单（数据页不受影响；原版路径见 lua__generated__settings_paths.lua:71-74）
+	local CTL_EXTRA_KEYS = {
+		"equipment_grenade_01",
+		"equipment_grenade_incendiary",
+		"equipment_grenade_stun",
+		"equipment_grenade_smoke",
+	}
 	local IS_KEY = {}
+	local IS_CTL_KEY = {}
+	local ALL_KEYS = {}
 
 	for _, k in ipairs(KEYS) do
 		IS_KEY[k] = true
+		IS_CTL_KEY[k] = true
+		ALL_KEYS[#ALL_KEYS + 1] = k
+	end
+
+	for _, k in ipairs(CTL_EXTRA_KEYS) do
+		IS_CTL_KEY[k] = true
+		ALL_KEYS[#ALL_KEYS + 1] = k
 	end
 
 	local function full_path(key)
@@ -185,7 +207,9 @@ do
 			return
 		end
 
-		for _, key in ipairs(KEYS) do
+		G._rev_built = true
+
+		for _, key in ipairs(ALL_KEYS) do
 			local ok, base = pcall(lsm.get_settings_by_unit_path, lsm, full_path(key))
 
 			if ok and type(base) == "table" then
@@ -204,8 +228,8 @@ do
 		local key = false
 
 		-- 怪物的表（有 enemy_info）不是武器
-		if type(tbl.enemy_info) ~= "table" and (type(tbl.weapon_info) == "table" or type(tbl.explosive_info) == "table") then
-			if not G.rev then
+		if type(tbl.enemy_info) ~= "table" and (type(tbl.weapon_info) == "table" or type(tbl.explosive_info) == "table" or type(tbl.throwable_info) == "table") then
+			if not G._rev_built then
 				build_rev()
 			end
 
@@ -225,7 +249,7 @@ do
 
 			-- 兜底：按单位类型比（firearm_component.lua:206 同样用 Unit.is_a 比路径）
 			if not key and unit and rawget(_G, "Unit") and Unit.is_a then
-				for _, k in ipairs(KEYS) do
+				for _, k in ipairs(ALL_KEYS) do
 					local ok, yes = pcall(Unit.is_a, unit, full_path(k))
 
 					if ok and yes then
@@ -245,6 +269,81 @@ do
 	--------------------------------------------------------------------------
 	-- 套改动 / 恢复
 	--------------------------------------------------------------------------
+	local function deep_copy(val, seen)
+		if type(val) ~= "table" then
+			return val
+		end
+
+		seen = seen or {}
+
+		if seen[val] then
+			return seen[val]
+		end
+
+		local copy = {}
+
+		seen[val] = copy
+
+		for k, v in pairs(val) do
+			copy[deep_copy(k, seen)] = deep_copy(v, seen)
+		end
+
+		return copy
+	end
+
+	local function serialize_val(v, depth)
+		depth = depth or 0
+
+		if depth > 8 then
+			return "..."
+		end
+
+		local tv = type(v)
+
+		if tv == "nil" then
+			return "nil"
+		elseif tv == "boolean" then
+			return v and "T" or "F"
+		elseif tv == "number" then
+			return string.format("%.6g", v)
+		elseif tv == "string" then
+			return string.format("%q", v)
+		elseif tv == "table" then
+			if type(v.sig) == "string" then
+				return "S:" .. v.sig
+			end
+
+			local ks = {}
+
+			for k in pairs(v) do
+				ks[#ks + 1] = k
+			end
+
+			table.sort(ks, function(a, b)
+				return tostring(a) < tostring(b)
+			end)
+
+			local parts = {}
+
+			for i = 1, #ks do
+				local k = ks[i]
+				parts[#parts + 1] = tostring(k) .. "=" .. serialize_val(v[k], depth + 1)
+			end
+
+			return "{" .. table.concat(parts, ",") .. "}"
+		end
+
+		return tv
+	end
+
+	local function calc_layer_sig(layer)
+		if type(layer) ~= "table" or next(layer) == nil then
+			return ""
+		end
+
+		return serialize_val(layer, 0)
+	end
+
 	local function remember(tbl, saved, path)
 		if saved[path] == nil then
 			local cur = get_path(tbl, path)
@@ -253,6 +352,107 @@ do
 		end
 
 		return saved[path]
+	end
+
+	local function apply_ctl_op(tbl, key, saved, data_vals, path, op)
+		if type(op) ~= "table" then
+			return
+		end
+
+		local s = remember(tbl, saved, path)
+		local base_v = data_vals[path]
+
+		if base_v == nil then
+			base_v = s.v
+		end
+
+		if op.mult ~= nil then
+			if type(base_v) == "number" and type(op.mult) == "number" then
+				local v = fix_number(path, base_v * op.mult)
+
+				if type(op.min) == "number" and v < op.min then
+					v = op.min
+				end
+
+				if type(op.max) == "number" and v > op.max then
+					v = op.max
+				end
+
+				set_path(tbl, path, v)
+			end
+		elseif op.set ~= nil then
+			local v = op.set
+
+			if type(v) == "number" then
+				if s.has or not op.require_existing then
+					v = fix_number(path, v)
+
+					if type(op.min) == "number" and v < op.min then
+						v = op.min
+					end
+
+					if type(op.max) == "number" and v > op.max then
+						v = op.max
+					end
+
+					set_path(tbl, path, v)
+				end
+			elseif type(v) == "boolean" or type(v) == "string" then
+				if s.has or not op.require_existing then
+					set_path(tbl, path, v)
+				end
+			end
+		elseif op.calc ~= nil and type(op.calc) == "function" then
+			local ok_f, res = pcall(op.calc, base_v, tbl, key, saved)
+
+			if ok_f and type(res) == "number" then
+				local v = fix_number(path, res)
+
+				if type(op.min) == "number" and v < op.min then
+					v = op.min
+				end
+
+				if type(op.max) == "number" and v > op.max then
+					v = op.max
+				end
+
+				set_path(tbl, path, v)
+			elseif not ok_f then
+				note_error(res)
+			end
+		elseif op.raw ~= nil then
+			if type(op.raw) == "table" then
+				set_path(tbl, path, deep_copy(op.raw))
+			elseif type(op.raw) == "function" then
+				local ok_f, res = pcall(op.raw, s.v, tbl, key, saved)
+
+				if ok_f and type(res) == "table" then
+					set_path(tbl, path, deep_copy(res))
+				elseif not ok_f then
+					note_error(res)
+				end
+			end
+		elseif op.append_unique ~= nil then
+			local out = {}
+			local exists = false
+
+			if type(s.v) == "table" then
+				for i = 1, #s.v do
+					local item = s.v[i]
+					out[#out + 1] = item
+
+					if item == op.append_unique then
+						exists = true
+					end
+				end
+			end
+
+			if not exists then
+				out[#out + 1] = op.append_unique
+			end
+
+			set_path(tbl, path, out)
+		end
 	end
 
 	local function apply_table(tbl, key)
@@ -265,46 +465,87 @@ do
 
 		G.touched[tbl] = key
 
-		local ov = G.ov[key] or {}
+		local data_vals = {}
+		local ov = IS_KEY[key] and G.ov[key] or {}
 
-		-- 1) 全体倍率（单只设了的跳过，以单只为准）
-		for path, mult in pairs(G.common) do
-			if ov[path] == nil then
-				local orig = get_path(tbl, path)
+		-- 1) 数据页全体倍率（仅对数据页白名单 IS_KEY 生效；单只设了的跳过，以单只为准）
+		if IS_KEY[key] then
+			for path, mult in pairs(G.common) do
+				if ov[path] == nil then
+					local orig = get_path(tbl, path)
 
-				if saved[path] then
-					orig = saved[path].v
+					if saved[path] then
+						orig = saved[path].v
+					end
+
+					if type(orig) == "number" then
+						remember(tbl, saved, path)
+						local v = fix_number(path, orig * mult)
+						if set_path(tbl, path, v) then
+							data_vals[path] = v
+						end
+					end
 				end
+			end
 
-				if type(orig) == "number" then
-					remember(tbl, saved, path)
-					set_path(tbl, path, fix_number(path, orig * mult))
+			-- 2) 数据页单把覆盖
+			for path, val in pairs(ov) do
+				local s = remember(tbl, saved, path)
+
+				if type(val) == "table" then
+					if type(s.v) == "number" then
+						local v = fix_number(path, s.v * val.mult)
+						if set_path(tbl, path, v) then
+							data_vals[path] = v
+						end
+					end
+				elseif type(val) == "number" then
+					if s.has or string.find(path, "^weapon_info%.") then
+						local v = fix_number(path, val)
+						if set_path(tbl, path, v) then
+							data_vals[path] = v
+						end
+					end
+				elseif type(val) == "boolean" then
+					if set_path(tbl, path, val) then
+						data_vals[path] = val
+					end
 				end
 			end
 		end
 
-		-- 2) 单把覆盖
-		for path, val in pairs(ov) do
-			local s = remember(tbl, saved, path)
+		-- 3) 控件层（在原值 -> 数据页结果之后叠加一次，绝不累乘；先顶层 raw 再子路径）
+		local ctl = IS_CTL_KEY[key] and G.ctl[key] or nil
 
-			if type(val) == "table" then
-				if type(s.v) == "number" then
-					set_path(tbl, path, fix_number(path, s.v * val.mult))
+		if type(ctl) == "table" then
+			local deferred = nil
+
+			for path, op in pairs(ctl) do
+				if type(op) == "table" and op.raw ~= nil and not string.find(path, "%.") then
+					apply_ctl_op(tbl, key, saved, data_vals, path, op)
+				else
+					deferred = deferred or {}
+					deferred[#deferred + 1] = path
 				end
-			elseif type(val) == "number" then
-				if s.has or string.find(path, "^weapon_info%.") then
-					set_path(tbl, path, fix_number(path, val))
+			end
+
+			if deferred then
+				table.sort(deferred)
+
+				for i = 1, #deferred do
+					local path = deferred[i]
+					apply_ctl_op(tbl, key, saved, data_vals, path, ctl[path])
 				end
-			elseif type(val) == "boolean" then
-				set_path(tbl, path, val)
 			end
 		end
 
-		-- 3) 开火方式不能全关（firearm_component.lua:37 等有 assert）
+		-- 4) 开火方式不能全关（firearm_component.lua:37 等有 assert）
 		local wi = tbl.weapon_info
 		local attrs = type(wi) == "table" and wi.attributes
+		local touched_fire_mode = (ov["weapon_info.attributes.fully_automatic"] ~= nil or ov["weapon_info.attributes.semi_automatic"] ~= nil)
+			or (type(ctl) == "table" and (ctl["weapon_info.attributes.fully_automatic"] ~= nil or ctl["weapon_info.attributes.semi_automatic"] ~= nil))
 
-		if type(attrs) == "table" and (ov["weapon_info.attributes.fully_automatic"] ~= nil or ov["weapon_info.attributes.semi_automatic"] ~= nil) then
+		if type(attrs) == "table" and touched_fire_mode then
 			if not attrs.semi_automatic and not attrs.fully_automatic and not attrs.fire_on_release then
 				remember(tbl, saved, "weapon_info.attributes.semi_automatic")
 				attrs.semi_automatic = true
@@ -314,7 +555,26 @@ do
 
 	local function restore_all()
 		for tbl, saved in pairs(G.base) do
-			for path, s in pairs(saved) do
+			local paths = {}
+
+			for path in pairs(saved) do
+				paths[#paths + 1] = path
+			end
+
+			-- 深路径先恢复（改在临时新表上不污染原表），浅路径（如顶层 explosive_info）后恢复
+			table.sort(paths, function(a, b)
+				local _, da = string.gsub(a, "%.", "")
+				local _, db = string.gsub(b, "%.", "")
+				if da ~= db then
+					return da > db
+				end
+				return a < b
+			end)
+
+			for i = 1, #paths do
+				local path = paths[i]
+				local s = saved[path]
+
 				if s.has then
 					set_path(tbl, path, s.v)
 				else
@@ -359,13 +619,32 @@ do
 
 	local MASTER = {
 		FirearmComponent = function(comp, unit, ctx)
+			local st = ctx.state
+			local prev_assisted = st.assisted_reload == true
+
 			comp:reload_master(unit, ctx, G.setup_arg[ctx])
 
-			local st = ctx.state
 			local wi = st.weapon_info
 
-			st.magazines_max = wi.magazines_max or 0
-			st.magazines = wi.magazines or 0
+			if type(wi) == "table" then
+				local new_assisted = type(wi.attributes) == "table" and wi.attributes.assisted_reload == true or false
+				st.assisted_reload = new_assisted
+				st.magazines_max = wi.magazines_max or 0
+				st.magazines = wi.magazines or 0
+				if type(wi.reload_duration) == "number" then
+					st.reload_duration = wi.reload_duration
+				end
+				if prev_assisted and not new_assisted and (tonumber(st.num_mags) or 0) == 0 and st.magazines > 0 then
+					if type(comp.set_protected) == "function" then
+						comp:set_protected(st, "num_mags", math.min(st.magazines, st.magazines_max > 0 and st.magazines_max or st.magazines))
+					else
+						st.num_mags = math.min(st.magazines, st.magazines_max > 0 and st.magazines_max or st.magazines)
+					end
+				end
+				if new_assisted and st.magazines_max == 0 then
+					st.reloadable = false
+				end
+			end
 			clamp_rounds(comp, st, true)
 		end,
 		BeamweaponComponent = function(comp, unit, ctx)
@@ -377,12 +656,40 @@ do
 			ctx.state.magazines_max = ctx.state.weapon_info.magazines_max or 0
 		end,
 		LauncherComponent = function(comp, unit, ctx)
+			local st = ctx.state
+			local prev_assisted = st.assisted_reload == true
+
 			comp:reload_master(unit, ctx, G.setup_arg[ctx])
-			clamp_rounds(comp, ctx.state, false)
+
+			local wi = st.weapon_info
+
+			if type(wi) == "table" then
+				local new_assisted = type(wi.attributes) == "table" and wi.attributes.assisted_reload == true or false
+				st.assisted_reload = new_assisted
+				st.magazines_max = wi.magazines_max or 0
+				st.magazines = wi.magazines or 0
+				if type(wi.reload_duration) == "number" then
+					st.reload_duration = wi.reload_duration
+				end
+				if prev_assisted and not new_assisted and (tonumber(st.num_mags) or 0) == 0 and st.magazines > 0 then
+					st.num_mags = math.min(st.magazines, st.magazines_max > 0 and st.magazines_max or st.magazines)
+				end
+				if new_assisted and st.magazines_max == 0 then
+					st.reloadable = false
+				end
+			end
+			clamp_rounds(comp, st, false)
 		end,
-		-- 喷火器的 reload_master 会把已生成的燃烧区清单清空，这里只补抄会变的字段（flameweapon_component.lua:31-104）
+		-- 喷火器的 reload_master 会把已生成的燃烧区清单清空，这里经 get_upgraded_settings 触发控件层并只补抄会变的字段（flameweapon_component.lua:31-104）
 		FlameweaponComponent = function(comp, unit, ctx)
 			local st = ctx.state
+			local ls = rawget(_G, "LoadoutSettings")
+			if type(ls) == "table" and type(ls.get_upgraded_settings) == "function" then
+				local ok_s, res = pcall(ls.get_upgraded_settings, unit, G.setup_arg[ctx] and G.setup_arg[ctx].upgrade_value)
+				if ok_s and type(res) == "table" and type(res.weapon_info) == "table" then
+					st.weapon_info = res.weapon_info
+				end
+			end
 			local wi = st.weapon_info
 
 			if type(wi) ~= "table" then
@@ -393,9 +700,16 @@ do
 			st.shots_per_round = wi.shots_per_round or 1
 			st.move_speed_reload = wi.move_speed_reload or 1
 			st.move_speed_aim = wi.move_speed_aim or 1
+			st.move_speed_fire = wi.move_speed_fire or st.move_speed_fire or 1
 			st.turn_speed_reload = wi.turn_speed_reload or 1
 			st.turn_speed_aim = wi.turn_speed_aim or 1
 			st.magazines_max = wi.magazines_max
+			if type(wi.reload_duration) == "number" then
+				st.reload_duration = wi.reload_duration
+			end
+			if type(wi.attributes) == "table" and wi.attributes.assisted_reload ~= nil then
+				st.assisted_reload = wi.attributes.assisted_reload
+			end
 
 			local cap = wi.magazine_capacity or 0
 
@@ -551,12 +865,49 @@ do
 		return n
 	end
 
-	local function reapply()
-		for tbl, key in pairs(G.touched) do
-			local ok, err = pcall(apply_table, tbl, key)
+	local function has_any_mod()
+		return next(G.ov) ~= nil or next(G.common) ~= nil or next(G.ctl) ~= nil
+	end
 
-			if not ok then
-				note_error(err)
+	-- 协同 custom_modifiers 的 apply_weapon_mods（霰弹 / 命中补给）：按包装内外顺序剥洋葱还原，防累乘
+	local function restore_with_cmod()
+		local cm = rawget(_G, "CustomModifiersMod")
+		local has_cm = type(cm) == "table" and type(cm.reapply_weapon_mods) == "function"
+
+		if G._cm_outer == false then
+			restore_all()
+
+			if has_cm then
+				pcall(cm.reapply_weapon_mods)
+			end
+		else
+			if has_cm then
+				pcall(cm.reapply_weapon_mods)
+			end
+
+			restore_all()
+		end
+	end
+
+	local function reapply()
+		local skip_direct = false
+
+		if G._cm_outer == false then
+			local cm = rawget(_G, "CustomModifiersMod")
+
+			if type(cm) == "table" and type(cm.orig_weapons) == "table" then
+				-- custom_modifiers 在内层且正处于活跃武器改动时，交给下一帧 resync -> get_upgraded_settings 按内层到外层重算
+				skip_direct = true
+			end
+		end
+
+		if not skip_direct and has_any_mod() then
+			for tbl, key in pairs(G.touched) do
+				local ok, err = pcall(apply_table, tbl, key)
+
+				if not ok then
+					note_error(err)
+				end
 			end
 		end
 
@@ -567,10 +918,10 @@ do
 		text = (text or ""):gsub("^%s+", ""):gsub("%s+$", "")
 
 		if text == "reset" or text == "" then
-			restore_all()
+			restore_with_cmod()
 			G.ov = {}
 			G.common = {}
-			G.gen = G.gen + 1
+			reapply()
 
 			return "ok:reset"
 		end
@@ -639,7 +990,7 @@ do
 			return "err:看不懂的命令"
 		end
 
-		restore_all()
+		restore_with_cmod()
 
 		if has_common then
 			G.common = common
@@ -652,6 +1003,31 @@ do
 		reapply()
 
 		return string.format("ok:n=%d;c=%d;bad=%d", count(G.ov), count(G.common), bad)
+	end
+
+	local function set_ctl_layer(layer, sig)
+		local clean = {}
+
+		if type(layer) == "table" then
+			for key, ops in pairs(layer) do
+				if IS_CTL_KEY[key] and type(ops) == "table" and next(ops) ~= nil then
+					clean[key] = ops
+				end
+			end
+		end
+
+		local next_sig = (type(sig) == "string") and sig or calc_layer_sig(clean)
+
+		if next_sig == G.ctl_sig then
+			return false
+		end
+
+		restore_with_cmod()
+		G.ctl = clean
+		G.ctl_sig = next_sig
+		reapply()
+
+		return true
 	end
 
 	G.apply = function(text)
@@ -667,6 +1043,44 @@ do
 		return res
 	end
 
+	G.set_ctl_layer = function(layer, sig)
+		local ok, res = pcall(set_ctl_layer, layer, sig)
+
+		if not ok then
+			note_error(res)
+
+			return false
+		end
+
+		return res
+	end
+
+	-- 剥洋葱保护：先让 custom_modifiers 武器改动与本模块改动放回 -> pcall(fn) -> 重套并递增 gen
+	G.around = function(fn)
+		if type(fn) ~= "function" then
+			return true
+		end
+
+		pcall(restore_with_cmod)
+
+		local ok, r1, r2, r3 = pcall(fn)
+		local ok_r, err_r = pcall(reapply)
+
+		if not ok_r then
+			note_error(err_r)
+		end
+
+		if not ok then
+			error(r1, 0)
+		end
+
+		return r1, r2, r3
+	end
+
+	G.identify_key = identify
+	G.KEYS = KEYS
+	G.CTL_EXTRA_KEYS = CTL_EXTRA_KEYS
+
 	--------------------------------------------------------------------------
 	-- 挂点
 	--------------------------------------------------------------------------
@@ -677,12 +1091,15 @@ do
 			return
 		end
 
+		-- 记录包装顺序：_hb_cmod_gus 尚未打上说明 weapon_params 在内层、custom_modifiers 在外层
+		G._cm_outer = not rawget(cls, "_hb_cmod_gus")
+
 		local orig = cls.get_upgraded_settings
 
 		cls.get_upgraded_settings = function(unit, upgrade, ...)
 			local res = orig(unit, upgrade, ...)
 
-			if type(res) == "table" and (next(G.ov) or next(G.common)) then
+			if type(res) == "table" and has_any_mod() then
 				local ok, err = pcall(function()
 					local key = identify(unit, res)
 

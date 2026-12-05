@@ -23,6 +23,28 @@ do
 	local ST_LAND = 5
 	local RAY_TIMEOUT = 0.35
 
+	local function get_max_dist()
+		local ctl = rawget(_G, "HellBoxControls")
+		if type(ctl) == "table" and type(ctl.jump_max_dist) == "function" then
+			local ok, v = pcall(ctl.jump_max_dist)
+			if ok and type(v) == "number" and v >= MIN_DIST and v <= 40 then
+				return v
+			end
+		end
+		return MAX_DIST
+	end
+
+	local function get_air_time()
+		local ctl = rawget(_G, "HellBoxControls")
+		if type(ctl) == "table" and type(ctl.jump_air_time) == "function" then
+			local ok, v = pcall(ctl.jump_air_time)
+			if ok and type(v) == "number" and v >= 0.2 and v <= 5.0 then
+				return v
+			end
+		end
+		return AIR_TIME
+	end
+
 	local function inside_visible_screen(pos)
 		local cm = rawget(_G, "CameraManager")
 
@@ -115,6 +137,8 @@ do
 			st.jump_raycast_wait_t = 0
 			st.jump_distance = nil
 			st.jump_target = nil
+			st._hb_jump_max_dist = get_max_dist()
+			st._hb_jump_air_time = get_air_time()
 
 			local start_pos = Unit.world_position(unit, 0)
 			local origin_z = start_pos and start_pos.z or 0
@@ -136,7 +160,7 @@ do
 
 				s.waiting_for_jump_raycast = false
 				s.jump_raycast_wait_t = 0
-				s.jump_distance = hit and dist or MAX_DIST
+				s.jump_distance = hit and dist or (s._hb_jump_max_dist or MAX_DIST)
 			end
 
 			local function target_cb(hit, hit_pos, _dist, _norm, actor)
@@ -175,7 +199,7 @@ do
 				else
 					local upos = Unit.world_position(unit, 0)
 					local urot = Unit.world_rotation(unit, 0)
-					local cand = upos + Quaternion.forward(urot) * (s.jump_distance or MAX_DIST)
+					local cand = upos + Quaternion.forward(urot) * (s.jump_distance or s._hb_jump_max_dist or MAX_DIST)
 
 					if Unit.mover_fits_at(unit, 1, cand) and inside_visible_screen(cand) then
 						s.jump_target = Vector3Aux.box({ x = 0, y = 0, z = 0 }, cand)
@@ -250,9 +274,11 @@ do
 					local p = Unit.world_position(unit, 0)
 					local fwd = Quaternion.forward(Unit.world_rotation(unit, 0))
 
+					local max_dist = st._hb_jump_max_dist or MAX_DIST
+
 					st.waiting_for_jump_raycast = true
 					st.jump_raycast_wait_t = 0
-					st.distance_check_raycast:cast(p + Vector3(0, 0, CHECK_Z), fwd, MAX_DIST)
+					st.distance_check_raycast:cast(p + Vector3(0, 0, CHECK_Z), fwd, max_dist)
 				elseif st.jump_distance then
 					if st.jump_distance < MIN_DIST then
 						if EntityAux.has_component(unit, "customization") then
@@ -285,15 +311,19 @@ do
 					st.jump_raycast_wait_t = 0
 					st.jump_raycast:cast(Vector3(p.x + delta.x, p.y + delta.y, 50), Vector3(0, 0, -1), 150)
 				elseif st.jump_target then
+					local air_time = st._hb_jump_air_time or AIR_TIME
+					local max_dist = st._hb_jump_max_dist or MAX_DIST
+					local fuel_dist = (max_dist > MAX_DIST) and (st.jump_distance * (MAX_DIST / max_dist)) or st.jump_distance
+
 					st.jump_state = ST_AIR
-					st.jump_timer = AIR_TIME
+					st.jump_timer = air_time
 					st.jump_start_position = Vector3Aux.box({ x = 0, y = 0, z = 0 }, Unit.world_position(unit, 0))
 					CharacterStateMachine.animation_event(unit, "jumppack_jump")
 					st.collision_enabled = false
 					EntityAux.queue_command_master(unit, "health", "dodge", true)
 					EntityAux.queue_command_master(unit, "mover", "ignore_slow", true)
 					EntityAux.queue_command_master(unit, "mover", "mover_collisions", false)
-					EntityAux.queue_command_master(unit, "inventory", "jumped", st.jump_distance)
+					EntityAux.queue_command_master(unit, "inventory", "jumped", fuel_dist)
 
 					if EntityAux.has_component(unit, "customization") then
 						comp:queue_command_master(unit, "customization", "communication_event", "jumping")
@@ -323,8 +353,9 @@ do
 
 					return
 				else
+					local air_time = st._hb_jump_air_time or AIR_TIME
 					local sp = Vector3Aux.unbox(st.jump_start_position)
-					local cur = sp + (Vector3Aux.unbox(st.jump_target) - sp) * (AIR_TIME - st.jump_timer) / AIR_TIME
+					local cur = sp + (Vector3Aux.unbox(st.jump_target) - sp) * (air_time - st.jump_timer) / air_time
 
 					EntityAux.queue_command_master(unit, "mover", "position", Vector3Aux.box({ x = 0, y = 0, z = 0 }, cur))
 				end
@@ -355,6 +386,8 @@ do
 			st.waiting_for_jump_raycast = nil
 			st.jump_raycast_wait_t = nil
 			st.jump_origin_z = nil
+			st._hb_jump_max_dist = nil
+			st._hb_jump_air_time = nil
 
 			if type(orig_exit) == "function" then
 				return orig_exit(unit, ctx, ...)

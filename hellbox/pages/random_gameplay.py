@@ -8,6 +8,7 @@ import copy
 import random
 
 from pages import custom_modifiers as cm
+from pages import mod_controls as mc
 from pages import mod_registry as mr
 
 try:
@@ -52,7 +53,7 @@ OFFICIAL_MODES = [
         "desc": "VIP 总统护卫模式 + 45 秒快速撤离 + 搬箱快递冲刺，死保 VIP 活到撤离！",
         "color_idx": 2,
         "payload": {
-            "mods": {"vip_mode": True, "extract_time": 45, "carry_sprint": True, "garrison_mode": "approach", "garrison_count": 10, "garrison_style": "mixed"},
+            "mods": {"vip_mode": True, "extract_time": 45, "carry_sprint": True, "garrison_mode": "approach", "garrison_count": 8, "garrison_style": "mixed"},
             "rules": [
                 {"event": "kill_heavy", "cond": "always", "cond_val": 0, "target": "all_players", "action": "heal_pct", "val": 20, "dur": 0, "chance": 100, "cd": 5},
             ],
@@ -152,7 +153,7 @@ OFFICIAL_MODES = [
         "desc": "全程鬼城 + 怒火攻心(12秒不杀掉血) + 敌军受击闪现 + 击杀吸血回血！",
         "color_idx": 4,
         "payload": {
-            "mods": {"tod_mode": "ghost_town", "cranked_sec": 12, "enemy_blink_pct": 25},
+            "mods": {"tod_mode": "ghost_town", "cranked_sec": 12, "enemy_blink_pct": 20},
             "rules": [
                 {"event": "kill", "cond": "always", "cond_val": 0, "target": "self", "action": "heal_pct", "val": 15, "dur": 0, "chance": 100, "cd": 1},
             ],
@@ -284,7 +285,7 @@ OFFICIAL_MODES = [
                 "vip_mode": True, "vip_pick": "kill_leader", "vip_hp_mult": 2.0, "vip_scale": 1.6,
                 "vip_on_death": "transfer", "guard_aura_range": 10, "guard_aura_effect": "dmg_boost",
                 "lives_pool_on": True, "lives_pool": 6, "no_downed": True,
-                "garrison_mode": "approach", "garrison_count": 10, "garrison_style": "mixed",
+                "garrison_mode": "approach", "garrison_count": 8, "garrison_style": "mixed",
             },
         },
     },
@@ -307,7 +308,7 @@ _ATOMS_FUN = [
     ("万物霰弹", {"shotgun_on": True, "shotgun_pellets": 5, "shotgun_dmg": 0.4}, [], "gun"),
     ("连锁殉爆", {"exp_rad_mult": 1.5, "exp_chain": True}, [], "exp"),
     ("治疗弹", {"heal_bullets": True}, [], "ff"),
-    ("迷你小人国", {"p_scale_on": True, "p_scale": 0.6, "enemy_scale": 1.5}, [], "scale"),
+    ("迷你小人国", {"p_scale_on": True, "p_scale": 0.6, "enemy_scale": 1.35}, [], "scale"),
     ("灵魂乱换", {"soul_swap_sec": 45}, [], "squad"),
     ("烫手山芋", {"hot_potato_sec": 30}, [], "squad"),
     ("开局送机甲", {"starter_veh": "walker", "veh_speed_mult": 1.35}, [], "veh"),
@@ -323,14 +324,14 @@ _ATOMS_FUN = [
 ]
 
 _ATOMS_HARDCORE = [
-    ("任务点重甲驻军", {"garrison_mode": "approach", "garrison_count": 14, "garrison_style": "heavy"}, [], "gar"),
+    ("任务点重甲驻军", {"garrison_mode": "approach", "garrison_count": 12, "garrison_style": "heavy"}, [], "gar"),
     ("Boss 提前入侵", {"boss_on": True, "boss_kills": 100, "boss_min_diff": 1, "boss_max": 2}, [], "boss"),
     ("怒火攻心", {"cranked_sec": 15}, [], "surv"),
     ("鲨鱼永动", {"shark_sec": 2, "strat_move_input": True}, [], "surv"),
     ("地板岩浆", {"floor_lava_sec": 30}, [], "lava"),
     ("延迟尸爆", {"corpse_boom": "heavy"}, [], "death"),
     ("死亡分裂", {"death_split": 3}, [], "split"),
-    ("受击闪现怪潮", {"enemy_blink_pct": 30}, [], "blink"),
+    ("受击闪现怪潮", {"enemy_blink_pct": 35}, [], "blink"),
     ("搓招打乱", {"strat_scramble": True, "strat_mistake": "hurt"}, [], "strat_in"),
     ("禁战备光环", {"jammer_aura": "both"}, [], "jam"),
     ("暴风雪停电", {"weather": "blizzard", "blackout_interval": 45}, [], "tod"),
@@ -354,6 +355,7 @@ _ATOMS_ROGUELIKE = [
     ("免费护卫犬", {"free_drone": "guard_dog", "terrain_slow": 0.0}, [], "drone"),
     ("45秒快撤", {"extract_time": 45, "obj_hold_speed": 1.5}, [], "pace"),
     ("击杀王VIP光环", {"vip_mode": True, "vip_pick": "kill_leader", "vip_hp_mult": 3.0, "vip_scale": 1.6, "guard_aura_range": 12, "guard_aura_effect": "dmg_boost"}, [], "vip"),
+    ("更好的战备平衡", {"better_gear_balance": True}, [], "better_balance"),
 ]
 
 _TITLE_PREFIX = {
@@ -364,51 +366,141 @@ _TITLE_PREFIX = {
 }
 
 
-def _atom_has_unavailable(mpatch):
-    for k, v in (mpatch or {}).items():
-        if mr.is_param_unavailable(k) or mr.is_enum_val_unavailable(k, v):
-            return True
+def _control_preset_atoms(style):
+    """按风格从 K01～K29 全部预设构建候选原子（自带 diff / chaos / perf / mutex / buckets）。"""
+    from pages import mod_controls as mc
+    out = []
+    for ctl in mc.CONTROLS:
+        cid = ctl["id"]
+        ctl_mutex = list(ctl.get("mutex") or ())
+        ctl_buckets = list(ctl.get("buckets") or ())
+        for pr in ctl.get("presets") or ():
+            d = float(pr.get("diff", 0.0))
+            ch = float(pr.get("chaos", 0.0))
+            pf = int(pr.get("perf", 0))
+            if style == "fun" and not (ch >= 1.0 and d <= 1.5):
+                continue
+            if style == "hardcore" and not (d >= 1.0):
+                continue
+            if style == "roguelike" and not (d <= 0.5 and ch >= 0.5):
+                continue
+            mutex = list(dict.fromkeys(ctl_mutex + list(pr.get("mutex") or ())))
+            buckets = list(dict.fromkeys(ctl_buckets + list(pr.get("buckets") or ())))
+            out.append({
+                "label": pr["name"],
+                "mods": dict(pr.get("values") or {}),
+                "rules": [],
+                "group": f"ctl_{cid}",
+                "mutex": mutex,
+                "buckets": buckets,
+                "perf": pf,
+                "diff": d,
+                "chaos": ch,
+            })
+    return out
+
+
+def _wrap_legacy_atoms(raw_atoms):
+    out = []
+    for label, mpatch, rlist, grp in raw_atoms:
+        perf = 1 if (mpatch.get("death_split") or mpatch.get("corpse_boom") or mpatch.get("garrison_count", 0) >= 12) else 0
+        out.append({
+            "label": label,
+            "mods": dict(mpatch or {}),
+            "rules": list(rlist or ()),
+            "group": grp,
+            "mutex": [],
+            "buckets": [],
+            "perf": perf,
+            "diff": 0.0,
+            "chaos": 1.0,
+        })
+    return out
+
+
+def _has_random_conflict(mods):
+    m = mr.clean_mods(mods)
+    if mc.controls_conflicts(m):
+        return True
+    if any(lvl == "error" for lvl, _ in mr.detect_conflicts_typed(m)):
+        return True
+    if m.get("k08_bipod_on") and (m.get("k04_never_stop_on") or int(m.get("shark_sec", 0)) > 0):
+        return True
+    if m.get("k09_overheat_on") and m.get("laser_no_heat"):
+        return True
+    if m.get("k24_medic_on") and m.get("heal_bullets"):
+        return True
+    if m.get("k23_self_revive_mode") == "ban" and m.get("auto_revive_downed"):
+        return True
+    if int(m.get("k24_ff_push", 0)) > 0 and (m.get("heal_bullets") or float(m.get("ff_mult", 1.0)) <= 1e-6):
+        return True
+    if int(m.get("k22_death_limit", -1)) == 0 and (int(m.get("k17_grow_hp", 0)) > 0 or int(m.get("k17_grow_scale", 0)) > 0):
+        return True
+    if m.get("k19_patrol_mode") == "off" and (float(m.get("k19_alarm_delay", 0.0)) > 1e-6 or abs(float(m.get("k19_detect", 1.0)) - 1.0) > 1e-6 or m.get("k19_ignore_prone_on")):
+        return True
+    if m.get("lives_pool_on") and (int(m.get("k28_solo_start", 1)) > 1 or int(m.get("k28_solo_cap", 2)) > 2):
+        return True
+    if int(m.get("k13_blind_pct", 0)) > 0 and int(m.get("strat_roulette_sec", 0)) > 0:
+        return True
+    if int(m.get("k24_lone_r", 0)) > 0 and int(m.get("umbilical_max", 0)) > 0 and int(m["k24_lone_r"]) >= int(m["umbilical_max"]):
+        return True
     return False
 
 
-def generate_random_gameplay(style="chaos", count=None, seed=None, allow_boss=True):
+def generate_random_gameplay(style="chaos", count=None, seed=None, allow_boss=True, max_perf=3):
     """
-    一键摇出一套可直接游玩的随机自定义修正参数（自动避开致命冲突、暂不可用项与重复键）。
+    一键摇出一套可直接游玩的随机自定义修正参数：
+    - 融合经典原子 + K01～K29 控件预设 + 「更好的战备平衡」
+    - 严格遵守同控件唯一、mutex 互斥槽唯一、红线桶（buckets）≤ 1、性能分 perf ≤ max_perf、零冲突
     返回 (meta, payload, picked_labels)。
     """
     rng = random.Random(seed)
     if style == "fun":
-        pool = list(_ATOMS_FUN)
+        pool = _wrap_legacy_atoms(_ATOMS_FUN) + _control_preset_atoms("fun")
     elif style == "hardcore":
-        pool = list(_ATOMS_HARDCORE)
+        pool = _wrap_legacy_atoms(_ATOMS_HARDCORE) + _control_preset_atoms("hardcore")
     elif style == "roguelike":
-        pool = list(_ATOMS_ROGUELIKE)
+        pool = _wrap_legacy_atoms(_ATOMS_ROGUELIKE) + _control_preset_atoms("roguelike")
     else:
-        pool = list(_ATOMS_FUN) + list(_ATOMS_HARDCORE) + list(_ATOMS_ROGUELIKE)
+        pool = _wrap_legacy_atoms(_ATOMS_FUN + _ATOMS_HARDCORE + _ATOMS_ROGUELIKE) + _control_preset_atoms("chaos")
 
     rng.shuffle(pool)
     target_n = count or rng.randint(4, 6)
     picked = []
     used_groups = set()
+    used_mutex = set()
+    used_buckets = set()
+    perf_sum = 0
     mods_acc = {}
     rules_acc = []
 
-    for label, mpatch, rlist, grp in pool:
+    for atom in pool:
+        label = atom["label"]
+        mpatch = atom["mods"]
+        rlist = atom["rules"]
+        grp = atom["group"]
         if grp in used_groups:
             continue
-        if _atom_has_unavailable(mpatch):
+        if any(s in used_mutex for s in atom["mutex"]):
+            continue
+        if any(b in used_buckets for b in atom["buckets"]):
+            continue
+        if perf_sum + atom["perf"] > max_perf:
             continue
         if not allow_boss and (mpatch.get("boss_on") or mpatch.get("garrison_style") == "boss"):
             continue
-        # 避免跨组抽取仅重复写入相同键值的原子（如 chaos 下「走动搓招」与「鲨鱼永动」重复写 strat_move_input）
-        if mpatch and not rlist and all(k in mods_acc and mods_acc[k] == v for k, v in mpatch.items()):
+        # 避免跨组抽取仅重复写入相同键值的原子或覆写已写键值
+        if mpatch and not rlist and any(k in mods_acc for k in mpatch):
             continue
-        # 避免与已有项产生严重冲突
+        # 避免与已有项产生严重冲突、互斥槽、红线桶或语义矛盾
         cand_mods = dict(mods_acc)
         cand_mods.update(mpatch)
-        if any("冲突" in w for w in mr.detect_conflicts(cand_mods)):
+        if _has_random_conflict(cand_mods):
             continue
         used_groups.add(grp)
+        used_mutex.update(atom["mutex"])
+        used_buckets.update(atom["buckets"])
+        perf_sum += atom["perf"]
         picked.append(label)
         mods_acc.update(mpatch)
         for r in rlist:

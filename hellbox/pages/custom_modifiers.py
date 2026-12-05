@@ -1169,8 +1169,20 @@ def normalize_payload(payload):
                     d["ov"] = ov
                 out[k] = d
 
-    # 6. mechanics
-    md = mech_diff(p.get("mechanics"))
+    # 6. mechanics（旧侦察兵 boots_* 取出交给 fold_legacy_mods 折算进 K01 / K04，不再保留在 mechanics 中）
+    raw_mech = p.get("mechanics")
+    boots_mech = None
+    if isinstance(raw_mech, dict) and any(k in raw_mech for k in ("boots_on", "boots_stamina", "boots_dmg_taken")):
+        cm_mech = clean_mech(raw_mech)
+        if cm_mech.get("boots_on"):
+            boots_mech = {
+                "boots_on": True,
+                "boots_stamina": cm_mech.get("boots_stamina", True),
+                "boots_dmg_taken": cm_mech.get("boots_dmg_taken", 1.5),
+            }
+    md = mech_diff(raw_mech)
+    for _bk in ("boots_on", "boots_stamina", "boots_dmg_taken"):
+        md.pop(_bk, None)
     if md:
         out["mechanics"] = md
 
@@ -1184,16 +1196,22 @@ def normalize_payload(payload):
     if wd:
         out["world"] = wd
 
-    # 9. mods（V1.20 永久 ID 特性卡片注册表，涵盖 10 大分类上百项扩展玩法）
+    # 9 & 10. mods（永久 ID 特性卡片与控件）+ bindings（自由合体矩阵），先折算侦察兵与全体潜兵五项合体
     from pages import mod_registry as mr
-    md2 = mr.mods_diff(p.get("mods"))
+    md2, bs, _fold_notes = mr.fold_all_players_bindings(p.get("mods"), p.get("bindings"), mech=boots_mech)
     if md2:
         out["mods"] = md2
-
-    # 10. bindings（V1.20 自由合体矩阵：目标 × 词条 × 数值）
-    bs = mr.clean_bindings(p.get("bindings"))
     if bs:
         out["bindings"] = bs
+
+    # 11 & 12. 话题 C：自定义天赋（最多 8 槽）与平台武器改造（39 把公开武器）
+    from pages import custom_perks_spec as cps
+    cperks = cps.clean_custom_perks(p.get("custom_perks"))
+    if cperks:
+        out["custom_perks"] = cperks
+    wmods = cps.clean_weapon_mods(p.get("weapon_mods"))
+    if wmods:
+        out["weapon_mods"] = wmods
 
     return out
 
@@ -1246,9 +1264,23 @@ def _pack_body(payload, meta=None):
     p = normalize_payload(payload)
     body = bytearray()
 
-    # 节位图（16-bit varint）：
+    # 节位图（varint，支持 >16 位）：
     # 0: meta, 1: player, 2: enemy, 3: spawn, 4: weapon,
-    # 5..9: strat_blue/red/green/vehicle/yellow, 10: mechanics, 11: rules
+    # 5..9: strat_blue/red/green/vehicle/yellow, 10: mechanics, 11: rules,
+    # 12: world, 13: mods(pid<1000), 14: rules_v2, 15: bindings, 16: controls(pid>=1000)
+    from pages import mod_registry as mr
+    old_mods = {}
+    ctl_mods = {}
+    if "mods" in p:
+        for k, v in p["mods"].items():
+            meta2 = mr.PARAM_BY_KEY.get(k)
+            if not meta2:
+                continue
+            if meta2["id"] >= 1000:
+                ctl_mods[k] = v
+            else:
+                old_mods[k] = v
+
     mask = 0
     if meta and (meta.get("name") or meta.get("desc") or meta.get("color_idx", 0)):
         mask |= 1 << 0
@@ -1271,10 +1303,16 @@ def _pack_body(payload, meta=None):
         mask |= (1 << 14) if has_v2 else (1 << 11)
     if "world" in p:
         mask |= 1 << 12
-    if "mods" in p:
+    if old_mods:
         mask |= 1 << 13
     if "bindings" in p:
         mask |= 1 << 15
+    if ctl_mods:
+        mask |= 1 << 16
+    if "custom_perks" in p:
+        mask |= 1 << 17
+    if "weapon_mods" in p:
+        mask |= 1 << 18
 
     _put_varint(body, mask)
 
@@ -1349,9 +1387,7 @@ def _pack_body(payload, meta=None):
                 _put_varint(body, WORLD_ENUMS[k].index(v))
 
     if mask & (1 << 13):
-        from pages import mod_registry as mr
-        md2 = p["mods"]
-        items = sorted(md2.items(), key=lambda kv: mr.PARAM_BY_KEY[kv[0]]["id"])
+        items = sorted(old_mods.items(), key=lambda kv: mr.PARAM_BY_KEY[kv[0]]["id"])
         _put_varint(body, len(items))
         for k, v in items:
             meta2 = mr.PARAM_BY_KEY[k]
@@ -1382,7 +1418,6 @@ def _pack_body(payload, meta=None):
             _put_varint(body, r["cd"])
 
     if mask & (1 << 15):
-        from pages import mod_registry as mr
         bs = p["bindings"]
         _put_varint(body, len(bs))
         for b in bs:
@@ -1395,6 +1430,96 @@ def _pack_body(payload, meta=None):
                 _put_f100(body, b["val"])
             else:
                 _put_varint(body, int(b["val"]))
+
+    if mask & (1 << 16):
+        # 节位 16：控件字段（pid >= 1000），每条自带 1 字节类型码以便向前兼容跳过未知 pid
+        # 类型码：0=bool, 1=int(zigzag), 2=f100, 3=enum(varint 选项序号), 4=str
+        items = sorted(ctl_mods.items(), key=lambda kv: mr.PARAM_BY_KEY[kv[0]]["id"])
+        _put_varint(body, len(items))
+        for k, v in items:
+            meta2 = mr.PARAM_BY_KEY[k]
+            _put_varint(body, meta2["id"])
+            typ = meta2["type"]
+            if typ == "bool":
+                body.append(0)
+                body.append(1 if v else 0)
+            elif typ == "int":
+                body.append(1)
+                _put_zigzag(body, int(v))
+            elif typ == "f100":
+                body.append(2)
+                _put_f100(body, v)
+            elif typ == "enum":
+                opts = [o[0] for o in meta2["opts"]]
+                body.append(3)
+                _put_varint(body, opts.index(v))
+            else:
+                body.append(4)
+                _put_str(body, str(v))
+
+    if mask & (1 << 17):
+        # 节位 17：自定义天赋段（长度前缀 + 版本字节 + 自描述词条类型码，老解码器天然静默忽略）
+        from pages import custom_perks_spec as cps
+        sec = bytearray()
+        sec.append(1)  # ver = 1
+        perks = p["custom_perks"]
+        _put_varint(sec, len(perks))
+        for pk in perks:
+            sec.append(int(pk["icon"]) & 0xFF)
+            _put_str(sec, pk["name"])
+            _put_str(sec, pk.get("desc") or "")
+            affs = sorted(pk["affixes"].items(), key=lambda kv: cps.PERK_AFFIX_BY_KEY[kv[0]]["id"])
+            _put_varint(sec, len(affs))
+            for ak, av in affs:
+                aspec = cps.PERK_AFFIX_BY_KEY[ak]
+                _put_varint(sec, aspec["id"])
+                typ = aspec["type"]
+                if typ == "bool":
+                    sec.append(0)
+                    sec.append(1 if av else 0)
+                elif typ == "int":
+                    sec.append(1)
+                    _put_zigzag(sec, int(av))
+                elif typ == "f100":
+                    sec.append(2)
+                    _put_f100(sec, av)
+                elif typ == "enum":
+                    opts = [o[0] for o in aspec["opts"]]
+                    sec.append(3)
+                    _put_varint(sec, opts.index(av))
+        _put_varint(body, len(sec))
+        body.extend(sec)
+
+    if mask & (1 << 18):
+        # 节位 18：平台武器改造段（长度前缀 + 版本字节 + 自描述词条类型码，老解码器天然静默忽略）
+        from pages import custom_perks_spec as cps
+        sec = bytearray()
+        sec.append(1)  # ver = 1
+        witems = sorted(p["weapon_mods"].items(), key=lambda kv: cps.WEAPON_BY_KEY[kv[0]]["id"])
+        _put_varint(sec, len(witems))
+        for wk, mods in witems:
+            _put_varint(sec, cps.WEAPON_BY_KEY[wk]["id"])
+            mitems = sorted(mods.items(), key=lambda kv: cps.WEAPON_MOD_BY_KEY[kv[0]]["id"])
+            _put_varint(sec, len(mitems))
+            for mk, mv in mitems:
+                mspec = cps.WEAPON_MOD_BY_KEY[mk]
+                _put_varint(sec, mspec["id"])
+                typ = mspec["type"]
+                if typ == "bool":
+                    sec.append(0)
+                    sec.append(1 if mv else 0)
+                elif typ == "int":
+                    sec.append(1)
+                    _put_zigzag(sec, int(mv))
+                elif typ == "f100":
+                    sec.append(2)
+                    _put_f100(sec, mv)
+                elif typ == "enum":
+                    opts = [o[0] for o in mspec["opts"]]
+                    sec.append(3)
+                    _put_varint(sec, opts.index(mv))
+        _put_varint(body, len(sec))
+        body.extend(sec)
 
     return bytes(body)
 
@@ -1523,7 +1648,22 @@ def _unpack_body(body):
             pid, pos = _get_varint(body, pos)
             meta2 = mr.PARAM_BY_ID.get(pid)
             if not meta2:
-                raise ValueError(T("未知永久参数 ID={0}（请升级 HellBox）", pid))
+                # 第 13 节老格式不带类型字节：已退役 pid 查 RETIRED_PARAMS 按类型读完丢弃；
+                # 未登记的未知 pid 无法确定字节长度，是唯一不能安静跳过的情况。
+                rtyp = mr.RETIRED_PARAMS.get(pid)
+                if not rtyp:
+                    raise ValueError(T("未知永久参数 ID={0}（请升级 HellBox）", pid))
+                if rtyp == "bool":
+                    if pos >= len(body):
+                        raise ValueError("扩展玩法段不完整")
+                    pos += 1
+                elif rtyp == "int" or rtyp == "enum":
+                    _, pos = _get_varint(body, pos)
+                elif rtyp == "f100":
+                    _, pos = _get_f100(body, pos)
+                else:
+                    raise ValueError(T("未知永久参数 ID={0}（请升级 HellBox）", pid))
+                continue
             key = meta2["key"]
             typ = meta2["type"]
             if typ == "bool":
@@ -1538,9 +1678,8 @@ def _unpack_body(body):
             elif typ == "enum":
                 eidx, pos = _get_varint(body, pos)
                 opts = [o[0] for o in meta2["opts"]]
-                if eidx >= len(opts):
-                    raise ValueError("扩展玩法枚举值越界")
-                md2[key] = opts[eidx]
+                if eidx < len(opts):
+                    md2[key] = opts[eidx]
         p["mods"] = md2
 
     if mask & (1 << 14):
@@ -1584,14 +1723,187 @@ def _unpack_body(body):
             eid, pos = _get_varint(body, pos)
             tspec = mr.BIND_TARGET_BY_ID.get(tid)
             espec = mr.BIND_EFFECT_BY_ID.get(eid)
-            if not tspec or not espec:
-                raise ValueError(T("未知自由合体项 T={0}/E={1}（请升级 HellBox）", tid, eid))
+            if not espec:
+                rtyp = mr.RETIRED_BIND_EFFECTS.get(eid)
+                if not rtyp:
+                    raise ValueError(T("未知自由合体项 T={0}/E={1}（请升级 HellBox）", tid, eid))
+                if rtyp == "f100":
+                    _, pos = _get_f100(body, pos)
+                else:
+                    _, pos = _get_varint(body, pos)
+                continue
             if espec[3] == "f100":
                 val, pos = _get_f100(body, pos)
             else:
                 val, pos = _get_varint(body, pos)
-            bs.append({"target": tspec[1], "effect": espec[1], "val": val})
-        p["bindings"] = mr.clean_bindings(bs)
+            if tspec:
+                bs.append({"target": tspec[1], "effect": espec[1], "val": val})
+        p["bindings"] = bs
+
+    if mask & (1 << 16):
+        from pages import mod_registry as mr
+        _tmap = {"bool": 0, "int": 1, "f100": 2, "enum": 3, "str": 4}
+        nc, pos = _get_varint(body, pos)
+        md_ctl = dict(p.get("mods") or {})
+        for _ in range(nc):
+            pid, pos = _get_varint(body, pos)
+            if pos >= len(body):
+                raise ValueError("控件段不完整")
+            tcode = body[pos]
+            pos += 1
+            if tcode == 0:
+                if pos >= len(body):
+                    raise ValueError("控件段不完整")
+                raw_v = body[pos] != 0
+                pos += 1
+            elif tcode == 1:
+                raw_v, pos = _get_zigzag(body, pos)
+            elif tcode == 2:
+                raw_v, pos = _get_f100(body, pos)
+            elif tcode == 3:
+                raw_v, pos = _get_varint(body, pos)
+            elif tcode == 4:
+                raw_v, pos = _get_str(body, pos)
+            else:
+                raise ValueError(T("未知控件字段类型码={0}（请升级 HellBox）", tcode))
+            meta2 = mr.PARAM_BY_ID.get(pid)
+            if not meta2:
+                continue
+            if _tmap.get(meta2["type"]) != tcode:
+                continue
+            if tcode == 3:
+                opts = [o[0] for o in (meta2.get("opts") or ())]
+                if raw_v < 0 or raw_v >= len(opts):
+                    continue
+                val = opts[raw_v]
+            else:
+                val = raw_v
+                rng = meta2.get("range")
+                if rng and tcode in (1, 2):
+                    lo, hi = rng[0], rng[1]
+                    if val < lo - 1e-6 or val > hi + 1e-6:
+                        continue
+            md_ctl[meta2["key"]] = val
+        p["mods"] = md_ctl
+
+    if mask & (1 << 17):
+        from pages import custom_perks_spec as cps
+        seg_len, pos = _get_varint(body, pos)
+        seg_end = pos + seg_len
+        if seg_end > len(body):
+            raise ValueError("自定义天赋段不完整")
+        spos = pos
+        pos = seg_end
+        if spos < seg_end:
+            sver = body[spos]
+            spos += 1
+            if sver == 1:
+                _tmap = {"bool": 0, "int": 1, "f100": 2, "enum": 3}
+                n_perks, spos = _get_varint(body, spos)
+                perks = []
+                for _ in range(n_perks):
+                    if spos >= seg_end:
+                        break
+                    icon_idx = body[spos]
+                    spos += 1
+                    pname, spos = _get_str(body, spos)
+                    pdesc, spos = _get_str(body, spos)
+                    n_aff, spos = _get_varint(body, spos)
+                    affixes = {}
+                    for _ in range(n_aff):
+                        aid, spos = _get_varint(body, spos)
+                        if spos >= seg_end:
+                            break
+                        tcode = body[spos]
+                        spos += 1
+                        if tcode == 0:
+                            if spos >= seg_end:
+                                break
+                            raw_v = body[spos] != 0
+                            spos += 1
+                        elif tcode == 1:
+                            raw_v, spos = _get_zigzag(body, spos)
+                        elif tcode == 2:
+                            raw_v, spos = _get_f100(body, spos)
+                        elif tcode == 3:
+                            raw_v, spos = _get_varint(body, spos)
+                        elif tcode == 4:
+                            raw_v, spos = _get_str(body, spos)
+                        else:
+                            spos = seg_end
+                            break
+                        aspec = cps.PERK_AFFIX_BY_ID.get(aid)
+                        if not aspec or _tmap.get(aspec["type"]) != tcode:
+                            continue
+                        if tcode == 3:
+                            opts = [o[0] for o in aspec["opts"]]
+                            if 0 <= raw_v < len(opts):
+                                affixes[aspec["key"]] = opts[raw_v]
+                        else:
+                            affixes[aspec["key"]] = raw_v
+                    perks.append({"icon": icon_idx, "name": pname, "desc": pdesc, "affixes": affixes})
+                cperks = cps.clean_custom_perks(perks)
+                if cperks:
+                    p["custom_perks"] = cperks
+
+    if mask & (1 << 18):
+        from pages import custom_perks_spec as cps
+        seg_len, pos = _get_varint(body, pos)
+        seg_end = pos + seg_len
+        if seg_end > len(body):
+            raise ValueError("武器改造段不完整")
+        spos = pos
+        pos = seg_end
+        if spos < seg_end:
+            sver = body[spos]
+            spos += 1
+            if sver == 1:
+                _tmap = {"bool": 0, "int": 1, "f100": 2, "enum": 3}
+                n_weps, spos = _get_varint(body, spos)
+                wmods = {}
+                for _ in range(n_weps):
+                    if spos >= seg_end:
+                        break
+                    wid, spos = _get_varint(body, spos)
+                    n_m, spos = _get_varint(body, spos)
+                    wmeta = cps.WEAPON_BY_ID.get(wid)
+                    cur_m = {}
+                    for _ in range(n_m):
+                        mid, spos = _get_varint(body, spos)
+                        if spos >= seg_end:
+                            break
+                        tcode = body[spos]
+                        spos += 1
+                        if tcode == 0:
+                            if spos >= seg_end:
+                                break
+                            raw_v = body[spos] != 0
+                            spos += 1
+                        elif tcode == 1:
+                            raw_v, spos = _get_zigzag(body, spos)
+                        elif tcode == 2:
+                            raw_v, spos = _get_f100(body, spos)
+                        elif tcode == 3:
+                            raw_v, spos = _get_varint(body, spos)
+                        elif tcode == 4:
+                            raw_v, spos = _get_str(body, spos)
+                        else:
+                            spos = seg_end
+                            break
+                        mspec = cps.WEAPON_MOD_BY_ID.get(mid)
+                        if not mspec or _tmap.get(mspec["type"]) != tcode:
+                            continue
+                        if tcode == 3:
+                            opts = [o[0] for o in mspec["opts"]]
+                            if 0 <= raw_v < len(opts):
+                                cur_m[mspec["key"]] = opts[raw_v]
+                        else:
+                            cur_m[mspec["key"]] = raw_v
+                    if wmeta and cur_m:
+                        wmods[wmeta["key"]] = cur_m
+                cleaned_w = cps.clean_weapon_mods(wmods)
+                if cleaned_w:
+                    p["weapon_mods"] = cleaned_w
 
     return meta, normalize_payload(p)
 
@@ -1729,7 +2041,7 @@ def modifier_scope(payload):
     """
     from pages import mod_registry as mr
     p = normalize_payload(payload)
-    if any(k in p for k in ("player", "weapon", "strat_blue", "strat_red", "strat_green", "strat_vehicle", "strat_yellow")):
+    if any(k in p for k in ("player", "weapon", "strat_blue", "strat_red", "strat_green", "strat_vehicle", "strat_yellow", "custom_perks", "weapon_mods")):
         return "self"
     for k in (p.get("mechanics") or {}):
         if k not in HOST_ONLY_MECH_KEYS:
@@ -1781,6 +2093,10 @@ def auto_name(payload):
         tags.append(tr("鬼城"))
     elif m.get("env_mode") == "blackout":
         tags.append(tr("周期停电"))
+    if p.get("custom_perks"):
+        tags.append(T("{0} 个自定义天赋", len(p["custom_perks"])))
+    if p.get("weapon_mods"):
+        tags.append(T("{0} 把武器改造", len(p["weapon_mods"])))
     if p.get("bindings"):
         tags.append(T("{0} 项合体", len(p["bindings"])))
     if p.get("rules"):
@@ -1829,6 +2145,19 @@ def describe_modifier(payload):
             lines.append(tr(zh) + tr("：") + strat_editor.summary(p[k]))
     if "mechanics" in p:
         lines.append(tr("机制：") + mech_summary(p["mechanics"]))
+    if p.get("custom_perks"):
+        from pages import custom_perks_spec as cps
+        pk_parts = [f"{pk['name']} ({cps.perk_auto_desc(pk)})" for pk in p["custom_perks"]]
+        lines.append(tr("自定义天赋：") + tr("；").join(pk_parts))
+    if p.get("weapon_mods"):
+        from pages import custom_perks_spec as cps
+        wm_parts = []
+        for wk, mods in p["weapon_mods"].items():
+            wmeta = cps.WEAPON_BY_KEY.get(wk)
+            wname = wmeta["zh"] if wmeta else wk
+            mstr = tr("、").join(cps.format_weapon_mod(mk, mv) for mk, mv in mods.items())
+            wm_parts.append(f"{wname} ({mstr})")
+        lines.append(tr("武器改造：") + tr("；").join(wm_parts))
     for b in (p.get("bindings") or []):
         lines.append(tr("合体：") + mr.binding_text(b))
     for r in (p.get("rules") or []):
@@ -1938,6 +2267,8 @@ def merge_payloads(payloads):
     mods_acc = dict(mr.DEFAULT_MODS)
     bindings_acc = []
     rules_acc = []
+    custom_perks_acc = []
+    weapon_mods_acc = {}
     for raw in payloads:
         p = normalize_payload(raw)
         if "player" in p:
@@ -1968,6 +2299,29 @@ def merge_payloads(payloads):
             for r in p["rules"]:
                 if len(rules_acc) < MAX_RULES * 2:
                     rules_acc.append(copy.deepcopy(r))
+        if "custom_perks" in p:
+            from pages import custom_perks_spec as cps
+            for pk in p["custom_perks"]:
+                if len(custom_perks_acc) >= cps.MAX_CUSTOM_PERKS:
+                    break
+                replaced = False
+                for i, cur in enumerate(custom_perks_acc):
+                    if cur.get("name") == pk.get("name"):
+                        custom_perks_acc[i] = copy.deepcopy(pk)
+                        replaced = True
+                        break
+                if not replaced:
+                    custom_perks_acc.append(copy.deepcopy(pk))
+        if "weapon_mods" in p:
+            from pages import custom_perks_spec as cps
+            for wk, mods in p["weapon_mods"].items():
+                dst = weapon_mods_acc.setdefault(wk, {})
+                for mk, mv in mods.items():
+                    mspec = cps.WEAPON_MOD_BY_KEY.get(mk)
+                    if mspec and mspec["type"] == "f100" and mk in dst:
+                        dst[mk] = round(float(dst[mk]) * float(mv), 2)
+                    else:
+                        dst[mk] = mv
 
     md = mech_diff(mech_acc)
     if md:
@@ -1984,6 +2338,16 @@ def merge_payloads(payloads):
     r2 = clean_rules(rules_acc, limit=MAX_RULES * 2, dedup=True)
     if r2:
         out["rules"] = r2
+    if custom_perks_acc:
+        from pages import custom_perks_spec as cps
+        cp2 = cps.clean_custom_perks(custom_perks_acc)
+        if cp2:
+            out["custom_perks"] = cp2
+    if weapon_mods_acc:
+        from pages import custom_perks_spec as cps
+        wm2 = cps.clean_weapon_mods(weapon_mods_acc)
+        if wm2:
+            out["weapon_mods"] = wm2
     return out
 
 
@@ -2004,16 +2368,15 @@ OFFICIAL_SPECS = [
     ("off_marksman", "精确打击", "只有打中弱点才有伤害，打中加倍", 3,
      {"mechanics": {"marksman_on": True}}, ("event", "marksman")),
     ("off_boots", "侦察兵", "自带心肺加速器，但受到伤害 +50%", 2,
-     {"mechanics": {"boots_on": True}}, ("event", "super_boots")),
+     {"mods": {"k01_dmg_in": 1.5, "k04_inf_stamina_on": True}}, ("event", "super_boots")),
     ("off_wga", "以牙还牙", "你打到队友的伤害，同样打回你自己", 3,
      {"mechanics": {"wga_on": True}}, ("event", "what_goes_around")),
-    ("off_saber", "军刀", "把副武器替换为军刀", 4,
-     {"mechanics": {"sidearm": "saber"}}, ("event", "sidearm_saber")),
     ("off_boss_invasion", "Boss 入侵", "≥N12 关卡每杀 200 敌人出现阵营 Boss", 3,
      {"mechanics": {"boss_on": True}}, ("event", "boss_invasion")),
-    ("off_blackout", "周期停电", "每 60 秒全图停电 20 秒", 4,
-     {"mechanics": {"env_mode": "blackout"}}, None),
+    ("off_better_gear_balance", "更好的战备平衡", "重做武器/载具/炮台/战备与天赋，新增 6 项专属天赋", 1,
+     {"mods": {"better_gear_balance": True}}, None),
 ]
+RETIRED_OFFICIAL_IDS = {"off_saber", "off_blackout"}
 OFFICIAL_IDS = {row[0] for row in OFFICIAL_SPECS}
 OFFICIAL_BY_ID = {row[0]: row for row in OFFICIAL_SPECS}
 LEGACY_TO_OFFICIAL = {row[5]: row[0] for row in OFFICIAL_SPECS if row[5] is not None}
@@ -2063,7 +2426,8 @@ def _legacy_enabled_from_play():
 
 
 def ensure_official_cards(path=None, migrate_play=True, write=True):
-    """首次升级时生成官方卡并一次性把 play.txt 旧内置玩法迁到官方卡（保留备份；不碰 split 与 better_loadout）。"""
+    """首次升级时生成官方卡并一次性把 play.txt 旧内置玩法迁到官方卡（保留备份；不碰 split 与 better_loadout）；
+    后续版本新增的官方卡会按 official_seen 增量补入一次（用户主动删除过的不再强加）。"""
     fp = Path(path) if path else FILE
     raw = None
     try:
@@ -2071,7 +2435,34 @@ def ensure_official_cards(path=None, migrate_play=True, write=True):
     except (OSError, ValueError):
         raw = None
     if isinstance(raw, dict) and raw.get("official_init"):
-        return load_library(fp), False
+        existing = load_library(fp)
+        cleaned = [it for it in existing if it.get("id") not in RETIRED_OFFICIAL_IDS]
+        removed_retired = len(cleaned) != len(existing)
+        seen_officials = raw.get("official_seen")
+        if not isinstance(seen_officials, list):
+            # 老版本尚无 official_seen：视原官方卡已发放过，仅补发后续新增官方卡
+            seen_set = set(OFFICIAL_IDS) - {"off_better_gear_balance"}
+        else:
+            seen_set = set(seen_officials)
+        missing_new = [oid for oid, *_ in OFFICIAL_SPECS if oid not in seen_set]
+        if not missing_new and not removed_retired:
+            return cleaned, False
+        existing_ids = {it["id"] for it in cleaned}
+        add_cards = [c for c in official_cards() if c["id"] in missing_new and c["id"] not in existing_ids]
+        if add_cards:
+            officials = [it for it in cleaned if it.get("id") in OFFICIAL_IDS]
+            customs = [it for it in cleaned if it.get("id") not in OFFICIAL_IDS]
+            order = {row[0]: i for i, row in enumerate(OFFICIAL_SPECS)}
+            officials = sorted(officials + add_cards, key=lambda it: order.get(it["id"], 999))
+            merged = (officials + customs)[:MAX_ITEMS]
+        else:
+            merged = cleaned
+        if write:
+            try:
+                save_library(merged, fp)
+            except OSError:
+                return merged, False
+        return merged, bool(add_cards or removed_retired)
 
     existing = load_library(fp)
     on_ids = set()
@@ -2174,7 +2565,10 @@ def save_library(items, path=None):
     fp.parent.mkdir(parents=True, exist_ok=True)
     safe_write.write_text(
         fp,
-        json.dumps({"version": 1, "official_init": True, "items": items[:MAX_ITEMS]}, ensure_ascii=False, indent=1),
+        json.dumps(
+            {"version": 1, "official_init": True, "official_seen": sorted(OFFICIAL_IDS), "items": items[:MAX_ITEMS]},
+            ensure_ascii=False, indent=1,
+        ),
         crlf=True,
     )
 

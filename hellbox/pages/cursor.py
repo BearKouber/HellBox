@@ -1,10 +1,11 @@
 """
 指针页：调整指针颜色、不透明度和黑边，实时预览；设置只在安装或恢复时保存。
 """
-from PySide6.QtCore import QRect
-from PySide6.QtGui import QColor, QImage, QPixmap
+from PySide6.QtCore import QPointF, QRect
+from PySide6.QtGui import QColor, QImage, QPen, QPixmap, QRadialGradient
 from PySide6.QtWidgets import QColorDialog, QGridLayout, QWidget
 
+import aura_ring_mod
 import cursor_mod
 import ui
 from pages.base import Page
@@ -100,13 +101,48 @@ class Tile(QWidget):
                 p.drawPixmap(2, 2, self.pm)
 
 
+class RingPreviewTile(QWidget):
+    """在雪地/沙地/暗处底色上实时预览敌人地面光圈的柔和发光效果。"""
+
+    def __init__(self, bg, rgb):
+        super().__init__()
+        self.bg = bg
+        self.rgb = tuple(rgb)
+        self.setFixedSize(68, 68)
+
+    def set_color(self, rgb):
+        self.rgb = tuple(rgb)
+        self.update()
+
+    def paintEvent(self, _e):
+        with ui.painter(self) as p:
+            p.fillRect(self.rect(), ui.qc(ui.INK))
+            p.fillRect(QRect(2, 2, self.width() - 4, self.height() - 4), QColor(*self.bg))
+            cx, cy = self.width() / 2.0, self.height() / 2.0
+            r, g, b = self.rgb
+            # 外圈柔和光晕（贴合原版 1d62 光圈质感）
+            grad = QRadialGradient(QPointF(cx, cy), 28.0)
+            grad.setColorAt(0.0, QColor(r, g, b, 0))
+            grad.setColorAt(0.62, QColor(r, g, b, 30))
+            grad.setColorAt(0.82, QColor(min(255, r + 50), min(255, g + 50), min(255, b + 50), 215))
+            grad.setColorAt(0.93, QColor(r, g, b, 125))
+            grad.setColorAt(1.0, QColor(r, g, b, 0))
+            p.setPen(ui.Qt.PenStyle.NoPen)
+            p.setBrush(grad)
+            p.drawEllipse(QPointF(cx, cy), 28.0, 28.0)
+            # 内环细亮圈
+            p.setBrush(ui.Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(QColor(min(255, r + 70), min(255, g + 70), min(255, b + 70), 190), 1.6))
+            p.drawEllipse(QPointF(cx, cy), 22.0, 22.0)
+
+
 CURSOR_STATE = {"on": ("已替换", ui.GOOD), "old": ("待更新", ui.WARN), "off": ("原版", ui.MUTED),
                 "unknown": ("无法识别", ui.BAD)}
 
 
 class CursorPage(Page):
     key = "cursor"
-    tab = "指针"
+    tab = "指针与光圈"
     when = "要先关游戏 · 装好后重新打开游戏生效"
     when_color = ui.DISABLED
 
@@ -178,7 +214,51 @@ class CursorPage(Page):
         self.pv_note = pv.add(ui.text(pv.body, "", muted=True, size=9), top=10)
 
         self.view.row(card, pv, weights=(5, 4))
+
+        # ---- 下：光环 / 冠军怪地面光圈颜色（与指针同做法，单独打包敌人光圈粒子，不动电塔）
+        acfg = aura_ring_mod.load()
+        self.ring_color = tuple(acfg["color"])
+        ring_card = ui.Card(self.view, "AURA RING", "光环与冠军怪光圈颜色", fill=ui.SKY)
+        self._label(ring_card, "地面光圈颜色（只改敌人光环与冠军怪，不动电塔）")
+        rsw, rswl = ui.hbox()
+        self.ring_swatches = []
+        for _name, rgb in aura_ring_mod.PRESETS.items():
+            s = Swatch(rgb, self.set_ring_color)
+            rswl.addWidget(s)
+            rswl.addSpacing(4)
+            self.ring_swatches.append(s)
+        self.ring_custom = Swatch(self.ring_color, lambda _c: self.pick_ring_color())
+        rswl.addSpacing(4)
+        rswl.addWidget(self.ring_custom)
+        rswl.addSpacing(10)
+        self.btn_ring_pick = ui.Button(None, "自选", self.pick_ring_color, padx=10, pady=2, font=ui.f_zh(9, True))
+        rswl.addWidget(self.btn_ring_pick, 0, ui.Qt.AlignmentFlag.AlignVCenter)
+        rswl.addStretch(1)
+        ring_card.add(rsw)
+
+        self.btn_ring_install = ui.Button(None, "应用光圈颜色", self.install_ring, kind="primary")
+        self.btn_ring_restore = ui.Button(None, "恢复原版蓝", self.restore_ring)
+        ring_card.add(ui.line(self.btn_ring_install, 14, self.btn_ring_restore), top=14)
+        self.ring_state_lab = ring_card.add(ui.text(ring_card.body, "", muted=True, size=9), top=8)
+
+        rpv = ui.Card(self.view, "RING PREVIEW", "光圈预览", fill=ui.YELLOW)
+        rgw = QWidget()
+        rgrid = QGridLayout(rgw)
+        rgrid.setContentsMargins(0, 0, 0, 0)
+        rgrid.setHorizontalSpacing(10)
+        rgrid.setVerticalSpacing(6)
+        self.ring_tiles = []
+        for c, (name, bg) in enumerate(GROUNDS):
+            rgrid.addWidget(ui.Label(name, font=ui.f_zh(9, True), fg=ui.MUTED), 0, c, ui.Qt.AlignmentFlag.AlignCenter)
+            rt = RingPreviewTile(bg, self.ring_color)
+            rgrid.addWidget(rt, 1, c)
+            self.ring_tiles.append(rt)
+        rpv.add(rgw, align=ui.CENTER)
+        rpv.add(ui.text(rpv.body, "保持与游戏原版电塔光圈一致的柔和发光画风。", muted=True, size=9), top=8)
+
+        self.view.row(ring_card, rpv, weights=(5, 4))
         self.update_labels()
+        self.update_ring_ui()
         self.app.bg(cursor_mod.load_textures, self._loaded)
 
     def _label(self, card, s):
@@ -253,6 +333,39 @@ class CursorPage(Page):
 
         self.app.run(action, working="正在恢复原版指针…")
 
+    def set_ring_color(self, rgb):
+        self.ring_color = tuple(rgb)
+        self.update_ring_ui()
+
+    def pick_ring_color(self):
+        c = QColorDialog.getColor(QColor(*self.ring_color), self.app, "选光圈颜色")
+        if c.isValid():
+            self.set_ring_color((c.red(), c.green(), c.blue()))
+
+    def update_ring_ui(self):
+        for s in self.ring_swatches:
+            s.draw(s.rgb == self.ring_color)
+        custom = self.ring_color not in [s.rgb for s in self.ring_swatches]
+        self.ring_custom.rgb = self.ring_color
+        self.ring_custom.draw(True)
+        self.ring_custom.setVisible(custom)
+        for rt in self.ring_tiles:
+            rt.set_color(self.ring_color)
+
+    def install_ring(self):
+        col = list(self.ring_color)
+
+        def action():
+            return aura_ring_mod.install(col)
+
+        self.app.run(action, working="正在打包敌人光圈颜色…")
+
+    def restore_ring(self):
+        def action():
+            return aura_ring_mod.restore()
+
+        self.app.run(action, working="正在恢复原版蓝色光圈…")
+
     def sync(self):
         running = bool(self.app.state["running"])
         ok = not self.app.busy and not running and cursor_mod.ready()
@@ -262,3 +375,9 @@ class CursorPage(Page):
         self.hint.setVisible(running)
         text, color = CURSOR_STATE.get(self.app.state.get("cursor"), ("…", ui.MUTED))
         self.state_lab.config(text=T("现在：{0}", tr(text)), fg=color)
+        ring_ok = not self.app.busy and not running
+        self.btn_ring_install.set_enabled(ring_ok)
+        rst = aura_ring_mod.status()
+        self.btn_ring_restore.set_enabled(ring_ok and rst != "off")
+        rtext, rcol = CURSOR_STATE.get(rst, ("…", ui.MUTED))
+        self.ring_state_lab.config(text=T("光圈状态：{0}", tr(rtext)), fg=rcol)

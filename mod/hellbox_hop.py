@@ -41,6 +41,8 @@ SPEC = [
     ("net_conflict_show", "toggle", True, None),
     # ── 显示：简化 HUD（src/hellbox_8p.lua 读；2026-12-01 用户要：默认关闭即常驻显示所有人完整 HUD，开启后仅显示自己与右上角阵亡队友、按 Tab 展开全部）──
     ("simple_hud", "toggle", False, None),
+    # ── 显示：多人置中地图 HUD 不透明度（src/hellbox_8p.lua 读；10%～100%，默认 40%）──
+    ("center_map_opacity", "number", 40, (10, 100, 5)),
     # ── 显示：关闭画面震动（src/hellbox_no_shake.lua 读；2026-12-01 用户要：关闭爆炸/炮击/开火等镜头画面震动，热生效）──
     ("no_screen_shake", "toggle", False, None),
 ]
@@ -77,8 +79,11 @@ def load():
         cached = json.loads(HUD_CACHE.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         cached = None
-    if isinstance(cached, dict) and isinstance(cached.get("simple_hud"), bool):
-        data["simple_hud"] = cached["simple_hud"]
+    if isinstance(cached, dict):
+        if isinstance(cached.get("simple_hud"), bool):
+            data["simple_hud"] = cached["simple_hud"]
+        if isinstance(cached.get("center_map_opacity"), (int, float)) and not isinstance(cached.get("center_map_opacity"), bool):
+            data["center_map_opacity"] = cached["center_map_opacity"]
     out = {key: _clean(key, data.get(key, DEFAULT[key])) for key in DEFAULT}
     # 2026-12-03 决定：潜兵调亮固定 200%，鬼城三盏灯固定默认亮度（80/30/100）并随鬼城开
     out["self_bright_percent"] = 200
@@ -100,7 +105,10 @@ def save(changes):
     safe_write.write_text(FILE, json.dumps(data, ensure_ascii=False, indent=2) + "\n", crlf=True)
     try:
         HUD_CACHE.parent.mkdir(parents=True, exist_ok=True)
-        safe_write.write_text(HUD_CACHE, json.dumps({"simple_hud": data["simple_hud"]}) + "\n")
+        safe_write.write_text(HUD_CACHE, json.dumps({
+            "simple_hud": data["simple_hud"],
+            "center_map_opacity": data["center_map_opacity"],
+        }) + "\n")
     except OSError:
         pass  # 只是另存一份，写不了不影响设置本身
     return data

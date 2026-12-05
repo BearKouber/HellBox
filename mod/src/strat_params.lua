@@ -59,6 +59,8 @@ do
 	end
 
 	G.saved = G.saved or setmetatable({}, { __mode = "k" })
+	G.ctl = G.ctl or { strats = {}, units = {} }
+	G.ctl_sig = G.ctl_sig or ""
 	G.result = G.result or {}
 	G.errors = G.errors or 0
 	G.last = G.last or -100
@@ -196,6 +198,241 @@ do
 		return v
 	end
 
+	local function clone_val(val, seen)
+		if type(val) ~= "table" then
+			return val
+		end
+
+		seen = seen or {}
+
+		if seen[val] then
+			return seen[val]
+		end
+
+		local copy = {}
+
+		seen[val] = copy
+
+		for k, v in pairs(val) do
+			copy[clone_val(k, seen)] = clone_val(v, seen)
+		end
+
+		return copy
+	end
+
+	local function serialize_val(v, depth)
+		depth = depth or 0
+
+		if depth > 8 then
+			return "..."
+		end
+
+		local tv = type(v)
+
+		if tv == "nil" then
+			return "nil"
+		elseif tv == "boolean" then
+			return v and "T" or "F"
+		elseif tv == "number" then
+			return string.format("%.6g", v)
+		elseif tv == "string" then
+			return string.format("%q", v)
+		elseif tv == "table" then
+			if type(v.sig) == "string" then
+				return "S:" .. v.sig
+			end
+
+			local ks = {}
+
+			for k in pairs(v) do
+				ks[#ks + 1] = k
+			end
+
+			table.sort(ks, function(a, b)
+				return tostring(a) < tostring(b)
+			end)
+
+			local parts = {}
+
+			for i = 1, #ks do
+				local k = ks[i]
+				parts[#parts + 1] = tostring(k) .. "=" .. serialize_val(v[k], depth + 1)
+			end
+
+			return "{" .. table.concat(parts, ",") .. "}"
+		end
+
+		return tv
+	end
+
+	local function has_ctl()
+		if type(G.ctl) ~= "table" then
+			return false
+		end
+
+		return (type(G.ctl.strats) == "table" and next(G.ctl.strats) ~= nil)
+			or (type(G.ctl.units) == "table" and next(G.ctl.units) ~= nil)
+	end
+
+	local function clamp_ctl_num(v, op, key)
+		if type(v) ~= "number" or v ~= v then
+			return nil
+		end
+
+		local lo = (type(op.min) == "number") and op.min or 0
+		local hi = (type(op.max) == "number") and op.max or MAX_VALUE
+
+		v = math.max(lo, math.min(hi, v))
+
+		if INT_KEYS[key] then
+			v = math.floor(v + 0.5)
+
+			if v < lo then
+				v = math.ceil(lo)
+			end
+
+			if v > hi then
+				v = math.floor(hi)
+			end
+		end
+
+		return v
+	end
+
+	-- 控件层单项操作：在 原值 -> 数据页 结果之上叠加一次（绝不累乘）
+	-- 支持：{mult}, {vmult}, {set}, {raw}, {unset}, {min}, {max}, {only_if_nil}, {only_if_pos}, {only_if_le0}, {set_if_le0}
+	local function apply_ctl_op(box, key, op)
+		if type(box) ~= "table" or key == nil or type(op) ~= "table" then
+			return 0
+		end
+
+		local cur = box[key]
+		local orig = original(box, key)
+
+		if op.unset == true then
+			if cur ~= nil then
+				write(box, key, nil)
+
+				return 1
+			end
+
+			return 0
+		end
+
+		if op.raw ~= nil then
+			local v
+
+			if type(op.raw) == "function" then
+				local ok, res = pcall(op.raw, cur, orig, box, key)
+
+				if not ok then
+					log_err(res)
+
+					return 0
+				end
+
+				v = res
+			else
+				v = clone_val(op.raw)
+			end
+
+			if v ~= nil then
+				write(box, key, v)
+
+				return 1
+			end
+
+			return 0
+		end
+
+		if op.set_if_le0 ~= nil and type(cur) == "number" and cur <= 0 then
+			local v = clamp_ctl_num(op.set_if_le0, op, key)
+
+			if v ~= nil then
+				write(box, key, v)
+
+				return 1
+			end
+
+			return 0
+		end
+
+		if op.vmult ~= nil then
+			local base = nil
+			local bg = rawget(_G, "BetterGear")
+
+			if type(bg) == "table" and type(bg.orig_value) == "function" then
+				local ok_b, bv = pcall(bg.orig_value, box, key)
+
+				if ok_b and type(bv) == "number" then
+					base = bv
+				end
+			end
+
+			if base == nil then
+				base = cur
+			end
+
+			if type(base) ~= "number" or (op.only_if_pos and base <= 0) then
+				return 0
+			end
+
+			local v = clamp_ctl_num(base * op.vmult, op, key)
+
+			if v ~= nil then
+				write(box, key, v)
+
+				return 1
+			end
+
+			return 0
+		end
+
+		if op.mult ~= nil then
+			if type(cur) ~= "number" or (op.only_if_pos and cur <= 0) then
+				return 0
+			end
+
+			local v = clamp_ctl_num(cur * op.mult, op, key)
+
+			if v ~= nil then
+				write(box, key, v)
+
+				return 1
+			end
+
+			return 0
+		end
+
+		if op.set ~= nil then
+			if op.only_if_nil and orig ~= nil then
+				return 0
+			end
+
+			if op.only_if_le0 and (type(cur) ~= "number" or cur > 0) then
+				return 0
+			end
+
+			local v = op.set
+
+			if type(v) == "table" then
+				v = clone_val(v)
+			elseif type(v) == "number" then
+				v = clamp_ctl_num(v, op, key)
+			end
+
+			if v ~= nil then
+				write(box, key, v)
+
+				return 1
+			end
+
+			return 0
+		end
+
+		return 0
+	end
+
 	local function has(list, x)
 		if type(list) == "table" then
 			for _, v in ipairs(list) do
@@ -266,6 +503,34 @@ do
 					write(box, key, v)
 					n = n + 1
 				end
+			end
+		end
+
+		return n
+	end
+
+	local function set_ctl_strat(s, path, op)
+		local targets = { s }
+
+		if type(s.upgrades) == "table" then
+			for _, u in ipairs(s.upgrades) do
+				if type(u) == "table" then
+					local box, key = resolve(u, path)
+
+					if box and box[key] ~= nil then
+						targets[#targets + 1] = u
+					end
+				end
+			end
+		end
+
+		local n = 0
+
+		for _, t in ipairs(targets) do
+			local box, key = resolve(t, path)
+
+			if box then
+				n = n + apply_ctl_op(box, key, op)
 			end
 		end
 
@@ -354,8 +619,37 @@ do
 		return n
 	end
 
+	local function set_ctl_unit(upath, spath, op, cache)
+		local list = cache[upath]
+
+		if list == nil then
+			list = unit_tables(upath)
+			cache[upath] = list == nil and "wait" or list
+		elseif list == "wait" then
+			list = nil
+		end
+
+		if list == nil then
+			return nil
+		elseif not list then
+			return -1
+		end
+
+		local n = 0
+
+		for _, t in ipairs(list) do
+			local box, key = resolve(t, spath)
+
+			if box then
+				n = n + apply_ctl_op(box, key, op)
+			end
+		end
+
+		return n
+	end
+
 	--------------------------------------------------------------------------
-	-- 对局里自己身上的战备：次数按差值加减、刷新 loadout_info（HUD 冷却条用）
+	-- 对局里自己身上的战备：次数按差值加减（含有限 <-> 无限切换）、刷新 loadout_info
 	--------------------------------------------------------------------------
 	local function inventories()
 		local boot = rawget(_G, "Boot")
@@ -363,12 +657,16 @@ do
 		local st = sm and sm:get_current_state()
 
 		if type(st) ~= "table" or sm:get_current_state_name() ~= "game" or type(st.entity_manager) ~= "table" then
-			return nil
+			return nil, nil
 		end
 
 		local ok, ents = pcall(st.entity_manager.get_master_entities, st.entity_manager, "inventory")
 
-		return ok and type(ents) == "table" and ents or nil
+		if ok and type(ents) == "table" then
+			return ents, st
+		end
+
+		return nil, nil
 	end
 
 	local function uses_of(e)
@@ -403,11 +701,15 @@ do
 	end
 
 	local function patch_live(snap)
-		local ents = inventories()
+		local ents, st = inventories()
 
 		if not ents then
 			return
 		end
+
+		local em = type(st) == "table" and st.entity_manager or nil
+		local inv_comp = type(em) == "table" and type(em.components) == "table" and em.components.inventory or nil
+		local hud_dirty = false
 
 		for unit, ext in pairs(ents) do
 			local list = type(ext) == "table" and type(ext.state) == "table" and ext.state.stratagems
@@ -420,8 +722,22 @@ do
 					local old = snap[unit] and snap[unit][i]
 					local new = uses_of(e)
 
-					if type(e.uses_left) == "number" and type(old) == "number" and type(new) == "number" and old ~= new then
+					if new == nil then
+						if e.uses_left ~= nil then
+							if type(inv_comp) == "table" and type(inv_comp.set_protected) == "function" then
+								pcall(inv_comp.set_protected, inv_comp, e, "uses_left", nil)
+							else
+								e.uses_left = nil
+							end
+
+							hud_dirty = true
+						end
+					elseif e.uses_left == nil or old == nil then
+						entry.uses_left = new
+						hud_dirty = true
+					elseif type(e.uses_left) == "number" and type(old) == "number" and type(new) == "number" and old ~= new then
 						entry.uses_left = math.max(0, math.min(new, e.uses_left + new - old))
+						hud_dirty = true
 					end
 
 					cmd[i] = entry
@@ -430,12 +746,16 @@ do
 				EntityAux.queue_command_master(unit, "inventory", "stratagems", cmd)
 			end
 		end
+
+		if hud_dirty and type(st) == "table" and type(st.hud) == "table" and type(st.hud.destroy_all_gui_objects) == "function" then
+			pcall(st.hud.destroy_all_gui_objects, st.hud)
+		end
 	end
 
 	--------------------------------------------------------------------------
-	-- 全部写回原值，再按五类的设置重新套
+	-- 全部写回原值，再按五类的设置 + 控件层重新套
 	--------------------------------------------------------------------------
-	local function apply_all()
+	local function apply_all(ext_snap)
 		local ls = rawget(_G, "LoadoutSettings")
 
 		if type(ls) ~= "table" or type(ls.stratagems) ~= "table" then
@@ -444,18 +764,30 @@ do
 			return 0, 1
 		end
 
-		local snap = {}
-		local ok, s = pcall(snapshot_uses)
+		local snap = ext_snap
 
-		if ok then
-			snap = s
-		else
-			log_err(s)
+		if type(snap) ~= "table" then
+			snap = {}
+
+			local ok, s = pcall(snapshot_uses)
+
+			if ok then
+				snap = s
+			else
+				log_err(s)
+			end
 		end
 
 		restore_all()
 
 		local cache, written, miss, wait = {}, 0, 0, 0
+		local strat_by_name = {}
+
+		for _, s in ipairs(ls.stratagems) do
+			if type(s) == "table" and s.name then
+				strat_by_name[s.name] = s
+			end
+		end
 
 		for _, c in ipairs(CATS) do
 			local cfg = G.cats[c]
@@ -485,6 +817,40 @@ do
 								end
 							else
 								written = written + set_strat(s, path, spec)
+							end
+						end
+					end
+				end
+			end
+		end
+
+		-- 控件层：在原值 -> 数据页之后叠加一次
+		if type(G.ctl) == "table" then
+			if type(G.ctl.strats) == "table" then
+				for sname, ops in pairs(G.ctl.strats) do
+					local s = strat_by_name[sname]
+
+					if s and type(ops) == "table" then
+						for path, op in pairs(ops) do
+							written = written + set_ctl_strat(s, path, op)
+						end
+					end
+				end
+			end
+
+			if type(G.ctl.units) == "table" then
+				for upath, ops in pairs(G.ctl.units) do
+					if type(ops) == "table" then
+						for spath, op in pairs(ops) do
+							local n = set_ctl_unit(upath, spath, op, cache)
+
+							if n == nil then
+								wait = wait + 1
+								miss = miss + 1
+							elseif n < 0 then
+								miss = miss + 1
+							else
+								written = written + n
 							end
 						end
 					end
@@ -674,12 +1040,118 @@ do
 
 	G.category_of = category_of
 
+	G.orig_value = function(tbl, path)
+		if type(tbl) ~= "table" or type(path) ~= "string" then
+			return nil
+		end
+
+		local box, key = resolve(tbl, path)
+
+		if not box or key == nil then
+			return nil
+		end
+
+		return original(box, key)
+	end
+
+	local function clean_ctl_layer(layer)
+		local out = { strats = {}, units = {} }
+
+		if type(layer) ~= "table" then
+			return out
+		end
+
+		if type(layer.strats) == "table" then
+			for sname, ops in pairs(layer.strats) do
+				if type(sname) == "string" and type(ops) == "table" and next(ops) ~= nil then
+					out.strats[sname] = ops
+				end
+			end
+		end
+
+		if type(layer.units) == "table" then
+			for upath, ops in pairs(layer.units) do
+				if type(upath) == "string" and type(ops) == "table" and next(ops) ~= nil then
+					out.units[upath] = ops
+				end
+			end
+		end
+
+		return out
+	end
+
+	local function calc_ctl_sig(clean)
+		if next(clean.strats) == nil and next(clean.units) == nil then
+			return ""
+		end
+
+		return serialize_val(clean, 0)
+	end
+
+	local function set_ctl_layer(layer, sig)
+		local clean = clean_ctl_layer(layer)
+		local next_sig = (type(sig) == "string") and sig or calc_ctl_sig(clean)
+
+		if next_sig == G.ctl_sig and not G.pending then
+			return false
+		end
+
+		G.ctl = clean
+		G.ctl_sig = next_sig
+		apply_all()
+
+		return true
+	end
+
+	G.set_ctl_layer = function(layer, sig)
+		local ok, res = pcall(set_ctl_layer, layer, sig)
+
+		if not ok then
+			log_err(res)
+
+			return false
+		end
+
+		return res
+	end
+
+	-- 剥洋葱保护：先放回本模块全部改动 -> pcall(fn) -> 按当前数据页+控件层重套
+	G.around = function(fn)
+		if type(fn) ~= "function" then
+			return true
+		end
+
+		local snap = {}
+		local ok_s, s = pcall(snapshot_uses)
+
+		if ok_s then
+			snap = s
+		else
+			log_err(s)
+		end
+
+		pcall(restore_all)
+
+		local ok, r1, r2, r3 = pcall(fn)
+		local ok_a, err_a = pcall(apply_all, snap)
+
+		if not ok_a then
+			log_err(err_a)
+		end
+
+		if not ok then
+			error(r1, 0)
+		end
+
+		return r1, r2, r3
+	end
+
 	--------------------------------------------------------------------------
 	-- 每 2 秒看一眼：游戏刚开时单位设置表还没准备好（pending），或游戏重新加载了设置表（stale），就重套
 	--------------------------------------------------------------------------
 	-- 套过的表还是不是游戏现在用的那几张（只在有改动时看，便宜）
 	local function stale()
-		local any = false
+		local any = has_ctl()
 
 		for _, c in ipairs(CATS) do
 			if next(G.cats[c].common) or next(G.cats[c].ov) then

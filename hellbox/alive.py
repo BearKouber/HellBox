@@ -4,6 +4,8 @@ HellBox 开着的心跳（2026-11-25 用户定：HellBox 关了，影响平衡�
 开着时每 BEAT_SECS 秒往 %APPDATA%\\Arrowhead\\Helldivers\\hellbox\\hellbox-alive.txt 写当前时间（秒）；
 正常关掉时写 0。游戏那边（mod/src/hellbox_alive.lua）看到 0、没有文件、或者 15 秒没更新（闪退 / 被强关）就当关了。
 用单独的线程写，HellBox 界面忙（装 MOD、读存档）时心跳也不停。
+2026-12-04（批次 0d，用户定）：对局中途关掉 / 闪退时，游戏那边这一局照开着时的配置打完，回到飞船才按原版；
+飞船上关照旧马上按原版。只有要 HellBox 在跑才有的（界面实时改数、自动录像）这一局会停。
 """
 
 import os
@@ -44,7 +46,7 @@ def start():
 
 
 def stop():
-    """正常关掉：停心跳、写 0，游戏下一秒就按原版。"""
+    """正常关掉：停心跳、写 0。飞船上游戏下一秒就按原版；对局中这一局照开着时打完、回飞船才按原版。"""
     global _thread
     if _thread is None:
         return

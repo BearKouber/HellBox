@@ -218,21 +218,6 @@ def data_harder():
     return enemy_harder(lines.get("params"))
 
 
-def own_hex():
-    on = False
-    try:
-        import build
-        on = bool(build.get_carry_vehicle())
-    except Exception:  # noqa: BLE001
-        pass
-    try:
-        import hellbox_options
-        on = on or bool(hellbox_options.load().get("drop"))
-    except Exception:  # noqa: BLE001
-        pass
-    return on
-
-
 def play_items():
     from pages import custom_modifiers as cm
     from pages import host_loadout as hl
@@ -279,8 +264,8 @@ def describe(en=None):
         words.append(word("inferno", en))
     trial = [word("pg", en)] + ([word("inferno", en)] if hard else [])
     full, tfull = SEP.join(words), SEP.join(trial)
-    tag = TAG_HEX if (play or mods or uncapped or own_hex()) else TAG_BOX
-    return {"full": full, "short": full, "tfull": tfull, "tshort": tfull, "tag": tag, "ttag": TAG_HEX}
+    tag = TAG_HEX if (play or mods or uncapped) else TAG_BOX
+    return {"full": full, "short": full, "tfull": tfull, "tshort": tfull, "tag": tag, "ttag": tag}
 
 
 def name_first():

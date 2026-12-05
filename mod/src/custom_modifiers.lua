@@ -38,6 +38,7 @@ do
 	G.session_gl = G.session_gl or nil
 	G.mission_elapsed = G.mission_elapsed or 0
 	G.garrison_done = G.garrison_done or {}
+	G.garrison_retry = G.garrison_retry or {}
 	G.confuse_timer = G.confuse_timer or 0
 	G.spin_angle = G.spin_angle or 0
 	G.active_weather = G.active_weather or nil
@@ -66,7 +67,6 @@ do
 	G._all_hooks_done = false
 	G._jump_wrapped = G._jump_wrapped or nil
 	G._jump_active_fn = G._jump_active_fn or nil
-	G.hud_minimal_active = G.hud_minimal_active or false
 	G.lives_synced_solo = G.lives_synced_solo or false
 	G.vip_pick_seq = G.vip_pick_seq or 0
 	G.aggro_acc = G.aggro_acc or 0
@@ -92,8 +92,6 @@ do
 	G.vip_rotate_acc = G.vip_rotate_acc or 0
 	G.jugg_unit = G.jugg_unit or nil
 	G.pulse_acc = G.pulse_acc or 0
-	G.hud_id = G.hud_id or nil
-	G.hud_ref = G.hud_ref or nil
 	G.err_counts = G.err_counts or {}
 	G.disabled_tags = G.disabled_tags or {}
 	G.extra_spawned = G.extra_spawned or 0
@@ -102,19 +100,17 @@ do
 	-- Unit 键缓存（Unit 为 lightuserdata，必须由 reset_session 与 StateGame.on_exit 显式重建清空）
 	G.split_children = G.split_children or {}
 	G.scaled_units = G.scaled_units or {}
-	G.orig_max_hp = G.orig_max_hp or {}
-	G.applied_hp_mult = G.applied_hp_mult or {}
-	G.applied_hp_target = G.applied_hp_target or {}
+	G.cape_fix = G.cape_fix or {}
 	G.kill_counts = G.kill_counts or {}
 	G.hit_counts = G.hit_counts or {}
 	G.eca_scale_bonus = G.eca_scale_bonus or {}
 	G.blink_cd = G.blink_cd or {}
-	G.cloaked_units = G.cloaked_units or {}
 	G.counted_kills = G.counted_kills or {}
 	G.dive_boom_cd_by_unit = G.dive_boom_cd_by_unit or {}
 	G.dive_hit_enemies = G.dive_hit_enemies or {}
 	G.ammo_hp_cd = G.ammo_hp_cd or {}
 	G.turret_projectiles = G.turret_projectiles or {}
+	G.proj_scale = G.proj_scale or {}
 	G.weapon_synced_m = G.weapon_synced_m or {}
 	G.weapon_synced_s = G.weapon_synced_s or {}
 	G.weapon_setup_arg = G.weapon_setup_arg or {}
@@ -141,16 +137,19 @@ do
 			mixed = { "characters/bug_warrior/bug_warrior", "characters/bug_scout/bug_scout", "characters/bug_tank/bug_tank" },
 			heavy = { "characters/bug_tank/bug_tank", "characters/bug_tank/bug_tank_heavy", "characters/bug_impaler/bug_impaler", "characters/bug_warrior/bug_warrior" },
 			rush = { "characters/bug_stalker/bug_stalker", "characters/bug_scout_jumping/bug_scout_jumping", "characters/bug_scout/bug_scout" },
+			elite = { "characters/bug_tank/bug_tank_heavy", "characters/bug_impaler/bug_impaler", "characters/bug_warrior/bug_warrior_commander" },
 		},
 		cyborgs = {
 			mixed = { "characters/cyborg_soldier/cyborg_soldier", "characters/cyborg_initiate/cyborg_initiate_elite", "characters/cyborg_berserker/cyborg_berserker" },
 			heavy = { "characters/cyborg_hulk/cyborg_hulk", "characters/cyborg_ifv/cyborg_ifv", "characters/cyborg_soldier_cannon/cyborg_soldier_cannon", "characters/cyborg_berserker/cyborg_berserker" },
 			rush = { "characters/cyborg_dog/cyborg_dog_01", "characters/cyborg_berserker/cyborg_berserker", "characters/cyborg_soldier/cyborg_soldier" },
+			elite = { "characters/cyborg_hulk_assassinate/cyborg_hulk_assassinate", "characters/cyborg_ifv/cyborg_ifv", "characters/cyborg_hulk/cyborg_hulk" },
 		},
 		illuminates = {
 			mixed = { "characters/illuminate_tripod/illuminate_tripod", "characters/illuminate_hunter/illuminate_hunter", "characters/illuminate_apprentice/illuminate_apprentice" },
 			heavy = { "characters/illuminate_illusionist/illuminate_illusionist", "characters/illuminate_obelisk/illuminate_obelisk", "characters/illuminate_tripod/illuminate_tripod" },
 			rush = { "characters/illuminate_hunter/illuminate_hunter_elite", "characters/illuminate_trickster/illuminate_trickster", "characters/illuminate_hunter/illuminate_hunter" },
+			elite = { "characters/illuminate_illusionist_assassinate/illuminate_illusionist_assassinate", "characters/illuminate_illusionist/illuminate_illusionist", "characters/illuminate_obelisk/illuminate_obelisk" },
 		},
 	}
 
@@ -248,15 +247,15 @@ do
 		boss_on = true, hit_ammo_on = true, marksman_on = true, boots_on = true, boots_stamina = true,
 		wga_on = true, reload_surprise = true, sidearm_saber = true, drop_on = true, emp_on = true,
 		enemy_dense = true, p_scale_on = true, lives_pool_on = true, no_downed = true, auto_revive_downed = true,
-		dive_boom_on = true, dive_boom_self = true, dive_bowling_on = true, downed_primary = true,
+		dive_boom_on = true, dive_boom_self = true, dive_bowling_on = true,
 		carry_sprint = true, reload_waste_mag = true, jump_inf = true, jump_slam = true,
 		shotgun_on = true, exp_chain = true, heal_bullets = true, ammo_is_hp = true,
 		laser_no_heat = true, laser_overheat_boom = true, strat_move_input = true, strat_scramble = true,
 		hellpod_boom = true, veh_regen = true, veh_inf_ammo = true, mine_safe = true,
-		enemy_grow_hit = true, perma_aggro = true, boss_rush = true, sample_reveal = true,
-		vip_mode = true, vip_dive_boom = true, vip_aggro = true, vip_hud_mark = true,
+		enemy_grow_hit = true, boss_rush = true, sample_reveal = true,
+		vip_mode = true, vip_dive_boom = true, vip_hud_mark = true,
 		potato_grow = true, juggernaut_mode = true,
-		sample_shop = true, hud_no_map = true, hud_minimal = true,
+		sample_shop = true, better_gear_balance = true,
 		ghost_drone_light = true, ghost_beacon_light = true, ghost_veh_light = true,
 	}
 
@@ -314,6 +313,17 @@ do
 		if is_replaying() then
 			return true
 		end
+		local gate = rawget(_G, "HellBoxRoomGate")
+		if type(gate) == "table" then
+			local fn = type(gate.play_blocked) == "function" and gate.play_blocked
+				or (type(gate.plain_guest) == "function" and gate.plain_guest)
+			if fn then
+				local ok_p, blocked = pcall(fn)
+				if ok_p and blocked == true then
+					return true
+				end
+			end
+		end
 		local st = current_game_state()
 		if type(st) == "table" and st.provinggrounds_seed ~= nil and st.provinggrounds_seed ~= 0 then
 			return true
@@ -349,6 +359,29 @@ do
 
 	function G.param_on(key)
 		return G.param(key, false) == true
+	end
+
+	-- 回放期只读参数视图（从录像头解析的 replay_cmod 查询，绝不污染本机 G.mods，且不影响 is_off() 对逻辑钩子的保护）
+	function G.replay_param(key, default)
+		if not is_replaying() then return default end
+		local np = rawget(_G, "HellBoxNetPlayState")
+		local rc = type(np) == "table" and np.replay_cmod
+		if type(rc) ~= "table" then return default end
+		if type(rc.mods) == "table" and rc.mods[key] ~= nil then return rc.mods[key] end
+		if type(rc.world) == "table" and rc.world[key] ~= nil then return rc.world[key] end
+		if type(rc.mech) == "table" and rc.mech[key] ~= nil then return rc.mech[key] end
+		return default
+	end
+
+	function G.replay_param_on(key)
+		return G.replay_param(key, false) == true
+	end
+
+	function G.replay_has_cmod()
+		if not is_replaying() then return false end
+		local np = rawget(_G, "HellBoxNetPlayState")
+		local rc = type(np) == "table" and np.replay_cmod
+		return type(rc) == "table" and ((rc.active_count or 0) > 0 or (type(rc.cards_str) == "string" and rc.cards_str ~= ""))
 	end
 
 	G.mech_val = G.param
@@ -397,6 +430,34 @@ do
 		return queue_cmd(u, "health", "do_heal", amt)
 	end
 
+	local function get_health_comp(state)
+		if type(state) ~= "table" or type(state.entity_manager) ~= "table" then return nil end
+		local comps = state.entity_manager.components
+		return type(comps) == "table" and comps.health or nil
+	end
+
+	local function safe_heal_any(state, u, amount)
+		if not unit_alive(u) then return false end
+		local amt = math.max(1, math.floor(tonumber(amount) or 10))
+		local hi = safe_hp_info(u)
+		if hi and (hi.is_dead or hi.hp >= hi.max_hp) then return false end
+		if unit_owned(u) then
+			return queue_cmd(u, "health", "do_heal", amt)
+		end
+		if type(state) == "table" and state.is_server == true then
+			local hc = get_health_comp(state)
+			local ea = rawget(_G, "EntityAux")
+			if type(hc) == "table" and type(hc.trigger_rpc_event_to) == "function" and type(ea) == "table" and type(ea.owner) == "function" then
+				local ok_o, owner = pcall(ea.owner, u)
+				if ok_o and owner then
+					local ok = pcall(hc.trigger_rpc_event_to, hc, owner, "rpc_heal_request", u, clamp(amt, 1, 30000))
+					return ok
+				end
+			end
+		end
+		return false
+	end
+
 	local function safe_damage(u, amount, extra)
 		if not unit_alive(u) then return false end
 		local amt = math.max(1, tonumber(amount) or 10)
@@ -430,6 +491,57 @@ do
 		return ok
 	end
 
+	local function safe_hurt_player(state, u, amount, extra)
+		if not unit_alive(u) then return false end
+		local amt = math.max(1, tonumber(amount) or 10)
+		if unit_owned(u) then
+			return safe_damage(u, amt, extra)
+		end
+		if type(state) == "table" and state.is_server == true then
+			local hi = safe_hp_info(u)
+			if hi and hi.is_dead then return false end
+			local hc = get_health_comp(state)
+			local ea = rawget(_G, "EntityAux")
+			if type(hc) == "table" and type(hc.trigger_rpc_event_to) == "function" and type(ea) == "table" and type(ea.owner) == "function" then
+				local ok_o, owner = pcall(ea.owner, u)
+				if ok_o and owner then
+					local cons = (hi and hi.constitution) or -100
+					local cur = (hi and hi.hp) or 100
+					local target_hp = math.floor(clamp(cur - amt, cons - 50, 500000))
+					local ok = pcall(hc.trigger_rpc_event_to, hc, owner, "rpc_set_hitpoints_request", u, nil, nil, target_hp)
+					return ok
+				end
+			end
+		end
+		return false
+	end
+
+	local function safe_kill_unit(state, u)
+		if not unit_alive(u) then return false end
+		local hi = safe_hp_info(u)
+		if hi and hi.is_dead then return false end
+		local cons = (hi and hi.constitution) or -100
+		local kill_hp = math.floor(clamp(cons - 50, -500000, -10))
+		if unit_owned(u) then
+			if queue_cmd(u, "health", "set_hitpoints", kill_hp) then
+				return true
+			end
+			return safe_damage(u, 99999, { ignore_shields = true, _hb_shared = true })
+		end
+		if type(state) == "table" and state.is_server == true then
+			local hc = get_health_comp(state)
+			local ea = rawget(_G, "EntityAux")
+			if type(hc) == "table" and type(hc.trigger_rpc_event_to) == "function" and type(ea) == "table" and type(ea.owner) == "function" then
+				local ok_o, owner = pcall(ea.owner, u)
+				if ok_o and owner then
+					local ok = pcall(hc.trigger_rpc_event_to, hc, owner, "rpc_set_hitpoints_request", u, nil, nil, kill_hp)
+					if ok then return true end
+				end
+			end
+		end
+		return safe_damage(u, 99999, { ignore_shields = true, _hb_shared = true })
+	end
+
 	local function ensure_custom_status_templates()
 		local st = rawget(_G, "StatusTemplateSettings")
 		if type(st) ~= "table" then return nil end
@@ -451,14 +563,38 @@ do
 		return queue_cmd(u, "status", "add_status", tpl_name)
 	end
 
+	local function player_seat_unit(u)
+		if not unit_alive(u) then return nil end
+		local ea = rawget(_G, "EntityAux")
+		if type(ea) ~= "table" or type(ea.state) ~= "function" then return nil end
+		local ok, cs = pcall(ea.state, u, "character")
+		if ok and type(cs) == "table" and cs.current_seat_unit and unit_alive(cs.current_seat_unit) then
+			return cs.current_seat_unit
+		end
+		return nil
+	end
+
 	local function safe_scale(u, s)
 		if not unit_alive(u) then return false end
 		local sc = clamp(tonumber(s) or 1.0, 0.4, 3.0)
-		local prev = G.scaled_units[u]
-		if prev and math.abs(prev - sc) < 0.02 then return true end
 		local U = rawget(_G, "Unit")
 		local V3 = rawget(_G, "Vector3")
 		if type(U) == "table" and type(U.set_local_scale) == "function" and (type(V3) == "table" or type(V3) == "function") then
+			-- 优先读引擎真实 local_scale，防止上下车/动画重置缩放后被旧缓存欺骗
+			local cur_x = nil
+			if type(U.local_scale) == "function" then
+				local ok_l, ls = pcall(U.local_scale, u, 0)
+				if ok_l and ls and type(ls.x) == "number" then cur_x = ls.x end
+			end
+			if cur_x ~= nil then
+				if math.abs(cur_x - sc) < 0.02 then
+					G.scaled_units[u] = (math.abs(sc - 1.0) < 0.015) and nil or sc
+					return true
+				end
+			else
+				local prev = G.scaled_units[u]
+				if prev and math.abs(prev - sc) < 0.02 then return true end
+			end
 			local ok = pcall(U.set_local_scale, u, 0, V3(sc, sc, sc))
 			if ok then
 				if math.abs(sc - 1.0) < 0.015 then
@@ -470,6 +606,103 @@ do
 			return ok
 		end
 		return false
+	end
+
+	-- 2026-12-04：潜兵被放大 / 缩小时披风乱飞。查原版 UnitAux.skin_item：披风每根和人同名的骨头都钉在人身上
+	-- （这部分会跟着人缩放），披风自己多出来的飘动部分由物理算，物理块是按出生时的尺寸建的，不认缩放。
+	-- 第一次试「披风单位整体再缩放」：变大了但拖到脚边（等于在已缩放的人身上又缩放一遍）。
+	-- 现在试 "rebuild"：人缩放稳定 1 秒后，把披风的物理块拆掉按当前尺寸重建；回到 1 倍再重建一次。
+	-- 不行就把 CAPE_MODE 改成 "hide"（缩放期间藏披风，回 1 倍按原版当前显示状态放回）。
+	-- 第二次试 "rebuild" 实测还是乱飞；日志：actors=0，22 根骨头全都钉在人的骨架上 —— 披风没有物理块，
+	-- 是人骨架里的披风骨头在甩，改不动。用户定：「不如在改变体形的时候给披风删了吧」→ 用 "hide"。
+	local CAPE_MODE = "hide"
+
+	local function cape_bone_info(u, cu)
+		local U = rawget(_G, "Unit")
+		if type(U) ~= "table" or type(U.bones) ~= "function" or type(U.has_node) ~= "function" then return "?" end
+		local ok, bones = pcall(U.bones, cu)
+		if not ok or type(bones) ~= "table" then return "?" end
+		local own = {}
+		for _, b in ipairs(bones) do
+			local okh, has = pcall(U.has_node, u, b)
+			if not (okh and has) then own[#own + 1] = tostring(b) end
+		end
+		return string.format("%d own=%d[%s]", #bones, #own, table.concat(own, ",", 1, math.min(#own, 12)))
+	end
+
+	local function rebuild_cape_actors(cu)
+		local U = rawget(_G, "Unit")
+		local A = rawget(_G, "Actor")
+		if type(U) ~= "table" or type(U.num_actors) ~= "function" or type(U.actor) ~= "function"
+			or type(U.destroy_actor) ~= "function" or type(U.create_actor) ~= "function" then
+			return "no_api"
+		end
+		local okn, n = pcall(U.num_actors, cu)
+		if not okn or type(n) ~= "number" then return "no_num" end
+		local kinds, rebuilt, failed = {}, 0, 0
+		for i = 0, n - 1 do
+			local oka, act = pcall(U.actor, cu, i)
+			local kind = "nil"
+			if oka and act then
+				local kin, dyn = false, false
+				if type(A) == "table" then
+					if type(A.is_kinematic) == "function" then local o, v = pcall(A.is_kinematic, act); kin = o and v == true end
+					if type(A.is_dynamic) == "function" then local o, v = pcall(A.is_dynamic, act); dyn = o and v == true end
+				end
+				kind = kin and "kin" or (dyn and "dyn" or "static")
+				if pcall(U.destroy_actor, cu, i) and pcall(U.create_actor, cu, i) then
+					rebuilt = rebuilt + 1
+				else
+					failed = failed + 1
+				end
+			end
+			kinds[#kinds + 1] = kind
+		end
+		return string.format("actors=%d [%s] rebuilt=%d failed=%d", n, table.concat(kinds, ","), rebuilt, failed)
+	end
+
+	local function sync_cape(u, sc)
+		if not unit_alive(u) then return end
+		local ea = rawget(_G, "EntityAux")
+		local U = rawget(_G, "Unit")
+		if type(ea) ~= "table" or type(ea.state) ~= "function" or type(U) ~= "table" then return end
+		local ok, cs = pcall(ea.state, u, "customization")
+		if not ok or type(cs) ~= "table" then return end
+		local cu = cs.cape_unit
+		local want = clamp(tonumber(sc) or 1.0, 0.4, 3.0)
+		local changed = math.abs(want - 1.0) > 0.03
+		local st = G.cape_fix[u]
+		if CAPE_MODE == "rebuild" then
+			if not (cu and unit_alive(cu)) then return end
+			if st == nil and not changed then return end
+			if st == nil or st.cu ~= cu or math.abs(st.sc - want) > 0.03 then
+				-- 先等一拍：人刚缩放，这一帧骨头位置还没更新
+				G.cape_fix[u] = { cu = cu, sc = want, done = false }
+				return
+			end
+			if not st.done then
+				st.done = true
+				local rep = rebuild_cape_actors(cu)
+				if (G.cape_log_n or 0) < 8 then
+					G.cape_log_n = (G.cape_log_n or 0) + 1
+					log(string.format("cape rebuild sc=%.2f %s bones=%s", want, rep, cape_bone_info(u, cu)))
+				end
+				if not changed then G.cape_fix[u] = nil end
+			end
+			return
+		end
+		if type(U.set_unit_visibility) ~= "function" then return end
+		if changed then
+			if cu and unit_alive(cu) then
+				pcall(U.set_unit_visibility, cu, false)
+				G.cape_fix[u] = { cu = cu, sc = want, done = true }
+			end
+		elseif st ~= nil then
+			if cu and unit_alive(cu) then
+				pcall(U.set_unit_visibility, cu, cs.visible ~= false)
+			end
+			G.cape_fix[u] = nil
+		end
 	end
 
 	local function safe_resupply(u)
@@ -689,13 +922,14 @@ do
 
 		local spawned = 0
 		local rmin, rmax = radius_min or 4, radius_max or 12
+		local start_off = (#pool > 1 and (want == 1 or tonumber(count) == 1)) and math.random(0, #pool - 1) or 0
 		for i = 1, want do
 			local angle = (i / math.max(1, want)) * 6.283185 + math.random() * 0.5
 			local dist = rmin + math.random() * math.max(1, rmax - rmin)
 			local ok = safe_call("spawn_ring", function()
 				-- z=100 交给 SpawnManager 从上往下打射线找实地（与 ai_drill.lua / 引擎原生一致）
 				local pos = Vector3(center_pos.x + math.cos(angle) * dist, center_pos.y + math.sin(angle) * dist, 100)
-				local unit_path = pool[((i - 1) % #pool) + 1]
+				local unit_path = pool[((start_off + i - 1) % #pool) + 1]
 				local rot = Quaternion(Vector3(0, 0, 1), math.random() * 6.283185)
 				-- 关键修复：callback_object 必须非 nil，perform_overlap=false 避免 overlap_size=nil 崩 C++
 				sm:queue_spawn(unit_path, pos, rot, cb, nil, nil, false, nil, "spawn_check", false, nil, false)
@@ -852,12 +1086,27 @@ do
 
 	local function apply_strat_scramble()
 		restore_strat_combos(true)
-		if is_off() or not G.param_on("strat_scramble") then
+		if is_off() then
 			pcall(sync_active_stratagem_combos)
 			return
 		end
 		local ls = rawget(_G, "LoadoutSettings")
 		if type(ls) ~= "table" or type(ls.stratagems) ~= "table" then return end
+		local ctl = rawget(_G, "HellBoxControls")
+		local k12_post = type(ctl) == "table" and type(ctl.k12_combo_post) == "function" and ctl.k12_combo_post or nil
+		if not G.param_on("strat_scramble") then
+			if k12_post then
+				G.orig_combos = {}
+				G.orig_combos_ref = ls.stratagems
+				pcall(k12_post, ls, G.orig_combos)
+				if next(G.orig_combos) == nil then
+					G.orig_combos = nil
+					G.orig_combos_ref = nil
+				end
+			end
+			pcall(sync_active_stratagem_combos)
+			return
+		end
 		local dirs = { "up", "down", "left", "right" }
 		local items = {}
 		local fixed_list = {}
@@ -909,6 +1158,9 @@ do
 			else
 				used_list[#used_list + 1] = s.combo
 			end
+		end
+		if k12_post then
+			pcall(k12_post, ls, G.orig_combos)
 		end
 		pcall(sync_active_stratagem_combos)
 	end
@@ -1083,7 +1335,7 @@ do
 		for part in cmd:gmatch("[^;]+") do
 			local k, v = part:match("^([%w_]+)=(.+)$")
 			if k and v then
-				if BOOL_KEYS[k] then
+				if BOOL_KEYS[k] or k:match("^k%d%d_.*_on$") then
 					out[k] = (v == "1" or v == "true")
 				elseif k == "cam_spin" then
 					out[k] = v
@@ -1136,6 +1388,8 @@ do
 		end
 		pcall(sync_defaults_now)
 		G.pulse_acc = 1.0
+		local bus_h = rawget(_G, "HellBoxBus")
+		if type(bus_h) == "table" then bus_h._hp_scan_acc = 1.0 end
 		return n == 0 and "ok:reset" or ("ok:n=" .. tostring(n))
 	end
 
@@ -1144,6 +1398,8 @@ do
 		G.bindings = {}
 		if type(cmd) ~= "string" or cmd == "" or cmd == "reset" then
 			G.pulse_acc = 1.0
+			local bus_h = rawget(_G, "HellBoxBus")
+			if type(bus_h) == "table" then bus_h._hp_scan_acc = 1.0 end
 			return "ok:reset"
 		end
 		for item in cmd:gmatch("[^|]+") do
@@ -1158,6 +1414,8 @@ do
 			end
 		end
 		G.pulse_acc = 1.0
+		local bus_h = rawget(_G, "HellBoxBus")
+		if type(bus_h) == "table" then bus_h._hp_scan_acc = 1.0 end
 		return #G.bindings == 0 and "ok:reset" or ("ok:n=" .. tostring(#G.bindings))
 	end
 
@@ -1198,6 +1456,144 @@ do
 		return "ok"
 	end
 
+	-- 序列化当前生效的修正参数配置供 netrec.lua 写入 .nrec 文件头 ext（不泄露私有数据，上限保护 60000 字节）
+	local function serialize_kv_table(t)
+		if type(t) ~= "table" then return "", 0 end
+		local keys = {}
+		for k, v in pairs(t) do
+			if type(k) == "string" and k ~= "" and v ~= nil then
+				keys[#keys + 1] = k
+			end
+		end
+		if #keys == 0 then return "", 0 end
+		table.sort(keys)
+		local parts = {}
+		local total = 0
+		for i = 1, #keys do
+			local k = keys[i]
+			local v = t[k]
+			local sv
+			if type(v) == "boolean" then
+				sv = v and "1" or "0"
+			elseif type(v) == "number" then
+				sv = tostring(v)
+			else
+				sv = tostring(v):gsub("[;\r\n]", "")
+			end
+			local seg = k .. "=" .. sv
+			if total + #seg + 1 > 58000 then break end
+			parts[#parts + 1] = seg
+			total = total + #seg + 1
+		end
+		return table.concat(parts, ";"), #parts
+	end
+
+	local function serialize_bindings_list(list)
+		if type(list) ~= "table" or #list == 0 then return "" end
+		local parts = {}
+		local total = 0
+		for i = 1, #list do
+			local b = list[i]
+			if type(b) == "table" and b.target and b.effect and b.val ~= nil then
+				local seg = tostring(b.target) .. ":" .. tostring(b.effect) .. ":" .. tostring(b.val)
+				if total + #seg + 1 > 58000 then break end
+				parts[#parts + 1] = seg
+				total = total + #seg + 1
+			end
+		end
+		return table.concat(parts, "|")
+	end
+
+	local function serialize_rules_list(list)
+		if type(list) ~= "table" or #list == 0 then return "" end
+		local parts = {}
+		local total = 0
+		for i = 1, #list do
+			local r = list[i]
+			if type(r) == "table" and r.event and r.action then
+				local seg = table.concat({
+					tostring(r.event or ""),
+					tostring(r.action or ""),
+					tostring(r.param or ""),
+					tostring(r.dur or 0),
+					tostring(r.chance or 100),
+					tostring(r.cd or 0),
+					tostring(r.cond or "always"),
+					tostring(r.cond_val or 0),
+					tostring(r.target or "self"),
+				}, ":")
+				if total + #seg + 1 > 58000 then break end
+				parts[#parts + 1] = seg
+				total = total + #seg + 1
+			end
+		end
+		return table.concat(parts, "|")
+	end
+
+	function G.export_replay_ext()
+		if is_off() then return nil end
+		local s_mods, n_mods = serialize_kv_table(G.mods)
+		local s_world, n_world = serialize_kv_table(G.world)
+		local s_mech, n_mech = serialize_kv_table(G.mech)
+		local s_bind = serialize_bindings_list(G.bindings)
+		local s_rules = serialize_rules_list(G.rules)
+		local s_cards = type(G.cards_str) == "string" and G.cards_str or ""
+		if #s_cards > 4000 then s_cards = s_cards:sub(1, 4000) end
+		if n_mods == 0 and n_world == 0 and n_mech == 0 and s_bind == "" and s_rules == "" and s_cards == "" then
+			return nil
+		end
+		return {
+			hb_cmod_mods = s_mods ~= "" and s_mods or nil,
+			hb_cmod_world = s_world ~= "" and s_world or nil,
+			hb_cmod_mech = s_mech ~= "" and s_mech or nil,
+			hb_cmod_bind = s_bind ~= "" and s_bind or nil,
+			hb_cmod_rules = s_rules ~= "" and s_rules or nil,
+			hb_cmod_cards = s_cards ~= "" and s_cards or nil,
+		}
+	end
+
+	-- 从 .nrec 文件头 ext 解析只读回放配置表（与 apply_* 共用解析规则）
+	function G.parse_replay_ext(ext)
+		if type(ext) ~= "table" then return nil end
+		local mods, n1 = parse_kv(ext.hb_cmod_mods)
+		local world, n2 = parse_kv(ext.hb_cmod_world)
+		local mech, n3 = parse_kv(ext.hb_cmod_mech)
+		local bindings = {}
+		if type(ext.hb_cmod_bind) == "string" and ext.hb_cmod_bind ~= "" then
+			for item in ext.hb_cmod_bind:gmatch("[^|]+") do
+				local tgt, eff, val = item:match("^([%w_]+):([%w_]+):(.+)$")
+				if tgt and eff and val then
+					local num = tonumber(val)
+					bindings[#bindings + 1] = { target = tgt, effect = eff, val = num ~= nil and num or val }
+				end
+			end
+		end
+		local rules = {}
+		if type(ext.hb_cmod_rules) == "string" and ext.hb_cmod_rules ~= "" then
+			for item in ext.hb_cmod_rules:gmatch("[^|]+") do
+				local parts = {}
+				for seg in (item .. ":"):gmatch("([^:]*):") do parts[#parts + 1] = seg end
+				if parts[1] and parts[1] ~= "" and parts[2] and parts[2] ~= "" then
+					rules[#rules + 1] = { event = parts[1], action = parts[2] }
+				end
+			end
+		end
+		local cards_str = type(ext.hb_cmod_cards) == "string" and ext.hb_cmod_cards or ""
+		local active_count = n1 + n2 + n3 + #bindings + #rules
+		if active_count == 0 and cards_str == "" then
+			return nil
+		end
+		return {
+			mods = mods,
+			world = world,
+			mech = mech,
+			bindings = bindings,
+			rules = rules,
+			cards_str = cards_str,
+			active_count = active_count,
+		}
+	end
+
 	local function restore_camera_defaults()
 		local cam = rawget(_G, "CameraManager")
 		if type(cam) == "table" and type(G.orig_cam) == "table" then
@@ -1211,7 +1607,60 @@ do
 		G.spin_angle = 0
 	end
 
+	local function set_blackout_flashlights(state, on)
+		if type(state) ~= "table" then return end
+		local gl = state.generated_level
+		local vanilla_dark = type(gl) == "table" and (gl.time_of_day == "night" or gl.time_of_day == "ghost_town")
+		if not on and vanilla_dark then
+			G.blackout_flash_units = {}
+			return
+		end
+		if on then
+			G.blackout_flash_units = G.blackout_flash_units or {}
+			for _, p in ipairs(state.players or {}) do
+				local go = p.player_go
+				local ok, av = pcall(function() return go and go:exists() and go:get("avatar_unit") or nil end)
+				if ok and av and unit_alive(av) and not G.blackout_flash_units[av] then
+					G.blackout_flash_units[av] = true
+					pcall(Unit.set_flow_variable, av, "ghost_town", true)
+					pcall(Unit.flow_event, av, "flashlight_on")
+				end
+			end
+		else
+			for u in pairs(G.blackout_flash_units or {}) do
+				if unit_alive(u) then
+					pcall(Unit.set_flow_variable, u, "ghost_town", false)
+					pcall(Unit.flow_event, u, "flashlight_off")
+				end
+			end
+			G.blackout_flash_units = {}
+		end
+	end
+
+	local function set_blackout_lights(state, lights_off)
+		if lights_off then
+			if not G.blackout_lights_off then
+				local hp = rawget(_G, "HellBoxPlay")
+				if type(hp) == "table" and type(hp.set_tod_lights_enabled) == "function" then
+					pcall(hp.set_tod_lights_enabled, false)
+				end
+				G.blackout_lights_off = true
+			end
+			pcall(set_blackout_flashlights, state, true)
+		elseif G.blackout_lights_off then
+			local hp = rawget(_G, "HellBoxPlay")
+			if type(hp) == "table" and type(hp.set_tod_lights_enabled) == "function" then
+				pcall(hp.set_tod_lights_enabled, true)
+			end
+			G.blackout_lights_off = false
+			pcall(set_blackout_flashlights, state, false)
+		end
+	end
+
 	local function restore_tod_if_dirty(state)
+		if G.blackout_lights_off then
+			pcall(set_blackout_lights, state, false)
+		end
 		if not G.tod_dirty then return end
 		if type(state) == "table" and type(state.world_proxy) == "table" and type(state.world_proxy.viewports) == "table" then
 			local orig = G.orig_tod or "day"
@@ -1297,7 +1746,6 @@ do
 		if G.active_weather then
 			pcall(restore_weather_defaults, not is_replaying())
 		end
-		G.hud_minimal_active = false
 		if type(state) == "table" then
 			-- 恢复场上已缩放单位
 			local to_unscale = {}
@@ -1306,43 +1754,25 @@ do
 				if unit_alive(u) then safe_scale(u, 1.0) end
 			end
 			G.scaled_units = {}
-			-- 恢复场上已改血量上限的单位（潜兵优先用 hs.health_info.health 避免覆盖 PlayerParamsMod）
-			local em = state.entity_manager
-			local hcomp = type(em) == "table" and type(em.components) == "table" and em.components.health or nil
-			local groups = type(em) == "table" and em.component_name_to_contexts or nil
-			local masters = type(groups) == "table" and type(groups.health) == "table" and groups.health.master or nil
-			local ea = rawget(_G, "EntityAux")
-			if type(masters) == "table" then
-				local seen_u = {}
-				for u, orig_hp in pairs(G.orig_max_hp or {}) do seen_u[u] = orig_hp end
-				for u in pairs(G.applied_hp_mult or {}) do
-					if seen_u[u] == nil then seen_u[u] = 0 end
-				end
-				for u, orig_hp in pairs(seen_u) do
-					local ctx = masters[u]
-					local hs = type(ctx) == "table" and ctx.state or nil
-					if type(hs) == "table" and type(hs.max_hitpoints) == "number" then
-						local is_p = type(ea) == "table" and type(ea.has_component) == "function" and ea.has_component(u, "character")
-						local base_hp = (is_p and type(hs.health_info) == "table" and type(hs.health_info.health) == "number" and hs.health_info.health > 0)
-							and hs.health_info.health or orig_hp
-						if base_hp and base_hp > 0 then
-							local ratio = hs.max_hitpoints > 0 and clamp((hs.hitpoints_real or hs.hitpoints or base_hp) / hs.max_hitpoints, 0.05, 1.0) or 1.0
-							hs.max_hitpoints = base_hp
-							local new_hp = math.max(1, base_hp * ratio)
-							if type(hcomp) == "table" and type(hcomp.set_protected) == "function" then
-								pcall(hcomp.set_protected, hcomp, hs, "hitpoints_real", new_hp)
-							else
-								hs.hitpoints_real = new_hp
-							end
-							hs.hitpoints = math.ceil(new_hp)
-							hs.dirty = true
-						end
+			-- 放回缩放时动过的披风（藏起来的显示回来；重建过物理的按 1 倍再重建一次）
+			local to_uncape = {}
+			for u, st in pairs(G.cape_fix or {}) do to_uncape[#to_uncape + 1] = { u = u, st = st } end
+			for _, e in ipairs(to_uncape) do
+				if unit_alive(e.u) then
+					if CAPE_MODE == "rebuild" then
+						if type(e.st) == "table" and e.st.cu and unit_alive(e.st.cu) then pcall(rebuild_cape_actors, e.st.cu) end
+					else
+						sync_cape(e.u, 1.0)
 					end
 				end
 			end
-			G.orig_max_hp = {}
-			G.applied_hp_mult = {}
-			G.applied_hp_target = {}
+			G.cape_fix = {}
+			-- 血量上限还原与周期计时器清零统一交由 HellBoxBus
+			local bus_r = rawget(_G, "HellBoxBus")
+			if type(bus_r) == "table" then
+				if type(bus_r.restore_hp_all) == "function" then pcall(bus_r.restore_hp_all, state) end
+				if type(bus_r.reset_timers) == "function" then pcall(bus_r.reset_timers) end
+			end
 		end
 		pcall(restore_status_templates)
 		pcall(restore_strat_combos)
@@ -1373,7 +1803,19 @@ do
 		local pmax = tonumber(G.param("patrol_max", 1.0)) or 1.0
 		local ws = tonumber(G.param("wave_speed", 1.0)) or 1.0
 		local dd = tonumber(G.param("despawn_dist", 40)) or 40
+		local epf, epmax, ews = 1.0, 1.0, 1.0
+		local hbc = rawget(_G, "HellBoxControls")
+		if type(hbc) == "table" and type(hbc.spawn_pacing_extra) == "function" then
+			local ok_p, ex = pcall(hbc.spawn_pacing_extra, st)
+			if ok_p and type(ex) == "table" then
+				local v1, v2, v3 = tonumber(ex.patrol_interval), tonumber(ex.patrol_max), tonumber(ex.wave_interval)
+				if v1 and v1 == v1 and v1 > 0 then epf = v1 end
+				if v2 and v2 == v2 and v2 > 0 then epmax = v2 end
+				if v3 and v3 == v3 and v3 > 0 then ews = v3 end
+			end
+		end
 		if math.abs(pf - 1.0) < 1e-3 and math.abs(pmax - 1.0) < 1e-3 and math.abs(ws - 1.0) < 1e-3 and dd == 40
+			and math.abs(epf - 1.0) < 1e-3 and math.abs(epmax - 1.0) < 1e-3 and math.abs(ews - 1.0) < 1e-3
 			and (G.orig_pm or G.orig_em) then
 			pcall(restore_managers, st)
 		end
@@ -1396,6 +1838,7 @@ do
 		G.dive_boom_cd_until = 0
 		G.mission_elapsed = 0
 		G.garrison_done = {}
+		G.garrison_retry = {}
 		G.confuse_timer = 0
 		G.spin_angle = 0
 		G.patched_mgrs = nil
@@ -1429,18 +1872,27 @@ do
 		G.roulette_acc = 0
 		G.limit_barrage_acc = 0
 		G.starter_veh_done = false
+		G.starter_veh_next_try = 0
 		G.free_drone_done = false
+		G.free_drone_next_try = 0
+		G.blackout_lights_off = false
+		G.blackout_flash_units = {}
 		G.sample_count = 0
 		G.lives_left = nil
 		G.lives_max = nil
 		G.lives_synced_solo = false
-		G.hud_minimal_active = false
 		G.potato_holder = nil
 		G.potato_timer = 0
 		G.vip_unit = nil
+		G.vip_slot_idx = nil
 		G.vip_rotate_acc = 0
 		G.vip_pick_seq = 0
+		G.vip_rand_salt = nil
+		G.vip_wait_acc = 0
+		G.vip_grace_until = 0
+		G.vip_fail_sent = false
 		G.jugg_unit = nil
+		G.jugg_wait_acc = 0
 		G.pulse_acc = 0
 		G.extra_spawned = 0
 		G.err_counts = {}
@@ -1449,26 +1901,22 @@ do
 		-- 硬约束：无条件重建所有以 Unit(lightuserdata) 为键的表，不调用 Unit.alive
 		G.split_children = {}
 		G.scaled_units = {}
-		G.orig_max_hp = {}
-		G.applied_hp_mult = {}
-		G.applied_hp_target = {}
+		G.cape_fix = {}
+		G.cape_log_n = 0
 		G.kill_counts = {}
 		G.hit_counts = {}
 		G.eca_scale_bonus = {}
 		G.blink_cd = {}
-		G.cloaked_units = {}
 		G.counted_kills = {}
 		G.dive_boom_cd_by_unit = {}
 		G.dive_hit_enemies = {}
 		G.ammo_hp_cd = {}
 		G.turret_projectiles = {}
+		G.proj_scale = {}
+		G.proj_scale_log_n = 0
 		G.weapon_synced_m = {}
 		G.weapon_synced_s = {}
 		G.weapon_setup_arg = {}
-		if not in_exit and G.hud_id and G.hud_ref and type(G.hud_ref.unregister_plugin) == "function" then
-			pcall(G.hud_ref.unregister_plugin, G.hud_ref, G.hud_id)
-		end
-		G.hud_id, G.hud_ref = nil, nil
 		if G.active_weather then
 			if not in_exit then
 				local cm = rawget(_G, "CameraManager")
@@ -1601,7 +2049,10 @@ do
 			end
 		end
 		local hi = safe_hp_info(u)
-		local base_hp = G.orig_max_hp[u] or (hi and hi.max_hp or 0)
+		local bus_h = rawget(_G, "HellBoxBus")
+		local bus_base = (type(bus_h) == "table" and type(bus_h.unit_hp_base) == "function")
+			and bus_h.unit_hp_base(current_game_state(), u) or nil
+		local base_hp = bus_base or (hi and hi.max_hp or 0)
 		return base_hp >= 800
 	end
 
@@ -1610,56 +2061,145 @@ do
 		local seed = (type(state) == "table" and tonumber(state.mission_seed))
 			or (type(state) == "table" and type(state.generated_level) == "table" and tonumber(state.generated_level.seed))
 			or 1337
-		local h = math.abs(math.floor(seed) * 1103515245 + math.floor(salt or 0) * 12345)
+		-- Park-Miller 质数 LCG：最大中间值 2147483647 * 48271 ≈ 1.04e14 < 2^53，避免 53 位浮点低位截断导致恒选 1 号位
+		local s = math.abs(math.floor(seed)) % 2147483647
+		local k = math.abs(math.floor(salt or 0)) % 2147483647
+		local h = (s + k * 7919 + 1) % 2147483647
+		h = (h * 48271 + 12345) % 2147483647
+		h = (h * 48271 + 67891) % 2147483647
 		return (h % n) + 1
 	end
 
+	local function active_player_count(state)
+		if type(state) ~= "table" then return 0 end
+		local n = 0
+		for _, p in ipairs(state.players or {}) do
+			local go = p.player_go
+			local ok, ex = pcall(function() return go and go:exists() end)
+			if ok and ex then n = n + 1 end
+		end
+		return n
+	end
+
+	local handle_unit_killed
+
 	local function ensure_roles(state, dt)
 		local entries = player_entries(state)
-		if #entries == 0 then return end
-
-		-- VIP 选人逻辑（按真实 slot idx / host 匹配；随机使用基于 mission_seed 的确定性选人）
-		if G.param_on("vip_mode") then
-			local pick = tostring(G.param("vip_pick", "random"))
-			local alive_vip = false
+		-- 防止 VIP 阵亡后 ensure_roles 抢在 on_player_death 之前换人导致 vip_on_death 丢失
+		if G.param_on("vip_mode") and G.vip_unit ~= nil then
+			local prev_vip = G.vip_unit
+			local still_alive = false
 			for _, e in ipairs(entries) do
-				if e.unit == G.vip_unit then alive_vip = true; break end
+				if e.unit == prev_vip then still_alive = true; break end
 			end
-			if pick == "host" then
-				local host_e = nil
-				for _, e in ipairs(entries) do if e.is_host then host_e = e; break end end
-				G.vip_unit = host_e and host_e.unit or nil
-				alive_vip = true
-			elseif pick == "p1" or pick == "p2" or pick == "p3" or pick == "p4" then
-				local want_idx = tonumber(string.sub(pick, 2))
-				local slot_e = nil
-				for _, e in ipairs(entries) do if e.idx == want_idx then slot_e = e; break end end
-				G.vip_unit = slot_e and slot_e.unit or nil
-				alive_vip = true
-			elseif pick == "rotate" then
-				G.vip_rotate_acc = (G.vip_rotate_acc or 0) + (dt or 0)
-				if G.vip_rotate_acc >= 90 and #entries > 1 then
-					G.vip_rotate_acc = 0
-					alive_vip = false
+			if not still_alive and not G.counted_kills[prev_vip] then
+				local hi = unit_alive(prev_vip) and safe_hp_info(prev_vip) or nil
+				if (not unit_alive(prev_vip)) or (hi and hi.is_dead) then
+					if type(handle_unit_killed) == "function" then
+						safe_call("vip_dead_fallback", handle_unit_killed, state, prev_vip, nil, nil, false)
+					end
 				end
-			elseif pick == "kill_leader" then
-				local best_u, best_k = nil, -1
-				for _, e in ipairs(entries) do
-					local kc = G.kill_counts[e.unit] or 0
-					if kc > best_k then best_k = kc; best_u = e.unit end
-				end
-				if best_u then G.vip_unit = best_u; alive_vip = true end
 			end
-			if not alive_vip then
-				local cand = {}
+		end
+		if #entries == 0 then
+			G.vip_wait_acc = 0
+			G.jugg_wait_acc = 0
+			return
+		end
+		table.sort(entries, function(a, b) return (a.idx or 0) < (b.idx or 0) end)
+		local expected = active_player_count(state)
+
+		-- VIP 选人逻辑（房主权威并通过 hellbox_cmod_vip 同步槽位给客机，避免 kill_leader / rotate / random 两端分裂）
+		local old_vip = G.vip_unit
+		if G.param_on("vip_mode") then
+			local hp = rawget(_G, "HellBoxPlay")
+			local host_vip_idx = (state.is_server ~= true and type(hp) == "table") and tonumber(hp.host_vip_idx) or nil
+			if host_vip_idx ~= nil then
+				-- 客机端直接跟随房主广播的 VIP 槽位（无论 kill_leader 还是 random/rotate 都 100% 同步）
+				local matched_u = nil
 				for _, e in ipairs(entries) do
-					if e.unit ~= G.vip_unit or #entries == 1 then cand[#cand + 1] = e.unit end
+					if e.idx == host_vip_idx then matched_u = e.unit; break end
 				end
-				G.vip_pick_seq = (G.vip_pick_seq or 0) + 1
-				G.vip_unit = cand[det_pick_index(state, G.vip_pick_seq * 131, #cand)]
+				G.vip_unit = matched_u
+				G.vip_slot_idx = host_vip_idx
+				G.vip_wait_acc = 0
+			else
+				local pick = tostring(G.param("vip_pick", "random"))
+				local alive_vip = false
+				for _, e in ipairs(entries) do
+					if e.unit == G.vip_unit then alive_vip = true; break end
+				end
+				if pick == "host" then
+					local host_e = nil
+					for _, e in ipairs(entries) do if e.is_host then host_e = e; break end end
+					G.vip_unit = host_e and host_e.unit or nil
+					alive_vip = true
+				elseif pick == "p1" or pick == "p2" or pick == "p3" or pick == "p4" then
+					local want_idx = tonumber(string.sub(pick, 2))
+					local slot_e = nil
+					for _, e in ipairs(entries) do if e.idx == want_idx then slot_e = e; break end end
+					G.vip_unit = slot_e and slot_e.unit or nil
+					alive_vip = true
+				elseif pick == "rotate" then
+					G.vip_rotate_acc = (G.vip_rotate_acc or 0) + (dt or 0)
+					if G.vip_rotate_acc >= 90 and #entries > 1 then
+						G.vip_rotate_acc = 0
+						alive_vip = false
+					end
+				elseif pick == "kill_leader" then
+					local best_u, best_k = nil, -1
+					for _, e in ipairs(entries) do
+						local kc = G.kill_counts[e.unit] or 0
+						if kc > best_k then best_k = kc; best_u = e.unit end
+					end
+					if best_u then G.vip_unit = best_u; alive_vip = true end
+				end
+				if not alive_vip then
+					-- 开局 / 团灭增援时等全员落地，避免最早落地的房主总是 100% 被锁定为 VIP。
+					-- 2026-12-04 实测录像：房主 1.1 秒落地，客机 5～9 秒才有角色，原来只等 3.5 秒 → 每局都是房主。
+					-- 开局第一次选人最多等 20 秒；之后（换人 / 轮换）仍最多等 3.5 秒。
+					local wait_cap = ((G.vip_pick_seq or 0) == 0) and 20 or 3.5
+					if expected > #entries and (G.vip_wait_acc or 0) < wait_cap then
+						G.vip_wait_acc = (G.vip_wait_acc or 0) + (dt or 0)
+						G.vip_unit = nil
+					else
+						G.vip_wait_acc = 0
+						local cand = {}
+						for _, e in ipairs(entries) do
+							if e.unit ~= G.vip_unit or #entries == 1 then cand[#cand + 1] = e.unit end
+						end
+						G.vip_pick_seq = (G.vip_pick_seq or 0) + 1
+						-- 房主选完会通过房间数据广播槽位，客机照抄，所以房主这边可以真随机：
+						-- 只按地图种子算的话，同一个任务（选图重打）每次都是同一个人。
+						local salt = G.vip_pick_seq * 131
+						if state.is_server == true then
+							if not G.vip_rand_salt then
+								local ok_t, t = pcall(os.time)
+								G.vip_rand_salt = ((ok_t and tonumber(t)) or 0) % 1000003 + math.floor((now_sec() * 1000) % 7919)
+							end
+							salt = salt + G.vip_rand_salt
+						end
+						G.vip_unit = cand[det_pick_index(state, salt, #cand)]
+					end
+				else
+					G.vip_wait_acc = 0
+				end
+				-- 记录房主当前 VIP 的槽位号供 hellbox_play.lua 实时广播
+				local slot_now = nil
+				for _, e in ipairs(entries) do
+					if e.unit == G.vip_unit then slot_now = e.idx; break end
+				end
+				G.vip_slot_idx = slot_now
+			end
+			if G.vip_unit ~= old_vip then
+				-- VIP 轮换时给 3 秒拴绳缓冲并立刻触发下一帧体型/血量刷新
+				G.vip_grace_until = now_sec() + 3.0
+				G.pulse_acc = math.max(G.pulse_acc or 0, 1.0)
 			end
 		else
 			G.vip_unit = nil
+			G.vip_slot_idx = nil
+			G.vip_wait_acc = 0
 		end
 
 		-- 玩家大魔王（Juggernaut）确定性选人
@@ -1669,10 +2209,19 @@ do
 				if e.unit == G.jugg_unit then alive_j = true; break end
 			end
 			if not alive_j then
-				G.jugg_unit = entries[det_pick_index(state, 997, #entries)].unit
+				if expected > #entries and (G.jugg_wait_acc or 0) < 3.5 then
+					G.jugg_wait_acc = (G.jugg_wait_acc or 0) + (dt or 0)
+					G.jugg_unit = nil
+				else
+					G.jugg_wait_acc = 0
+					G.jugg_unit = entries[det_pick_index(state, 997, #entries)].unit
+				end
+			else
+				G.jugg_wait_acc = 0
 			end
 		else
 			G.jugg_unit = nil
+			G.jugg_wait_acc = 0
 		end
 	end
 
@@ -1729,7 +2278,6 @@ do
 			grow_on_kill = 0,
 			grow_on_hit = 0,
 			berserk_low_hp = 0,
-			cloak = false,
 			blink_pct = 0,
 		}
 		if is_off() or not u then return prof end
@@ -1789,6 +2337,38 @@ do
 			if (G.buff_speed or 0) > 0 then
 				prof.speed_mult = prof.speed_mult * (1.0 + G.buff_speed / 100.0)
 			end
+
+			-- K01 潜兵体格配平：全体潜兵（倍率 / 固定锁血）
+			local k01_hp_mode = tostring(G.param("k01_hp_mode", "mult"))
+			if k01_hp_mode == "fixed" then
+				local k01_fixed = clamp(tonumber(G.param("k01_hp_fixed", 100)) or 100, 1, 500)
+				local base_hp = 100
+				local em = type(state) == "table" and state.entity_manager or nil
+				local hgrp = type(em) == "table" and type(em.component_name_to_contexts) == "table" and em.component_name_to_contexts.health or nil
+				local hctx = type(hgrp) == "table" and type(hgrp.master) == "table" and hgrp.master[u] or nil
+				local hi = type(hctx) == "table" and type(hctx.state) == "table" and hctx.state.health_info or nil
+				if type(hi) == "table" and type(hi.health) == "number" and hi.health > 0 then
+					base_hp = hi.health
+				else
+					local lsm = rawget(_G, "LuaSettingsManager")
+					if type(lsm) == "table" and type(lsm.get_settings_by_unit) == "function" then
+						local ok_s, s = pcall(lsm.get_settings_by_unit, lsm, u)
+						if ok_s and type(s) == "table" and type(s.health_info) == "table" and type(s.health_info.health) == "number" and s.health_info.health > 0 then
+							base_hp = s.health_info.health
+						end
+					end
+				end
+				prof.hp_mult = prof.hp_mult * (k01_fixed / base_hp)
+			else
+				local k01_hp = clamp(tonumber(G.param("k01_hp_mult", 1.0)) or 1.0, 0.10, 5.00)
+				prof.hp_mult = prof.hp_mult * k01_hp
+			end
+			local k01_dmg_out = clamp(tonumber(G.param("k01_dmg_out", 1.0)) or 1.0, 0.25, 5.00)
+			local k01_dmg_in = clamp(tonumber(G.param("k01_dmg_in", 1.0)) or 1.0, 0.20, 3.00)
+			local k01_move = clamp(tonumber(G.param("k01_move", 1.0)) or 1.0, 0.50, 1.60)
+			prof.dmg_mult = prof.dmg_mult * k01_dmg_out
+			prof.dmg_taken = prof.dmg_taken * k01_dmg_in
+			prof.speed_mult = prof.speed_mult * k01_move
 		elseif is_e then
 			local esc = tonumber(G.param("enemy_scale", 1.0)) or 1.0
 			prof.scale = prof.scale * esc
@@ -1797,7 +2377,13 @@ do
 			end
 			local blk = tonumber(G.param("enemy_blink_pct", 0)) or 0
 			if blk > 0 then prof.blink_pct = math.max(prof.blink_pct, blk) end
-			-- enemy_cloak 暂不可用（原版仅 5 种天生隐身轻怪带 cloaking 组件，安全跳过）
+			local ctl_e = rawget(_G, "HellBoxControls")
+			if type(ctl_e) == "table" and type(ctl_e.enemy_scale_extra) == "function" then
+				local ok_es, extra = pcall(ctl_e.enemy_scale_extra, state, u)
+				if ok_es and type(extra) == "number" and extra == extra and extra > 0 then
+					prof.scale = prof.scale * clamp(extra, 0.5, 2.0)
+				end
+			end
 		end
 
 		-- 6) 叠加「自由合体矩阵（目标 × 词条）」Bindings
@@ -1820,7 +2406,6 @@ do
 				elseif e == "grow_on_kill" then prof.grow_on_kill = prof.grow_on_kill + v
 				elseif e == "grow_on_hit" then prof.grow_on_hit = prof.grow_on_hit + v
 				elseif e == "berserk_low_hp" then prof.berserk_low_hp = prof.berserk_low_hp + v
-				elseif e == "cloak" then if v >= 1 then prof.cloak = true end
 				elseif e == "blink_pct" then prof.blink_pct = math.max(prof.blink_pct, v)
 				end
 			end
@@ -1841,7 +2426,7 @@ do
 
 		-- 8) 平衡安全硬上限（防止穿模/飞出地图/溢出）
 		prof.scale = clamp(prof.scale, 0.4, is_e and 3.0 or 2.6)
-		prof.hp_mult = clamp(prof.hp_mult, 0.15, 10.0)
+		prof.hp_mult = clamp(prof.hp_mult, 0.005, 10.0)
 		prof.dmg_mult = clamp(prof.dmg_mult, 0.0, 6.0)
 		prof.dmg_taken = clamp(prof.dmg_taken, 0.15, 5.0)
 		prof.speed_mult = clamp(prof.speed_mult, 0.5, 2.0)
@@ -1852,63 +2437,6 @@ do
 		prof.cd_mult = clamp(prof.cd_mult, 0.2, 3.0)
 		prof.blink_pct = clamp(prof.blink_pct, 0, 60)
 		return prof
-	end
-
-	-- 动态应用最大血量倍率（潜兵以 hs.health_info.health 为基准与 PlayerParamsMod 协同；敌军检测外部改写并归 1.0 清理基线）
-	local function apply_unit_hp_mult(state, u, want_mult)
-		if not unit_alive(u) or type(state) ~= "table" then return end
-		local em = state.entity_manager
-		if type(em) ~= "table" then return end
-		local hcomp = type(em.components) == "table" and em.components.health or nil
-		local groups = em.component_name_to_contexts
-		local masters = type(groups) == "table" and type(groups.health) == "table" and groups.health.master or nil
-		local ctx = type(masters) == "table" and masters[u] or nil
-		local hs = type(ctx) == "table" and ctx.state or nil
-		if type(hs) ~= "table" or type(hs.max_hitpoints) ~= "number" then return end
-
-		local prev = G.applied_hp_mult[u] or 1.0
-		local is_p = is_player_unit(u)
-		local info_hp = (is_p and type(hs.health_info) == "table" and type(hs.health_info.health) == "number" and hs.health_info.health > 0)
-			and hs.health_info.health or nil
-		local orig
-		local new_max
-		if info_hp ~= nil then
-			orig = info_hp
-			new_max = math.max(10, math.floor(orig * want_mult + 0.5))
-			if math.abs(hs.max_hitpoints - new_max) < 1 and math.abs(prev - want_mult) < 0.03 then
-				return
-			end
-			G.orig_max_hp[u] = orig
-		else
-			local last_written = G.applied_hp_target[u]
-			local ext_changed = (last_written ~= nil and math.abs(hs.max_hitpoints - last_written) >= 1)
-			if ext_changed then
-				-- 外部（如 EnemyParamsMod / Boss 血量倍率）重算了 max_hitpoints，更新基线避免覆盖打架
-				G.orig_max_hp[u] = hs.max_hitpoints
-			end
-			if not ext_changed and math.abs(prev - want_mult) < 0.03 then return end
-			if not G.orig_max_hp[u] then G.orig_max_hp[u] = hs.max_hitpoints end
-			orig = G.orig_max_hp[u]
-			new_max = math.max(10, math.floor(orig * want_mult + 0.5))
-		end
-		local ratio = hs.max_hitpoints > 0 and clamp((hs.hitpoints_real or hs.hitpoints or orig) / hs.max_hitpoints, 0.05, 1.0) or 1.0
-		hs.max_hitpoints = new_max
-		local new_hp = math.max(1, new_max * ratio)
-		if type(hcomp) == "table" and type(hcomp.set_protected) == "function" then
-			pcall(hcomp.set_protected, hcomp, hs, "hitpoints_real", new_hp)
-		else
-			hs.hitpoints_real = new_hp
-		end
-		hs.hitpoints = math.ceil(new_hp)
-		hs.dirty = true
-		if math.abs(want_mult - 1.0) < 0.02 then
-			G.applied_hp_mult[u] = nil
-			G.applied_hp_target[u] = nil
-			G.orig_max_hp[u] = nil
-		else
-			G.applied_hp_mult[u] = want_mult
-			G.applied_hp_target[u] = new_max
-		end
 	end
 
 	-- ============================================================ 高级参数查询 & 真鬼城校验
@@ -1984,7 +2512,7 @@ do
 		if tostring(G.param("garrison_mode", "off")) ~= "off" and tostring(G.param("garrison_style", "mixed")) == "boss" then
 			return true
 		end
-		if G.param_on("vip_mode") and tostring(G.param("vip_on_death", "penalize")) == "boss" then
+		if G.param_on("vip_mode") and tostring(G.param("vip_on_death", "wipe")) == "boss" then
 			return true
 		end
 		for _, r in ipairs(G.rules or {}) do
@@ -2558,9 +3086,9 @@ do
 		return not is_off() and (G.god_until or 0) > now_sec()
 	end
 
-	-- ============================================================ 局内实时 HUD 状态栏（安全字体恢复，绝不崩溃）
-	local function draw_status_hud(state, hd_gui, dt)
-		if is_off() or not state or not hd_gui then return end
+	-- ============================================================ 局内实时 HUD 状态栏行生成（交由 HellBoxBus 统一排布）
+	local function build_status_hud_lines(state, now)
+		if is_off() or not state then return nil end
 		local lines = {}
 		if G.param_on("vip_mode") and G.param("vip_hud_mark", true) ~= false and G.vip_unit and unit_alive(G.vip_unit) then
 			local hi = safe_hp_info(G.vip_unit)
@@ -2586,9 +3114,12 @@ do
 			end
 			lines[#lines + 1] = { string.format("[HOT POTATO] %s  %.1fs!", pname, math.max(0, G.potato_timer or 0)), Color(255, 255, 100, 80) }
 		end
-		local now = now_sec()
+		now = now or now_sec()
 		if G.param_on("emp_on") and (G.emp_active_until or 0) > now then
 			lines[#lines + 1] = { string.format("[EMP JAMMING] %.1fs", G.emp_active_until - now), Color(255, 110, 210, 255) }
+		end
+		if (G.blackout_rem or 0) > 0 then
+			lines[#lines + 1] = { string.format("[BLACKOUT] %.1fs", G.blackout_rem), Color(255, 140, 170, 255) }
 		end
 		if (G.lava_active_until or 0) > now then
 			lines[#lines + 1] = { string.format("[FLOOR IS LAVA] %.1fs - DIVE / JUMP!", G.lava_active_until - now), Color(255, 255, 90, 60) }
@@ -2602,21 +3133,7 @@ do
 		if (G.safe_zone_rad or 0) > 0 then
 			lines[#lines + 1] = { string.format("SAFE ZONE RADIUS: %dm", math.floor(G.safe_zone_rad)), Color(255, 130, 220, 255) }
 		end
-		if #lines == 0 then return end
-
-		local prev_font = hd_gui.current_font
-		hd_gui:move(Vector3.zero())
-		hd_gui:set_ignore_position_scale(false)
-		pcall(hd_gui.set_current_font, hd_gui, "body")
-		local scale_user = hd_gui.ui_scale_user or 1
-		-- Bitsquid 坐标系 y=0 在屏幕底部，放在左下角玩家 HUD 上方（160px 起向上排）
-		for i, item in ipairs(lines) do
-			local y = (160 + (i - 1) * 24) / scale_user
-			pcall(hd_gui.text, hd_gui, item[1], Vector3(26, y, 2), item[2])
-		end
-		if prev_font and hd_gui.current_font ~= prev_font then
-			hd_gui.current_font = prev_font
-		end
+		return #lines > 0 and lines or nil
 	end
 
 	local function weather_fx_allowed(state, want_weather, fx)
@@ -2679,13 +3196,7 @@ do
 
 	-- ============================================================ 世界、角色、生存与光环每帧驱动
 	local function update_world_systems(state, dt, now)
-		-- 0. 绑定局内 HUD 状态条 + 初始化共享命数池（单人同步 extra_lives）
-		if not G.hud_id and type(state.hud) == "table" and type(state.hud.register_plugin) == "function" then
-			local ok_reg, hid = pcall(state.hud.register_plugin, state.hud, function(hd_gui, hdt)
-				safe_call("hud_draw", draw_status_hud, state, hd_gui, hdt)
-			end)
-			if ok_reg and hid then G.hud_id, G.hud_ref = hid, state.hud end
-		end
+		-- 0. 初始化共享命数池（单人同步 extra_lives；HUD 由 HellBoxBus 统一注册）
 		if G.param_on("lives_pool_on") then
 			if G.lives_left == nil then
 				local init_l = math.max(0, tonumber(G.param("lives_pool", 4)) or 4)
@@ -2710,13 +3221,13 @@ do
 		-- 0.5 角色维护（VIP / 大魔王）
 		safe_call("roles", ensure_roles, state, dt)
 
-		-- 1. 全局时间流速（仅单人/本地同屏生效，避免联机单端变速时钟漂移断线）
+		-- 1. 全局时间流速（仅单人/本地同屏生效，避免联机单端变速时钟漂移断线；superhot 交由 HellBoxControls 接管）
 		if has_remote_players(state) then
 			if G.time_scale_dirty or (_G.TIME_SCALE and _G.TIME_SCALE ~= 1) then
 				_G.TIME_SCALE = 1
 				G.time_scale_dirty = false
 			end
-		else
+		elseif tostring(G.param("time_mode", "fixed")) ~= "superhot" then
 			local want_ts = G.compute_time_scale(G.mission_elapsed, now)
 			if math.abs((_G.TIME_SCALE or 1.0) - want_ts) > 1e-3 then
 				_G.TIME_SCALE = want_ts
@@ -2724,9 +3235,24 @@ do
 			end
 		end
 
-		-- 2. 昼夜循环 / 停电 / 瞬间黑夜（严格 real_ghost_ok 防闪退 + 切回 vanilla 完整还原）
+		-- 2. 昼夜循环 / 停电 / 瞬间黑夜（严格 real_ghost_ok 防闪退 + 切回 vanilla 完整还原 + 停电时真正关掉地图灯光并开手电）
 		local gl = state.generated_level
 		local tod_w = G.compute_tod_weights(G.mission_elapsed, now, gl)
+		local env_m = tostring(G.param("env_mode", "vanilla"))
+		local bo = tonumber(G.param("blackout_interval", 0)) or 0
+		if bo <= 0 and env_m == "blackout" then bo = 60 end
+		local bo_def = (env_m == "blackout") and 20 or 15
+		local bo_dur = math.max(3, tonumber(G.param("blackout_duration", bo_def)) or bo_def)
+		local bo_rem = 0
+		if (G.flash_night_until or 0) > now then
+			bo_rem = G.flash_night_until - now
+		elseif bo > 0 then
+			local phase = (G.mission_elapsed or 0) % (bo + bo_dur)
+			if phase >= bo then
+				bo_rem = (bo + bo_dur) - phase
+			end
+		end
+		G.blackout_rem = bo_rem
 		if tod_w then
 			if not G.orig_tod and type(gl) == "table" then
 				G.orig_tod = gl.shading_environment_setting or gl.time_of_day or "day"
@@ -2744,7 +3270,8 @@ do
 					end
 				end
 			end
-		elseif G.tod_dirty then
+			set_blackout_lights(state, bo_rem > 0)
+		elseif G.tod_dirty or G.blackout_lights_off then
 			restore_tod_if_dirty(state)
 		end
 
@@ -2794,8 +3321,19 @@ do
 			end
 		end
 
-		-- 4. 巡逻与警报管理器热更新与还原（房主）
+		-- 4. 巡逻与警报管理器热更新与还原（房主；叠加 HellBoxControls.spawn_pacing_extra 额外倍率）
 		if state.is_server == true then
+			local epf, epmax, ews = 1.0, 1.0, 1.0
+			local hbc = rawget(_G, "HellBoxControls")
+			if type(hbc) == "table" and type(hbc.spawn_pacing_extra) == "function" then
+				local ok_p, ex = pcall(hbc.spawn_pacing_extra, state)
+				if ok_p and type(ex) == "table" then
+					local v1, v2, v3 = tonumber(ex.patrol_interval), tonumber(ex.patrol_max), tonumber(ex.wave_interval)
+					if v1 and v1 == v1 and v1 > 0 then epf = v1 end
+					if v2 and v2 == v2 and v2 > 0 then epmax = v2 end
+					if v3 and v3 == v3 and v3 > 0 then ews = v3 end
+				end
+			end
 			local pm = state.patrol_manager
 			if type(pm) == "table" then
 				if not G.orig_pm then
@@ -2804,8 +3342,8 @@ do
 						max_num_patrols = type(pm.max_num_patrols) == "number" and pm.max_num_patrols or nil,
 					}
 				end
-				local pf = tonumber(G.param("patrol_freq", 1.0)) or 1.0
-				local pmax = tonumber(G.param("patrol_max", 1.0)) or 1.0
+				local pf = (tonumber(G.param("patrol_freq", 1.0)) or 1.0) * epf
+				local pmax = (tonumber(G.param("patrol_max", 1.0)) or 1.0) * epmax
 				if G.orig_pm.patrol_spawn_interval then
 					pm.patrol_spawn_interval = math.max(0.5, G.orig_pm.patrol_spawn_interval * clamp(pf, 0.1, 5.0))
 				end
@@ -2821,7 +3359,7 @@ do
 						remove_enemies_far_away_radius = type(em.remove_enemies_far_away_radius) == "number" and em.remove_enemies_far_away_radius or nil,
 					}
 				end
-				local ws = tonumber(G.param("wave_speed", 1.0)) or 1.0
+				local ws = (tonumber(G.param("wave_speed", 1.0)) or 1.0) * ews
 				local dd = tonumber(G.param("despawn_dist", nil))
 				if G.orig_em.wave_spawn_interval then
 					em.wave_spawn_interval = math.max(0.2, G.orig_em.wave_spawn_interval * clamp(ws, 0.2, 4.0))
@@ -2832,32 +3370,41 @@ do
 			end
 		end
 
-		-- 4.5 开局空投载具 & 免费无人机（房主）
+		-- 4.5 开局空投载具 & 免费无人机（房主；仅确认投放成功才置 done，玩家未落地时每 1.5s 重试）
 		if state.is_server == true then
 			local sveh = tostring(G.param("starter_veh", "none"))
-			if not G.starter_veh_done and sveh ~= "none" and G.mission_elapsed >= 5.0 then
-				G.starter_veh_done = true
+			if not G.starter_veh_done and sveh ~= "none" and G.mission_elapsed >= 5.0 and G.mission_elapsed <= 45.0
+				and G.mission_elapsed >= (G.starter_veh_next_try or 0) then
+				G.starter_veh_next_try = G.mission_elapsed + 1.5
 				local sn = STARTER_VEH_STRAT[sveh]
-				if sn then safe_drop_strat(state, sn) end
+				if not sn or safe_drop_strat(state, sn) then
+					G.starter_veh_done = true
+				end
 			end
 			local fdr = tostring(G.param("free_drone", "none"))
-			if not G.free_drone_done and fdr ~= "none" and G.mission_elapsed >= 6.5 then
-				G.free_drone_done = true
+			if not G.free_drone_done and fdr ~= "none" and G.mission_elapsed >= 6.5 and G.mission_elapsed <= 45.0
+				and G.mission_elapsed >= (G.free_drone_next_try or 0) then
+				G.free_drone_next_try = G.mission_elapsed + 1.5
 				local sn = FREE_DRONE_STRAT[fdr]
-				if sn then safe_drop_strat(state, sn) end
+				if not sn or safe_drop_strat(state, sn) then
+					G.free_drone_done = true
+				end
 			end
 		end
 
 		-- 5. 任务点重兵驻守（房主，使用 SafeSpawn 绝不闪退）
 		local gmode = tostring(G.param("garrison_mode", "off"))
 		if state.is_server == true and gmode ~= "off" and G.mission_elapsed >= 3.0 and type(state.mission_manager) == "table" then
+			G.garrison_retry = G.garrison_retry or {}
 			local objs = state.mission_manager.objectives or {}
 			local gcount = tonumber(G.param("garrison_count", 12)) or 12
 			local gstyle = tostring(G.param("garrison_style", "mixed"))
 			local gradius = tonumber(G.param("garrison_radius", 28)) or 28
 			local avs = gmode == "approach" and all_alive_avatars(state) or nil
 			for oidx, obj in ipairs(objs) do
-				if type(obj) == "table" and obj.name ~= "mission_objective_extract" and obj.state == "pending" and not G.garrison_done[oidx] then
+				local gret = G.garrison_retry[oidx]
+				local retry_blocked = type(gret) == "table" and ((gret.tries or 0) > 10 or G.mission_elapsed < (gret.next_at or 0))
+				if type(obj) == "table" and obj.name ~= "mission_objective_extract" and obj.state == "pending" and not G.garrison_done[oidx] and not retry_blocked then
 					local pos_box = type(obj.position) == "table" and obj.position[1] or nil
 					if pos_box then
 						local ok_p, opos = pcall(Vector3Aux.unbox, pos_box)
@@ -2870,8 +3417,14 @@ do
 								end
 							end
 							if trigger then
-								G.garrison_done[oidx] = true
-								safe_spawn_ring(state, opos, gcount, gstyle, 4, 14)
+								local n_spawned = safe_spawn_ring(state, opos, gcount, gstyle, 4, 14)
+								if (tonumber(n_spawned) or 0) > 0 then
+									G.garrison_done[oidx] = true
+									G.garrison_retry[oidx] = nil
+								else
+									local prev_tries = (type(gret) == "table" and gret.tries) or 0
+									G.garrison_retry[oidx] = { tries = prev_tries + 1, next_at = G.mission_elapsed + 3.0 }
+								end
 							end
 						end
 					end
@@ -3152,24 +3705,50 @@ do
 			local owned = owned_avatars(state)
 			local all_av = all_alive_avatars(state)
 
-			-- 潜兵统一应用 Profile（缩放 + 最大血量）
+			-- 潜兵统一应用 Profile（体型缩放；在载具内时临时归 1.0 防车座拉伸变形，下车后自动恢复；血量倍率已迁入 HellBoxBus）
 			for _, u in ipairs(all_av) do
 				local prof = G.resolve_profile(state, u)
-				if math.abs(prof.scale - 1.0) > 0.03 or G.scaled_units[u] ~= nil then
-					safe_scale(u, prof.scale)
+				local want_sc = player_seat_unit(u) ~= nil and 1.0 or prof.scale
+				if math.abs(want_sc - 1.0) > 0.03 or G.scaled_units[u] ~= nil then
+					safe_scale(u, want_sc)
 				end
-				if math.abs(prof.hp_mult - 1.0) > 0.03 or G.applied_hp_mult[u] ~= nil then
-					apply_unit_hp_mult(state, u, prof.hp_mult)
-				end
+				sync_cape(u, want_sc)
 			end
 
 			-- 护卫光环（贴近 VIP 回血 / 拴绳掉血）
 			local ga_rad = tonumber(G.param("guard_aura_range", 0)) or 0
 			local ga_eff = tostring(G.param("guard_aura_effect", "none"))
 			local vip_pos = nil
+			local vip_seat = nil
 			if G.vip_unit and unit_alive(G.vip_unit) then
-				local ok_vp, vp = pcall(Unit.world_position, G.vip_unit, 0)
+				vip_seat = player_seat_unit(G.vip_unit)
+				local ok_vp, vp = pcall(Unit.world_position, vip_seat or G.vip_unit, 0)
 				if ok_vp then vip_pos = vp end
+			end
+
+			-- 护卫光环效果（房主权威：覆盖未装 mod 的客机护卫；同车免拴绳、轮换 3 秒宽限期、倒地不再继续扣拴绳血）
+			if state.is_server == true and vip_pos and ga_rad > 0 and G.vip_unit ~= nil
+				and (ga_eff == "heal_aura" or ga_eff == "leash_hurt") then
+				local in_grace = now < (G.vip_grace_until or 0)
+				for _, u in ipairs(all_av) do
+					if u ~= G.vip_unit and unit_alive(u) then
+						safe_call("guard_aura_pulse", function()
+							local u_seat = player_seat_unit(u)
+							local same_veh = (u_seat ~= nil and vip_seat ~= nil and u_seat == vip_seat)
+							local pos = Unit.world_position(u_seat or u, 0)
+							local dv = same_veh and 0 or Vector3.distance(pos, vip_pos)
+							if ga_eff == "heal_aura" and dv <= ga_rad then
+								safe_heal_any(state, u, 8)
+								safe_heal_any(state, G.vip_unit, 6)
+							elseif ga_eff == "leash_hurt" and not same_veh and not in_grace and dv > ga_rad then
+								local hi = safe_hp_info(u)
+								if not hi or (not hi.is_downed and not hi.is_dead) then
+									safe_hurt_player(state, u, 10, { _hb_shared = true })
+								end
+							end
+						end)
+					end
+				end
 			end
 
 			local shark_lim = tonumber(G.param("shark_sec", 0)) or 0
@@ -3197,17 +3776,6 @@ do
 					end
 
 					local pos = Unit.world_position(u, 0)
-
-					-- 护卫光环效果（回血光环 / 拴绳远离掉血）
-					if vip_pos and ga_rad > 0 and G.vip_unit ~= nil and u ~= G.vip_unit then
-						local dv = Vector3.distance(pos, vip_pos)
-						if ga_eff == "heal_aura" and dv <= ga_rad then
-							safe_heal(u, 8)
-							safe_heal(G.vip_unit, 6)
-						elseif ga_eff == "leash_hurt" and dv > ga_rad then
-							safe_damage(u, 10)
-						end
-					end
 
 					-- 鲨鱼模式
 					if shark_lim > 0 then
@@ -3254,28 +3822,14 @@ do
 				end)
 			end
 
-			-- 全图仇恨 / VIP 仇恨磁铁（移出逐怪循环，房主每 4 秒全局警报一次避免网络 RPC 刷屏）
-			if state.is_server == true and (G.param_on("perma_aggro") or (G.param_on("vip_mode") and G.param_on("vip_aggro") and G.vip_unit)) then
-				G.aggro_acc = (G.aggro_acc or 0) + 1
-				if G.aggro_acc >= 4 then
-					G.aggro_acc = 0
-					pcall(function()
-						local tgt = (G.param_on("vip_mode") and G.param_on("vip_aggro") and G.vip_unit and unit_alive(G.vip_unit))
-							and G.vip_unit or (#all_av > 0 and all_av[math.random(1, #all_av)] or nil)
-						if tgt and state.patrol_manager and type(state.patrol_manager.alert) == "function" then
-							state.patrol_manager:alert(Unit.world_position(tgt, 0), 80)
-						end
-					end)
-				end
-			end
-
-			-- 敌军批量处理：体型缩放 / 血量倍率（支持归默认时扫描还原）
+			-- 敌军批量处理：体型缩放（支持归默认时扫描还原；血量倍率已迁入 HellBoxBus）
 			if type(state.entity_manager) == "table" then
 				local enemies = state.entity_manager:get_slave_entities("enemy") or {}
+				local ctl_s = rawget(_G, "HellBoxControls")
 				local need_enemy_scan = math.abs((tonumber(G.param("enemy_scale", 1.0)) or 1.0) - 1.0) > 0.05
 					or (#G.bindings > 0)
 					or next(G.scaled_units) ~= nil
-					or next(G.applied_hp_mult) ~= nil
+					or (type(ctl_s) == "table" and type(ctl_s.enemy_scale_active) == "function" and ctl_s.enemy_scale_active() == true)
 				if need_enemy_scan then
 					for eu in pairs(enemies) do
 						if unit_alive(eu) then
@@ -3283,19 +3837,16 @@ do
 							if math.abs(eprof.scale - 1.0) > 0.04 or G.scaled_units[eu] ~= nil then
 								safe_scale(eu, eprof.scale)
 							end
-							if state.is_server == true and (math.abs(eprof.hp_mult - 1.0) > 0.04 or G.applied_hp_mult[eu] ~= nil) then
-								apply_unit_hp_mult(state, eu, eprof.hp_mult)
-							end
 						end
 					end
 				end
 
-				-- 载具自动回血 / 无限弹药（遍历车载武器与机甲导弹舱，使用 set_ammo / set_full_ammo）
+				-- 载具自动回血 / 无限弹药（遍历车载武器与机甲导弹舱，使用 set_ammo / set_full_ammo；房主支持 rpc_heal_request 跨端回血）
 				if G.param_on("veh_regen") or G.param_on("veh_inf_ammo") then
 					local vehs = state.entity_manager:get_slave_entities("vehicle") or {}
 					for vu in pairs(vehs) do
 						if unit_alive(vu) then
-							if G.param_on("veh_regen") then safe_heal(vu, 18) end
+							if G.param_on("veh_regen") then safe_heal_any(state, vu, 18) end
 							if G.param_on("veh_inf_ammo") then
 								pcall(refill_vehicle_weapons, vu)
 							end
@@ -3306,10 +3857,165 @@ do
 		end
 	end
 
+	-- ============================================================ 回放期纯视觉表现层（严禁改动伤害/血量/移速/刷怪逻辑）
+	local function cleanup_replay_visuals(state)
+		if not G._replay_vis_dirty then return end
+		G._replay_vis_dirty = false
+		G._replay_scale_acc = 0
+		pcall(restore_tod_if_dirty, state or current_game_state())
+		if G.active_weather then
+			pcall(restore_weather_defaults, true)
+		end
+		local to_unscale = {}
+		for u in pairs(G.scaled_units or {}) do to_unscale[#to_unscale + 1] = u end
+		for _, u in ipairs(to_unscale) do
+			if unit_alive(u) then safe_scale(u, 1.0) end
+		end
+		G.scaled_units = {}
+		local to_uncape = {}
+		for u, st in pairs(G.cape_fix or {}) do to_uncape[#to_uncape + 1] = { u = u, st = st } end
+		for _, e in ipairs(to_uncape) do
+			if unit_alive(e.u) then
+				if CAPE_MODE == "rebuild" then
+					if type(e.st) == "table" and e.st.cu and unit_alive(e.st.cu) then pcall(rebuild_cape_actors, e.st.cu) end
+				else
+					sync_cape(e.u, 1.0)
+				end
+			end
+		end
+		G.cape_fix = {}
+	end
+	G.cleanup_replay_visuals = cleanup_replay_visuals
+
+	local function tick_replay_visuals(state, dt)
+		local np = rawget(_G, "HellBoxNetPlayState")
+		if type(np) ~= "table" or np.active ~= true then
+			if G._replay_vis_dirty then cleanup_replay_visuals(state) end
+			return
+		end
+		if not state then return end
+		local rc = np.replay_cmod
+		local hs = np.hb_state
+		if type(rc) ~= "table" and type(hs) ~= "table" then
+			return
+		end
+
+		-- 1) 昼夜配色与停电视觉（观众点开回放栏「开灯」时尊重观众选择，不强压暗）
+		local want_tod = (type(hs) == "table" and type(hs.tod) == "string" and hs.tod ~= "") and hs.tod or nil
+		local want_bo = type(hs) == "table" and hs.blackout == true
+		if not want_tod and type(rc) == "table" then
+			local rtod = tostring(G.replay_param("tod", "vanilla"))
+			if rtod ~= "vanilla" and rtod ~= "cycle" then
+				want_tod = rtod
+			end
+		end
+		if np.light_on == true then
+			if G.blackout_lights_off then
+				pcall(set_blackout_lights, state, false)
+			end
+		elseif want_tod or want_bo then
+			local gl = state.generated_level
+			local se_target = want_bo and "night" or want_tod
+			if se_target == "ghost_town" and not real_ghost_ok(gl) then
+				se_target = "night"
+			end
+			if se_target and se_target ~= "" and se_target ~= "vanilla" then
+				G._replay_vis_dirty = true
+				if not G.orig_tod and type(gl) == "table" then
+					G.orig_tod = gl.shading_environment_setting or gl.time_of_day or "day"
+				end
+				G.tod_dirty = true
+				if type(state.world_proxy) == "table" and type(state.world_proxy.viewports) == "table" then
+					for _, vp in pairs(state.world_proxy.viewports) do
+						if type(vp) == "table" and type(vp.set_shading_environment_setting) == "function" then
+							pcall(vp.set_shading_environment_setting, vp, se_target, 1.0)
+						end
+					end
+				end
+			end
+			if want_bo then
+				G._replay_vis_dirty = true
+				pcall(set_blackout_lights, state, true)
+			elseif G.blackout_lights_off then
+				pcall(set_blackout_lights, state, false)
+			end
+		elseif G.tod_dirty or G.blackout_lights_off then
+			pcall(restore_tod_if_dirty, state)
+		end
+
+		-- 2) 强制天气粒子（优先读录制的动态天气，其次录像头静态配置）
+		local want_w = (type(hs) == "table" and type(hs.weather) == "string" and hs.weather ~= "") and hs.weather
+			or tostring(G.replay_param("weather", "vanilla"))
+		if want_w ~= (G.active_weather or "vanilla") then
+			if want_w == "vanilla" then
+				pcall(restore_weather_defaults, true)
+				G.active_weather = "vanilla"
+			else
+				local cm = rawget(_G, "CameraManager")
+				if type(cm) == "table" then
+					G._replay_vis_dirty = true
+					if type(cm.remove_camera_particle) == "function" then
+						pcall(cm.remove_camera_particle, cm, "hb_cmod_weather")
+					end
+					if want_w == "clear" and type(cm.camera_particles) == "table" then
+						local keys = {}
+						for k in pairs(cm.camera_particles) do
+							if k ~= "hb_cmod_weather" then keys[#keys + 1] = k end
+						end
+						if #keys > 0 then
+							G._vanilla_weather_cleared = true
+							G._cmod_clearing_weather = true
+							for _, k in ipairs(keys) do
+								pcall(cm.remove_camera_particle, cm, k)
+							end
+							G._cmod_clearing_weather = false
+						end
+					elseif WEATHER_FX[want_w] and type(cm.add_camera_particle) == "function" then
+						local fx = WEATHER_FX[want_w]
+						if weather_fx_allowed(state, want_w, fx) then
+							pcall(cm.add_camera_particle, cm, "hb_cmod_weather", fx)
+						end
+					end
+				end
+				G.active_weather = want_w
+			end
+		end
+
+		-- 3) 玩家/敌军体型缩放纯视觉同步（0.25s 节流，不改物理/血量）
+		local p_sc = G.replay_param_on("p_scale_on") and clamp(tonumber(G.replay_param("p_scale", 1.0)) or 1.0, 0.35, 2.5) or 1.0
+		local e_sc = clamp(tonumber(G.replay_param("e_scale", 1.0)) or 1.0, 0.35, 3.0)
+		local k17_sc = clamp(tonumber(G.replay_param("k17_scale_mult", 1.0)) or 1.0, 0.35, 3.0)
+		local eff_e_sc = clamp(e_sc * k17_sc, 0.35, 3.0)
+		if math.abs(p_sc - 1.0) > 0.03 or math.abs(eff_e_sc - 1.0) > 0.03 then
+			G._replay_scale_acc = (G._replay_scale_acc or 0) + (type(dt) == "number" and dt or 0.016)
+			if G._replay_scale_acc >= 0.25 then
+				G._replay_scale_acc = 0
+				G._replay_vis_dirty = true
+				if math.abs(p_sc - 1.0) > 0.03 then
+					for _, av in ipairs(all_alive_avatars(state)) do
+						safe_scale(av, p_sc)
+					end
+				end
+				if math.abs(eff_e_sc - 1.0) > 0.03 and type(state.entity_manager) == "table" and type(state.entity_manager.get_slave_entities) == "function" then
+					local ok_en, enemies = pcall(state.entity_manager.get_slave_entities, state.entity_manager, "enemy")
+					if ok_en and type(enemies) == "table" then
+						for eu in pairs(enemies) do
+							if unit_alive(eu) then safe_scale(eu, eff_e_sc) end
+						end
+					end
+				end
+			end
+		end
+	end
+
 	-- ============================================================ 每帧更新
 	local install_hooks
+	local register_bus_contribs
 
 	function G.tick(dt)
+		if not G._bus_registered and type(register_bus_contribs) == "function" then
+			pcall(register_bus_contribs)
+		end
 		-- M3-01：启动后延迟加载的类在首次进入菜单/对局时幂等补装，全部装齐后置 _all_hooks_done 零开销跳过
 		if not G._all_hooks_done then
 			if type(install_hooks) == "function" then pcall(install_hooks) end
@@ -3331,9 +4037,17 @@ do
 				_G.TIME_SCALE = 1
 				G.time_scale_dirty = false
 			end
+			if is_replaying() then
+				safe_call("replay_visuals", tick_replay_visuals, current_game_state(), dt)
+			elseif G._replay_vis_dirty then
+				pcall(cleanup_replay_visuals, current_game_state())
+			end
 			return
 		elseif G.was_off then
 			G.was_off = false
+			if G._replay_vis_dirty then
+				pcall(cleanup_replay_visuals, current_game_state())
+			end
 			pcall(apply_status_templates)
 			pcall(apply_enemy_dense)
 			pcall(apply_strat_scramble)
@@ -3353,7 +4067,12 @@ do
 			G.reset_session(false)
 		end
 		local real_dt = (type(_G.ENGINE_DT) == "number" and _G.ENGINE_DT > 0) and _G.ENGINE_DT or (type(dt) == "number" and dt or 0)
-		G.mission_elapsed = (G.mission_elapsed or 0) + real_dt
+		local bus_t = rawget(_G, "HellBoxBus")
+		if type(bus_t) == "table" and type(bus_t.mission_time) == "function" then
+			G.mission_elapsed = bus_t.mission_time()
+		else
+			G.mission_elapsed = (G.mission_elapsed or 0) + real_dt
+		end
 		local now = now_sec()
 
 		if G.buff_dmg_until > 0 and now > G.buff_dmg_until then G.buff_dmg, G.buff_dmg_until = 0, 0 end
@@ -3381,7 +4100,7 @@ do
 	end
 
 	-- ============================================================ 击杀 / 死亡统一处理器（由真实 HealthComponent & StateGame 触发）
-	local function handle_unit_killed(state, unit, attacker, owner, is_exp_kill)
+	handle_unit_killed = function(state, unit, attacker, owner, is_exp_kill)
 		if is_off() or not unit or G.counted_kills[unit] then return end
 		G.counted_kills[unit] = true
 		local is_srv = type(state) == "table" and state.is_server == true
@@ -3406,14 +4125,21 @@ do
 				end
 			end
 
-			-- 尸爆 / 连锁殉爆（仅爆炸击杀触发 exp_chain）/ 绑定自爆（房主权威）
+			-- 尸爆 / 连锁殉爆（仅爆炸击杀触发 exp_chain）/ 绑定自爆（房主权威；毒爆与连锁殉爆可叠加取高伤）
 			local cb = tostring(G.param("corpse_boom", "off"))
 			local eprof = G.resolve_profile(state, unit)
 			if is_srv and ok_p and pos then
+				local has_chain = (G.param_on("exp_chain") and is_exp_kill) or eprof.corpse_boom_dmg > 0
 				if cb == "poison" then
 					-- 使用原版真实状态模板名字符串数组（poison_damage + poison_slow）
-					safe_explosion(state, pos, is_heavy and 260 or 140, is_heavy and 6.0 or 4.0, nil, { "poison_damage", "poison_slow" })
-				elseif cb == "small" or (cb == "heavy" and is_heavy) or (G.param_on("exp_chain") and is_exp_kill) or eprof.corpse_boom_dmg > 0 then
+					local dmg = is_heavy and 260 or 140
+					local rad = is_heavy and 6.0 or 4.0
+					if has_chain then
+						dmg = math.max(dmg, eprof.corpse_boom_dmg, is_heavy and 480 or 220)
+						rad = math.max(rad, is_heavy and 6.0 or 4.2)
+					end
+					safe_explosion(state, pos, dmg, rad, nil, { "poison_damage", "poison_slow" })
+				elseif cb == "small" or (cb == "heavy" and is_heavy) or has_chain then
 					local dmg = math.max(eprof.corpse_boom_dmg, is_heavy and 480 or 220)
 					safe_explosion(state, pos, dmg, is_heavy and 6.0 or 3.8, nil)
 				end
@@ -3447,26 +4173,43 @@ do
 				safe_explosion(state, pos, pprof.corpse_boom_dmg, 6.5, nil)
 			end
 
-			-- 命运共同体：一人阵亡全队重伤（房主权威触发，避免多端重复扣血）
+			-- 命运共同体：一人阵亡全队重伤（房主权威触发，支持跨端 RPC 扣客机血，避免多端重复扣血）
 			if is_srv and G.param("hp_link", "off") == "soul" then
 				for _, other in ipairs(all_alive_avatars(state)) do
 					if other ~= unit then
 						local ohi = safe_hp_info(other)
-						safe_damage(other, (ohi and ohi.max_hp or 100) * 0.45, { _hb_shared = true })
+						safe_hurt_player(state, other, (ohi and ohi.max_hp or 100) * 0.45, { _hb_shared = true })
 					end
 				end
 			end
 
 			-- VIP 阵亡后果
 			if G.param_on("vip_mode") and unit == G.vip_unit then
-				local on_d = tostring(G.param("vip_on_death", "penalize"))
+				local on_d = tostring(G.param("vip_on_death", "wipe"))
 				local guards = {}
 				for _, other in ipairs(all_alive_avatars(state)) do
 					if other ~= unit then guards[#guards + 1] = other end
 				end
 				if on_d == "wipe" then
-					if is_srv then
-						for _, g in ipairs(guards) do safe_damage(g, 99999, { ignore_shields = true, _hb_shared = true }) end
+					-- 2026-12-04 用户定：VIP 阵亡 = 任务直接失败、游戏结束（不能再丢增援救回来）。
+					-- 以前是房主把其余队友一起打死：一来队友的增援还能把 VIP 救回来，二来实测
+					-- 一次性打死 4 人后 3 秒内掉线 2 人。改走原版「放弃任务」那条路：房主
+					-- do_abort_mission → update_host 判 game_over → 广播 rpc_on_mission_done(失败)，客机照原版结算。
+					G.vip_unit = nil
+					if is_srv and not G.vip_fail_sent and type(state) == "table" then
+						G.vip_fail_sent = true
+						if type(state.do_abort_mission) == "function" then
+							local ok_a, err_a = pcall(state.do_abort_mission, state)
+							if not ok_a then
+								state.abort_mission = true
+								state.game_over_timer = -1
+								log("vip fail: do_abort_mission err " .. tostring(err_a))
+							end
+						else
+							state.abort_mission = true
+							state.game_over_timer = -1
+						end
+						log("vip fail: VIP 阵亡，任务失败")
 					end
 				elseif on_d == "transfer" and #guards > 0 then
 					-- 王权交接：最近护卫继位
@@ -3491,10 +4234,10 @@ do
 				elseif on_d == "lose_life" and G.lives_left ~= nil then
 					G.lives_left = math.max(0, G.lives_left - 2)
 				else
-					-- penalize：全队受创 + 原地爆炸（房主权威）
+					-- penalize：全队受创 + 原地爆炸（房主权威，支持跨端 RPC 扣客机血）
 					if is_srv then
 						if ok_p and pos then safe_explosion(state, pos, 400, 7.0, nil) end
-						for _, g in ipairs(guards) do safe_damage(g, 45, { _hb_shared = true }) end
+						for _, g in ipairs(guards) do safe_hurt_player(state, g, 45, { _hb_shared = true }) end
 					end
 				end
 			end
@@ -3548,8 +4291,8 @@ do
 						if is_off() or type(ctx) ~= "table" or type(ctx.state) ~= "table" then return end
 						ctx.state._hb_dive_landed = false
 						G.dive_hit_enemies[unit] = {}
-						if G.param_on("dive_bowling_on") then
-							local dm = clamp(tonumber(G.param("dive_dist_mult", 1.5)) or 1.5, 1.0, 3.0)
+						local dm = clamp(tonumber(G.param("dive_dist_mult", 1.0)) or 1.0, 1.0, 3.0)
+						if math.abs(dm - 1.0) > 1e-4 then
 							ctx.state.wanted_move_speed = (ctx.state.wanted_move_speed or 10) * dm
 						end
 					end)
@@ -3706,7 +4449,37 @@ do
 							end
 						end
 					end)
-					return orig_ex(self, instigator, pos_box, use_info, ...)
+					-- 体型跟随：谁炸的（弹 / 枪 / 怪本身）多大，爆炸范围和特效就多大；威力不变
+					local es = nil
+					if type(G.hb_instigator_scale) == "function" and type(use_info) == "table" then
+						local ok_s, sv = pcall(G.hb_instigator_scale, instigator)
+						if ok_s and type(sv) == "number" then es = sv end
+					end
+					if not es then return orig_ex(self, instigator, pos_box, use_info, ...) end
+					local sc_info = {}
+					for k, v in pairs(use_info) do sc_info[k] = v end
+					if type(sc_info.blast_radius) == "number" then sc_info.blast_radius = clamp(sc_info.blast_radius * es, 0.3, 48) end
+					if type(sc_info.center_radius) == "number" then sc_info.center_radius = clamp(sc_info.center_radius * es, 0.2, 32) end
+					local W = rawget(_G, "World")
+					local ocp = type(W) == "table" and W.create_particles or nil
+					local eff = sc_info.effect
+					if ocp and eff then
+						pcall(function()
+							W.create_particles = function(w, name, pos, rot, scl, ...)
+								if name == eff and rot == nil and scl == nil and not G.exp_particle_scale_bad then
+									local ok_c, id = pcall(ocp, w, name, pos, Quaternion.identity(), Vector3(es, es, es))
+									if ok_c then return id end
+									G.exp_particle_scale_bad = true
+									log("explosion effect scale unsupported: " .. tostring(id))
+								end
+								return ocp(w, name, pos, rot, scl, ...)
+							end
+						end)
+					end
+					local ok_x, r1, r2, r3 = pcall(orig_ex, self, instigator, pos_box, sc_info, ...)
+					if ocp then W.create_particles = ocp end
+					if not ok_x then error(r1) end
+					return r1, r2, r3
 				end
 				exm._hb_cmod_exp = true
 			end
@@ -3810,7 +4583,11 @@ do
 								for k = #q, 1, -1 do q[k] = nil end
 								local st = current_game_state()
 								if pen == "hurt" then
-									safe_damage(unit, 20)
+									-- 按血量上限算：普通人 20，VIP（3 倍血）60（12-04 用户：输错扣血对 VIP 无效）
+									local bus_hm = rawget(_G, "HellBoxBus")
+									local hm = (type(bus_hm) == "table" and type(bus_hm.unit_hp_mult) == "function")
+										and (tonumber(bus_hm.unit_hp_mult(st, unit)) or 1.0) or 1.0
+									safe_damage(unit, 20 * math.max(1.0, hm))
 								elseif pen == "boom" then
 									local ok_p, pos = pcall(Unit.world_position, unit, 0)
 									if ok_p and pos then safe_explosion(st, pos, 260, 4.5, nil) end
@@ -3823,31 +4600,7 @@ do
 						return r1, r2, r3
 					end
 				end
-				local orig_um = cc.update_masters
-				cc.update_masters = function(self, entities, dt, ...)
-					if not is_off() and type(entities) == "table" and type(self.queue_command_master) == "function" then
-						local orig_qcm = self.queue_command_master
-						local own_qcm = rawget(self, "queue_command_master")
-						local st = current_game_state()
-						self.queue_command_master = function(s, u, comp, cmd, val, ...)
-							if comp == "mover" and cmd == "move_speed" and type(val) == "number" and val > 0 then
-								local ok_p, prof = pcall(G.resolve_profile, st, u)
-								if ok_p and type(prof) == "table" and math.abs((prof.speed_mult or 1.0) - 1.0) > 0.03 then
-									val = val * prof.speed_mult
-								end
-							end
-							return orig_qcm(s, u, comp, cmd, val, ...)
-						end
-						local ok, r1, r2, r3 = pcall(orig_um, self, entities, dt, ...)
-						self.queue_command_master = own_qcm
-						if not ok then
-							log("cc_update_masters err: " .. tostring(r1))
-							return nil
-						end
-						return r1, r2, r3
-					end
-					return orig_um(self, entities, dt, ...)
-				end
+				-- 移速当帧拦截与动画上限防滑步已统一迁入 HellBoxBus
 				if type(cc.can_use_stratagem) == "function" then
 					local orig_cus = cc.can_use_stratagem
 					cc.can_use_stratagem = function(self, unit, strat_id, ...)
@@ -3991,7 +4744,7 @@ do
 						local own_se = rawget(sp, "spawn_entity")
 						sp.spawn_entity = function(s, ...)
 							local proj = orig_se(s, ...)
-							if proj then pcall(function() G.turret_projectiles[proj] = true end) end
+							if proj and not is_enemy_unit(unit) then pcall(function() G.turret_projectiles[proj] = true end) end
 							return proj
 						end
 						local ok, r1, r2, r3 = pcall(orig_df, self, unit, state, ...)
@@ -4007,6 +4760,510 @@ do
 			all_done = false
 		end
 
+		-- 7.6 体型跟随（2026-12-04 用户要）：放大 / 缩小的潜兵和怪，近战够得着的距离跟着变；
+		--     放大的潜兵发雷鸣，出膛位置跟着放大（以前从 1 倍的枪口位置出弹，正好在自己身体里，一出膛就撞到自己、
+		--     被弹飞到地图外，看起来像发不出来）；雷鸣弹 / 手雷这类抛出去的弹，模型跟着扔的人一起变大变小。
+		local function unit_scale_of(u)
+			local s = u and G.scaled_units[u]
+			if type(s) == "number" and math.abs(s - 1.0) > 0.03 then return s end
+			return nil
+		end
+		local function scaled_copy(src, s)
+			local c = {}
+			for k, v in pairs(src) do c[k] = v end
+			if type(src.center_distance) == "number" then c.center_distance = src.center_distance * s end
+			if type(src.radius) == "number" then c.radius = src.radius * s end
+			return c
+		end
+		G.melee_scale_cache = G.melee_scale_cache or setmetatable({}, { __mode = "k" })
+		local function scaled_melee_info(mi, s)
+			local by = G.melee_scale_cache[mi]
+			if not by then by = {}; G.melee_scale_cache[mi] = by end
+			local key = math.floor(s * 100 + 0.5)
+			if by[key] then return by[key] end
+			local c = scaled_copy(mi, s)
+			if type(mi.special_attacks) == "table" then
+				local sa = {}
+				for k, v in pairs(mi.special_attacks) do
+					sa[k] = (type(v) == "table") and scaled_copy(v, s) or v
+				end
+				c.special_attacks = sa
+			end
+			by[key] = c
+			return c
+		end
+
+		-- 近战判定圈（潜兵枪托 / 刀、坦克虫和狂战士这类用 MeleeComponent 的怪）：人前面多远、圈多大都乘体型
+		local mlc = rawget(_G, "MeleeComponent")
+		if type(mlc) == "table" and type(mlc.update_slaves) == "function" then
+			if not rawget(mlc, "_hb_cmod_msc") then
+				local orig_mus = mlc.update_slaves
+				mlc.update_slaves = function(self, contexts, dt, ...)
+					local swapped = nil
+					if not is_off() and type(contexts) == "table" and next(G.scaled_units) ~= nil then
+						for unit, ctx in pairs(contexts) do
+							local st = type(ctx) == "table" and ctx.state or nil
+							if type(st) == "table" and st.do_melee and type(st.melee_info) == "table" then
+								local s = unit_scale_of(st.wielder or unit)
+								if s then
+									swapped = swapped or {}
+									swapped[#swapped + 1] = { st, st.melee_info }
+									st.melee_info = scaled_melee_info(st.melee_info, s)
+								end
+							end
+						end
+					end
+					if not swapped then return orig_mus(self, contexts, dt, ...) end
+					local ok, err = pcall(orig_mus, self, contexts, dt, ...)
+					for _, e in ipairs(swapped) do e[1].melee_info = e[2] end
+					if not ok then error(err) end
+				end
+				mlc._hb_cmod_msc = true
+			end
+		else
+			all_done = false
+		end
+
+		-- 怪什么时候出手：原版「离目标 < 攻击距离 + 两边半径」，放大 / 缩小的怪按体型乘这段距离
+		local enu = rawget(_G, "EnemyUtility")
+		if type(enu) == "table" and type(enu.walk_towards_target_and_melee) == "function" then
+			if not rawget(enu, "_hb_cmod_wtm") then
+				local orig_wtm = enu.walk_towards_target_and_melee
+				enu.walk_towards_target_and_melee = function(unit, ctx, dt, ...)
+					local s = (not is_off()) and unit_scale_of(unit) or nil
+					local st = s and type(ctx) == "table" and ctx.state or nil
+					local ei = st and type(ctx.settings) == "table" and ctx.settings.enemy_info or nil
+					if not (st and type(ei) == "table" and type(st.collision_radius) == "number") then
+						return orig_wtm(unit, ctx, dt, ...)
+					end
+					local base = st.collision_radius
+					local bonus = (s - 1.0) * ((tonumber(ei.attack_range) or 0) + base)
+					local used = math.max(0.1, base + bonus)
+					st.collision_radius = used
+					local ok, err = pcall(orig_wtm, unit, ctx, dt, ...)
+					-- 原版换目标时会重算 collision_radius；没被重算才放回原值
+					if st.collision_radius == used then st.collision_radius = base end
+					if not ok then error(err) end
+				end
+				enu._hb_cmod_wtm = true
+			end
+		else
+			all_done = false
+		end
+
+		-- 雷鸣这类发射器：原版出弹点 = 武器位置 + 出膛偏移 + 往前 1 米、往上 1 米（这两米是固定值）。
+		--   12-04 第一版只放大了出膛偏移，那两米没放大，2.2 倍的人出弹点还在自己身体里，一出膛就撞上、当场爆炸把自己炸死
+		--   （录像 20261204_022419：第三发出膛 17 毫秒撞上，8 毫秒后 VIP 血量 -1285）。
+		--   改成：原版生完弹后，把「出弹点离武器的整段距离」按体型放大，整体相似，跟 1 倍时一样离身体够远。
+		local lnc = rawget(_G, "LauncherComponent")
+		if type(lnc) == "table" and type(lnc.do_fire) == "function" then
+			if not rawget(lnc, "_hb_cmod_lsc") then
+				local orig_ldf = lnc.do_fire
+				lnc.do_fire = function(self, unit, st, ...)
+					local s, wielder = nil, nil
+					if not is_off() and type(st) == "table" and next(G.scaled_units) ~= nil then
+						local ok_w, wst = pcall(EntityAux.state, unit, "equipment")
+						wielder = (ok_w and type(wst) == "table") and wst.wielder or nil
+						s = unit_scale_of(wielder)
+					end
+					local sp = type(self.entity_spawner) == "table" and self.entity_spawner or nil
+					if not s or not sp or type(sp.spawn_entity) ~= "function" then
+						return orig_ldf(self, unit, st, ...)
+					end
+					local own_se = rawget(sp, "spawn_entity")
+					local orig_se = sp.spawn_entity
+					local spawned = {}
+					sp.spawn_entity = function(sself, ...)
+						local proj = orig_se(sself, ...)
+						if proj then
+							G.proj_scale[proj] = { s = s, t = now_sec(), owner = wielder }
+							spawned[#spawned + 1] = proj
+						end
+						return proj
+					end
+					local ok, r1, r2, r3 = pcall(orig_ldf, self, unit, st, ...)
+					sp.spawn_entity = own_se
+					if not ok then error(r1) end
+					local ok_m, err_m = pcall(function()
+						local wpos = Unit.world_position(unit, 0)
+						for _, proj in ipairs(spawned) do
+							if unit_alive(proj) then
+								local pp = Unit.local_position(proj, 0)
+								Unit.set_local_position(proj, 0, wpos + (pp - wpos) * s)
+							end
+						end
+					end)
+					if not ok_m then log("launcher scale move err: " .. tostring(err_m)) end
+					return r1, r2, r3
+				end
+				lnc._hb_cmod_lsc = true
+			end
+		else
+			all_done = false
+		end
+
+		-- 保险：体型变了的人打出的弹，出膛 0.3 秒内、离自己还不到 2.5×体型 米时撞到东西不算（只弹开、不爆），免得把自己炸死
+		local exc = rawget(_G, "ExplosiveComponent")
+		if type(exc) == "table" and type(exc.command_master) == "function" then
+			if not rawget(exc, "_hb_cmod_selfhit") then
+				local orig_ecm = exc.command_master
+				exc.command_master = function(self, unit, ctx, msg, ...)
+					if msg == "on_collided" and not is_off() then
+						local rec = G.proj_scale[unit]
+						if type(rec) == "table" and rec.s and rec.owner and (now_sec() - (rec.t or 0)) < 0.3 then
+							local ok_d, near = pcall(function()
+								return unit_alive(rec.owner)
+									and Vector3.distance(Unit.world_position(unit, 0), Unit.world_position(rec.owner, 0)) < 2.5 * rec.s
+							end)
+							if ok_d and near then return end
+						end
+					end
+					return orig_ecm(self, unit, ctx, msg, ...)
+				end
+				exc._hb_cmod_selfhit = true
+			end
+		else
+			all_done = false
+		end
+
+		-- 抛出去的弹（雷鸣弹、手雷）：模型跟扔的人一样大小。别人电脑上按弹的 owner_unit 查体型，每帧套一次
+		-- 记录带时间：单位句柄会被复用，20 秒前的记录作废（雷鸣弹、手雷、战备球都飞不了这么久）
+		local function throwable_scale(u)
+			local rec = G.proj_scale[u]
+			local now = now_sec()
+			if type(rec) == "table" and (now - (rec.t or 0)) < 20 then return rec.s end
+			-- 谁扔 / 打出来的：爆炸物（雷鸣弹、手雷、火箭）看 explosive.owner_unit，战备球看 stratagem.owner_unit
+			local owner = nil
+			for _, cname in ipairs({ "explosive", "stratagem" }) do
+				local ok_e, est = pcall(function()
+					if EntityAux.has_component(u, cname) then return EntityAux.state(u, cname) end
+				end)
+				if ok_e and type(est) == "table" and est.owner_unit then owner = est.owner_unit; break end
+			end
+			if not owner then G.proj_scale[u] = nil; return nil end
+			local s = unit_scale_of(owner) or false
+			G.proj_scale[u] = { s = s, t = now }
+			return s
+		end
+		-- 12-04 实测：雷鸣弹没变大。弹是物理驱动的，根节点的缩放会被物理每帧覆盖回 1。
+		--   先试根节点，下一帧读回来不是目标倍数就改成缩放根节点下面的直接子节点（模型挂在子节点上）。
+		G.proj_scale_log_n = G.proj_scale_log_n or 0
+		local function scale_children(u, v)
+			local n = Unit.num_scene_graph_items(u)
+			local hit = 0
+			for i = 1, n - 1 do
+				if Unit.scene_graph_parent(u, i) == 0 then
+					Unit.set_local_scale(u, i, v)
+					hit = hit + 1
+				end
+			end
+			return hit, n
+		end
+		local function scale_throwables(contexts)
+			if is_off() or type(contexts) ~= "table" or next(G.scaled_units) == nil then return end
+			local V3 = rawget(_G, "Vector3")
+			if not V3 then return end
+			for u, _ in pairs(contexts) do
+				local s = throwable_scale(u)
+				local rec = G.proj_scale[u]
+				if s and type(rec) == "table" and unit_alive(u) then
+					local v = V3(s, s, s)
+					local mode = rec.mode
+					if mode == nil then
+						pcall(Unit.set_local_scale, u, 0, v)
+						rec.mode = "try"
+					elseif mode == "try" then
+						local ok_r, cur = pcall(Unit.local_scale, u, 0)
+						local root_ok = ok_r and cur and math.abs(cur.x - s) < 0.02
+						if root_ok then
+							rec.mode = "root"
+						else
+							rec.mode = "child"
+							pcall(Unit.set_local_scale, u, 0, V3(1, 1, 1))
+						end
+						local ok_c, hit, n = true, 0, 0
+						if not root_ok then ok_c, hit, n = pcall(scale_children, u, v) end
+						if G.proj_scale_log_n < 6 then
+							G.proj_scale_log_n = G.proj_scale_log_n + 1
+							log(string.format("proj scale s=%.2f mode=%s root_read=%s children=%s/%s",
+								s, rec.mode, (ok_r and cur) and string.format("%.2f", cur.x) or "?",
+								ok_c and tostring(hit) or ("err " .. tostring(hit)), tostring(n)))
+						end
+					elseif mode == "root" then
+						pcall(Unit.set_local_scale, u, 0, v)
+					else
+						pcall(scale_children, u, v)
+					end
+				end
+			end
+		end
+		local thc = rawget(_G, "ThrowableComponent")
+		if type(thc) == "table" and type(thc.update_slaves) == "function" and type(thc.update_masters) == "function" then
+			if not rawget(thc, "_hb_cmod_tsc") then
+				local orig_tus = thc.update_slaves
+				thc.update_slaves = function(self, contexts, dt, ...)
+					orig_tus(self, contexts, dt, ...)
+					pcall(scale_throwables, contexts)
+				end
+				local orig_tum = thc.update_masters
+				thc.update_masters = function(self, contexts, dt, ...)
+					orig_tum(self, contexts, dt, ...)
+					pcall(scale_throwables, contexts)
+				end
+				thc._hb_cmod_tsc = true
+			end
+		else
+			all_done = false
+		end
+
+		-- 7.6b 扔出去 / 打出去的距离跟体型（12-04 用户：「射出去的位置没有变远,所以更容易打到自己…整个都跟随身体大小」）
+		--   原版出手速度 = sqrt(18 × 距离)，距离乘体型 = 速度乘根号体型。雷鸣、手雷、战备球、敌人扔的弹都走这里。
+		if type(thc) == "table" and type(thc.command_master) == "function" then
+			if not rawget(thc, "_hb_cmod_tthrow") then
+				local orig_tcm = thc.command_master
+				thc.command_master = function(self, unit, ctx, msg, data, ...)
+					local r1, r2, r3 = orig_tcm(self, unit, ctx, msg, data, ...)
+					if msg == "thrown" and type(data) == "table" and not is_off() and next(G.scaled_units) ~= nil then
+						local ok_t, err_t = pcall(function()
+							local s = throwable_scale(unit)
+							if not s then return end
+							local info = type(ctx) == "table" and type(ctx.settings) == "table" and ctx.settings.throwable_info or nil
+							if type(info) ~= "table" or not info.actor_name then return end
+							local a = Unit.actor(unit, info.actor_name)
+							if not a then return end
+							-- 照原版公式重算一遍，只是距离乘体型
+							local dmin = tonumber(info.throw_distance_min) or 0
+							local dmax = tonumber(info.throw_distance_max) or dmin
+							local dist = math.max(0, dmin + (tonumber(data.power) or 0) * (dmax - dmin)) * s
+							local dir = Vector3.normalize(Vector3Aux.unbox(data.direction))
+							Actor.set_velocity(a, math.sqrt(dist * 18) * dir)
+						end)
+						if not ok_t then log("throw scale err: " .. tostring(err_t)) end
+					end
+					return r1, r2, r3
+				end
+				thc._hb_cmod_tthrow = true
+			end
+		end
+
+		-- 火箭这类追踪弹：速度、加速度、飞行高度、找目标半径、引爆距离都乘体型（时间不变，整条弹道按比例放大）
+		local HOMING_KEYS = { "max_velocity", "acceleration", "deceleration", "height_velocity", "height_above_ground",
+			"target_downward_acceleration", "no_target_downward_acceleration", "check_for_targets_radius",
+			"explosive_trigger_distance", "start_velocity", "start_velocity_random_amount" }
+		local hmc = rawget(_G, "HomingComponent")
+		if type(hmc) == "table" and type(hmc.update_masters) == "function" and type(hmc.command_master) == "function" then
+			if not rawget(hmc, "_hb_cmod_hsc") then
+				local orig_hum = hmc.update_masters
+				hmc.update_masters = function(self, contexts, dt, ...)
+					if type(contexts) == "table" and not is_off() and next(G.scaled_units) ~= nil then
+						pcall(function()
+							for u, ctx in pairs(contexts) do
+								local st = type(ctx) == "table" and ctx.state or nil
+								if type(st) == "table" and not st._hb_hscaled and type(st.homing_info) == "table" then
+									local s = throwable_scale(u)
+									st._hb_hscaled = s or false
+									if s then
+										local c = {}
+										for k, v in pairs(st.homing_info) do c[k] = v end
+										for _, k in ipairs(HOMING_KEYS) do
+											if type(c[k]) == "number" then c[k] = c[k] * s end
+										end
+										st.homing_info = c
+									end
+								end
+							end
+						end)
+					end
+					return orig_hum(self, contexts, dt, ...)
+				end
+				local orig_hcm = hmc.command_master
+				hmc.command_master = function(self, unit, ctx, msg, data, ...)
+					if msg == "set_velocity" and type(data) == "table" and not is_off() and next(G.scaled_units) ~= nil then
+						local ok_v, nd = pcall(function()
+							local s = throwable_scale(unit)
+							if not s then return nil end
+							return Vector3Aux.box({ x = 0, y = 0, z = 0 }, Vector3Aux.unbox(data) * s)
+						end)
+						if ok_v and nd then data = nd end
+					end
+					return orig_hcm(self, unit, ctx, msg, data, ...)
+				end
+				hmc._hb_cmod_hsc = true
+			end
+		else
+			all_done = false
+		end
+
+		-- 7.7 武器整体跟体型（2026-12-04 用户：「模型变大了,所有的武器战备都变大…只要最后伤害不变即可」）
+		--   出枪位置（射线 / 火焰 / 激光 / 电弧起点）、激光枪 / 喷火器射程、电弧枪够得着的距离和跳链距离、
+		--   激光粗细、爆炸范围（含爆炸特效大小）都按拿枪人 / 扔弹人的体型乘；伤害数值一律不动。
+		--   射线回调是物理引擎下一步才调，所以射程这类字段直接常驻改在 state 上（记原值，体型回 1 倍再放回）。
+		local function wielder_of(u)
+			local ok, w = pcall(function()
+				if EntityAux.has_component(u, "equipment") then return EntityAux.state(u, "equipment").wielder end
+				return u
+			end)
+			return ok and w or nil
+		end
+		G.hb_instigator_scale = function(u)
+			if not u or is_off() or next(G.scaled_units) == nil then return nil end
+			local s = unit_scale_of(u)
+			if s then return s end
+			s = throwable_scale(u)
+			if s then return s end
+			local w = wielder_of(u)
+			return (w and w ~= u) and unit_scale_of(w) or nil
+		end
+		G.wsc = G.wsc or setmetatable({}, { __mode = "k" })
+		local WI_RANGE_KEYS = { "min_range", "max_range", "range_increase_per_second" }
+		local function scale_value(f, base, s)
+			if f == "ray_source_offset" then
+				local V3A = rawget(_G, "Vector3Aux")
+				if type(base) ~= "table" or type(V3A) ~= "table" then return nil end
+				-- 只放大水平方向（往前 / 往旁边），高度保持原版：游戏里枪是水平打的，
+				-- 12-04 第一版连高度一起放大，2.2 倍的人从 3 米多高水平开枪，激光从地上的虫子头顶飞过去
+				local ok, b = pcall(function()
+					local o = V3A.unbox(base)
+					return V3A.box({ x = 0, y = 0, z = 0 }, Vector3(o.x * s, o.y * s, o.z))
+				end)
+				return ok and b or nil
+			elseif f == "weapon_info" then
+				if type(base) ~= "table" then return nil end
+				local c = {}
+				for k, v in pairs(base) do c[k] = v end
+				for _, k in ipairs(WI_RANGE_KEYS) do
+					if type(c[k]) == "number" then c[k] = c[k] * s end
+				end
+				return c
+			end
+			return (type(base) == "number") and base * s or nil
+		end
+		local function apply_weapon_scale(st, s, fields)
+			local rec = G.wsc[st]
+			if not s and not rec then return end
+			if not rec then rec = {}; G.wsc[st] = rec end
+			for _, f in ipairs(fields) do
+				local cur = st[f]
+				if cur ~= nil then
+					local r = rec[f]
+					-- 游戏自己重设过这个字段（换枪、重载设置），以游戏的新值为原值
+					if not r or cur ~= r.scaled then r = { base = cur }; rec[f] = r end
+					if s then
+						if r.s ~= s then r.scaled = scale_value(f, r.base, s); r.s = s end
+						if r.scaled ~= nil then st[f] = r.scaled end
+					else
+						st[f] = r.base
+						rec[f] = nil
+					end
+				end
+			end
+			if not s then G.wsc[st] = nil end
+		end
+		local function wrap_weapon_comp(name, flag, fields)
+			local c = rawget(_G, name)
+			if type(c) ~= "table" then return false end
+			if rawget(c, flag) then return true end
+			local function pre(contexts)
+				local off = is_off()
+				for u, ctx in pairs(contexts) do
+					local st = type(ctx) == "table" and ctx.state or nil
+					if type(st) == "table" then
+						local s = nil
+						if not off then
+							local w = wielder_of(u)
+							s = w and unit_scale_of(w) or nil
+						end
+						apply_weapon_scale(st, s, fields)
+					end
+				end
+			end
+			for _, fn in ipairs({ "update_masters", "update_slaves" }) do
+				local orig = c[fn]
+				if type(orig) == "function" then
+					c[fn] = function(self, contexts, dt, ...)
+						if type(contexts) == "table" and (next(G.scaled_units) ~= nil or next(G.wsc) ~= nil) then
+							local ok, err = pcall(pre, contexts)
+							if not ok then log("weapon scale err " .. name .. ": " .. tostring(err)) end
+						end
+						return orig(self, contexts, dt, ...)
+					end
+				end
+			end
+			c[flag] = true
+			return true
+		end
+		if not wrap_weapon_comp("FirearmComponent", "_hb_cmod_wsc", { "ray_source_offset", "range" }) then all_done = false end
+		if not wrap_weapon_comp("BeamweaponComponent", "_hb_cmod_wsc", { "ray_source_offset", "range" }) then all_done = false end
+		-- 喷火器的 state.range 每帧从 min_range 涨到 max_range，改它的 weapon_info（范围三项）让它自己涨到放大后的长度
+		if not wrap_weapon_comp("FlameweaponComponent", "_hb_cmod_wsc", { "ray_source_offset", "weapon_info" }) then all_done = false end
+		if not wrap_weapon_comp("ArcweaponComponent", "_hb_cmod_wsc", { "ray_source_offset", "max_range_from_owner", "min_range_from_owner" }) then all_done = false end
+
+		-- 激光粗细、电弧跳链距离：这两样读的是武器出生时就绑进回调的设置表，只能在回调执行那一下临时改、执行完放回
+		local wu = rawget(_G, "WeaponUtility")
+		if type(wu) == "table" and type(wu.shoot_beam_callback) == "function" and type(wu.shoot_arc_callback) == "function" then
+			if not rawget(wu, "_hb_cmod_wsc") then
+				local function weapon_scale(weapon)
+					if is_off() or next(G.scaled_units) == nil then return nil end
+					local w = wielder_of(weapon)
+					return w and unit_scale_of(w) or nil
+				end
+				local orig_beam = wu.shoot_beam_callback
+				wu.shoot_beam_callback = function(weapon, ctx, ...)
+					local inner = orig_beam(weapon, ctx, ...)
+					if type(inner) ~= "function" then return inner end
+					return function(...)
+						local s = weapon_scale(weapon)
+						local st = type(ctx) == "table" and ctx.state or nil
+						local W = rawget(_G, "World")
+						if not s or type(st) ~= "table" or type(W) ~= "table" or st.laserbeam_particle_width == nil then
+							return inner(...)
+						end
+						local osp = W.set_particles_variable
+						local wvar = st.laserbeam_particle_width
+						local okw = pcall(function()
+							W.set_particles_variable = function(w, id, var, v, ...)
+								if var == wvar and v ~= nil then
+									local ok_m, nv = pcall(function() return v * s end)
+									if ok_m then v = nv end
+								end
+								return osp(w, id, var, v, ...)
+							end
+						end)
+						if not okw then return inner(...) end
+						local ok, r1, r2 = pcall(inner, ...)
+						W.set_particles_variable = osp
+						if not ok then error(r1) end
+						return r1, r2
+					end
+				end
+				local ARC_KEYS = { "max_first_jump_distance", "max_jump_distance_inside_arc", "max_jump_distance_outside_arc" }
+				for _, nm in ipairs({ "shoot_arc_callback", "shoot_arc_shotgun_callback" }) do
+					local orig_arc = wu[nm]
+					if type(orig_arc) == "function" then
+						wu[nm] = function(weapon, ctx, comp, rso, owned, info, ...)
+							local inner = orig_arc(weapon, ctx, comp, rso, owned, info, ...)
+							if type(inner) ~= "function" or type(info) ~= "table" then return inner end
+							return function(...)
+								local s = weapon_scale(weapon)
+								if not s then return inner(...) end
+								local saved = {}
+								for _, k in ipairs(ARC_KEYS) do
+									if type(info[k]) == "number" then saved[k] = info[k]; info[k] = info[k] * s end
+								end
+								local ok, r1, r2 = pcall(inner, ...)
+								for k, v in pairs(saved) do info[k] = v end
+								if not ok then error(r1) end
+								return r1, r2
+							end
+						end
+					end
+				end
+				wu._hb_cmod_wsc = true
+			end
+		else
+			all_done = false
+		end
+
 		local mc = rawget(_G, "MineComponent")
 		if type(mc) == "table" and type(mc.overlap_callback) == "function" then
 			if not rawget(mc, "_hb_cmod_mine") then
@@ -4016,6 +5273,8 @@ do
 					local skip_all = false
 					safe_call("mine_safe", function()
 						if is_off() or not G.param_on("mine_safe") or type(actors) ~= "table" then return end
+						local mine_u = type(user_data) == "table" and user_data[1] or nil
+						if mine_u and HellBoxControls and HellBoxControls.is_wild_mine and HellBoxControls.is_wild_mine(mine_u) then return end
 						local act_cls = rawget(_G, "Actor")
 						local ea = rawget(_G, "EntityAux")
 						if type(act_cls) ~= "table" or type(act_cls.unit) ~= "function" then return end
@@ -4137,32 +5396,6 @@ do
 					end
 					return orig_icm(self, unit, ctx, cmd, data, ...)
 				end
-				-- 修复原版 2 参数静态签名 can_switch_to_weapon(weapon_unit, only_sidearm)
-				if type(ic.can_switch_to_weapon) == "function" then
-					local orig_csw = ic.can_switch_to_weapon
-					ic.can_switch_to_weapon = function(weapon_unit, only_sidearm, ...)
-						local ok_d, allow_primary = safe_call("csw_downed", function()
-							if not is_off() and G.param_on("downed_primary") and only_sidearm and weapon_unit and unit_alive(weapon_unit) then
-								local ea = rawget(_G, "EntityAux")
-								if type(ea) == "table" and ea.has_component(weapon_unit, "equipment") then
-									local eq = ea.state(weapon_unit, "equipment")
-									local w = type(eq) == "table" and eq.wielder or nil
-									if w and unit_alive(w) and ea.has_component(w, "health") then
-										local hs = ea.state(w, "health")
-										if type(hs) == "table" and hs.is_downed then
-											return true
-										end
-									end
-								end
-							end
-							return false
-						end)
-						if ok_d and allow_primary then
-							return orig_csw(weapon_unit, false, ...)
-						end
-						return orig_csw(weapon_unit, only_sidearm, ...)
-					end
-				end
 				ic._hb_cmod_inv = true
 			end
 		else
@@ -4206,88 +5439,6 @@ do
 		end
 		if not wrap_reload_state("CharacterStateReload", "_hb_cmod_rel") then all_done = false end
 		if not wrap_reload_state("CharacterStateDownedReload", "_hb_cmod_drel") then all_done = false end
-
-		-- 8.3 倒地允许使用主武器（阻止倒地强制切副武器 + 倒地站/爬状态允许切回主武器）
-		local dkd = rawget(_G, "CharacterStateDownedKnockedDown")
-		if type(dkd) == "table" and type(dkd.on_enter) == "function" then
-			if not rawget(dkd, "_hb_cmod_dp") then
-				local orig_kd = dkd.on_enter
-				dkd.on_enter = function(unit, ctx, ...)
-					local keep_primary = false
-					local ea = rawget(_G, "EntityAux")
-					pcall(function()
-						if not is_off() and G.param_on("downed_primary") and type(ea) == "table" then
-							local inv = ea.state_master and ea.state_master(unit, "inventory") or ea.state(unit, "inventory")
-							local cw = type(ctx) == "table" and type(ctx.state) == "table" and ctx.state.current_weapon or nil
-							keep_primary = type(inv) == "table" and inv.primary_weapon and unit_alive(inv.primary_weapon)
-								and (cw == inv.primary_weapon)
-						end
-					end)
-					if keep_primary and type(ea) == "table" and type(ea.queue_command_master) == "function" then
-						local orig_eq = ea.queue_command_master
-						local own_eq = rawget(ea, "queue_command_master")
-						ea.queue_command_master = function(u, comp, cmd, data, ...)
-							if u == unit and comp == "inventory" and cmd == "wield"
-								and type(data) == "table" and data.force == true and data.weapon == "sidearm_weapon" then
-								return
-							end
-							return orig_eq(u, comp, cmd, data, ...)
-						end
-						local ok, r1, r2, r3 = pcall(orig_kd, unit, ctx, ...)
-						ea.queue_command_master = own_eq
-						if not ok then log("dkd_on_enter err: " .. tostring(r1)); return nil end
-						return r1, r2, r3
-					end
-					return orig_kd(unit, ctx, ...)
-				end
-				dkd._hb_cmod_dp = true
-			end
-		else
-			all_done = false
-		end
-
-		local function wrap_downed_switch(cls_name, flag_key)
-			local cls = rawget(_G, cls_name)
-			if type(cls) ~= "table" or type(cls.update) ~= "function" then
-				return false
-			end
-			if not rawget(cls, flag_key) then
-				local orig_du = cls.update
-				cls.update = function(unit, ctx, ...)
-					local r1, r2, r3 = orig_du(unit, ctx, ...)
-					if not is_off() and G.param_on("downed_primary") then
-						safe_call("downed_switch", function()
-							if type(ctx) ~= "table" or type(ctx.state) ~= "table" then return end
-							if ctx.state.current_state ~= cls then return end
-							local sw = type(ctx.state.input) == "table" and ctx.state.input.switch_weapon or nil
-							local inv = ctx.state.inventory_state
-							local ic_cls = rawget(_G, "InventoryComponent")
-							local csm = rawget(_G, "CharacterStateMachine")
-							local dsw = rawget(_G, "CharacterStateDownedSwitchWeapon")
-							local ls = rawget(_G, "LoadoutSettings")
-							if not sw or type(inv) ~= "table" or type(ic_cls) ~= "table" or type(csm) ~= "table" or type(dsw) ~= "table" then return end
-							if ic_cls.can_switch_weapon(sw, inv) then
-								local slot_name = ic_cls.get_new_weapon(sw, inv)
-								if slot_name == "primary_weapon" and unit_alive(inv.primary_weapon) then
-									local cfg = type(ls) == "table" and type(ls.get_upgraded_settings) == "function"
-										and ls.get_upgraded_settings(inv.primary_weapon) or nil
-									local is_sword = type(cfg) == "table" and type(cfg.weapon_info) == "table"
-										and type(cfg.weapon_info.attributes) == "table" and cfg.weapon_info.attributes.sword == true
-									if not is_sword then
-										csm.change_state(unit, ctx, dsw)
-									end
-								end
-							end
-						end)
-					end
-					return r1, r2, r3
-				end
-				cls[flag_key] = true
-			end
-			return true
-		end
-		if not wrap_downed_switch("CharacterStateDownedIdle", "_hb_cmod_dp") then all_done = false end
-		if not wrap_downed_switch("CharacterStateDownedCrawl", "_hb_cmod_dp") then all_done = false end
 
 		-- 9. 激光永不过热 / 过热自爆（BeamweaponComponent）
 		local bw = rawget(_G, "BeamweaponComponent")
@@ -4585,6 +5736,11 @@ do
 
 							if is_p then
 								if G.is_brief_god() then return true end
+								-- 体型变了的人不吃自己的爆炸 / 毒气（12-04：爆炸范围跟着放大后，2.2 倍的人被 8 米外自己的雷鸣炸掉 251 血还中毒）
+								if data.owner_unit == unit and data.attacker_unit ~= unit and data.damage_type ~= "melee" then
+									local my_s = G.scaled_units[unit]
+									if type(my_s) == "number" and math.abs(my_s - 1.0) > 0.03 then return true end
+								end
 								if unit_owned(unit) then
 									local ppm = rawget(_G, "PlayerParamsMod")
 									if type(ppm) == "table" and type(ppm.god) == "string" and ppm.god ~= "false" and ppm.god ~= "" then
@@ -4597,13 +5753,15 @@ do
 								if att then
 									if G.param("turret_mode", "vanilla") == "safe" then
 										if G.turret_projectiles[att] then return true end
-										if unit_alive(att) and type(ea) == "table"
+										-- 只管我方炮台：穿刺虫触手（melee_turret）、敌方炮台带 enemy 组件，照常伤人（12-04 用户报触手没伤害）
+										if unit_alive(att) and type(ea) == "table" and not is_enemy_unit(att)
 											and (ea.has_component(att, "turret") or ea.has_component(att, "launcher_turret")
 												or ea.has_component(att, "tesla") or ea.has_component(att, "melee_turret")) then
 											return true
 										end
 									end
-									if G.param_on("mine_safe") and unit_alive(att) and type(ea) == "table" and ea.has_component(att, "mine") then
+									if G.param_on("mine_safe") and unit_alive(att) and type(ea) == "table" and ea.has_component(att, "mine")
+										and not (HellBoxControls and HellBoxControls.is_wild_mine and HellBoxControls.is_wild_mine(att)) then
 										return true
 									end
 								end
@@ -4624,42 +5782,33 @@ do
 									end
 								end
 
-								-- 角色与绑定受击倍率
+								-- 角色与绑定配置（纯受击倍率 prof.dmg_taken 与护卫 dr_35 已迁入 HellBoxBus 护甲后伤害总线）
 								local prof = G.resolve_profile(st, unit)
-								if math.abs(prof.dmg_taken - 1.0) > 0.02 and type(data.power) == "number" then
-									data.power = data.power * prof.dmg_taken
-								end
 
 								-- M3-09：PlayerParamsMod 无敌模式（god=="true"）下跳过伤害转嫁、反伤与受击事件，避免无敌者牵连队友
 								local god_immune = (pp_god == "true")
 
-								-- 护卫光环：dr_35 / bodyguard_share（持续伤害按 dt_scale 换算单帧伤害）
+								-- 护卫光环：bodyguard_share 分伤（持续伤害按 dt_scale 换算单帧伤害）
 								local ga_rad = tonumber(G.param("guard_aura_range", 0)) or 0
 								local ga_eff = tostring(G.param("guard_aura_effect", "none"))
-								if G.param_on("vip_mode") and G.vip_unit and unit_alive(G.vip_unit) and ga_rad > 0 and type(data.power) == "number" then
+								if G.param_on("vip_mode") and G.vip_unit and unit_alive(G.vip_unit) and ga_rad > 0 and type(data.power) == "number"
+									and ga_eff == "bodyguard_share" and not god_immune and unit == G.vip_unit and not data._hb_guard_redir then
 									local ok_vp, vp = pcall(Unit.world_position, G.vip_unit, 0)
 									if ok_vp and vp then
-										if ga_eff == "dr_35" then
-											local ok_up, up = pcall(Unit.world_position, unit, 0)
-											if ok_up and up and Vector3.distance(up, vp) <= ga_rad then
-												data.power = data.power * 0.65
-											end
-										elseif ga_eff == "bodyguard_share" and not god_immune and unit == G.vip_unit and not data._hb_guard_redir then
-											local best_g, best_d = nil, ga_rad
-											for _, av in ipairs(all_alive_avatars(st)) do
-												if av ~= G.vip_unit then
-													local ok_g, gp = pcall(Unit.world_position, av, 0)
-													if ok_g and gp then
-														local d = Vector3.distance(vp, gp)
-														if d <= best_d then best_d, best_g = d, av end
-													end
+										local best_g, best_d = nil, ga_rad
+										for _, av in ipairs(all_alive_avatars(st)) do
+											if av ~= G.vip_unit then
+												local ok_g, gp = pcall(Unit.world_position, av, 0)
+												if ok_g and gp then
+													local d = Vector3.distance(vp, gp)
+													if d <= best_d then best_d, best_g = d, av end
 												end
 											end
-											if best_g then
-												local half = data.power * 0.5
-												data.power = half
-												safe_damage(best_g, half * dt_scale, { _hb_guard_redir = true })
-											end
+										end
+										if best_g then
+											local half = data.power * 0.5
+											data.power = half
+											safe_damage(best_g, half * dt_scale, { _hb_guard_redir = true })
 										end
 									end
 								end
@@ -4689,73 +5838,9 @@ do
 									end
 								end
 							elseif is_e then
+								-- 敌人挨打的纯倍率（dmg_mult / berserk / marksman / backstab / last_round / dmg_taken 等）已迁入 HellBoxBus 护甲后伤害总线
 								exp_kill_flag = is_explosion_damage(unit, data)
-								local mult = G.dmg_mult()
-								if attacker and is_player_unit(attacker) then
-									local aprof = G.resolve_profile(st, attacker)
-									mult = mult * aprof.dmg_mult
-
-									-- 护卫贴近 VIP 增伤 50%
-									if G.param_on("vip_mode") and G.vip_unit and attacker ~= G.vip_unit
-										and tostring(G.param("guard_aura_effect", "none")) == "dmg_boost" then
-										local ga_rad = tonumber(G.param("guard_aura_range", 0)) or 0
-										if ga_rad > 0 then
-											local ok_d, d = pcall(function()
-												return Vector3.distance(Unit.world_position(attacker, 0), Unit.world_position(G.vip_unit, 0))
-											end)
-											if ok_d and d <= ga_rad then mult = mult * 1.5 end
-										end
-									end
-
-									-- 残血狂暴
-									if aprof.berserk_low_hp > 0 then
-										local ahi = safe_hp_info(attacker)
-										if ahi then
-											local missing = clamp(1.0 - ahi.hp / ahi.max_hp, 0, 1)
-											mult = mult * (1.0 + missing * aprof.berserk_low_hp / 100.0)
-										end
-									end
-
-									-- 精确打击（排除手雷/红战备爆炸误吃暴击，使用原版 WeaponUtility.CRITICAL_ANGLE；若原版 marksman 已生效则不重复乘算）
-									local hp_ref = rawget(_G, "HellBoxPlay")
-									local hp_mm = type(hp_ref) == "table" and type(hp_ref.self_on) == "function" and hp_ref.self_on("marksman")
-									if G.param_on("marksman_on") and not hp_mm and not exp_kill_flag then
-										local wu = rawget(_G, "WeaponUtility")
-										local crit_ang = (type(wu) == "table" and type(wu.CRITICAL_ANGLE) == "number") and wu.CRITICAL_ANGLE or math.rad(22.5)
-										local m_crit = clamp(tonumber(G.param("marksman_crit", 2.0)) or 2.0, 0.5, 8.0)
-										local m_body = clamp(tonumber(G.param("marksman_body", 0.0)) or 0.0, 0.0, 3.0)
-										local is_center = type(data.angle_incidence) == "number" and math.abs(data.angle_incidence) <= crit_ang
-										mult = mult * (is_center and m_crit or m_body)
-									end
-
-									-- 背刺增伤
-									local bsm = tonumber(G.param("backstab_mult", 1.0)) or 1.0
-									if bsm > 1.05 and type(data.angle_hit) == "number" and math.abs(data.angle_hit) > 2.1 then
-										mult = mult * bsm
-									end
-
-									-- 弹匣最后一发超伤（FirearmComponent 在命中前已先扣 1 发，真正最后一发 rounds == 0 且未换弹）
-									local lrm = tonumber(G.param("last_round_mult", 1.0)) or 1.0
-									if lrm > 1.05 then
-										pcall(function()
-											local inv = EntityAux.state(attacker, "inventory")
-											local w = type(inv) == "table" and inv.current_weapon
-											if w and unit_alive(w) and EntityAux.has_component(w, "firearm") then
-												local ws = EntityAux.state_master and EntityAux.state_master(w, "firearm") or EntityAux.state(w, "firearm")
-												if type(ws) == "table" and ws.rounds == 0 and not ws.is_reloading then
-													mult = mult * lrm
-												end
-											end
-										end)
-									end
-								end
-
 								local eprof = G.resolve_profile(st, unit)
-								mult = mult * eprof.dmg_taken
-
-								if math.abs(mult - 1.0) > 1e-3 and type(data.power) == "number" then
-									data.power = data.power * mult
-								end
 
 								-- 越打越大
 								G.hit_counts[unit] = (G.hit_counts[unit] or 0) + 1
@@ -4892,6 +5977,8 @@ do
 						end
 					end)
 					local r1, r2, r3 = orig_pd(self, unit, ...)
+					-- 全端可见的玩家死亡触发（覆盖客机 VIP 阵亡、流血致死、摔死、RPC 处决，由 counted_kills 去重）
+					safe_call("on_player_death_cmod", handle_unit_killed, self, unit, nil, nil, false)
 					safe_call("lives_pool_post", function()
 						if not coin_outer and was_zero_after_pre and not is_off() and G.param_on("lives_pool_on") and G.lives_left ~= nil and type(hs) == "table" then
 							-- 强援复活币在内层触发：花币临时补了 lives_left=1 并已在本帧被原版复活消耗，归回 0 防多送 1 条命
@@ -5230,47 +6317,14 @@ do
 			all_done = false
 		end
 
-		-- 15. 盲区生存 HUD（禁用小地图 + 全图样本 UAV 显形 + 极简 HUD 仅隐藏局内底部玩家栏）
-		local csm_cls = rawget(_G, "CharacterStateMap")
-		if type(csm_cls) == "table" and (type(csm_cls.on_enter) == "function" or type(csm_cls.update) == "function") then
-			if not rawget(csm_cls, "_hb_cmod_map") then
-				if type(csm_cls.on_enter) == "function" then
-					local orig_me = csm_cls.on_enter
-					csm_cls.on_enter = function(unit, ctx, ...)
-						local r1, r2, r3 = orig_me(unit, ctx, ...)
-						pcall(function()
-							if not is_off() and G.param_on("hud_no_map") and type(ctx) == "table" and type(ctx.state) == "table" then
-								ctx.state.exit_map = true
-							end
-						end)
-						return r1, r2, r3
-					end
-				end
-				if type(csm_cls.update) == "function" then
-					local orig_mu = csm_cls.update
-					csm_cls.update = function(unit, ctx, ...)
-						pcall(function()
-							if not is_off() and G.param_on("hud_no_map") and type(ctx) == "table" and type(ctx.state) == "table" then
-								ctx.state.exit_map = true
-							end
-						end)
-						return orig_mu(unit, ctx, ...)
-					end
-				end
-				csm_cls._hb_cmod_map = true
-			end
-		else
-			all_done = false
-		end
-
+		-- 15. 全图样本 UAV 显形（Hud.draw_map）
 		local hud_cls = rawget(_G, "Hud")
-		if type(hud_cls) == "table" and type(hud_cls.draw_map) == "function" and type(hud_cls.update_and_draw_hud) == "function" then
+		if type(hud_cls) == "table" and type(hud_cls.draw_map) == "function" then
 			if not rawget(hud_cls, "_hb_cmod_hud") then
 				local orig_dm = hud_cls.draw_map
 				local synth_uav = { state = { reveal_research_samples = true, scan_size_increase = 0 } }
 				hud_cls.draw_map = function(self, ...)
-					if not is_off() and G.param_on("hud_no_map") then return end
-					if not is_off() and G.param_on("sample_reveal")
+					if ((not is_off() and G.param_on("sample_reveal")) or (is_replaying() and G.replay_param_on("sample_reveal")))
 						and type(self.entity_manager) == "table" and type(self.entity_manager.get_slave_entities) == "function" then
 						local em = self.entity_manager
 						local orig_gse = em.get_slave_entities
@@ -5293,27 +6347,6 @@ do
 						return r1, r2, r3
 					end
 					return orig_dm(self, ...)
-				end
-				local orig_uadh = hud_cls.update_and_draw_hud
-				hud_cls.update_and_draw_hud = function(self, ...)
-					local ok_h, hide = pcall(function()
-						if self.state_name == "game" then
-							if not is_off() and G.param_on("hud_minimal") then
-								if not G.hud_minimal_active then
-									G.hud_minimal_active = true
-									if type(self.destroy_all_gui_objects) == "function" then
-										pcall(self.destroy_all_gui_objects, self)
-									end
-								end
-								return true
-							elseif G.hud_minimal_active then
-								G.hud_minimal_active = false
-							end
-						end
-						return false
-					end)
-					if ok_h and hide then return end
-					return orig_uadh(self, ...)
 				end
 				hud_cls._hb_cmod_hud = true
 			end
@@ -5349,8 +6382,140 @@ do
 		return G._all_hooks_done
 	end
 
+	-- ============================================================ 接入 HellBoxBus（移速 / 伤害与护盾 / 血量 / 统一 HUD）
+	local function damage_contrib(st, victim, data, comp)
+		if is_off() or type(data) ~= "table" or data._hb_internal then return 1.0 end
+		if is_player_unit(victim) then
+			local mult = 1.0
+			local prof = G.resolve_profile(st, victim)
+			if math.abs(prof.dmg_taken - 1.0) > 0.02 then
+				mult = mult * prof.dmg_taken
+			end
+			local ga_rad = tonumber(G.param("guard_aura_range", 0)) or 0
+			local ga_eff = tostring(G.param("guard_aura_effect", "none"))
+			if G.param_on("vip_mode") and G.vip_unit and unit_alive(G.vip_unit) and ga_rad > 0 and ga_eff == "dr_35" then
+				local ok_vp, vp = pcall(Unit.world_position, G.vip_unit, 0)
+				local ok_up, up = pcall(Unit.world_position, victim, 0)
+				if ok_vp and vp and ok_up and up and Vector3.distance(up, vp) <= ga_rad then
+					mult = mult * 0.65
+				end
+			end
+			return mult
+		elseif is_enemy_unit(victim) then
+			local attacker = data.owner_unit or data.attacker_unit
+			local mult = G.dmg_mult()
+			if attacker and is_player_unit(attacker) then
+				local aprof = G.resolve_profile(st, attacker)
+				mult = mult * aprof.dmg_mult
+
+				-- 护卫贴近 VIP 增伤 50%
+				if G.param_on("vip_mode") and G.vip_unit and attacker ~= G.vip_unit
+					and tostring(G.param("guard_aura_effect", "none")) == "dmg_boost" then
+					local ga_rad = tonumber(G.param("guard_aura_range", 0)) or 0
+					if ga_rad > 0 then
+						local ok_d, d = pcall(function()
+							return Vector3.distance(Unit.world_position(attacker, 0), Unit.world_position(G.vip_unit, 0))
+						end)
+						if ok_d and d <= ga_rad then mult = mult * 1.5 end
+					end
+				end
+
+				-- 残血狂暴
+				if aprof.berserk_low_hp > 0 then
+					local ahi = safe_hp_info(attacker)
+					if ahi then
+						local missing = clamp(1.0 - ahi.hp / ahi.max_hp, 0, 1)
+						mult = mult * (1.0 + missing * aprof.berserk_low_hp / 100.0)
+					end
+				end
+
+				-- 精确打击（排除手雷/红战备爆炸误吃暴击，使用原版 WeaponUtility.CRITICAL_ANGLE；若原版 marksman 已生效则不重复乘算）
+				local exp_flag = is_explosion_damage(victim, data)
+				local hp_ref = rawget(_G, "HellBoxPlay")
+				local hp_mm = type(hp_ref) == "table" and type(hp_ref.self_on) == "function" and hp_ref.self_on("marksman")
+				if G.param_on("marksman_on") and not hp_mm and not exp_flag then
+					local wu = rawget(_G, "WeaponUtility")
+					local crit_ang = (type(wu) == "table" and type(wu.CRITICAL_ANGLE) == "number") and wu.CRITICAL_ANGLE or math.rad(22.5)
+					local m_crit = clamp(tonumber(G.param("marksman_crit", 2.0)) or 2.0, 0.5, 8.0)
+					local m_body = clamp(tonumber(G.param("marksman_body", 0.0)) or 0.0, 0.0, 3.0)
+					local is_center = type(data.angle_incidence) == "number" and math.abs(data.angle_incidence) <= crit_ang
+					mult = mult * (is_center and m_crit or m_body)
+				end
+
+				-- 背刺增伤
+				local bsm = tonumber(G.param("backstab_mult", 1.0)) or 1.0
+				if bsm > 1.05 and type(data.angle_hit) == "number" and math.abs(data.angle_hit) > 2.1 then
+					mult = mult * bsm
+				end
+
+				-- 弹匣最后一发超伤（FirearmComponent 在命中前已先扣 1 发，真正最后一发 rounds == 0 且未换弹）
+				local lrm = tonumber(G.param("last_round_mult", 1.0)) or 1.0
+				if lrm > 1.05 then
+					pcall(function()
+						local inv = EntityAux.state(attacker, "inventory")
+						local w = type(inv) == "table" and inv.current_weapon
+						if w and unit_alive(w) and EntityAux.has_component(w, "firearm") then
+							local ws = EntityAux.state_master and EntityAux.state_master(w, "firearm") or EntityAux.state(w, "firearm")
+							if type(ws) == "table" and ws.rounds == 0 and not ws.is_reloading then
+								mult = mult * lrm
+							end
+						end
+					end)
+				end
+			end
+			local eprof = G.resolve_profile(st, victim)
+			mult = mult * eprof.dmg_taken
+			return mult
+		end
+		return 1.0
+	end
+
+	register_bus_contribs = function()
+		local bus = rawget(_G, "HellBoxBus")
+		if type(bus) ~= "table" or type(bus.add) ~= "function" then return end
+		bus.add("speed", "cmod_profile", function(st, u)
+			if is_off() then return 1.0 end
+			return G.resolve_profile(st, u).speed_mult
+		end, function()
+			return not is_off()
+		end)
+		bus.add("damage", "cmod_profile", damage_contrib, function()
+			return not is_off()
+		end)
+		bus.add("hp", "cmod_profile", function(st, u)
+			if is_off() then return 1.0 end
+			return G.resolve_profile(st, u).hp_mult
+		end, function()
+			if is_off() then return false end
+			if G.param_on("vip_mode") or G.param_on("juggernaut_mode") or (#(G.bindings or {}) > 0) then
+				return true
+			end
+			local k01_mode = tostring(G.param("k01_hp_mode", "mult"))
+			if k01_mode == "fixed" then
+				return true
+			elseif math.abs((tonumber(G.param("k01_hp_mult", 1.0)) or 1.0) - 1.0) > 1e-4 then
+				return true
+			end
+			return false
+		end)
+		if type(bus.hud_add) == "function" then
+			bus.hud_add("cmod_status", 100, build_status_hud_lines)
+		end
+		G._bus_registered = true
+	end
+
+	pcall(register_bus_contribs)
 	pcall(install_hooks)
 	G.install_hooks = install_hooks
 	G.safe_spawn_ring = safe_spawn_ring
 	G.build_explosion_info = build_explosion_info
+	G.safe_explosion = safe_explosion
+	G.trigger_random_weapon_unit = trigger_random_weapon_unit
+	G.reapply_weapon_mods = apply_weapon_mods
+	G.apply_strat_scramble = apply_strat_scramble
+	G.safe_drop_strat = safe_drop_strat
+	G.STARTER_VEH_STRAT = STARTER_VEH_STRAT
+	G.is_heavy_enemy = is_heavy_enemy
+	G.is_boss_enemy = is_boss_enemy
+	G.LOOT_STRATS = LOOT_STRATS
 end

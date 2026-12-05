@@ -10,6 +10,7 @@ from PySide6.QtCore import Qt
 import ui
 from i18n import T, tr
 from pages import mod_registry as mr
+from pages.control_cards_widget import ControlCardList
 from pages.edit_util import ParamList, small_button
 
 VC = Qt.AlignmentFlag.AlignVCenter
@@ -17,17 +18,9 @@ VC = Qt.AlignmentFlag.AlignVCenter
 # 多项合并卡片内的父开关 → 子参数映射：父开关关闭且子参数保持默认时自动折叠隐藏
 SUB_OF = {
     "lives_pool": "lives_pool_on",
-    "hit_ammo_mode": "hit_ammo_on",
-    "hit_ammo_mag": "hit_ammo_on",
-    "marksman_crit": "marksman_on",
-    "marksman_body": "marksman_on",
-    "drop_interval": "drop_on",
-    "drop_pool": "drop_on",
-    "emp_interval": "emp_on",
     "jugg_scale": "juggernaut_mode",
     "jugg_hp_mult": "juggernaut_mode",
     "jugg_vampire_pct": "juggernaut_mode",
-    "boots_dmg_taken": "boots_on",
     "ghost_drone_pct": "ghost_drone_light",
     "ghost_beacon_pct": "ghost_beacon_light",
     "ghost_veh_pct": "ghost_veh_light",
@@ -45,11 +38,9 @@ class FeatureCardList:
         self.expanded = set()
         self.collapsed = set()
         self.expert_open = set()
+        self.control_cards = ControlCardList(layout, state_getter, on_change)
 
     def _set_val(self, key, val, card_id, label_txt, rebuild=False):
-        if mr.is_param_unavailable(key) or mr.is_enum_val_unavailable(key, val):
-            self.on_change(T("{0}（当前版本暂不可用）", tr(label_txt)), rebuild=True)
-            return
         st = self.state_getter()
         st[key] = val
         self.collapsed.discard(card_id)
@@ -107,13 +98,16 @@ class FeatureCardList:
             wbox.lay.addWidget(ui.Label(w, font=ui.f_zh(9, True), wrap=True))
             self.layout.addWidget(wbox)
 
-        if not cards:
+        def rerender():
+            self.render(cat=cat, query=query, only_modified=only_modified)
+
+        # 先画该分类下的控件卡片，再画老特性卡片
+        n_controls = self.control_cards.render(cat=cat, query=query, only_modified=only_modified, rerender_fn=rerender)
+
+        if not n_controls and not cards:
             msg = "没有匹配到符合条件的特性卡片。" if (q or only_modified) else "这一分类下暂无额外特性卡片。"
             self.layout.addWidget(ui.text(None, msg, muted=True, size=9))
             return
-
-        def rerender():
-            self.render(cat=cat, query=query, only_modified=only_modified)
 
         for card in cards:
             cid = card["id"]
@@ -163,8 +157,6 @@ class FeatureCardList:
                     self._set_val(k, on, c, f"{tr(lb)}：{tr('开') if on else tr('关')}", rebuild=True)
 
                 m_tog = ui.Toggle(None, m_var, command=_on_master)
-                if mr.is_param_unavailable(master_key):
-                    m_tog.set_enabled(False)
                 if master_on:
                     head_items += [small_button("收起" if is_open else "展开", lambda c=cid, op=is_open: self._toggle_expand(c, op, rerender)), 6]
                 head_items.append(m_tog)
@@ -202,14 +194,12 @@ class FeatureCardList:
                     if expert and not show_exp and key not in diff:
                         continue
                     cur = state.get(key, default)
-                    unavail = mr.is_param_unavailable(key)
-                    row_label = T("{0} [暂不可用]", tr(label)) if unavail else label
+                    meta = mr.PARAM_BY_KEY[key]
+                    row_label = label
                     if typ == "bool":
                         var = ui.Var(bool(cur))
                         w = ui.Toggle(None, var, command=lambda v=var, k=key, c=cid, lb=label:
                                       self._set_val(k, bool(v.get()), c, f"{tr(lb)}：{tr('开') if v.get() else tr('关')}", rebuild=True))
-                        if unavail:
-                            w.set_enabled(False)
                         plist.row(row_label, w, help=help_txt)
                     elif typ == "enum":
                         var = ui.Var(cur)
@@ -222,41 +212,20 @@ class FeatureCardList:
                             w = ui.Dropdown(None, opts, var,
                                             command=lambda val, k=key, c=cid, lb=label, o=opts:
                                             self._set_val(k, val, c, f"{tr(lb)}：{tr(dict(o).get(val, val))}", rebuild=True))
-                        if unavail:
-                            w.set_enabled(False)
                         plist.row(row_label, w, help=help_txt)
                     elif typ in ("int", "f100"):
                         vals = list(opts)
                         if cur not in vals:
                             vals = sorted(set(vals + [cur]))
                         var = ui.Var(cur)
-                        if typ == "f100":
-                            s_opts = [(v, f"×{v:g}" + ((" " + tr("原版")) if abs(v - default) < 1e-6 else "")) for v in vals]
-                        else:
-                            def _int_txt(v, k=key, d=default):
-                                if v == 0:
-                                    if k == "lives_pool":
-                                        base = tr("0(零复活)")
-                                    elif k == "dive_boom_cd":
-                                        base = tr("0秒(无CD)")
-                                    elif d == 0:
-                                        base = tr("关")
-                                    else:
-                                        base = "0"
-                                else:
-                                    base = f"{v}"
-                                return base + ((" " + tr("原版")) if v == d else "")
-                            s_opts = [(v, _int_txt(v)) for v in vals]
-                        sl = ui.StepSlider(None, s_opts, var, width=230, text_width=86)
+                        s_opts = [(v, mr.format_slider_option(meta, v)) for v in vals]
+                        sl = ui.StepSlider(None, s_opts, var, width=230, text_width=104)
                         sl.changed = (abs(float(cur) - float(default)) > 1e-6) if typ == "f100" else (cur != default)
-                        if unavail:
-                            sl.set_enabled(False)
 
-                        def on_sl(v, k=key, c=cid, lb=label, t=typ, d=default, s=sl):
+                        def on_sl(v, k=key, c=cid, lb=label, t=typ, d=default, m_spec=meta, s=sl):
                             s.changed = (abs(float(v) - float(d)) > 1e-6) if t == "f100" else (v != d)
                             s.update()
-                            txt = f"×{v:g}" if t == "f100" else str(v)
-                            self._set_val(k, v, c, f"{tr(lb)}：{txt}", rebuild=True)
+                            self._set_val(k, v, c, f"{tr(lb)}：{mr.format_slider_option(m_spec, v)}", rebuild=True)
 
                         sl.command = on_sl
                         plist.row(row_label, sl, help=help_txt)

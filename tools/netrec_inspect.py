@@ -39,6 +39,7 @@ REC_GO_MIGRATE = 0x06
 REC_RPC = 0x07
 REC_KEYFRAME = 0x08
 REC_PLAYER_META = 0x09
+REC_HB_STATE = 0x0A
 REC_FOOTER = 0xFF
 
 REC_NAMES = {
@@ -51,6 +52,7 @@ REC_NAMES = {
     REC_RPC: "REC_RPC",
     REC_KEYFRAME: "REC_KEYFRAME",
     REC_PLAYER_META: "REC_PLAYER_META",
+    REC_HB_STATE: "REC_HB_STATE",
     REC_FOOTER: "REC_FOOTER",
 }
 
@@ -319,6 +321,16 @@ def parse_header(r: Reader) -> dict[str, Any]:
             }
         )
     hdr["initial_players"] = players
+    ext: dict[str, str] = {}
+    if hr.remaining() > 0:
+        ext_n = hr.u8()
+        for _ in range(ext_n):
+            if hr.remaining() <= 0:
+                break
+            ek = hr.raw_str()
+            ev = hr.raw_str()
+            ext[ek] = ev
+    hdr["ext"] = ext
     if hr.remaining() != 0:
         hdr["extra_header_bytes"] = hr.remaining()
     return hdr
@@ -762,6 +774,27 @@ def inspect_file(path: Path) -> int:
                     "platform": plat,
                 }
             )
+
+        elif rec_type == REC_HB_STATE:
+            _ver = pr.u8()
+            _flags = pr.u8()
+            _tod = pr.raw_str()
+            _weather = pr.raw_str()
+            pcnt = pr.u8()
+            for _ in range(pcnt):
+                _pslot = pr.u8()
+                _ppeer = pr.raw_str()
+                _pperk = pr.raw_str()
+                _pflags = pr.u8()
+                _va = pr.u16()
+                _vb = pr.u16()
+            hcnt = pr.u8()
+            for _ in range(hcnt):
+                _htxt = pr.raw_str()
+                _ha = pr.u8()
+                _hr = pr.u8()
+                _hg = pr.u8()
+                _hb = pr.u8()
 
         else:
             issues.append(f"[{ctx_base}] 未知记录类型 0x{rec_type:02X}（长度 {payload_len}）")

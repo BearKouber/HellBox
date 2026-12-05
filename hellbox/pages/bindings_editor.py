@@ -35,7 +35,7 @@ class BindingsEditor:
         cand = None
         for _tid, tk, _tl, tkind in mr.BIND_TARGETS:
             for _eid, ek, _el, _typ, edef, _opts, akind, _suf in mr.BIND_EFFECTS:
-                if mr.is_bind_effect_unavailable(ek):
+                if mr.is_bind_combo_forbidden(tk, ek):
                     continue
                 if akind in ("both", tkind) and (tk, ek) not in used:
                     cand = {"target": tk, "effect": ek, "val": edef}
@@ -83,12 +83,13 @@ class BindingsEditor:
             espec = mr.BIND_EFFECT_BY_KEY.get(cur_eff)
             need_pick = (
                 (espec and espec[6] not in ("both", tkind))
+                or mr.is_bind_combo_forbidden(val, cur_eff)
                 or (val, cur_eff) in others
             )
             if need_pick:
                 picked = None
                 for row in mr.BIND_EFFECTS:
-                    if mr.is_bind_effect_unavailable(row[1]):
+                    if mr.is_bind_combo_forbidden(val, row[1]):
                         continue
                     if row[6] in ("both", tkind) and (val, row[1]) not in others:
                         picked = row
@@ -103,10 +104,26 @@ class BindingsEditor:
                 bs[idx]["target"] = val
             rebuild = True
         elif field == "effect":
-            if mr.is_bind_effect_unavailable(val):
-                self.on_change("该词条当前版本暂不可用", rebuild=True)
+            cur_tgt = bs[idx]["target"]
+            if mr.is_bind_combo_forbidden(cur_tgt, val):
+                tkind = mr.BIND_TARGET_BY_KEY[cur_tgt][3]
+                picked = None
+                for row in mr.BIND_EFFECTS:
+                    if mr.is_bind_combo_forbidden(cur_tgt, row[1]):
+                        continue
+                    if row[6] in ("both", tkind) and (cur_tgt, row[1]) not in others:
+                        picked = row
+                        break
+                if picked:
+                    bs[idx]["effect"] = picked[1]
+                    bs[idx]["val"] = picked[4]
+                    self.on_change(mr.binding_text(bs[idx]), rebuild=True)
+                elif cur_tgt == "all_enemies":
+                    self.on_change("全体敌军的血量在「敌军生态」K16 调，体型和受击闪现在 K17 调", rebuild=True)
+                else:
+                    self.on_change("全体潜兵的血量、伤害、受伤、移速请在「潜兵身体」K01 调，残血狂暴在 K03 调，战备冷却在「战备呼叫」K12 调", rebuild=True)
                 return
-            if (bs[idx]["target"], val) in others:
+            if (cur_tgt, val) in others:
                 self.on_change("该目标已有相同词条，无法重复添加（已保留原词条）", rebuild=True)
                 return
             bs[idx]["effect"] = val
@@ -158,6 +175,14 @@ class BindingsEditor:
             "规则：相同目标可叠加任意多种词条；倍率类会与基础设定相乘并自动夹取在安全防崩上限内。",
             font=ui.f_zh(8), fg=ui.MUTED, wrap=True,
         ))
+        top_box.lay.addWidget(ui.Label(
+            "全体潜兵的血量、伤害、受伤、移速请在「潜兵身体」K01 调，残血狂暴在 K03 调，战备冷却在「战备呼叫」K12 调。",
+            font=ui.f_zh(8), fg=ui.MUTED, wrap=True,
+        ))
+        top_box.lay.addWidget(ui.Label(
+            "全体敌军的血量在「敌军生态」K16 调，体型和受击闪现在 K17 调。",
+            font=ui.f_zh(8), fg=ui.MUTED, wrap=True,
+        ))
         self.layout.addWidget(top_box)
 
         if not bs:
@@ -174,9 +199,10 @@ class BindingsEditor:
             box = ui.Box(None, fill=ui.WHITE, border=2, shadow=3, pad=(10, 8, 10, 8))
             tkind = mr.BIND_TARGET_BY_KEY[b["target"]][3]
             eff_opts = [
-                (k, T("{0}（暂不可用）", tr(lab)) if mr.is_bind_effect_unavailable(k) else lab)
+                (k, lab)
                 for _eid, k, lab, _t, _d, _o, ak, _s in mr.BIND_EFFECTS
-                if ak in ("both", tkind) and (not mr.is_bind_effect_unavailable(k) or k == b["effect"])
+                if ak in ("both", tkind)
+                and not mr.is_bind_combo_forbidden(b["target"], k)
             ]
             espec = mr.BIND_EFFECT_BY_KEY[b["effect"]]
             _eid, _ek, _elab, typ, default, opts, _ak, suf = espec

@@ -34,15 +34,19 @@ def test_all():
         mods = [{"code": "H1M6fMMUDk451", "name": "超级地球支援", "author": "", "note": ""}]
         feats = [{"key": "ime_fix"}]
 
-        # 0. Off until the player opts in; prompt shows until enabled or "don't remind" ticked
-        assert ht.is_enabled(p) is False
-        assert ht.should_prompt(p) is True
-        assert ht.enqueue_new_matches({"x": _make_row(int(t0))}, now=t0, path=p, modifiers_override=mods, features_override=feats) == 0
+        # 0. Enabled by default; prompt shows at most once per day unless "don't remind" ticked
+        assert ht.is_enabled(p) is True
+        assert ht.should_prompt(p, today="2026-12-05") is True
+        ht.mark_prompted(today="2026-12-05", path=p)
+        assert ht.should_prompt(p, today="2026-12-05") is False
+        assert ht.should_prompt(p, today="2026-12-06") is True
         ht.set_no_remind(True, p)
-        assert ht.should_prompt(p) is False
+        assert ht.should_prompt(p, today="2026-12-06") is False
         ht.set_no_remind(False, p)
+        # Turning off stops enqueueing
+        ht.set_enabled(False, p)
+        assert ht.enqueue_new_matches({"x": _make_row(int(t0))}, now=t0, path=p, modifiers_override=mods, features_override=feats) == 0
         ht.set_enabled(True, p)
-        assert ht.should_prompt(p) is False
 
         # 1. Baseline init must NOT backfill old historical matches
         old_rows = {"old1": _make_row(int(t0) - 500)}

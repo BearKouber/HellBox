@@ -33,7 +33,7 @@ import logbook  # noqa: E402
 import netrec_index  # noqa: E402
 import ui  # noqa: E402
 
-VERSION = "V1.19.9"  # 2026-12-03 1.19.9：在 1.19.8 上合入 V1.20.0 全部玩法自定义（自定义修正参数工坊、139 项注册表、随机玩法、目标×词条合体、VIP / 护卫 / 大魔王、ECA 规则、分享码），并修复审查出的闪退（不存在的状态 / 背包命令、编造的战备名、移速每帧累乘、跨局残留单位）、11 组 hook 延迟补装、客机修正参数被清零；做不到的词条标「暂不可用」并移出随机池。1.19.8：修复恢复字体闪退、刷怪失败泄漏队列计数；合入 PR #4（半糖）静默协议持续不可索敌、接近破隐按碰撞边缘 2 米
+VERSION = "V1.20.0"  # 2026-12-05 V1.20.0：完整 200+ 元素自定义修正参数控件体系（K01～K29 + 特性卡）、更自由的战备选择与「更好的战备平衡」双门控解耦、阵地核心阵地目标触发与 ±10% 移速、回放全量修正参数与状态栏适配、光圈颜色自定义、多人置中地图透明度调节。
 VERSION_NOTE = ""
 POLL_MS = 2000
 GC_INTERVAL_MS = 30000
@@ -168,9 +168,8 @@ class App(QWidget):
             )
             self._telemetry.start()
             if hub_telemetry.should_prompt():
-                self.after(800, self._ask_telemetry)
+                self.after(900, self._startup_notice)
             self.after(0, self._migrate_backup)
-            self.after(1200, self._rec_notice)
         self._poll_game()
 
     def _migrate_backup(self):
@@ -191,42 +190,26 @@ class App(QWidget):
             return T("原版备份已搬到游戏文件夹（{0} 个文件）。", n)
         self.run(work, working="正在把原版备份从 C 盘搬到游戏文件夹…")
 
-    def _rec_notice(self):
-        """2026-12-03 用户定：打开 HellBox 时提醒一下会自动录像、可以在「关于」里关；勾「不再提醒」就不再弹。"""
+    def _startup_notice(self):
+        """2026-12-05 用户定：合并启动提示为单窗；默认开启自动上传（只上传修正参数做平台玩法排行榜）与自动录像，可在「关于」页关闭；可勾「不再提醒」，否则每天只提醒一次。"""
         try:
-            flag = os.path.join(netrec_index.default_hellbox_dir(), "rec-notice-off.txt")
-            if os.path.exists(flag) or not netrec_index.is_recording_enabled():
+            if not hub_telemetry.should_prompt():
                 return
+            hub_telemetry.mark_prompted()
         except Exception as e:
-            logbook.warn("HellBox", f"rec notice check failed: {e!r}")
+            logbook.warn("HellBox", f"startup notice check failed: {e!r}")
             return
         d = ui.MessageDialog(
             self,
-            "HellBox 会自动把每局对局录成回放（游戏数据，不是视频），只保留最近 100 局，在「战绩」页点回放就能看。"
-            "不想录可以在「关于」页关掉「每局自动录像」。",
-            "info", "知道了", check="不再提醒", title="自动录像")
+            "HellBox 默认开启玩法热度匿名上传（只上传修正参数，方便平台做玩法排行榜，不传玩家名）与每局自动录像（只保留最近 100 局，可在「战绩」页回放）。\n\n"
+            "如需关闭，可随时前往「关于」页关闭。",
+            "info", "知道了", check="不再提醒", title="使用提示")
         d.exec()
         if d.check_var.get():
             try:
-                with open(flag, "w", encoding="ascii") as f:
-                    f.write("1\n")
-            except OSError as e:
-                logbook.warn("HellBox", f"rec notice flag save failed: {e!r}")
-
-    def _ask_telemetry(self):
-        """2026-12-03 用户定：没开上传就每次启动提醒一次，左下角可勾「不再提醒」。"""
-        ok, no_more = ui.ask_with_check(
-            self,
-            "HellBox 可以在你打完 5 分钟以上的一局后（训练场不算），匿名上传这局开着的修正参数卡、功能开关和人数，"
-            "用来做社区「玩法热度排行」。不传玩家名，断网自动跳过。以后可以在「关于」页随时开关。",
-            "开启上传", "暂不", "不再提醒", title="玩法热度排行")
-        try:
-            if ok:
-                hub_telemetry.set_enabled(True)
-            if no_more:
                 hub_telemetry.set_no_remind(True)
-        except Exception as e:
-            logbook.warn("HellBox", f"hub_telemetry consent save failed: {e!r}")
+            except Exception as e:
+                logbook.warn("HellBox", f"startup notice no_remind save failed: {e!r}")
 
     # ------------------------------------------------------------ 顶栏
     def _build_header(self):
@@ -528,7 +511,10 @@ class App(QWidget):
             self.auto_updated = True
             self.after(0, lambda: self.run(build.install, "HellBox 已更新到最新版本。", "HellBox 是旧版本，正在更新…"))
         for p in self.pages:
-            p.sync()
+            try:
+                p.sync()
+            except Exception as e:
+                logbook.exception("HellBox", e)
 
     # ------------------------------------------------------------ 后台任务
     def later(self, fn):

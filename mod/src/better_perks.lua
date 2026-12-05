@@ -9,7 +9,7 @@
 --   5. perk_reload_master     装填大师（新）：出生与自己呼叫的战备武器落地直接满备弹；背负补给包时可为所有机甲双臂武器（独立计费、优先补弹药比例最少的一臂，每臂消耗1格补给）及载具机枪/机炮/HAV主炮补弹
 --   6. perk_driver_license    机动车驾驶证（新）：驾驶载具/机甲时，启动与停止加速度+100%，所有载具移动速度+50%
 --   7. perk_mysterious        静默协议（新）：脱战8s进入烟雾级隐身；距敌军身体/车体碰撞边缘2米内持续3s才被发现；仅开枪/丢出战备球/扶人/受击/乘载具破隐（消音「忍者」改为5s内造成伤害超过3s破隐）；破隐前1.5s武器伤害+100%；HUD战备栏旁显示同款CD小贴图
---   8. perk_fortress_core     阵地核心（新）：位于自己已部署绿色战备或激活中的有血量守卫任务目标（不含人质）30m内时，自身伤害/防御/移速+25%，对应绿色防御塔伤害/防御/范围+25%（A/RX-34轨道炮炮台额外获得反重甲，非防御塔绿战备仅伤害+25%）；不在30m内则自身伤害/防御/移速-25%，且距离自己30m外的己方防御塔伤害/防御/范围-25%
+--   8. perk_fortress_core     阵地核心（新）：位于自己已部署绿色战备或进行中的守卫/升旗/保护火箭/保护有血量阵地任务目标（不含人质护送）30m内时，自身伤害/防御+25%、移速+10%，对应绿色防御塔伤害/防御/范围+25%（A/RX-34轨道炮炮台额外获得反重甲，非防御塔绿战备仅伤害+25%）；不在30m内则自身伤害/防御-25%、移速-10%，且距离自己30m外的己方防御塔伤害/防御/范围-25%
 --   9. perk_scavenger         拾荒者（新）：初始个人全属性伤害70%，本局每拾取1个样本增加5%伤害（无上限）与1%移速（移速上限+15%），仅对选用该天赋者生效
 --  10. perk_orbital_authority 轨道火力权限（新）：所有红色进攻战备伤害+25%
 do
@@ -23,11 +23,47 @@ do
 		end
 	end
 
+	-- 门控：由官方修正参数「更好的战备平衡」（better_gear_balance -> HellBoxRoomGate）统一控制，与纯分槽彻底解耦
 	local function active()
 		local bl = rawget(_G, "BetterLoadout")
 
+		if type(bl) == "table" and type(bl.is_balance_game) == "function" then
+			return bl.is_balance_game() == true
+		end
+
+		local cm = rawget(_G, "CustomModifiersMod")
+
+		if type(cm) == "table" and type(cm.param_on) == "function" then
+			local ok, on = pcall(cm.param_on, "better_gear_balance")
+
+			if ok and on == true then
+				return true
+			end
+		end
+
 		return type(bl) == "table" and type(bl.is_active_game) == "function" and bl.is_active_game() == true
 	end
+
+	BP.is_active = active
+
+	-- 回放期只读表现门控：录像开启了「更好的战备平衡」时仅用于状态栏小贴图与纯视觉还原，绝不介入伤害/移速/刷怪逻辑
+	local function replay_visual_active()
+		local np = rawget(_G, "HellBoxNetPlayState")
+
+		if type(np) ~= "table" or np.active ~= true then
+			return false
+		end
+
+		local bl = rawget(_G, "BetterLoadout")
+
+		if type(bl) == "table" and type(bl.is_balance_replay) == "function" then
+			return bl.is_balance_replay() == true
+		end
+
+		return np.replay_bal == true
+	end
+
+	BP.is_replay_visual_active = replay_visual_active
 
 	local function game_state()
 		local boot = rawget(_G, "Boot")
@@ -473,7 +509,7 @@ do
 			local orig_ls = ps.perk_lasersight.update_slave
 
 			ps.perk_lasersight.update_slave = function(unit, inv_comp, pctx, dt, ...)
-				if active() and unit and Unit.alive(unit) and type(pctx) == "table" then
+				if (active() or replay_visual_active()) and unit and Unit.alive(unit) and type(pctx) == "table" then
 					local inv = EntityAux.has_component(unit, "inventory") and EntityAux.state(unit, "inventory")
 					local cw = type(inv) == "table" and inv.current_weapon or nil
 
@@ -3249,13 +3285,66 @@ do
 			end
 		end
 
+		local function lookup_replay_perk_entry(unit, gs)
+			local np = rawget(_G, "HellBoxNetPlayState")
+			local hs = type(np) == "table" and np.active == true and np.hb_state
+
+			if type(hs) ~= "table" or type(hs.perks) ~= "table" then
+				return nil
+			end
+
+			local slot_n, peer_s = nil, nil
+
+			if type(gs) == "table" and type(gs.players) == "table" then
+				for _, p in pairs(gs.players) do
+					local go = type(p) == "table" and p.player_go or nil
+					local ok_a, av = pcall(function()
+						return go and go:exists() and go:has("avatar_unit") and go:get("avatar_unit")
+					end)
+
+					if ok_a and av == unit then
+						local ok_i, si = pcall(function()
+							return go:has("index") and go:get("index")
+						end)
+						local ok_o, po = pcall(function()
+							return go:owner()
+						end)
+
+						if ok_i and tonumber(si) then
+							slot_n = tonumber(si)
+						end
+
+						if ok_o and po ~= nil then
+							peer_s = tostring(po)
+						end
+
+						break
+					end
+				end
+			end
+
+			for _, entry in ipairs(hs.perks) do
+				if type(entry) == "table" then
+					if (slot_n and entry.slot == slot_n)
+							or (peer_s and (entry.mapped_peer == peer_s or entry.peer_id == peer_s)) then
+						return entry
+					end
+				end
+			end
+
+			return nil
+		end
+
 		if type(hud_cls.draw_stratagem_cooldown_list) == "function" then
 			local orig_dcl = hud_cls.draw_stratagem_cooldown_list
 
 			hud_cls.draw_stratagem_cooldown_list = function(self, hud_player, hud_w, y_height, inv_state, char_state, is_local, is_first, ...)
 				local res = { orig_dcl(self, hud_player, hud_w, y_height, inv_state, char_state, is_local, is_first, ...) }
 
-				if active() and type(hud_player) == "table" and self.hd_gui then
+				local is_live = active()
+				local is_rep = (not is_live) and replay_visual_active()
+
+				if (is_live or is_rep) and type(hud_player) == "table" and self.hd_gui then
 					pcall(function()
 						local unit = hud_player._hb_avatar_unit
 
@@ -3264,11 +3353,26 @@ do
 						end
 
 						local gs = game_state()
-						local rec = BP.mysterious[unit]
-						local pk = rec and "perk_mysterious" or get_perk(unit, gs)
+						local rep_entry = is_rep and lookup_replay_perk_entry(unit, gs) or nil
+						local rec = is_live and BP.mysterious[unit] or nil
+						local pk = (rep_entry and type(rep_entry.perk) == "string" and rep_entry.perk ~= "" and rep_entry.perk)
+							or (rec and "perk_mysterious")
+							or get_perk(unit, gs)
 
 						if pk ~= "perk_mysterious" and pk ~= "perk_fortress_core" and pk ~= "perk_scavenger" then
 							return
+						end
+
+						if is_rep and pk == "perk_mysterious" and type(rep_entry) == "table" then
+							local pf = tonumber(rep_entry.pflags) or 0
+							rec = {
+								stealthed = (pf % 2) >= 1,
+								ambush_t = (math.floor(pf / 4) % 2) >= 1 and 1.0 or 0,
+								near_enemy_t = (math.floor(pf / 8) % 2) >= 1 and 1.0 or 0,
+								exposed_flash = (math.floor(pf / 16) % 2) >= 1 and 1.0 or 0,
+								cd = (tonumber(rep_entry.val_a) or 0) / 10.0,
+								ninja_dmg_t = (tonumber(rep_entry.val_b) or 0) / 10.0,
+							}
 						end
 
 						-- 计算战备冷却栏已经画了几个图标，紧贴其右侧排布
@@ -3357,8 +3461,14 @@ do
 								draw_centered_text(tostring(sec), "body_large", 8, txt_col)
 							end
 						elseif pk == "perk_fortress_core" then
-							local fp = BP.fortress_player and BP.fortress_player[unit]
-							local in_z = type(fp) == "table" and fp.in_zone == true
+							local in_z = false
+							if is_rep and type(rep_entry) == "table" then
+								local pf = tonumber(rep_entry.pflags) or 0
+								in_z = (math.floor(pf / 2) % 2) >= 1
+							else
+								local fp = BP.fortress_player and BP.fortress_player[unit]
+								in_z = type(fp) == "table" and fp.in_zone == true
+							end
 							local border_col = in_z and Color(235, 85, 235, 110) or Color(215, 225, 75, 75)
 							local bg_col = in_z and Color(185, 14, 40, 20) or Color(185, 42, 14, 14)
 							local img_col = in_z and Color(225, 130, 255, 155) or Color(125, 175, 100, 100)
@@ -3369,8 +3479,13 @@ do
 							gui:image("stratagem_turret", Vector3(px, py, pz + 1), icon_sz, img_col)
 							draw_centered_text(in_z and "+25" or "-25", "body", 9, txt_col)
 						elseif pk == "perk_scavenger" then
-							local mult = (type(BP.get_scavenger_mult) == "function") and BP.get_scavenger_mult(unit, gs) or 0.70
-							local pct = math.floor(mult * 100 + 0.5)
+							local pct
+							if is_rep and type(rep_entry) == "table" and (tonumber(rep_entry.val_a) or 0) > 0 then
+								pct = math.floor(tonumber(rep_entry.val_a) + 0.5)
+							else
+								local mult = (type(BP.get_scavenger_mult) == "function") and BP.get_scavenger_mult(unit, gs) or 0.70
+								pct = math.floor(mult * 100 + 0.5)
+							end
 							local boosted = pct >= 100
 							local border_col = boosted and Color(235, 255, 210, 75) or Color(190, 165, 140, 95)
 							local bg_col = boosted and Color(185, 38, 30, 10) or Color(175, 26, 24, 22)
@@ -3390,6 +3505,53 @@ do
 		end
 
 		hud_cls._hb_bp_myst_hud = true
+	end
+
+	-- 导出单个潜兵的 better_perks 实时状态快照（供 netrec.lua 写入 REC.HB_STATE）
+	function BP.export_replay_perk_state(unit, state)
+		if not active() or not unit or not Unit.alive(unit) then
+			return nil
+		end
+
+		local pk = get_perk(unit, state)
+
+		if type(pk) ~= "string" or pk == "" then
+			return nil
+		end
+
+		local pflags = 0
+		local val_a = 0
+		local val_b = 0
+
+		if pk == "perk_mysterious" then
+			local rec = BP.mysterious and BP.mysterious[unit]
+
+			if type(rec) == "table" then
+				if rec.stealthed then pflags = pflags + 1 end
+				if (tonumber(rec.ambush_t) or 0) > 0 then pflags = pflags + 4 end
+				if (tonumber(rec.near_enemy_t) or 0) > 0 then pflags = pflags + 8 end
+				if (tonumber(rec.exposed_flash) or 0) > 0 then pflags = pflags + 16 end
+				val_a = math.max(0, math.min(60000, math.floor((tonumber(rec.cd) or 0) * 10 + 0.5)))
+				val_b = math.max(0, math.min(60000, math.floor((tonumber(rec.ninja_dmg_t) or 0) * 10 + 0.5)))
+			end
+		elseif pk == "perk_fortress_core" then
+			local fp = BP.fortress_player and BP.fortress_player[unit]
+
+			if type(fp) == "table" and fp.in_zone == true then
+				pflags = pflags + 2
+			end
+		elseif pk == "perk_scavenger" then
+			local mult = (type(BP.get_scavenger_mult) == "function") and BP.get_scavenger_mult(unit, state) or 0.70
+
+			val_a = math.max(0, math.min(60000, math.floor((tonumber(mult) or 0.70) * 100 + 0.5)))
+		end
+
+		return {
+			perk = pk,
+			pflags = pflags,
+			val_a = val_a,
+			val_b = val_b,
+		}
 	end
 
 	-- ----------------------------------------------------------------------
@@ -4471,7 +4633,34 @@ do
 			end
 		end
 
-		local function collect_active_defend_objective_positions(groups)
+		local function any_player_within(player_pos, pos, radius)
+			if type(player_pos) ~= "table" or not pos then
+				return false
+			end
+
+			local r = tonumber(radius) or 0
+
+			if r <= 0 then
+				return false
+			end
+
+			local r2 = r * r
+
+			for _, ppos in pairs(player_pos) do
+				if ppos then
+					local dx = ppos.x - pos.x
+					local dy = ppos.y - pos.y
+
+					if dx * dx + dy * dy <= r2 then
+						return true
+					end
+				end
+			end
+
+			return false
+		end
+
+		local function collect_active_defend_objective_positions(groups, player_pos, em)
 			local out = {}
 
 			if type(groups) ~= "table" then
@@ -4494,7 +4683,7 @@ do
 				end
 			end
 
-			-- 1) 守卫任务（如发射火箭 gameobject_missile_ramp_01 + gameobject_missile_01 等有血量阵地目标）
+			-- 1) 保护火箭 / 有血量守卫目标（objective_defend_object：如发射台 gameobject_missile_ramp_01 + 火箭 gameobject_missile_01）
 			local g_def = groups.objective_defend_object
 
 			if type(g_def) == "table" then
@@ -4516,6 +4705,8 @@ do
 									if not (type(hst) == "table" and hst.is_dead) then
 										add_pos(tgt)
 									end
+								else
+									add_pos(tgt)
 								end
 							end
 						end
@@ -4523,7 +4714,7 @@ do
 				end
 			end
 
-			-- 2) 含血量守卫子单位的互动阵地任务（如地质勘探钻机 gameobject_oildrill_beacon 等 spawn_defend_units；不含人质）
+			-- 2) 含血量守卫子单位或自身有血量的互动阵地任务（objective_interact_object：如地质勘探钻机 gameobject_oildrill_01 等；不含人质）
 			local g_int = groups.objective_interact_object
 
 			if type(g_int) == "table" then
@@ -4534,17 +4725,34 @@ do
 						for u, ctx in pairs(tbl) do
 							local st = type(ctx) == "table" and ctx.state
 
-							if u and Unit.alive(u) and type(st) == "table" and st.mission_state == "pending"
-									and type(st.defend_units) == "table" and #st.defend_units > 0 then
-								for i = 1, #st.defend_units do
-									local du = st.defend_units[i]
+							if u and Unit.alive(u) and type(st) == "table" and st.mission_state == "pending" then
+								local added_sub = false
 
-									if du and Unit.alive(du) and EntityAux.has_component(du, "health") then
-										local hst = safe_state(du, "health")
+								if type(st.defend_units) == "table" and #st.defend_units > 0 then
+									for i = 1, #st.defend_units do
+										local du = st.defend_units[i]
 
-										if not (type(hst) == "table" and hst.is_dead) then
-											add_pos(du)
+										if du and Unit.alive(du) and EntityAux.has_component(du, "health") then
+											local hst = safe_state(du, "health")
+
+											if not (type(hst) == "table" and hst.is_dead) then
+												add_pos(du)
+												added_sub = true
+											end
 										end
+									end
+								end
+
+								if not added_sub and EntityAux.has_component(u, "health") then
+									local hst = safe_state(u, "health")
+									local cur_stg = type(st.current_stage) == "table" and st.current_stage or nil
+									local int_active = st.interacting_unit ~= nil
+										or (tonumber(st.event_duration) or 0) > 0
+										or (cur_stg and cur_stg.interact_type == "countdown")
+										or (tonumber(st.current_stage_index) or 1) > 1
+
+									if int_active and not (type(hst) == "table" and hst.is_dead) then
+										add_pos(u)
 									end
 								end
 							end
@@ -4553,7 +4761,7 @@ do
 				end
 			end
 
-			-- 3) 护送装甲列车任务（objective_convoy_01，有独立血条；绝不包含人质 objective_escort）
+			-- 3) 护送装甲列车任务（objective_convoy：有独立血条 1500 HP；绝不包含人质/幸存者护送 objective_escort）
 			local g_conv = groups.objective_convoy
 
 			if type(g_conv) == "table" then
@@ -4577,6 +4785,99 @@ do
 				end
 			end
 
+			-- 4) 升旗 / 占领旗杆任务（objective_hold_object：mission_state=="pending" 且已开始升旗或有存活潜兵在占领半径内）
+			local g_hold = groups.objective_hold_object
+
+			if type(g_hold) == "table" then
+				for _, side in ipairs({ "master", "slave" }) do
+					local tbl = g_hold[side]
+
+					if type(tbl) == "table" then
+						for u, ctx in pairs(tbl) do
+							local st = type(ctx) == "table" and ctx.state
+
+							if u and Unit.alive(u) and type(st) == "table" and st.mission_state == "pending" then
+								local hold_r = (type(st.current_stage) == "table" and tonumber(st.current_stage.hold_radius))
+									or (type(ctx.settings) == "table" and type(ctx.settings.objective_info) == "table"
+										and type(ctx.settings.objective_info.stages) == "table"
+										and type(ctx.settings.objective_info.stages[st.current_stage_index or 1]) == "table"
+										and tonumber(ctx.settings.objective_info.stages[st.current_stage_index or 1].hold_radius))
+									or 12.0
+								local upos = safe_unit_pos(u)
+								local holding = (tonumber(st.percent_done) or 0) > 0
+									or (tonumber(st.num_characters_in_radius) or 0) > 0
+									or (upos and any_player_within(player_pos, upos, hold_r))
+
+								if holding then
+									add_pos(u)
+								end
+							end
+						end
+					end
+				end
+			end
+
+			-- 5) 据点守卫 / 报复防守点（objective_fortify_object：兼容客机 slave 未设 mission_state，检查占点/守波次状态）
+			local g_fort = groups.objective_fortify_object
+
+			if type(g_fort) == "table" then
+				local fort_comp = type(em) == "table" and type(em.components) == "table" and em.components.objective_fortify_object or nil
+				local comp_obj_state = type(fort_comp) == "table" and type(fort_comp.objective) == "table" and fort_comp.objective.state or nil
+
+				for _, side in ipairs({ "master", "slave" }) do
+					local tbl = g_fort[side]
+
+					if type(tbl) == "table" then
+						for u, ctx in pairs(tbl) do
+							local st = type(ctx) == "table" and ctx.state
+
+							if u and Unit.alive(u) and type(st) == "table"
+									and st.mission_state ~= "complete" and st.mission_state ~= "failed"
+									and comp_obj_state ~= "complete" and comp_obj_state ~= "failed" then
+								local done_waves = st.all_waves_spawned == true and (tonumber(st.num_enemies) or 0) == 0
+
+								if not done_waves then
+									local cap_r = tonumber(st.capture_radius) or 8.0
+									local cap_t = tonumber(st.capture_time) or 0
+									local cap_left = tonumber(st.capture_time_left)
+									local upos = safe_unit_pos(u)
+									local fort_active = (cap_left ~= nil and cap_left <= 0)
+										or (tonumber(st.current_wave) or 0) > 0
+										or st.player_in_radius == true
+										or (tonumber(st.num_characters_in_radius) or 0) > 0
+										or (cap_t > 0 and cap_left ~= nil and cap_left < cap_t)
+										or (upos and any_player_within(player_pos, upos, cap_r))
+
+									if fort_active then
+										add_pos(u)
+									end
+								end
+							end
+						end
+					end
+				end
+			end
+
+			-- 6) 撤离点守卫（extract_beacon：已输入密码启动撤离倒计时守卫中；放弃或登机结束后 activated 归 false）
+			local g_ext = groups.extract_beacon
+
+			if type(g_ext) == "table" then
+				for _, side in ipairs({ "master", "slave" }) do
+					local tbl = g_ext[side]
+
+					if type(tbl) == "table" then
+						for u, ctx in pairs(tbl) do
+							local st = type(ctx) == "table" and ctx.state
+
+							if u and Unit.alive(u) and type(st) == "table" and st.activated == true and st.too_far_away ~= true then
+								add_pos(u)
+							end
+						end
+					end
+				end
+			end
+
+			-- 说明：显式不收集 objective_escort（人质/幸存者护送）与 objective_destroy_object（敌方破坏目标）
 			return out
 		end
 
@@ -4672,6 +4973,12 @@ do
 					BP.turret_range_saved[tu] = nil
 				end
 			end
+
+			for u in pairs(BP.fortress_player) do
+				BP.fortress_player[u] = nil
+			end
+
+			sync_local_fortress_member_data("")
 		end
 
 		function BP.update_fortress_core(state, dt)
@@ -4851,8 +5158,8 @@ do
 				end
 			end
 
-			-- 2B) 阵地核心：激活中的有血量守卫任务目标（如火箭发射/钻机/护送列车，不含人质）30m 内同样提供 +25% 阵地加成
-			local defend_obj_positions = collect_active_defend_objective_positions(groups)
+			-- 2B) 阵地核心：进行中的守卫/升旗/保护火箭/保护有血量阵地目标（不含人质护送）30m 内同样提供阵地加成
+			local defend_obj_positions = collect_active_defend_objective_positions(groups, player_pos, em)
 
 			if #defend_obj_positions > 0 then
 				for unit, pk in pairs(player_perk) do
@@ -4929,7 +5236,7 @@ do
 						local mst = EntityAux.state_master(unit, "mover")
 
 						if type(mst) == "table" then
-							mst.velocity_scale = in_z and 1.25 or 0.75
+							mst.velocity_scale = in_z and 1.10 or 0.90
 							BP.mover_scale_saved[unit] = true
 						end
 					end

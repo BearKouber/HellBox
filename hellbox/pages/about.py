@@ -33,14 +33,14 @@ AUTHOR = "07"
 HOME_URL = "https://www.nexusmods.com/helldivers/mods/63"
 SOURCE_URL = "https://github.com/BearKouber/HellBox"
 THANKS = [
-    ("UI设计", "91"),
+    ("部分排版", "91"),
     ("增强数据来源", "吃大份"),
     ("分屏", "HalfSugar"),
     ("QoL Mod", "SomeDoggo"),
     ("Dive Harder", "Oct0pu5"),
     ("文本", "Oct0pu5"),
     ("丢战备", "Lhgrzr"),
-    ("总体规划与代码", "Claude"),
+    ("总体规划与代码", "Claude / Gemini"),
     ("内测名单", "91、HalfSugar、吃大份、K-ON!、Kent、QiQi、Lhgrzr、Six、深海のひとつ星、鬼鬼、Oct0pu5、Chis303、三九 - 塔达林高阶领主、金蒲公英、跑起来！、feng-ye、zz_pleia、Hardmod高难插件生化人、Asyralle、BJ"),
 ]
 NOTICE = ("· HellBox 完全免费且开源，源码: https://www.github.com/BearKouber/HellBox。如果你是花钱买到的，请找卖家退款。\n"
@@ -105,7 +105,7 @@ class AboutPage(Page):
             8,
             ui.Button(None, "查看榜单", self._open_hub, font=ui.f_zh(9, True), padx=9, pady=2, shadow=2),
             sub=hub_telemetry.HUB_URL,
-            help="打完 5 分钟以上的一局（训练场不算）后，匿名上报这局开着的修正参数卡、功能开关和人数，参与社区玩法热度排行；不传玩家名，断网自动跳过，可随时关闭。",
+            help="默认开启：打完 5 分钟以上的一局（训练场不算）后，只匿名上传修正参数方便平台做玩法排行榜，不传玩家名，断网自动跳过，可随时关闭。",
         )
         self.view.row(s)
 

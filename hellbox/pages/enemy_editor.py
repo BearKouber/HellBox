@@ -118,7 +118,8 @@ class ValueChip(ui.Clickable):
         with ui.painter(self) as p:
             fill = ui.YELLOW_HOVER if self.changed else (ui.PLAIN_HOVER if self.hovered else ui.WHITE)
             if not self.enabled:
-                fill = ui.DISABLED
+                # 2026-12-04（批次 0c）：灰掉时改过的值仍带一点黄，和没改的分得清
+                fill = ui.DISABLED_MARK if self.changed else ui.DISABLED
             r = ui.paint_box(p, self.width(), self.height(), fill, 2, 2)
             p.setFont(self.font())
             p.setPen(ui.qc(ui.INK if self.enabled else ui.MUTED))

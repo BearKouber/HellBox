@@ -52,8 +52,9 @@ _SEND_LOCK = threading.Lock()
 
 def _default_state() -> dict[str, Any]:
     return {
-        "enabled": False,  # 2026-12-03 用户定：玩家在启动弹窗或关于页点开之前不上传
+        "enabled": True,  # 2026-12-05 用户定：默认开启匿名上传（只上传修正参数做玩法排行榜），可在「关于」页关闭
         "no_remind": False,
+        "last_prompt_date": "",  # YYYY-MM-DD：未勾「不再提醒」时每天最多提醒一次
         "endpoint": DEFAULT_ENDPOINT,
         "baseline_epoch": 0,
         "seen_ids": [],
@@ -93,14 +94,30 @@ def save_state(st: dict[str, Any], path: Path | None = None) -> None:
 
 def is_enabled(path: Path | None = None) -> bool:
     with _STATE_LOCK:
-        return bool(load_state(path).get("enabled", False))
+        return bool(load_state(path).get("enabled", True))
 
 
-def should_prompt(path: Path | None = None) -> bool:
-    """启动时要不要弹窗问玩家：没开上传、也没勾「不再提醒」。"""
+def _today_str(today: str | None = None) -> str:
+    if today:
+        return str(today)
+    return datetime.now().strftime("%Y-%m-%d")
+
+
+def should_prompt(path: Path | None = None, today: str | None = None) -> bool:
+    """启动时要不要弹合并提示窗：勾了「不再提醒」永不弹，否则每天最多弹一次。"""
     with _STATE_LOCK:
         st = load_state(path)
-        return not st.get("enabled", False) and not st.get("no_remind", False)
+        if st.get("no_remind", False):
+            return False
+        return str(st.get("last_prompt_date") or "") != _today_str(today)
+
+
+def mark_prompted(today: str | None = None, path: Path | None = None) -> None:
+    """记录今天已经弹过启动提示窗。"""
+    with _STATE_LOCK:
+        st = load_state(path)
+        st["last_prompt_date"] = _today_str(today)
+        save_state(st, path)
 
 
 def set_no_remind(on: bool, path: Path | None = None) -> None:

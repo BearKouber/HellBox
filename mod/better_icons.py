@@ -49,11 +49,47 @@ UI_BUNDLES = ("3be0bb8b566a8fe0", "21f858a58ab6cce7")
 TESLA_BUNDLE = "68e5a323f59aa64c"
 TESLA_IDLE_PART = 0x1D62A50107C7B03E
 TESLA_RING_PART = 0x7B3698D32D0419A2
-TESLA_RING_NAMES = ("effects/hb_tesla_ring_1x", "effects/hb_tesla_ring_125x")
-TESLA_RING_SCALE = 1.25
-TESLA_RING_VER = "1.25x"
-ICON_VER = "v3_7icons"
+# 电塔范围圈各档大小（相对原版 8 米）：更好的战略配备 ×1.25 → 10 米；阵地核心在此基础上再 ×1.25 / ×0.75。
+# 2026-12-04：以前只有 1x / 1.25x 两档，阵地核心放大后圈跟不上。游戏里按电塔当前射程挑最接近的一档。
+TESLA_RING_VARIANTS = (
+    ("effects/hb_tesla_ring_1x", 1.0),
+    ("effects/hb_tesla_ring_125x", 1.25),
+    ("effects/hb_tesla_ring_075x", 0.75),
+    ("effects/hb_tesla_ring_094x", 0.9375),
+    ("effects/hb_tesla_ring_156x", 1.5625),
+)
+ENEMY_RING_VARIANTS = (
+    ("effects/hb_enemy_ring_1x", 1.0),
+    ("effects/hb_enemy_ring_125x", 1.25),
+    ("effects/hb_enemy_ring_075x", 0.75),
+    ("effects/hb_enemy_ring_094x", 0.9375),
+    ("effects/hb_enemy_ring_156x", 1.5625),
+)
+TESLA_RING_NAMES = tuple(n for n, _s in TESLA_RING_VARIANTS)
+ENEMY_RING_NAMES = tuple(n for n, _s in ENEMY_RING_VARIANTS)
+TESLA_RING_VER = "v4_enemy_ring"
+
+
+def tesla_ring_ver(cfg=None) -> str:
+    try:
+        import aura_ring_mod
+        tag = aura_ring_mod.version_tag(cfg)
+    except Exception:
+        tag = "default"
+    return f"{TESLA_RING_VER}_{tag}"
+ICON_VER = "v5_15icons_custom_perks"
 ASSETS_DIR = os.path.join(HERE, "assets", "icons")
+
+CUSTOM_ICON_NAMES = (
+    "perk_hb_custom_01",
+    "perk_hb_custom_02",
+    "perk_hb_custom_03",
+    "perk_hb_custom_04",
+    "perk_hb_custom_05",
+    "perk_hb_custom_06",
+    "perk_hb_custom_07",
+    "perk_hb_custom_08",
+)
 
 ICON_NAMES = (
     "perk_grenade_frag_01",
@@ -63,6 +99,7 @@ ICON_NAMES = (
     "perk_fortress_core_01",
     "perk_scavenger_01",
     "perk_orbital_authority_01",
+    *CUSTOM_ICON_NAMES,
 )
 
 
@@ -169,14 +206,14 @@ def patch_package(blob: bytes, icon_names=ICON_NAMES) -> bytes:
 
 
 def patch_tesla_package(blob: bytes) -> bytes:
-    """往 68e5a323f59aa64c 的 .package 清单中按 (type, name) 升序登记 1x / 3x 电塔范围圈粒子及配套材质。"""
+    """往 68e5a323f59aa64c 的 .package 清单中按 (type, name) 升序登记电塔范围圈与敌人光环自定义颜色粒子及配套材质。"""
     items, tail = parse_package(blob)
     by_key = {(t, nm): ps for t, nm, ps in items}
     ref_part = by_key.get((PART_TYPE, TESLA_RING_PART))
     ref_mat = by_key.get((MAT_TYPE, TESLA_RING_PART))
     if ref_part is None or ref_mat is None:
         return blob
-    for name in TESLA_RING_NAMES:
+    for name in (*TESLA_RING_NAMES, *ENEMY_RING_NAMES):
         h = murmur64a(name.encode("ascii"))
         by_key[(PART_TYPE, h)] = ref_part
         by_key[(MAT_TYPE, h)] = ref_mat
@@ -221,7 +258,7 @@ def stale(contents_dir: str) -> bool:
         if not patch_files.installed(contents_dir, TESLA_BUNDLE):
             return True
         rec = rec_all.get(TESLA_BUNDLE)
-        if not rec or rec.get("ver") != TESLA_RING_VER:
+        if not rec or rec.get("ver") != tesla_ring_ver():
             return True
     return False
 
@@ -850,6 +887,221 @@ def draw_perk_orbital_authority():
     return _finish(im)
 
 
+def draw_perk_hb_custom_01():
+    """自定义天赋徽章 01 · 突击矛头：横向突刺矛头 + 双层前冲人字箭头 + 速度线。"""
+    im, d, s = _canvas()
+    # 左侧速度流线
+    for x0, y0, x1, h, al in ((36, 22, 148, 5, 130), (22, 43, 168, 7, 200), (42, 65, 148, 5, 130)):
+        d.polygon([
+            (x0 * s, y0 * s), (x1 * s, y0 * s),
+            ((x1 - 8) * s, (y0 + h) * s), ((x0 - 6) * s, (y0 + h) * s),
+        ], fill=(238, 238, 238, al))
+    # 中段双层向右冲锋人字
+    for bx, al in ((146, 175), (178, 235)):
+        d.polygon([
+            (bx * s, 16 * s), ((bx + 28) * s, 46 * s), (bx * s, 76 * s),
+            ((bx - 12) * s, 76 * s), ((bx + 16) * s, 46 * s), ((bx - 12) * s, 16 * s),
+        ], fill=(246, 246, 246, al))
+    # 右侧锋利主矛头（带内部镂空锋槽）
+    d.polygon([
+        (216 * s, 12 * s), (326 * s, 46 * s), (216 * s, 80 * s), (236 * s, 46 * s),
+    ], fill=(255, 255, 255, 255))
+    d.polygon([
+        (246 * s, 38 * s), (298 * s, 46 * s), (246 * s, 54 * s),
+    ], fill=(0, 0, 0, 0))
+    return _finish(im)
+
+
+def draw_perk_hb_custom_02():
+    """自定义天赋徽章 02 · 重装堡垒：中央重型装甲盾徽 + 两侧倾斜装甲翼板。"""
+    im, d, s = _canvas()
+    cx, cy = 178 * s, 46 * s
+    # 左右对称装甲翼板
+    for side in (-1, 1):
+        d.polygon([
+            (cx + side * 44 * s, 22 * s), (cx + side * 124 * s, 16 * s),
+            (cx + side * 112 * s, 42 * s), (cx + side * 46 * s, 42 * s),
+        ], fill=(235, 235, 235, 200))
+        d.polygon([
+            (cx + side * 44 * s, 50 * s), (cx + side * 106 * s, 50 * s),
+            (cx + side * 92 * s, 74 * s), (cx + side * 40 * s, 70 * s),
+        ], fill=(220, 220, 220, 155))
+    # 中央厚重六角盾徽
+    d.polygon([
+        (cx, 10 * s), (cx + 38 * s, 22 * s), (cx + 34 * s, 56 * s),
+        (cx, 84 * s), (cx - 34 * s, 56 * s), (cx - 38 * s, 22 * s),
+    ], fill=(255, 255, 255, 255))
+    d.polygon([
+        (cx, 20 * s), (cx + 27 * s, 29 * s), (cx + 24 * s, 53 * s),
+        (cx, 73 * s), (cx - 24 * s, 53 * s), (cx - 27 * s, 29 * s),
+    ], fill=(0, 0, 0, 0))
+    # 盾芯加固十字装甲块
+    d.rectangle([cx - 6 * s, 28 * s, cx + 6 * s, 64 * s], fill=(255, 255, 255, 255))
+    d.rectangle([cx - 18 * s, 40 * s, cx + 18 * s, 50 * s], fill=(255, 255, 255, 255))
+    return _finish(im)
+
+
+def draw_perk_hb_custom_03():
+    """自定义天赋徽章 03 · 战地医疗：左心电脉搏折线 + 右侧粗壮战地急救十字盾。"""
+    im, d, s = _canvas()
+    # 左侧心电图脉搏波形（用粗线段多边形拼接）
+    pts = [(28, 48), (82, 48), (98, 22), (114, 72), (132, 34), (146, 48), (192, 48)]
+    half_w = 4.2 * s
+    for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
+        dx, dy = (x1 - x0) * s, (y1 - y0) * s
+        ln = math.hypot(dx, dy) or 1.0
+        px, py = -dy / ln * half_w, dx / ln * half_w
+        d.polygon([
+            (x0 * s + px, y0 * s + py), (x0 * s - px, y0 * s - py),
+            (x1 * s - px, y1 * s - py), (x1 * s + px, y1 * s + py),
+        ], fill=(242, 242, 242, 225))
+    # 右侧八角急救徽章 + 粗壮医疗十字
+    cx, cy = 266 * s, 46 * s
+    r_o, r_i = 36 * s, 28 * s
+    oct_o = [(cx + r_o * math.cos(math.radians(22.5 + 45 * i)), cy + r_o * math.sin(math.radians(22.5 + 45 * i))) for i in range(8)]
+    oct_i = [(cx + r_i * math.cos(math.radians(22.5 + 45 * i)), cy + r_i * math.sin(math.radians(22.5 + 45 * i))) for i in range(8)]
+    d.polygon(oct_o, fill=(248, 248, 248, 240))
+    d.polygon(oct_i, fill=(0, 0, 0, 0))
+    d.rectangle([cx - 8 * s, cy - 22 * s, cx + 8 * s, cy + 22 * s], fill=(255, 255, 255, 255))
+    d.rectangle([cx - 22 * s, cy - 8 * s, cx + 22 * s, cy + 8 * s], fill=(255, 255, 255, 255))
+    return _finish(im)
+
+
+def draw_perk_hb_custom_04():
+    """自定义天赋徽章 04 · 工程炮台：左侧精密工业齿轮 + 右侧战术扳手与信号波弧。"""
+    im, d, s = _canvas()
+    # 左侧 8 齿齿轮
+    gx, gy = 104 * s, 46 * s
+    pts = []
+    for i in range(16):
+        a0 = math.radians(i * 22.5 - 6)
+        a1 = math.radians(i * 22.5 + 6)
+        r = (35 if i % 2 == 0 else 26) * s
+        pts.append((gx + r * math.cos(a0), gy + r * math.sin(a0)))
+        pts.append((gx + r * math.cos(a1), gy + r * math.sin(a1)))
+    d.polygon(pts, fill=(246, 246, 246, 255))
+    d.ellipse([gx - 14 * s, gy - 14 * s, gx + 14 * s, gy + 14 * s], fill=(0, 0, 0, 0))
+    d.ellipse([gx - 6 * s, gy - 6 * s, gx + 6 * s, gy + 6 * s], fill=(255, 255, 255, 255))
+    # 中段雷达信号波弧
+    for rad, al in ((62, 180), (80, 125)):
+        ro, ri = (rad + 3.5) * s, (rad - 3.5) * s
+        po, pi = [], []
+        for i in range(21):
+            ang = math.radians(-38 + 76 * i / 20)
+            po.append((gx + ro * math.cos(ang), gy + ro * math.sin(ang)))
+            pi.append((gx + ri * math.cos(ang), gy + ri * math.sin(ang)))
+        d.polygon(po + list(reversed(pi)), fill=(240, 240, 240, al))
+    # 右侧斜置工程扳手
+    d.polygon([
+        (218 * s, 68 * s), (282 * s, 26 * s), (292 * s, 38 * s), (228 * s, 80 * s),
+    ], fill=(252, 252, 252, 255))
+    d.ellipse([272 * s, 12 * s, 314 * s, 54 * s], fill=(255, 255, 255, 255))
+    d.polygon([(290 * s, 14 * s), (318 * s, 14 * s), (318 * s, 34 * s), (284 * s, 34 * s)], fill=(0, 0, 0, 0))
+    return _finish(im)
+
+
+def draw_perk_hb_custom_05():
+    """自定义天赋徽章 05 · 爆破火力：震撼放射星爆 + 外圈冲击波环 + 飞溅破片。"""
+    im, d, s = _canvas()
+    cx, cy = 178 * s, 46 * s
+    # 横向冲击波半弧
+    for side in (-1, 1):
+        for rad, al in ((66, 175), (96, 115)):
+            ro, ri = (rad + 4) * s, (rad - 4) * s
+            po, pi = [], []
+            for i in range(19):
+                ang = math.radians((-34 + 68 * i / 18) if side > 0 else (146 + 68 * i / 18))
+                po.append((cx + ro * math.cos(ang), cy + ro * math.sin(ang)))
+                pi.append((cx + ri * math.cos(ang), cy + ri * math.sin(ang)))
+            d.polygon(po + list(reversed(pi)), fill=(238, 238, 238, al))
+    # 中央 12 芒大星爆
+    pts = []
+    for i in range(24):
+        ang = -math.pi / 2 + i * math.pi / 12
+        r = (38 if i % 2 == 0 else 17) * s
+        pts.append((cx + r * math.cos(ang), cy + r * math.sin(ang)))
+    d.polygon(pts, fill=(255, 255, 255, 255))
+    # 中心十字准星切口
+    d.ellipse([cx - 12 * s, cy - 12 * s, cx + 12 * s, cy + 12 * s], fill=(0, 0, 0, 0))
+    d.ellipse([cx - 5 * s, cy - 5 * s, cx + 5 * s, cy + 5 * s], fill=(255, 255, 255, 255))
+    return _finish(im)
+
+
+def draw_perk_hb_custom_06():
+    """自定义天赋徽章 06 · 侦察幽灵：左侧渐隐残影 + 右侧高精度狙击十字准镜。"""
+    im, d, s = _canvas()
+    # 左侧 3 层渐隐三角潜行印记
+    for ox, al in ((52, 70), (96, 130), (140, 200)):
+        d.polygon([
+            ((ox + 28) * s, 46 * s), ((ox - 10) * s, 20 * s),
+            ((ox + 4) * s, 46 * s), ((ox - 10) * s, 72 * s),
+        ], fill=(240, 240, 240, al))
+    # 右侧精准狙击镜圆环 + 四向刻度十字
+    cx, cy = 248 * s, 46 * s
+    d.ellipse([cx - 35 * s, cy - 35 * s, cx + 35 * s, cy + 35 * s], fill=(250, 250, 250, 255))
+    d.ellipse([cx - 28 * s, cy - 28 * s, cx + 28 * s, cy + 28 * s], fill=(0, 0, 0, 0))
+    # 十字准线
+    d.rectangle([cx - 46 * s, cy - 3 * s, cx - 10 * s, cy + 3 * s], fill=(255, 255, 255, 255))
+    d.rectangle([cx + 10 * s, cy - 3 * s, cx + 46 * s, cy + 3 * s], fill=(255, 255, 255, 255))
+    d.rectangle([cx - 3 * s, cy - 40 * s, cx + 3 * s, cy - 10 * s], fill=(255, 255, 255, 255))
+    d.rectangle([cx - 3 * s, cy + 10 * s, cx + 3 * s, cy + 40 * s], fill=(255, 255, 255, 255))
+    d.ellipse([cx - 5 * s, cy - 5 * s, cx + 5 * s, cy + 5 * s], fill=(255, 255, 255, 255))
+    return _finish(im)
+
+
+def draw_perk_hb_custom_07():
+    """自定义天赋徽章 07 · 补给支援：战术弹药补给箱 + 顶部双向补给强化箭头。"""
+    im, d, s = _canvas()
+    # 左侧战术弹药箱剪影
+    d.rectangle([60 * s, 24 * s, 194 * s, 78 * s], fill=(248, 248, 248, 255))
+    # 箱盖缝与提手
+    d.rectangle([54 * s, 18 * s, 200 * s, 28 * s], fill=(255, 255, 255, 255))
+    d.rectangle([104 * s, 10 * s, 150 * s, 20 * s], fill=(235, 235, 235, 240))
+    d.rectangle([112 * s, 14 * s, 142 * s, 20 * s], fill=(0, 0, 0, 0))
+    d.rectangle([60 * s, 28 * s, 194 * s, 32 * s], fill=(0, 0, 0, 0))
+    # 箱身内部镂空三枚子弹印记
+    for bx in (96, 127, 158):
+        d.polygon([
+            (bx * s, 40 * s), ((bx + 7) * s, 50 * s), ((bx + 7) * s, 68 * s),
+            ((bx - 7) * s, 68 * s), ((bx - 7) * s, 50 * s),
+        ], fill=(0, 0, 0, 0))
+    # 右侧厚重向上补给箭头 + 旁星点
+    ax = 264 * s
+    d.polygon([
+        (ax, 14 * s), (ax + 34 * s, 46 * s), (ax + 16 * s, 46 * s),
+        (ax + 16 * s, 78 * s), (ax - 16 * s, 78 * s),
+        (ax - 16 * s, 46 * s), (ax - 34 * s, 46 * s),
+    ], fill=(255, 255, 255, 255))
+    return _finish(im)
+
+
+def draw_perk_hb_custom_08():
+    """自定义天赋徽章 08 · 狂战异变：双道锐利闪电 + 中央裂变菱晶核 + 放射背光。"""
+    im, d, s = _canvas()
+    cx, cy = 178 * s, 46 * s
+    # 放射背光
+    for a_deg in (-70, -35, 0, 35, 70, 110, 145, 180, -145, -110):
+        a0, a1 = math.radians(a_deg - 7), math.radians(a_deg + 7)
+        r = 148 * s
+        d.polygon([
+            (cx, cy), (cx + r * math.cos(a0), cy + r * math.sin(a0)),
+            (cx + r * math.cos(a1), cy + r * math.sin(a1)),
+        ], fill=(255, 255, 255, 28))
+    # 左右对称狂暴闪电
+    for side in (-1, 1):
+        d.polygon([
+            (cx + side * 42 * s, 14 * s), (cx + side * 126 * s, 26 * s),
+            (cx + side * 88 * s, 46 * s), (cx + side * 140 * s, 64 * s),
+            (cx + side * 46 * s, 78 * s), (cx + side * 76 * s, 50 * s),
+            (cx + side * 40 * s, 42 * s),
+        ], fill=(242, 242, 242, 220))
+    # 中央锐利菱晶核（双层镂空）
+    d.polygon([(cx, 8 * s), (cx + 34 * s, cy), (cx, 84 * s), (cx - 34 * s, cy)], fill=(255, 255, 255, 255))
+    d.polygon([(cx, 22 * s), (cx + 20 * s, cy), (cx, 70 * s), (cx - 20 * s, cy)], fill=(0, 0, 0, 0))
+    d.polygon([(cx, 32 * s), (cx + 11 * s, cy), (cx, 60 * s), (cx - 11 * s, cy)], fill=(255, 255, 255, 255))
+    return _finish(im)
+
+
 DRAWERS = {
     "perk_grenade_frag_01": draw_perk_grenade_frag,
     "perk_reload_master_01": draw_perk_reload_master,
@@ -858,6 +1110,14 @@ DRAWERS = {
     "perk_fortress_core_01": draw_perk_fortress_core,
     "perk_scavenger_01": draw_perk_scavenger,
     "perk_orbital_authority_01": draw_perk_orbital_authority,
+    "perk_hb_custom_01": draw_perk_hb_custom_01,
+    "perk_hb_custom_02": draw_perk_hb_custom_02,
+    "perk_hb_custom_03": draw_perk_hb_custom_03,
+    "perk_hb_custom_04": draw_perk_hb_custom_04,
+    "perk_hb_custom_05": draw_perk_hb_custom_05,
+    "perk_hb_custom_06": draw_perk_hb_custom_06,
+    "perk_hb_custom_07": draw_perk_hb_custom_07,
+    "perk_hb_custom_08": draw_perk_hb_custom_08,
 }
 
 
@@ -1032,27 +1292,77 @@ def _build_tesla_ring_entries(contents_dir: str):
     for rel in (156, 160, 876, 880, 884):
         ring_1x[1208 + rel:1208 + rel + 4] = idle_blob[3516 + rel:3516 + rel + 4]
 
-    # 4) 1.25x 放大版蓝圈粒子（与「更好的战略配备」电塔射程 ×1.25 严格对齐：8m -> 10m；同步放大包围球半径避免视锥裁剪）
-    ring_scaled = bytearray(ring_1x)
-    for off, expect in (
-        (180, 12.625), (248, 24.75), (252, 25.25),
-        (1280, 10.625), (1348, 20.75), (1352, 21.25),
-    ):
-        val = struct.unpack_from("<f", ring_scaled, off)[0]
-        if abs(val - expect) > 0.5:
-            return None
-        struct.pack_into("<f", ring_scaled, off, val * TESLA_RING_SCALE)
-
-    h1x = murmur64a(TESLA_RING_NAMES[0].encode("ascii"))
-    h_scaled = murmur64a(TESLA_RING_NAMES[1].encode("ascii"))
-    return {
+    # 4) 各档放大 / 缩小版电塔蓝圈粒子（原版画风不变，圈的尺寸和包围球半径一起按倍数改）
+    out = {
         (PART_TYPE, TESLA_IDLE_PART): (idle_so, [(idle_lang, bytes(idle_buf), idle_ss)]),
         (PART_TYPE, TESLA_RING_PART): (ring_so, [(ring_lang, bytes(ring_zero), ring_ss)]),
-        (PART_TYPE, h1x): (ring_so, [(ring_lang, bytes(ring_1x), ring_ss)]),
-        (MAT_TYPE, h1x): (mat_so, [(mat_lang, mat_blob, mat_ss)]),
-        (PART_TYPE, h_scaled): (ring_so, [(ring_lang, bytes(ring_scaled), ring_ss)]),
-        (MAT_TYPE, h_scaled): (mat_so, [(mat_lang, mat_blob, mat_ss)]),
     }
+    for name, scale in TESLA_RING_VARIANTS:
+        ring_scaled = bytearray(ring_1x)
+        if abs(scale - 1.0) > 1e-6:
+            for off, expect in (
+                (180, 12.625), (248, 24.75), (252, 25.25),
+                (1280, 10.625), (1348, 20.75), (1352, 21.25),
+            ):
+                val = struct.unpack_from("<f", ring_scaled, off)[0]
+                if abs(val - expect) > 0.5:
+                    return None
+                struct.pack_into("<f", ring_scaled, off, val * scale)
+        h = murmur64a(name.encode("ascii"))
+        out[(PART_TYPE, h)] = (ring_so, [(ring_lang, bytes(ring_scaled), ring_ss)])
+        out[(MAT_TYPE, h)] = (mat_so, [(mat_lang, mat_blob, mat_ss)])
+
+    # 5) 敌人光环 / 冠军怪专用光圈（effects/hb_enemy_ring_*）：支持自定义颜色，保持原版柔和发光画风
+    enemy_ring_1x = bytearray(ring_1x)
+    enemy_mat = bytearray(mat_blob)
+    try:
+        import aura_ring_mod
+        acfg = aura_ring_mod.load()
+    except Exception:
+        acfg = {"on": False}
+    if acfg.get("on") and isinstance(acfg.get("color"), (list, tuple)) and len(acfg["color"]) >= 3:
+        r, g, b = (max(0, min(255, int(x))) for x in acfg["color"][:3])
+        # 材质两处子材质发光色（原版 0.1, 0.1, 0.35）：按目标 RGB 保持同等发光强度
+        for mat_off in (116, 244):
+            if mat_off + 12 <= len(enemy_mat):
+                mr, mg, mb = struct.unpack_from("<3f", enemy_mat, mat_off)
+                if abs(mr - 0.1) < 0.08 and abs(mg - 0.1) < 0.08 and abs(mb - 0.35) < 0.1:
+                    struct.pack_into("<3f", enemy_mat, mat_off, (r / 255.0) * 0.35, (g / 255.0) * 0.35, (b / 255.0) * 0.35)
+        # 粒子发射器 e0 / e1 RGB（原版 235, 235, 235）：保留柔亮中心同时让边缘呈现纯正目标色
+        pr = 235.0 * (0.20 + 0.80 * (r / 255.0))
+        pg = 235.0 * (0.20 + 0.80 * (g / 255.0))
+        pb = 235.0 * (0.20 + 0.80 * (b / 255.0))
+        for base_off in (108 + 876, 1208 + 876):
+            struct.pack_into("<3f", enemy_ring_1x, base_off, pr, pg, pb)
+    enemy_mat_bytes = bytes(enemy_mat)
+    for name, scale in ENEMY_RING_VARIANTS:
+        ring_scaled = bytearray(enemy_ring_1x)
+        if abs(scale - 1.0) > 1e-6:
+            for off, expect in (
+                (180, 12.625), (248, 24.75), (252, 25.25),
+                (1280, 10.625), (1348, 20.75), (1352, 21.25),
+            ):
+                val = struct.unpack_from("<f", ring_scaled, off)[0]
+                if abs(val - expect) > 0.5:
+                    return None
+                struct.pack_into("<f", ring_scaled, off, val * scale)
+        h = murmur64a(name.encode("ascii"))
+        out[(PART_TYPE, h)] = (ring_so, [(ring_lang, bytes(ring_scaled), ring_ss)])
+        out[(MAT_TYPE, h)] = (mat_so, [(mat_lang, enemy_mat_bytes, mat_ss)])
+    return out
+
+
+def install_tesla_rings(contents_dir: str, still_ok=lambda: True) -> str | None:
+    """单独生成并安装电塔与敌人光圈粒子补丁（68e5a323f59aa64c.patch_N）。"""
+    tesla_entries = _build_tesla_ring_entries(contents_dir)
+    if not tesla_entries:
+        return None
+    t_base = os.path.join(contents_dir, TESLA_BUNDLE)
+    t_props = patch_files.props_of(t_base)
+    t_patch = patch_files.make_patch(t_props, tesla_entries)
+    slot = patch_files.put(contents_dir, TESLA_BUNDLE, t_patch, what="better_icons",
+                           still_ok=still_ok, extra={"ver": tesla_ring_ver()})
+    return f"{TESLA_BUNDLE}.patch_{slot} ({max(1, len(t_patch) // 1024)}KB)"
 
 
 def install_icons(contents_dir: str, still_ok=lambda: True, force_regen: bool = False) -> list[str]:
@@ -1079,14 +1389,9 @@ def install_icons(contents_dir: str, still_ok=lambda: True, force_regen: bool = 
                                still_ok=still_ok, extra={"ver": ICON_VER})
         installed.append(f"{bn}.patch_{slot} ({len(patch_data) // 1024}KB)")
 
-    tesla_entries = _build_tesla_ring_entries(contents_dir)
-    if tesla_entries:
-        t_base = os.path.join(contents_dir, TESLA_BUNDLE)
-        t_props = patch_files.props_of(t_base)
-        t_patch = patch_files.make_patch(t_props, tesla_entries)
-        slot = patch_files.put(contents_dir, TESLA_BUNDLE, t_patch, what="better_icons",
-                               still_ok=still_ok, extra={"ver": TESLA_RING_VER})
-        installed.append(f"{TESLA_BUNDLE}.patch_{slot} ({max(1, len(t_patch) // 1024)}KB)")
+    ring_res = install_tesla_rings(contents_dir, still_ok=still_ok)
+    if ring_res:
+        installed.append(ring_res)
     return installed
 
 

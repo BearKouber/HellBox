@@ -48,6 +48,11 @@ class HardPage(Page):
         self.guest_row = self.view.row(self.guest_banner)
         self.guest_row.setVisible(False)
 
+        self.mixed_banner = ui.banner("房间有普通玩家，不支持开启玩法", ui.SALMON)
+        self.mixed_row = self.view.row(self.mixed_banner)
+        self.mixed_row.setVisible(False)
+
+        self.hard_cards = []
         for group, title, color, note, rows in db.HARD_GROUPS:
             card = ui.Card(self.view, "", title, fill=color, note=note)
             for row in rows:
@@ -59,13 +64,18 @@ class HardPage(Page):
                     ui.Toggle(None, self.v_dense, command=self._dense_flip),
                     help="敌人能挤得更紧、扎堆冲过来（三个阵营都改）。",
                 )
+            self.hard_cards.append(card)
             self.view.row(card)
 
         self.faction_card = self._build_faction_card()
+        self.hard_cards.append(self.faction_card)
         self.view.row(self.faction_card)
         self._switch_race(self.cur_race.get())
         self._update_faction_note()
         self.app.after(1500, self._guest_tick)
+
+    def _is_mixed(self):
+        return pm.room_mixed(running=bool(self.app.state.get("running")))
 
     def _guest_tick(self):
         if self.app.current is self and self.app.state.get("running"):
@@ -88,6 +98,10 @@ class HardPage(Page):
         rs.setVisible(s.changed)
 
         def done(val):
+            if self._is_mixed():
+                self._sync_widgets_from_data()
+                self.sync()
+                return
             self._reload_base()
             if val == default:
                 self.data["simple"].pop(key, None)
@@ -157,6 +171,10 @@ class HardPage(Page):
             rs.setVisible(s.changed)
 
             def done(val, spc=spec, k=key, nm=name, opts=options, sl=s, btn=rs):
+                if self._is_mixed():
+                    self._sync_widgets_from_data()
+                    self.sync()
+                    return
                 self.kon_data[k] = val
                 sl.changed = not db.faction_is_default(spc, val)
                 sl.update()
@@ -249,17 +267,29 @@ class HardPage(Page):
 
     # ---- 生化人回调
     def _save_kon(self, what):
+        if self._is_mixed():
+            self._sync_widgets_from_data()
+            self.sync()
+            return
         self._reload_base()
         self.data["kon"] = db.clean_kon(self.kon_data)
         self._update_faction_note()
         self._write(what)
 
     def _dense_flip(self):
+        if self._is_mixed():
+            self._sync_widgets_from_data()
+            self.sync()
+            return
         on = bool(self.v_dense.get())
         self.kon_data["dense"] = on
         self._save_kon(tr("敌人可更密集：已开启") if on else tr("敌人可更密集：已恢复原版"))
 
     def _tank_flip(self):
+        if self._is_mixed():
+            self._sync_widgets_from_data()
+            self.sync()
+            return
         on = bool(self.v_tank.get())
         self.kon_data["tank"] = on
         if on:
@@ -268,6 +298,10 @@ class HardPage(Page):
             self._save_kon(tr("坦克出兵增强：已恢复原版"))
 
     def _tank_cd_change(self, val):
+        if self._is_mixed():
+            self._sync_widgets_from_data()
+            self.sync()
+            return
         self.kon_data["tank_cd"] = int(val)
         self.sl_tank_cd.changed = int(val) != db.KON_TANK_CD_DEFAULT
         self.sl_tank_cd.update()
@@ -278,6 +312,10 @@ class HardPage(Page):
         self._save_kon(T("坦克出兵频率：{0}", db.kon_tank_cd_label(val, "")))
 
     def _tank_cd_reset(self):
+        if self._is_mixed():
+            self._sync_widgets_from_data()
+            self.sync()
+            return
         self.v_tank_cd.set(db.KON_TANK_CD_DEFAULT)
         self.kon_data["tank_cd"] = db.KON_TANK_CD_DEFAULT
         self.sl_tank_cd.changed = False
@@ -286,20 +324,35 @@ class HardPage(Page):
         self._save_kon(T("坦克出兵频率：{0}", db.kon_tank_cd_label(db.KON_TANK_CD_DEFAULT, "")))
 
     def _tank_base_flip(self):
+        if self._is_mixed():
+            self._sync_widgets_from_data()
+            self.sync()
+            return
         on = bool(self.v_tank_base.get())
         self.kon_data["tank_base"] = on
         self._save_kon(tr("增加坦克数量：已开启") if on else tr("增加坦克数量：已恢复原版"))
 
     def _patrol_change(self, val):
+        if self._is_mixed():
+            self._sync_widgets_from_data()
+            self.sync()
+            return
         self.kon_data["patrol"] = val
         self.btn_patrol.setVisible(val != "vanilla")
         self._save_kon(T("班长和军团增强：{0}", tr(db.KON_PATROL_LABEL.get(val, val))))
 
     def _patrol_reset(self):
+        if self._is_mixed():
+            self._sync_widgets_from_data()
+            self.sync()
+            return
         self.v_patrol.set("vanilla")
         self._patrol_change("vanilla")
 
     def reset_all(self):
+        if self._is_mixed():
+            self.sync()
+            return
         self._reload_base()
         if not db.shown_simple(self.data) and not db.has_kon(self.data):
             self.app.say("已经全是原版了。", "info")
@@ -362,11 +415,19 @@ class HardPage(Page):
 
     def sync(self):
         self.sync_core()
-        ginfo = pm.guest_info(running=bool(self.app.state.get("running")))
+        running = bool(self.app.state.get("running"))
+        ginfo = pm.guest_info(running=running)
         guest = ginfo["guest"]
-        self.guest_row.setVisible(guest)
+        mixed = self._is_mixed()
+        inherit = (not guest) and pm.room_inherit(running=running)
+        self.guest_row.setVisible(guest or inherit)
+        self.mixed_row.setVisible(mixed)
+        if mixed:
+            self.mixed_banner.lab.config(text=pm.mixed_text(running=running))
         self.btn_reset_all.setVisible(not guest)
-        if guest:
+        if inherit:
+            self.guest_banner.lab.config(text=tr(pm.INHERIT_TEXT))
+        elif guest:
             hname = ginfo["host_name"]
             if hname:
                 txt = T("你在「{0}」的房间：敌人的属性、出怪和阵营增强由房主决定。你自己的设置都没丢，回到自己当房主时照旧。", hname)
@@ -374,3 +435,6 @@ class HardPage(Page):
                 txt = tr("你在别人的房间：敌人的属性、出怪和阵营增强由房主决定。你自己的设置都没丢，回到自己当房主时照旧。")
             self.guest_banner.lab.config(text=txt)
         self._update_faction_note()
+        for card in self.hard_cards:
+            ui.lock_clickables(card, mixed)
+        ui.lock_clickables(self.btn_reset_all, mixed)

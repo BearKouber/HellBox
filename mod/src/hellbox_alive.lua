@@ -5,12 +5,24 @@
 -- HellBox 开着时每 3 秒往 %APPDATA%/Arrowhead/Helldivers/hellbox/hellbox-alive.txt 写当前时间（秒，os.time 同一种），
 -- 正常关掉时写 0（hellbox/alive.py）。这里每秒最多读一次：时间在 ALIVE_SECS 以内 = 开着；文件没有、写的 0、过期了
 -- （HellBox 闪退 / 被强关）= 关了。
---   HellBoxAlive.on()  开着 → true
---   HellBoxAlive.off() 关了 → true
+--   HellBoxAlive.on()       开着 → true（对局中按「这一局快照」，见下面 2026-12-04）
+--   HellBoxAlive.off()      = not on()
+--   HellBoxAlive.live()     心跳本身（不管这一局），只给「要 HellBox 程序在跑才有的东西」用（自动录像等）
+--   HellBoxAlive.live_off() = not live()
+--   HellBoxAlive.held()     HellBox 其实已经关了 / 闪退了，但这一局还照开着时的配置在打
 -- 2026-11-30：关闭 HellBox 后除已写入游戏存档的修改外，全部功能退回原版（数据、玩法、房主配装、变强、多人拓展、
 -- 功能页、显示页、语音、昵称/房名、分屏、自动录像、软光标指针、常驻修复等）。
 -- 仅保留两处底线兜底：电塔 1x 原版蓝圈补画（与电塔粒子补丁配套）、5～13 人局中途关闭防闪退。
 -- HellBox 再打开，下一次检查时自动恢复。已经发生的不倒回：已生成的鬼城地图、已换上的军刀、变强已经跳过的波数。
+-- 2026-12-04（HD1-045 批次 0 补充 3，用户定）：对局中途 HellBox 闪退或主动关掉（心跳过期 / 写 0），这一局照开着时的配置打完，
+--   回飞船才算关（改的是上面 11-25 / 11-30「关了马上全按原版」在对局中的部分；飞船上关照旧马上生效）。
+--   「一局」= 进关卡（state game）到回飞船，结算画面（mission_end）和中间过场（transition）也算，不回飞船直接进下一关算新的一局
+--   （和 hellbox_room_gate 的整局锁定同一个口径）。这一局里只要 HellBox 开着过（开局时开着，或中途打开过），on() 就一直是 true
+--   到这一局结束；开局时就关着、中途也没开过的，照旧按原版。
+--   所以房主闪退：照常广播 HellBox 开着、玩法 / 数据照旧，客机照常跟随；客机闪退：成员数据照旧写「开着」，房主不当他是普通玩家。
+--   只有要 HellBox 程序在跑才有的东西这一局会停：界面上实时改数（没人写文件了）、自动录像（netrec 改看 live()）。
+--   上面两处底线兜底照旧保留。
+-- 注意：本文件拼进 character_state_machine，严禁顶层 return。
 do
 	local G = rawget(_G, "HellBoxAlive") or {}
 
@@ -18,6 +30,8 @@ do
 
 	local ALIVE_SECS = 15 -- HellBox 3 秒写一次，留出 HellBox 忙、硬盘慢的余量
 	local CHECK_EVERY = 1
+	-- 这一局里除了关卡本身（game）还算「还在这一局」的 state
+	local ROUND_KEEP = { mission_end = true, transition = true }
 
 	local function path()
 		local appdata = os.getenv and os.getenv("APPDATA")
@@ -56,28 +70,118 @@ do
 		return ok and t or os.clock()
 	end
 
+	local function log(msg)
+		if rawget(_G, "HellBoxLog") then
+			pcall(HellBoxLog, "hellbox_alive", msg, "INFO")
+		end
+	end
+
+	-- 现在的 state 名字和 state 表（拿不到返回 nil）
+	local function state_now()
+		local boot = rawget(_G, "Boot")
+		local sm = type(boot) == "table" and boot.state_machine
+
+		if type(sm) ~= "table" then
+			return nil, nil
+		end
+
+		local name, st
+
+		if type(sm.get_current_state_name) == "function" then
+			local ok, n = pcall(sm.get_current_state_name, sm)
+
+			name = ok and type(n) == "string" and n or nil
+		end
+
+		if name == nil and type(sm.current_state_name) == "string" then
+			name = sm.current_state_name
+		end
+
+		if type(sm.get_current_state) == "function" then
+			local ok, s = pcall(sm.get_current_state, sm)
+
+			st = ok and type(s) == "table" and s or nil
+		end
+
+		if st == nil and type(sm.state) == "table" then
+			st = sm.state
+		end
+
+		return name, st
+	end
+
+	-- 这一局的快照：开局（新的关卡 state）时记下 HellBox 开没开；这一局里开着过就一直算开着；回飞船（离开这一局）清掉。
+	-- 返回 true = 这一局按「开着」打
+	local function round_step(live)
+		local name, st = state_now()
+
+		if name == "game" and st ~= nil then
+			if G.round_key ~= st then
+				G.round_key = st
+				G.round_on = live == true
+			elseif live then
+				G.round_on = true
+			end
+		elseif G.round_key ~= nil and ROUND_KEEP[name or ""] then
+			if live then
+				G.round_on = true
+			end
+		else
+			G.round_key = nil
+			G.round_on = false
+		end
+
+		return G.round_key ~= nil and G.round_on == true
+	end
+
 	function G.on()
 		local t = clock()
 
-		if G.alive == nil or not G.checked or t - G.checked >= CHECK_EVERY or t < G.checked then
+		if G.alive == nil or G.result == nil or not G.checked or t - G.checked >= CHECK_EVERY or t < G.checked then
 			G.checked = t
 
 			local ok, yes = pcall(fresh)
-			local now = ok and yes or false
+			local live = ok and yes == true
+			local okr, keep = pcall(round_step, live)
+			local now = live or (okr and keep == true)
 
-			if now ~= G.alive then
-				if G.alive ~= nil and rawget(_G, "HellBoxLog") then
-					HellBoxLog("hellbox_alive", now and "HellBox 打开了：数据和玩法重新套上" or "HellBox 关了：数据和玩法全部按原版", "INFO")
+			if live ~= G.alive then
+				if G.alive ~= nil then
+					if live then
+						log("HellBox 打开了：数据和玩法重新套上")
+					elseif now then
+						log("HellBox 关了（这一局还在打）：这一局照开着时的配置打完，回到飞船才算关")
+					else
+						log("HellBox 关了：数据和玩法全部按原版")
+					end
 				end
 
-				G.alive = now
+				G.alive = live
+			elseif G.result == true and not now then
+				log("这一局结束（回到飞船）：HellBox 关着，数据和玩法按原版")
 			end
+
+			G.result = now
 		end
 
-		return G.alive
+		return G.result == true
 	end
 
 	function G.off()
 		return not G.on()
+	end
+
+	function G.live()
+		G.on()
+
+		return G.alive == true
+	end
+
+	function G.live_off()
+		return not G.live()
+	end
+
+	function G.held()
+		return G.on() and G.alive ~= true
 	end
 end

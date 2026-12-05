@@ -6,6 +6,7 @@ StatusTemplateSettings = {
 	regular_burn = { status_name = "burn", element = "fire", power = 24, duration = 5 },
 }
 
+dofile("mod/src/hellbox_bus.lua")
 dofile("mod/src/custom_modifiers.lua")
 
 assert(type(CustomModifiersMod) == "table", "CustomModifiersMod missing")

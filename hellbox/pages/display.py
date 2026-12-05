@@ -28,8 +28,7 @@ class DisplayPage(Page):
         h.toggle(disp, "long_text", "名字不乱码",
                  "名字里有游戏字体没有的字时，改用聊天框字体画；原版能显示的字不变，太长被截短时也按整个字截。")
         h.toggle(disp, "self_bright", "潜兵调亮",
-                 "把你自己的潜兵轮廓调亮（固定 200%），人多时好找。只影响你自己的画面。",
-                 note="200%")
+                 "把你自己的潜兵轮廓调亮，人多时好找。只影响你自己的画面。")
         self.samples = ui.Var(cfg["hide_samples"])
         self.samples_toggle = ui.Toggle(None, self.samples, command=lambda: apply(self.app, {"hide_samples": bool(self.samples.get())}))
         disp.row("隐藏样本描边", self.samples_toggle, help="样本发光轮廓不显示。", credit=LHGRZR)

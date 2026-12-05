@@ -1,5 +1,5 @@
 """
-联机页：收进 13 人房间、分头行动、状态栏（简化 HUD / 显示延迟 / 网络冲突显示）、好友（给好友点赞 / 自动刷新）、快捷语音。
+联机页：收进 13 人房间、状态栏（简化 HUD / 显示延迟 / 网络冲突显示）、好友（给好友点赞 / 自动刷新）、快捷语音。
 """
 import build
 import hellbox_options as options
@@ -8,7 +8,7 @@ from pages import play_modes as pm
 from pages import profile_feed
 from pages import room_desc
 from pages.base import Page
-from pages.hop_rows import HopRows
+from pages.hop_rows import HopRows, numbers
 from pages.options_widgets import apply
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QGridLayout, QWidget
@@ -31,17 +31,17 @@ VOICE_KEYS = (("voice5", "F5", "↑"), ("voice6", "F6", "↓"), ("voice7", "F7",
 SPLIT_ASK = (
     "13 人房间要打开了。要不要同时打开「分头行动」？\n\n"
     "开了以后镜头只跟着自己、能走出队伍画面，人多时不用挤在同一个画面里，玩起来更舒服。"
-    "队友照你这个房主的设置一起开。以后也可以在本页的「对局规则」里开关。"
+    "队友照你这个房主的设置一起开。以后也可以在「玩法」页的「修正参数」里开关。"
 )
 
 RULES = [
-    "默认只让开了多人拓展的 HellBox 玩家进你的房间（原版无 MOD 玩家进不来）；房里有老版 8 人玩家限 8 人，全员新版 13 人可进满 13 人。",
+    "默认只让开了多人拓展的 HellBox 玩家进你的房间（原版无 MOD 玩家进不来），最多可进满 13 人。",
     "任务里默认常驻显示全部队友的完整状态栏（4×4 共 16 格板型，自己固定在左下第 1 格，兼容无 MOD 原版房）；按 Tab 时地图半透明居中显示；可在下面「状态栏」开启「简化 HUD」改为平时只显示自己与右上角阵亡队友、按 Tab 展开全部。",
     "出发舱按人数自适应：1～4 人每舱 1 人，5～8 人每舱 2 人，9～12 人每舱 3 人，13 人每舱 4 人；全员进舱后倒计时 3 秒出发。",
     "第 5～8 人颜色为红、白、青、粉，第 9～13 人为紫、莱姆绿、琥珀、靛蓝、珊瑚；遭遇战刷怪按原版规律随人数递增。",
     "救援一次最多复活 4 人，先救死得早的，没复活的等下一次救援。",
     "装备界面只有 4 栏：有人坐 5～13 号时，先显示你自己那一栏，其余队友显示为小卡片。",
-    "开着也能进别人的普通或老版 8 人房间，届时自动按房主上限运行。",
+    "开着也能进别人的普通房间，届时自动按房主上限运行。",
     "关闭 HellBox 后多人拓展自动暂停（按原版 4 人运行，不再拦截无 MOD 玩家），重新打开 HellBox 后恢复。",
 ]
 
@@ -63,7 +63,7 @@ class MultiPage(Page):
         self.guest_row = self.view.row(self.guest_banner)
         self.guest_row.setVisible(False)
 
-        # ---- 第 1 行：房间 + 对局规则
+        # ---- 第 1 行：房间 + 屏蔽（拉黑）
         room = ui.Card(self.view, "ROOM", "房间", fill=ui.SKY)
         self.eight = ui.Var(build.get_eight_players())
         self.toggle = ui.Toggle(None, self.eight, command=self.apply_eight)
@@ -72,24 +72,12 @@ class MultiPage(Page):
         self.eight_follow.setVisible(False)
         room.row("13 人房间", self.toggle, self.eight_follow, sub=ui.tags("host"),
                  help="房间最多 13 人；只有开了 HellBox 的玩家能进。")
-        room.add(ui.text(room.body, "· 只让开了 HellBox 的玩家进；房里有老版 8 人玩家时限 8 人。\n· 状态栏照下面「状态栏」的设置摆。",
+        room.add(ui.text(room.body, "· 只让开了 HellBox 的玩家进。\n· 状态栏照下面「状态栏」的设置摆。",
                          muted=True, size=9), top=6)
         self.hint = room.add(ui.text(room.body, "", muted=True, size=9), top=4)
         self.hint.setVisible(False)
         room.add(ui.line(ui.Button(None, "全部规则（8 条）…", self._show_rules, **seg_btn)), top=8)
 
-        rule = ui.Card(self.view, "RULE", "对局规则", fill=ui.YELLOW)
-        self.split_var = ui.Var(self._read_split())
-        self.split_toggle = ui.Toggle(None, self.split_var, command=self._toggle_split)
-        self.split_follow = ui.Follow("房主：关")
-        self.split_follow.setVisible(False)
-        rule.row("分头行动", self.split_toggle, self.split_follow, sub=ui.tags("host"),
-                 help="镜头只跟着自己，全队能各自走开。死后按 W / A 看上一位、S / D 看下一位。画面比例跟游戏设置走。")
-        rule.add(ui.text(rule.body, "「玩法」「难度」两页也是跟随房主。你当房主时全队照你的来。",
-                         muted=True, size=9), top=6)
-        self.view.row(room, rule)
-
-        # ---- 第 2 行：屏蔽（拉黑）
         blk = ui.Card(self.view, "BLOCK", "屏蔽（拉黑）", fill=ui.SALMON, note="按 Steam 屏蔽名单生效")
         self.block_join_var = ui.Var(cfg["block_join"])
         self.block_join_toggle = ui.Toggle(
@@ -97,7 +85,7 @@ class MultiPage(Page):
             command=lambda: apply(self.app, {"block_join": bool(self.block_join_var.get())}),
         )
         blk.row(
-            "屏蔽的人进不了房", self.block_join_toggle, sub=ui.tags("whenhost"),
+            "出去!", self.block_join_toggle, sub=ui.tags("whenhost"),
             help="你当房主时，在 Steam 上被你屏蔽（屏蔽所有通信）的人申请加入会被拒绝。其他人照原版。",
         )
         self.block_hide_var = ui.Var(cfg["block_hide_rooms"])
@@ -106,7 +94,7 @@ class MultiPage(Page):
             command=lambda: apply(self.app, {"block_hide_rooms": bool(self.block_hide_var.get())}),
         )
         blk.row(
-            "选房藏起屏蔽的人的房间", self.block_hide_toggle, sub=ui.tags("self"),
+            "眼不见心不烦", self.block_hide_toggle, sub=ui.tags("self"),
             help="公开房间列表里，Steam 能查到你屏蔽的人所在的房间就不显示。查不到（对方隐私设置）的照常显示。",
         )
         blk.add(ui.text(
@@ -114,13 +102,16 @@ class MultiPage(Page):
             "在 Steam 玩家资料里选「屏蔽所有通信」即可拉黑；这里控制拦不拦他进你的房、找房时藏不藏他的房。",
             muted=True, size=9,
         ), top=6)
-        self.view.row(blk)
+        self.view.row(room, blk)
 
         # ---- 第 2 行：状态栏 + 好友
         h = self.hop = HopRows(self)
         hud = ui.Card(self.view, "HUD", "状态栏", fill=ui.MINT, note="只影响自己")
         h.toggle(hud, "simple_hud", "简化 HUD",
                  "平时只显示自己和阵亡队友，按住 Tab 再展开全部队友的完整状态栏。")
+        self.map_opacity_slider = h.steps("center_map_opacity", numbers(10, 100, 5, "%"), width=150)
+        hud.row("多人地图透明度", self.map_opacity_slider,
+                help="多人模式下按 Tab 打开置中地图的显示不透明度（10%～100%，越低越透明不挡视野，默认 40%）。")
         self.ping_var = ui.Var(cfg["dh_ping"])
         self.ping_toggle = ui.Toggle(None, self.ping_var, command=lambda: apply(self.app, {"dh_ping": bool(self.ping_var.get())}))
         self.ping_note = ui.Label("", font=ui.f_zh(9), fg=ui.MUTED)
@@ -177,34 +168,16 @@ class MultiPage(Page):
 
     def _read_split(self):
         play = next((p for p in getattr(self.app, "pages", ()) if p.key == "play"), None)
-        cfg = play.cfg if (play is not None and isinstance(getattr(play, "cfg", None), dict)) else pm.load()
-        return "split" in pm.split_list(cfg.get("event"))
+        cfg = play.cfg if (play is not None and isinstance(getattr(play, "cfg", None), dict)) else None
+        return pm.split_on(cfg)
 
     def _set_split_value(self, on):
+        new_event = pm.set_split(on)
         play = next((p for p in getattr(self.app, "pages", ()) if p.key == "play"), None)
-        cfg = pm.load()
-        evs = pm.split_list(cfg.get("event"))
-        if on and "split" not in evs:
-            evs.append("split")
-        elif not on and "split" in evs:
-            evs = [e for e in evs if e != "split"]
-        new_event = ",".join(e for e in pm.CUSTOM_KEYS if e in evs)
-        pm.update_keys({"event": new_event})
         if play is not None and isinstance(getattr(play, "cfg", None), dict):
             play.cfg["event"] = new_event
             play.sync()
         room_desc.refresh()
-
-    def _toggle_split(self):
-        on = bool(self.split_var.get())
-        try:
-            self._set_split_value(on)
-        except OSError as e:
-            self.app.say(T("「分头行动」保存失败：{0}", e), "err")
-            self.sync()
-            return
-        self.app.say(tr("「分头行动」已打开。") if on else tr("「分头行动」已关闭。"), "ok")
-        self.sync()
 
     def _reason(self):
         if self.app.busy:
@@ -221,10 +194,10 @@ class MultiPage(Page):
     def apply_eight(self):
         on = bool(self.eight.get())
         opened_split = False
-        if on and build.camera_enabled() and not self._read_split() and self.app.ask(SPLIT_ASK):
+        mixed = pm.room_mixed(running=bool(self.app.state.get("running")))
+        if on and build.camera_enabled() and not mixed and not self._read_split() and self.app.ask(SPLIT_ASK):
             try:
                 self._set_split_value(True)
-                self.split_var.set(True)
                 opened_split = True
             except OSError as e:
                 self.app.say(T("「分头行动」保存失败：{0}", e), "err")
@@ -338,35 +311,25 @@ class MultiPage(Page):
                 else:
                     txt = tr("你在别人的房间（房主装了 HellBox）：标着「跟随房主」的照房主的来，这里只能看。房主没装 HellBox 时，这些都按原版。")
                 fl = ginfo["follow"]
-                hp = ginfo.get("host_play") or {}
                 on_8p = bool(fl.get("eight_players"))
-                on_sp = bool(fl["split"]) if "split" in fl else ("split" in (hp.get("events") or ()))
                 self.eight_follow.set_text(tr("房主：开") if on_8p else tr("房主：关"))
-                self.split_follow.set_text(tr("房主：开") if on_sp else tr("房主：关"))
             else:
                 if hname:
                     txt = T("你在「{0}」的房间（房主没装 HellBox）：标着「跟随房主」的项按原版运行。", hname)
                 else:
                     txt = tr("你在别人的房间（房主没装 HellBox）：标着「跟随房主」的项按原版运行。")
                 self.eight_follow.set_text(tr("原版（关）"))
-                self.split_follow.set_text(tr("原版（关）"))
             self.guest_banner.lab.config(text=txt)
 
         self.toggle.setVisible(not guest)
         self.eight_follow.setVisible(guest)
-        self.split_toggle.setVisible(not guest)
-        self.split_follow.setVisible(guest)
 
         reason = self._reason()
         self.toggle.set_enabled(not reason)
-        self.split_toggle.set_enabled(live and build.camera_enabled())
         if not self.app.busy:
             on = build.get_eight_players()
             if self.eight.get() != on:
                 self.eight.set(on)
-            sp = self._read_split()
-            if self.split_var.get() != sp:
-                self.split_var.set(sp)
             cf = build.get_commend_friends()
             if self.cf_on.get() != cf:
                 self.cf_on.set(cf)

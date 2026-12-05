@@ -101,7 +101,22 @@ PATCHES = {
         "src/weapon_params.lua",  # 2026-11-14 V0.91：「数据修改」页武器属性块（data_live.lua 调 WeaponParamsMod.apply）
         "src/strat_params.lua",  # 2026-11-14 V0.91：「数据修改」页战备属性块（data_live.lua 调 StratParamsMod.apply）
         "src/player_params.lua",  # 2026-11-15：「数据」页「潜兵」（血量、速度、两种无敌；data_live.lua 调 PlayerParamsMod.apply）
+        "src/hellbox_bus.lua",  # 2026-12-04 批次 1：公共底层总线（移速/伤害与护盾/主从血量安全/样本计数/统一HUD/周期计时预警）
         "src/custom_modifiers.lua",  # 2026-12-02 V1.20.0：自定义修正参数（参数化战场机制 + ECA 触发规则引擎）
+        "src/hellbox_controls.lua",  # 2026-12-04 批次 2：控件游戏侧公共工具与 K01～K03（身体/回血/护盾/受击）
+        "src/hellbox_controls_action.lua",  # 2026-12-04 批次 2：控件游戏侧 K04～K05（冲刺/移动/鱼跃/跳包/操作速度）
+        "src/hellbox_controls_weapon.lua",  # 2026-12-04 批次 3：控件游戏侧武器表层与 K07～K09（弹头/手感/条件增伤）
+        "src/hellbox_controls_ammo.lua",  # 2026-12-04 批次 3：控件游戏侧 K10～K11（弹匣/重炮装填/打空换枪/手雷）
+        "src/hellbox_controls_strat.lua",  # 2026-12-05 批次 4：控件游戏侧战备表层与 K12～K13（战备节奏/配额/搓招/信标/轰炸）
+        "src/hellbox_controls_vehicle.lua",  # 2026-12-05 批次 4：控件游戏侧载具与炮台 K14～K15（载具生存火力机动/炮台无人机地雷）
+        "src/hellbox_controls_enemy.lua",  # 2026-12-05 批次 5：控件游戏侧敌军公共底子与 K16（攻防/护甲/光能回盾/移速/冷却/散布狙击）
+        "src/hellbox_controls_elite.lua",  # 2026-12-05 批次 5：控件游戏侧 K17～K18（阵亡成长/狂暴光环/冠军词缀/三族招牌兵种）
+        "src/hellbox_controls_spawn.lua",  # 2026-12-05 批次 6：控件游戏侧出怪底子、K16 刷怪数量与 K19（同屏上限/兵种池/包夹贴脸/警报/报复关）
+        "src/hellbox_controls_mission.lua",  # 2026-12-05 批次 6：控件游戏侧任务底子与 K20～K22（判负/撤离门槛/护卫/盲盒/密码/雷区/逃窜）
+        "src/hellbox_controls_squad.lua",  # 2026-12-05 批次 7：控件游戏侧队友与角色 K23～K24（倒地救援/羁绊/友伤击飞/医生/击掌）
+        "src/hellbox_controls_world.lua",  # 2026-12-05 批次 7：控件游戏侧世界与气候 K25～K26（天灾/重力/SUPERHOT/血月/霓虹/尸山/气候轮盘）
+        "src/hellbox_controls_economy.lua",  # 2026-12-05 批次 7：控件游戏侧补给样本与增援 K27～K28（备弹/补给箱/宝箱怪/空弹纪律/样本经济/增援循环）
+        "src/hellbox_controls_sense.lua",  # 2026-12-05 批次 7：控件游戏侧感官与赏金雷达 K29（醉酒镜头/爆炸巨震/眨眼黑屏/故障雷达/低血暗角/赏金标记）
         "src/data_live.lua",  # 2026-11-14 V0.91：「数据修改」页，每秒读 hellbox/data-live.txt 交给上面几个模块（要在它们后面）
         "src/ai_start_wave.lua",  # 2026-11-04：启动参数 -start_wave N 的训练关第一波就是第 N 波（冲锋虫第 5 波起才刷）
         "src/camera_link.lua",  # 2026-11-14：分屏（CameraCTRL）在游戏里自己发控制信号，不用开着 HellBox；没装分屏模块时什么都不做
@@ -121,6 +136,7 @@ PATCHES = {
         "src/better_loadout_menu.lua",  # 「更好的战略配备」：副武器/手雷分离、选装备界面重做、DLC 检测与成员天赋同步
         "src/better_perks.lua",  # 「更好的战略配备」：6 项天赋改动与新增（含装填大师/机动车驾驶证）
         "src/better_gear.lua",  # 「更好的战略配备」：38 项武器、背包、载具、炮台与战略配备数值及机制重做
+        "src/hellbox_custom_perks.lua",  # 话题 C：自定义天赋执行引擎（28 条词条积木按人独立生效）与平台武器改造层
         "src/map_preview.lua",  # 2026-11-14：HellBox 训练模式的地图小方块图（按地图编号生成方块布局写到文件）
         "src/cursor_color.lua",  # 2026-11-03：瞄准指针 mod 的脚本部分（飘回角色的小十字换色，设置在 cursor_settings.json）
     ],

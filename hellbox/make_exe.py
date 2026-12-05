@@ -19,13 +19,13 @@ WORK = os.path.join(ROOT, ".work", "hellbox-build")
 DIST = os.path.join(ROOT, "bin")
 
 # mod 代码在磁盘上，不打进 exe
-FROM_DISK = ["build", "bundle", "cursor_mod", "cursor_patch", "texture", "room_name_live", "hellbox_options", "hellbox_hop", "hellbox_perf", "drill_spec", "ghost_maps", "patch_files", "obsidian_compat", "camera_stack", "safe_write", "places", "gameproc", "private_overlay", "eight_players", "glyphs", "ljbc", "better_icons"]
+FROM_DISK = ["build", "bundle", "cursor_mod", "cursor_patch", "aura_ring_mod", "texture", "room_name_live", "hellbox_options", "hellbox_hop", "hellbox_perf", "drill_spec", "ghost_maps", "patch_files", "obsidian_compat", "camera_stack", "safe_write", "places", "gameproc", "private_overlay", "eight_players", "glyphs", "ljbc", "better_icons"]
 
 # mod 代码用到、界面本身没用到的模块（以及延迟导入的 V1.20.0 工坊子模块）
 HIDDEN = ["hashlib", "functools", "copy", "random", "re", "shutil", "struct", "subprocess", "zlib", "winreg", "json", "time", "math", "base64", "bisect",
           "ctypes", "ctypes.wintypes", "dataclasses", "concurrent", "concurrent.futures", "concurrent.futures.thread", "gzip", "queue", "collections", "argparse", "datetime", "winsound", "webbrowser", "pymem", "pymem.process", "pymem.memory",
           "pymem.exception", "pymem.ressources", "pymem.pattern", "pymem.ptypes", "pymem.thread",
-          "pages.mod_registry", "pages.random_gameplay", "pages.feature_cards_widget", "pages.bindings_editor", "pages.custom_modifiers",
+          "pages.mod_registry", "pages.mod_controls", "pages.random_gameplay", "pages.feature_cards_widget", "pages.control_cards_widget", "pages.bindings_editor", "pages.custom_modifiers", "pages.custom_perks_spec", "urllib.parse",
           "pages.hard", "pages.mechanics_editor", "pages.world_editor", "pages.rules_editor", "pages.modifier_dialogs",
           "pages.player_editor", "pages.enemy_editor", "pages.weapon_editor", "pages.strat_editor", "pages.spawn"]
 
@@ -44,7 +44,7 @@ PRUNE = ["translations", "opengl32sw.dll", "Qt6Network.dll", "Qt6Svg.dll", "plug
          "plugins/imageformats/qwebp.dll", "plugins/imageformats/qicns.dll"]
 
 
-PUBLIC_MOD_FILES = ("build.py", "bundle.py", "cursor_mod.py", "cursor_patch.py", "texture.py",
+PUBLIC_MOD_FILES = ("build.py", "bundle.py", "cursor_mod.py", "cursor_patch.py", "aura_ring_mod.py", "texture.py",
                     "room_name_live.py", "hellbox_options.py", "hellbox_hop.py", "hellbox_perf.py",
                     "ghost_maps.py", "ghost_shading.bin",
                     "patch_files.py", "obsidian_compat.py", "safe_write.py", "places.py", "gameproc.py", "private_overlay.py",

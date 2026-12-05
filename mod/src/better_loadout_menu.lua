@@ -28,13 +28,13 @@ do
 		return appdata and (appdata .. "/Arrowhead/Helldivers/hellbox/")
 	end
 
-	function BL.is_active_live()
+	function BL.is_split_live()
 		local hp = rawget(_G, "HellBoxPlay")
 
 		return type(hp) == "table" and type(hp.is_better_loadout_live) == "function" and hp.is_better_loadout_live() == true
 	end
 
-	function BL.is_active_game()
+	function BL.is_split_game()
 		local hp = rawget(_G, "HellBoxPlay")
 
 		if not (type(hp) == "table" and type(hp.is_better_loadout) == "function" and hp.is_better_loadout() == true) then
@@ -50,6 +50,248 @@ do
 		end
 
 		return true
+	end
+
+	-- 兼容旧接口名：is_active_live / is_active_game 代表纯「出击槽位拆分」门控
+	BL.is_active_live = BL.is_split_live
+	BL.is_active_game = BL.is_split_game
+
+	-- 「更好的战备平衡」官方修正参数门控：严格走 CustomModifiersMod.param_on -> HellBoxRoomGate 房间门禁
+	function BL.is_balance_live()
+		local cm = rawget(_G, "CustomModifiersMod")
+
+		if type(cm) ~= "table" or type(cm.param_on) ~= "function" then
+			return false
+		end
+
+		local ok, on = pcall(cm.param_on, "better_gear_balance")
+
+		return ok and on == true
+	end
+
+	function BL.is_balance_game()
+		if not BL.is_balance_live() then
+			return false
+		end
+
+		local boot = rawget(_G, "Boot")
+		local sm = type(boot) == "table" and boot.state_machine
+		local st = sm and type(sm.get_current_state) == "function" and sm:get_current_state()
+
+		if type(st) == "table" and st.provinggrounds_seed and st.provinggrounds_seed ~= 0 then
+			return false
+		end
+
+		return true
+	end
+
+	-- 回放期只读门控：录像开启了「更好的战备平衡」或「出击槽位拆分」时仅用于回放表现层/HUD，不干扰游戏逻辑
+	function BL.is_replaying()
+		local np = rawget(_G, "HellBoxNetPlayState")
+
+		return type(np) == "table" and np.active == true
+	end
+
+	--------------------------------------------------------------------------
+	-- 话题 C：自定义天赋（预埋 8 槽 perk_hb_custom_1..8，动态解析 hb_cperks）
+	--------------------------------------------------------------------------
+	BL.CUSTOM_ICON_NAMES = {
+		"perk_hb_custom_01",
+		"perk_hb_custom_02",
+		"perk_hb_custom_03",
+		"perk_hb_custom_04",
+		"perk_hb_custom_05",
+		"perk_hb_custom_06",
+		"perk_hb_custom_07",
+		"perk_hb_custom_08",
+	}
+
+	function BL.is_custom_perk_name(name)
+		return type(name) == "string" and name:match("^perk_hb_custom_[1-8]$") ~= nil
+	end
+
+	local function unesc_token(s)
+		return (tostring(s or ""):gsub("%%(%x%x)", function(h)
+			return string.char(tonumber(h, 16))
+		end))
+	end
+
+	function BL.parse_custom_perks(raw)
+		local list = {}
+		local by_name = {}
+
+		if type(raw) ~= "string" or raw == "" then
+			return list, by_name
+		end
+
+		for row in raw:gmatch("[^|]+") do
+			local parts = {}
+
+			for seg in (row .. "~"):gmatch("([^~]*)~") do
+				parts[#parts + 1] = seg
+			end
+
+			local slot = tonumber(parts[1])
+			local icon_idx = tonumber(parts[2]) or 0
+
+			if slot and slot >= 1 and slot <= 8 and slot == math.floor(slot) then
+				local pname = "perk_hb_custom_" .. tostring(slot)
+				local icon = BL.CUSTOM_ICON_NAMES[icon_idx + 1] or BL.CUSTOM_ICON_NAMES[1]
+				local zh = unesc_token(parts[3] or "")
+				local desc = unesc_token(parts[4] or "")
+				local aff_raw = parts[5] or ""
+				local affixes = {}
+				local n_aff = 0
+
+				for kv in aff_raw:gmatch("[^,]+") do
+					local ak, av = kv:match("^([%w_]+):(.+)$")
+
+					if ak and av then
+						local num = tonumber(av)
+
+						if ak == "knockdown_immune" or ak == "dive_reload" or ak == "dive_invuln"
+								or ak == "stealth_cloak" or ak == "start_full_ammo" then
+							affixes[ak] = (av == "1" or av == "true")
+						else
+							affixes[ak] = num ~= nil and num or av
+						end
+
+						n_aff = n_aff + 1
+					end
+				end
+
+				if n_aff > 0 and not by_name[pname] then
+					if zh == "" then
+						zh = "自定义天赋 " .. tostring(slot)
+					end
+
+					local def = {
+						slot = slot,
+						name = pname,
+						icon = icon,
+						icon_idx = icon_idx,
+						zh = zh,
+						desc = desc,
+						affixes = affixes,
+						_hb_custom = true,
+					}
+
+					list[#list + 1] = def
+					by_name[pname] = def
+				end
+			end
+		end
+
+		return list, by_name
+	end
+
+	local cperk_cache_raw = nil
+	local cperk_cache_list = {}
+	local cperk_cache_map = {}
+
+	local function raw_custom_perks_str()
+		local cm = rawget(_G, "CustomModifiersMod")
+
+		if type(cm) ~= "table" or type(cm.param) ~= "function" then
+			return ""
+		end
+
+		local ok, v = pcall(cm.param, "hb_cperks", "")
+
+		return (ok and type(v) == "string") and v or ""
+	end
+
+	function BL.get_custom_perks()
+		local raw = raw_custom_perks_str()
+
+		if raw ~= cperk_cache_raw then
+			cperk_cache_raw = raw
+			cperk_cache_list, cperk_cache_map = BL.parse_custom_perks(raw)
+		end
+
+		return cperk_cache_list, cperk_cache_map, raw
+	end
+
+	function BL.get_custom_perks_map()
+		local _, by_name = BL.get_custom_perks()
+
+		return by_name
+	end
+
+	function BL.has_custom_perks_live()
+		local list = BL.get_custom_perks()
+
+		return #list > 0
+	end
+
+	function BL.has_custom_perks_game()
+		if not BL.has_custom_perks_live() then
+			return false
+		end
+
+		local boot = rawget(_G, "Boot")
+		local sm = type(boot) == "table" and boot.state_machine
+		local st = sm and type(sm.get_current_state) == "function" and sm:get_current_state()
+
+		if type(st) == "table" and st.provinggrounds_seed and st.provinggrounds_seed ~= 0 then
+			return false
+		end
+
+		return true
+	end
+
+	function BL.is_any_extra_perk(name)
+		return type(name) == "string" and (BL.EXTRA_PERK_MAP[name] ~= nil or BL.is_custom_perk_name(name))
+	end
+
+	function BL.get_active_extra_perk_def(name, bal_on, cmap)
+		if type(name) ~= "string" then
+			return nil
+		end
+
+		if bal_on and BL.EXTRA_PERK_MAP[name] then
+			return BL.EXTRA_PERK_MAP[name]
+		end
+
+		if type(cmap) == "table" and cmap[name] then
+			return cmap[name]
+		end
+
+		return nil
+	end
+
+	function BL.is_balance_replay()
+		if not BL.is_replaying() then
+			return false
+		end
+
+		local np = rawget(_G, "HellBoxNetPlayState")
+
+		if type(np) == "table" and np.replay_bal == true then
+			return true
+		end
+
+		local cm = rawget(_G, "CustomModifiersMod")
+
+		if type(cm) == "table" and type(cm.replay_param_on) == "function" then
+			local ok, on = pcall(cm.replay_param_on, "better_gear_balance")
+
+			if ok and on == true then
+				return true
+			end
+		end
+
+		return false
+	end
+
+	function BL.is_split_replay()
+		if not BL.is_replaying() then
+			return false
+		end
+
+		local np = rawget(_G, "HellBoxNetPlayState")
+
+		return type(np) == "table" and np.replay_split == true
 	end
 
 	--------------------------------------------------------------------------
@@ -87,7 +329,7 @@ do
 			name = "perk_fortress_core",
 			icon = "perk_fortress_core_01",
 			zh = "阵地核心",
-			desc = "位于自己已部署绿色战备或守卫中的有血量阵地任务（不含人质）30米内时，自身伤害/防御/移速+25%，对应防御塔伤害/防御/范围+25%（轨道炮炮台额外可反重甲，非防御塔绿战备仅伤害+25%）；不在范围内则自身与30米外己方防御塔对应属性-25%。",
+			desc = "位于自己已部署绿色战备或进行中的守卫/升旗/保护火箭/保护有血量阵地目标（不含人质护送）30米内时，自身伤害/防御+25%、移速+10%，对应防御塔伤害/防御/范围+25%（轨道炮炮台额外可反重甲，非防御塔绿战备仅伤害+25%）；不在范围内则自身伤害/防御-25%、移速-10%，且30米外己方防御塔对应属性-25%。",
 		},
 		{
 			name = "perk_scavenger",
@@ -161,9 +403,18 @@ do
 	}
 
 	BL.SIDEARM_MAP = {}
+	BL.SPLIT_SIDEARMS = {}
 
 	for _, s in ipairs(BL.SIDEARMS) do
 		BL.SIDEARM_MAP[s.id] = s
+
+		if s.id ~= "weapon_saber" then
+			BL.SPLIT_SIDEARMS[#BL.SPLIT_SIDEARMS + 1] = s
+		end
+	end
+
+	local function visible_sidearms(bal_on)
+		return bal_on and BL.SIDEARMS or BL.SPLIT_SIDEARMS
 	end
 
 	BL.GRENADES = {
@@ -450,13 +701,24 @@ do
 
 		lm.string = function(self, key, ...)
 			if type(key) == "string" then
-				local bl_on = BL.is_active_live() or BL.is_active_game()
+				local bal_on = BL.is_balance_live() or BL.is_balance_game()
+				local cmap = BL.get_custom_perks_map()
 
-				if LOC_TEXT[key] and (bl_on or (key ~= "weapon_saber" and key ~= "weapon_saber_d")) then
+				if cmap[key] then
+					return cmap[key].zh
+				end
+
+				local cbase = key:match("^(perk_hb_custom_[1-8])_d$")
+
+				if cbase and cmap[cbase] then
+					return cmap[cbase].desc ~= "" and cmap[cbase].desc or cmap[cbase].zh
+				end
+
+				if LOC_TEXT[key] and (bal_on or (key ~= "weapon_saber" and key ~= "weapon_saber_d")) then
 					return LOC_TEXT[key]
 				end
 
-				if bl_on then
+				if bal_on then
 					local base = key:match("^(.+)_d$")
 
 					if base and BL.ENHANCED_PERK_DESC[base] then
@@ -541,6 +803,10 @@ do
 			return nil
 		end
 
+		local split_on = BL.is_split_live()
+		local bal_on = BL.is_balance_live()
+		local _, cmap, cperk_sig = BL.get_custom_perks()
+		local cperk_on = cperk_sig ~= "" and next(cmap) ~= nil
 		local st = m.hb_bl
 
 		if not st then
@@ -556,6 +822,8 @@ do
 				sidearm = "weapon_pistol",
 				grenade = "grenade_frag",
 				last_fav = nil,
+				last_bal = nil,
+				last_cperk_sig = nil,
 			}
 
 			-- 趁原生 available_items 还未被过滤，先完整记录游戏判定的已解锁原版天赋清单（含 DLC 校验结果）
@@ -579,23 +847,26 @@ do
 
 		st.pad = pad or st.pad or 1
 
-		-- 切换预设 1/2/3 时加载对应的本地偏好
+		-- 切换预设 1/2/3、平衡开关或自定义天赋定义变化时重新加载对应的本地偏好
 		local fav = m.loadout_index or 1
 
-		if st.last_fav ~= fav then
+		if st.last_fav ~= fav or st.last_bal ~= bal_on or st.last_cperk_sig ~= cperk_sig then
 			st.last_fav = fav
+			st.last_bal = bal_on
+			st.last_cperk_sig = cperk_sig
 
 			local pref = get_pref(st.pad, fav)
 
 			st.sidearm = BL.SIDEARM_MAP[pref.sidearm] and pref.sidearm or "weapon_pistol"
 			st.grenade = BL.GRENADE_MAP[pref.grenade] and pref.grenade or "grenade_frag"
-			st.custom_perk = pref.perk and BL.EXTRA_PERK_MAP[pref.perk] and pref.perk or nil
+			local pref_def = BL.get_active_extra_perk_def(pref.perk, bal_on, cmap)
+			st.custom_perk = pref_def and pref.perk or nil
 
-			-- 若原版预设中原本装着被剥离的手枪/手雷天赋，自动迁移到副武器/手雷槽，天赋切回安全默认值
+			-- 若开启分槽且原版预设中原本装着被剥离的手枪/手雷天赋，自动迁移到副武器/手雷槽，天赋切回安全默认值
 			local cur_perk_item = m.loadout_menu and m.loadout_menu[1] and m.loadout_menu[1].item
 			local cur_perk_name = type(cur_perk_item) == "table" and cur_perk_item.name or nil
 
-			if cur_perk_name and BL.SPLIT_PERKS[cur_perk_name] then
+			if split_on and cur_perk_name and BL.SPLIT_PERKS[cur_perk_name] then
 				if BL.SIDEARM_MAP[cur_perk_name] and pref.sidearm == "weapon_pistol" then
 					st.sidearm = cur_perk_name
 				elseif BL.GRENADE_MAP[cur_perk_name] and pref.grenade == "grenade_frag" then
@@ -609,9 +880,31 @@ do
 				end
 			end
 
-			-- 如果该预设记录了新天赋，回显到天赋格
-			if st.custom_perk and m.loadout_menu and m.loadout_menu[1] then
-				m.loadout_menu[1].item = make_extra_perk_item(BL.EXTRA_PERK_MAP[st.custom_perk])
+			-- 如果平衡或自定义天赋开启且该预设记录了有效额外天赋，回显到天赋格；否则净化失效的额外天赋格
+			if pref_def and m.loadout_menu and m.loadout_menu[1] then
+				m.loadout_menu[1].item = make_extra_perk_item(pref_def)
+			else
+				local slot1 = m.loadout_menu and m.loadout_menu[1]
+				local it1 = type(slot1) == "table" and slot1.item
+				local pn1 = type(it1) == "table" and it1.name or nil
+
+				if pn1 and BL.is_any_extra_perk(pn1) and not BL.get_active_extra_perk_def(pn1, bal_on, cmap) then
+					local ok, fallback = pcall(LoadoutSettings.get_item, "perks", SAFE_VANILLA_PERK)
+
+					if ok and type(fallback) == "table" then
+						slot1.item = table.clone(fallback)
+					end
+				end
+			end
+		end
+
+		if st.custom_perk and not BL.get_active_extra_perk_def(st.custom_perk, bal_on, cmap) then
+			st.custom_perk = nil
+		end
+
+		if not bal_on then
+			if st.sidearm == "weapon_saber" then
+				st.sidearm = "weapon_pistol"
 			end
 		end
 
@@ -631,7 +924,7 @@ do
 		-- 应用房主定配装锁定（副武器 / 手雷 / 新天赋）
 		local lock_s = host_rule_val("sidearm")
 
-		if lock_s and lock_s ~= "?" and BL.SIDEARM_MAP[lock_s] then
+		if lock_s and lock_s ~= "?" and BL.SIDEARM_MAP[lock_s] and (bal_on or lock_s ~= "weapon_saber") then
 			st.shown_sidearm = lock_s
 		else
 			st.shown_sidearm = st.sidearm
@@ -646,9 +939,10 @@ do
 		end
 
 		local lock_p = host_rule_val("perks")
+		local lock_def = lock_p and BL.get_active_extra_perk_def(lock_p, bal_on, cmap) or nil
 
-		if lock_p and BL.EXTRA_PERK_MAP[lock_p] and m.loadout_menu and m.loadout_menu[1] then
-			m.loadout_menu[1].item = make_extra_perk_item(BL.EXTRA_PERK_MAP[lock_p])
+		if lock_def and m.loadout_menu and m.loadout_menu[1] then
+			m.loadout_menu[1].item = make_extra_perk_item(lock_def)
 			st.shown_extra_perk = lock_p
 		else
 			st.shown_extra_perk = nil
@@ -657,21 +951,39 @@ do
 		return st
 	end
 
-	-- 过滤天赋子菜单：移除 6 个手枪/手雷天赋，追加 3 个新天赋
-	local function apply_perk_filter(m, st, active)
+	-- 过滤天赋子菜单：split_on 剥离 6 个手枪/手雷天赋；bal_on 追加 6 个平衡新天赋；cperk_on 动态追加自定义天赋
+	local function apply_perk_filter(m, st, split_on, bal_on, cperks_list, cperk_sig)
 		local avp = type(m) == "table" and m.available_items and m.available_items.perks
 
 		if type(avp) ~= "table" or not st or not st.orig_perk_groups then
 			return
 		end
 
-		if not active then
+		if bal_on == nil then
+			bal_on = split_on and BL.is_balance_live() or false
+		end
+
+		if cperks_list == nil then
+			local clist, _, csig = BL.get_custom_perks()
+			cperks_list = clist
+			cperk_sig = csig
+		end
+
+		local cperk_on = type(cperks_list) == "table" and #cperks_list > 0
+
+		if not split_on and not bal_on and not cperk_on then
 			avp.groups = st.orig_perk_groups
+			st.filtered_perk_groups = st.orig_perk_groups
 
 			return
 		end
 
-		if not st.filtered_perk_groups then
+		st.perk_groups_cache = st.perk_groups_cache or {}
+
+		local mode_key = (split_on and "S" or "_") .. (bal_on and "B" or "_") .. "|" .. tostring(cperk_on and (cperk_sig or "") or "")
+		local cached = st.perk_groups_cache[mode_key]
+
+		if not cached then
 			local out_groups = {}
 
 			for _, g in ipairs(st.orig_perk_groups) do
@@ -679,7 +991,7 @@ do
 					local kept = {}
 
 					for _, it in ipairs(g.items) do
-						if type(it) == "table" and not BL.SPLIT_PERKS[it.name] then
+						if type(it) == "table" and (not split_on or not BL.SPLIT_PERKS[it.name]) then
 							kept[#kept + 1] = it
 						end
 					end
@@ -697,21 +1009,38 @@ do
 				end
 			end
 
-			-- 原版 draw_perks 每行读取 groups[i].items[1]，所以 3 个新天赋必须各自作为独立 group 追加
-			for _, def in ipairs(BL.EXTRA_PERKS) do
-				out_groups[#out_groups + 1] = {
-					item_index = 1,
-					name = def.name,
-					items = {
-						make_extra_perk_item(def),
-					},
-				}
+			-- 仅开启「更好的战备平衡」时追加 6 个平衡向新天赋（每行独立 group）
+			if bal_on then
+				for _, def in ipairs(BL.EXTRA_PERKS) do
+					out_groups[#out_groups + 1] = {
+						item_index = 1,
+						name = def.name,
+						items = {
+							make_extra_perk_item(def),
+						},
+					}
+				end
 			end
 
-			st.filtered_perk_groups = out_groups
+			-- 话题 C：当前房间分享码定义了自定义天赋时，按定义动态显现（未定义槽位完全隐藏）
+			if cperk_on then
+				for _, def in ipairs(cperks_list) do
+					out_groups[#out_groups + 1] = {
+						item_index = 1,
+						name = def.name,
+						items = {
+							make_extra_perk_item(def),
+						},
+					}
+				end
+			end
+
+			cached = out_groups
+			st.perk_groups_cache[mode_key] = cached
 		end
 
-		avp.groups = st.filtered_perk_groups
+		st.filtered_perk_groups = cached
+		avp.groups = cached
 	end
 
 	-- 将选装备界面的自定义天赋格（含 host_loadout 暂存的 hb_orig）净化为原版合法占位天赋
@@ -727,15 +1056,15 @@ do
 		local orig1 = slot.hb_orig
 		local oname = type(orig1) == "table" and orig1.name or nil
 
-		if (pname and BL.EXTRA_PERK_MAP[pname]) or (oname and BL.EXTRA_PERK_MAP[oname]) then
+		if (pname and BL.is_any_extra_perk(pname)) or (oname and BL.is_any_extra_perk(oname)) then
 			local ok, fallback = pcall(LoadoutSettings.get_item, "perks", SAFE_VANILLA_PERK)
 
 			if ok and type(fallback) == "table" then
-				if pname and BL.EXTRA_PERK_MAP[pname] then
+				if pname and BL.is_any_extra_perk(pname) then
 					slot.item = table.clone(fallback)
 				end
 
-				if oname and BL.EXTRA_PERK_MAP[oname] then
+				if oname and BL.is_any_extra_perk(oname) then
 					slot.hb_orig = table.clone(fallback)
 				end
 			end
@@ -743,11 +1072,15 @@ do
 	end
 
 	-- 构造仅包含合法原版天赋的分组（供 o_exit 期间临时限制原版 / host_loadout 的随机池）
-	local function build_vanilla_perk_groups(st, cur_groups)
+	local function build_vanilla_perk_groups(st, cur_groups, split_on)
 		local src = (type(st) == "table" and type(st.orig_perk_groups) == "table") and st.orig_perk_groups or cur_groups
 
 		if type(src) ~= "table" then
 			return cur_groups
+		end
+
+		if split_on == nil then
+			split_on = BL.is_split_live()
 		end
 
 		local out_nosplit = {}
@@ -792,7 +1125,7 @@ do
 			end
 		end
 
-		if #out_nosplit > 0 then
+		if split_on and #out_nosplit > 0 then
 			return out_nosplit
 		end
 
@@ -813,15 +1146,19 @@ do
 			return
 		end
 
+		local bal_on = BL.is_balance_live()
+		local split_on = BL.is_split_live()
+		local _, cmap = BL.get_custom_perks()
+		local cperk_on = next(cmap) ~= nil
 		local item1 = m.loadout_menu and m.loadout_menu[1] and m.loadout_menu[1].item
 		local pname = type(item1) == "table" and item1.name or nil
 		local lock_p = host_rule_val("perks")
 		local perk_locked = (lock_p ~= nil and lock_p ~= "?")
 
 		if not perk_locked and not m.random_loadout then
-			if pname and BL.EXTRA_PERK_MAP[pname] then
+			if pname and BL.get_active_extra_perk_def(pname, bal_on, cmap) then
 				st.custom_perk = pname
-			elseif pname and not BL.SPLIT_PERKS[pname] then
+			elseif pname and (not split_on or not BL.SPLIT_PERKS[pname]) then
 				st.custom_perk = nil
 			end
 		end
@@ -831,21 +1168,32 @@ do
 		if fav >= 1 and fav <= 3 then
 			local pref = get_pref(st.pad, fav)
 
-			if not perk_locked then
+			if (bal_on or cperk_on) and not perk_locked then
 				pref.perk = st.custom_perk
 			end
 
-			pref.sidearm = st.sidearm
-			pref.grenade = st.grenade
+			if split_on then
+				pref.sidearm = st.sidearm
+				pref.grenade = st.grenade
+			end
+
 			save_prefs()
 		end
 
 		-- 记录本机手柄的实际选择（供出生发装 & better_perks 使用）
-		local final_perk = (perk_locked and lock_p) or st.shown_extra_perk or st.custom_perk or pname or SAFE_VANILLA_PERK
+		local eff_custom = bal_on and (st.shown_extra_perk or st.custom_perk) or nil
+		local eff_lock_p = (perk_locked and (bal_on or not BL.EXTRA_PERK_MAP[lock_p])) and lock_p or nil
+		local eff_pname = (pname and (bal_on or not BL.EXTRA_PERK_MAP[pname])) and pname or nil
+		local final_perk = eff_lock_p or eff_custom or eff_pname or SAFE_VANILLA_PERK
+		local eff_sidearm = st.shown_sidearm or st.sidearm or "weapon_pistol"
+
+		if not bal_on and eff_sidearm == "weapon_saber" then
+			eff_sidearm = "weapon_pistol"
+		end
 
 		BL.active_sel[st.pad] = {
 			perk = final_perk,
-			sidearm = st.shown_sidearm or st.sidearm or "weapon_pistol",
+			sidearm = eff_sidearm,
 			grenade = st.shown_grenade or st.grenade or "grenade_frag",
 		}
 
@@ -914,13 +1262,18 @@ do
 		end
 	end
 
-	-- 随机抽取副武器 / 手雷（遵循 DLC 解锁限制）
+	-- 随机抽取副武器 / 手雷 / 天赋（遵循 DLC 解锁限制与分槽/平衡门控）
 	local function draw_random_extras(self)
-		if not BL.is_active_live() or self.is_proving_ground_trial or type(self.option_menus) ~= "table" then
+		local split_on = BL.is_split_live()
+		local bal_on = BL.is_balance_live()
+		local cperk_on = BL.has_custom_perks_live()
+
+		if (not split_on and not bal_on and not cperk_on) or self.is_proving_ground_trial or type(self.option_menus) ~= "table" then
 			return
 		end
 
 		local players = self.parent and self.parent.players
+		local side_list = visible_sidearms(bal_on)
 
 		for i, m in ipairs(self.option_menus) do
 			local pl = type(players) == "table" and players[i]
@@ -930,10 +1283,10 @@ do
 				local st = m.hb_bl
 				local drawn = {}
 
-				if slot_is_random(m, "sidearm") then
+				if split_on and slot_is_random(m, "sidearm") then
 					local pool = {}
 
-					for _, s in ipairs(BL.SIDEARMS) do
+					for _, s in ipairs(side_list) do
 						if has_perk_unlocked(pad, s.req_perk, st.orig_unlocked) then
 							pool[#pool + 1] = s.id
 						end
@@ -944,7 +1297,7 @@ do
 					end
 				end
 
-				if slot_is_random(m, "grenade") then
+				if split_on and slot_is_random(m, "grenade") then
 					local pool = {}
 
 					for _, g in ipairs(BL.GRENADES) do
@@ -958,7 +1311,7 @@ do
 					end
 				end
 
-				-- 整套随机或房主随机天赋时，也可从全部 12 天赋（9 原版 + 3 新天赋）中随机抽
+				-- 整套随机或房主随机天赋时，从当前模式下允许的天赋池抽取
 				if slot_is_random(m, "perks") then
 					local pool = {}
 
@@ -1009,7 +1362,7 @@ do
 	local function draw_custom_submenu(self, dt, gui, hd_gui_s, w, h, z, m, pad)
 		local st = m.hb_bl
 		local is_side = st.sub == "sidearm"
-		local list = is_side and BL.SIDEARMS or BL.GRENADES
+		local list = is_side and visible_sidearms(BL.is_balance_live()) or BL.GRENADES
 		local title = is_side and LocalizationManager:string("loadout_sidearm_title") or LocalizationManager:string("loadout_grenade_title")
 		local cur_id = is_side and st.sidearm or st.grenade
 		local n = #list
@@ -1151,7 +1504,8 @@ do
 			return
 		end
 
-		local val = ((BL.is_active_game() or BL.is_active_live()) and perk_name) or ""
+		local any_on = BL.is_split_game() or BL.is_split_live() or BL.is_balance_game() or BL.is_balance_live()
+		local val = (any_on and perk_name) or ""
 
 		if val ~= last_pub_perk then
 			pcall(sl.set_member_data, lobby.lobby, "hb_perk", val)
@@ -1179,7 +1533,8 @@ do
 			return
 		end
 
-		local out = ((BL.is_active_live() or BL.is_active_game()) and type(val) == "string") and val or ""
+		local any_on = BL.is_split_live() or BL.is_split_game() or BL.is_balance_live() or BL.is_balance_game()
+		local out = (any_on and type(val) == "string") and val or ""
 
 		if out ~= last_pub_bl then
 			pcall(sl.set_member_data, lobby.lobby, "hb_bl", out)
@@ -1188,7 +1543,7 @@ do
 	end
 
 	local function broadcast_loadout_screen(self)
-		if not BL.is_active_live() or self.is_proving_ground_trial then
+		if (not BL.is_split_live() and not BL.is_balance_live() and not BL.has_custom_perks_live()) or self.is_proving_ground_trial then
 			sync_member_bl("")
 
 			return
@@ -1376,6 +1731,10 @@ do
 					gui.clippable_materials[ep.icon] = true
 				end
 			end
+
+			for _, ic in ipairs(BL.CUSTOM_ICON_NAMES) do
+				gui.clippable_materials[ic] = true
+			end
 		end
 
 		hd_gui:set_clip_region({ 10, 100, w - 20, 2000 })
@@ -1389,7 +1748,7 @@ do
 
 		if is_mine then
 			st = ensure_menu_state(self, m, pad)
-			apply_perk_filter(m, st, true)
+			apply_perk_filter(m, st, true, BL.is_balance_live())
 			pcall(broadcast_loadout_screen, self)
 
 			-- 若处于自定义的副武器/手雷子菜单
@@ -1419,6 +1778,8 @@ do
 			end
 		else
 			local r_perk, r_side, r_gren = BL.get_peer_selection(player_go)
+			local _, r_cmap = BL.get_custom_perks()
+			local r_extra = BL.get_active_extra_perk_def(r_perk, BL.is_balance_live(), r_cmap)
 
 			st = {
 				shown_sidearm = r_side,
@@ -1428,10 +1789,10 @@ do
 				hover = nil,
 			}
 
-			if r_perk and BL.EXTRA_PERK_MAP[r_perk] then
+			if r_perk and r_extra then
 				remote_perk_override = {
 					name = r_perk,
-					icon = BL.EXTRA_PERK_MAP[r_perk].icon,
+					icon = r_extra.icon,
 				}
 			elseif r_perk and type(LoadoutSettings) == "table" and type(LoadoutSettings.perks) == "table" then
 				local p_id = LoadoutSettings.get_item_id_by_name and LoadoutSettings.get_item_id_by_name("perks", r_perk)
@@ -1529,7 +1890,9 @@ do
 
 			pcall(gui.image, gui, perk_item.icon, Vector3(w / 2 - 120, y_perk + 5, z + 1), pi_sz)
 
-			local pname = BL.EXTRA_PERK_MAP[perk_item.name] and BL.EXTRA_PERK_MAP[perk_item.name].zh
+			local _, cmap_draw = BL.get_custom_perks()
+			local pname = (BL.EXTRA_PERK_MAP[perk_item.name] and BL.EXTRA_PERK_MAP[perk_item.name].zh)
+				or (cmap_draw[perk_item.name] and cmap_draw[perk_item.name].zh)
 				or LocalizationManager:string(perk_item.name)
 
 			self:draw_selection_scroll_hd_gui(hd_gui, z + 2, Vector3(10, y_perk + 70, 0), pname, (w - 30) * ui_scale, st.focus == nil and m.current_selection_index == 1, dt)
@@ -1804,7 +2167,7 @@ do
 			return
 		end
 
-		local list = kind == "sidearm" and BL.SIDEARMS or BL.GRENADES
+		local list = kind == "sidearm" and visible_sidearms(BL.is_balance_live()) or BL.GRENADES
 		local cur = kind == "sidearm" and st.sidearm or st.grenade
 
 		st.sub = kind
@@ -1828,8 +2191,9 @@ do
 
 	local function handle_player_custom_input(self, dt, m, pad, inp)
 		local st = ensure_menu_state(self, m, pad)
+		local bal_on = BL.is_balance_live()
 
-		apply_perk_filter(m, st, true)
+		apply_perk_filter(m, st, true, bal_on)
 
 		if not m.enabled or type(inp) ~= "table" or not inp.is_active then
 			return false
@@ -1849,7 +2213,7 @@ do
 				self.force_scroll_description = nil
 			end
 
-			local list = st.sub == "sidearm" and BL.SIDEARMS or BL.GRENADES
+			local list = st.sub == "sidearm" and visible_sidearms(bal_on) or BL.GRENADES
 			local n = #list
 			local max_scroll = math.max(1, n - 2)
 			local back_clicked = pad == _G.KEYBOARD_MOUSE_PAD_NUMBER and MenuScreenBase.was_text_button_clicked(self, inp, "back")
@@ -1976,8 +2340,45 @@ do
 	end
 
 	local function handle_custom_input(self, orig_handle_input, dt, ...)
-		if not BL.is_active_live() or self.is_proving_ground_trial or type(self.option_menus) ~= "table" then
+		local split_on = BL.is_split_live()
+		local bal_on = BL.is_balance_live()
+		local clist, cmap, csig = BL.get_custom_perks()
+		local cperk_on = #clist > 0
+
+		if (not split_on and not bal_on and not cperk_on) or self.is_proving_ground_trial or type(self.option_menus) ~= "table" then
 			return orig_handle_input(self, dt, ...)
+		end
+
+		-- 未开分槽但开了战备平衡或自定义天赋：保持原版 7 格交互，同时维持新天赋池与选中状态记录
+		if not split_on and (bal_on or cperk_on) then
+			local players = self.parent and self.parent.players or {}
+
+			for i, m in ipairs(self.option_menus) do
+				local pl = players[i]
+				local go = pl and pl.player_go
+
+				if type(m) == "table" and go and go:exists() and go:owned() then
+					local st = ensure_menu_state(self, m, pl.pad_number)
+
+					apply_perk_filter(m, st, false, bal_on, clist, csig)
+				end
+			end
+
+			local res = { orig_handle_input(self, dt, ...) }
+
+			for _, m in ipairs(self.option_menus) do
+				if type(m) == "table" and m.hb_bl and m.loadout_menu and m.loadout_menu[1] and type(m.loadout_menu[1].item) == "table" then
+					local pn = m.loadout_menu[1].item.name
+
+					if BL.get_active_extra_perk_def(pn, bal_on, cmap) then
+						m.hb_bl.custom_perk = pn
+					else
+						m.hb_bl.custom_perk = nil
+					end
+				end
+			end
+
+			return unpack(res)
 		end
 
 		local consumed_pads = {}
@@ -2034,7 +2435,7 @@ do
 			if type(m) == "table" and m.hb_bl and m.loadout_menu and m.loadout_menu[1] and type(m.loadout_menu[1].item) == "table" then
 				local pn = m.loadout_menu[1].item.name
 
-				if BL.EXTRA_PERK_MAP[pn] then
+				if BL.get_active_extra_perk_def(pn, bal_on, cmap) then
 					m.hb_bl.custom_perk = pn
 				elseif not BL.SPLIT_PERKS[pn] then
 					m.hb_bl.custom_perk = nil
@@ -2075,7 +2476,12 @@ do
 				mine = not ok or yes == true
 			end
 
-			if BL.is_active_live() and not self.is_proving_ground_trial then
+			local split_on = BL.is_split_live()
+			local bal_on = BL.is_balance_live()
+			local clist, _, csig = BL.get_custom_perks()
+			local cperk_on = #clist > 0
+
+			if split_on and not self.is_proving_ground_trial then
 				-- 2026-12-03：每一栏按那个玩家实际受的房主规则画锁 / ???（队友没跟规则就照他自己的）
 				local hl = rawget(_G, "HellBoxHostLoadout")
 
@@ -2086,10 +2492,36 @@ do
 				return draw_better_menu(self, dt, gui, hd_gui_s, hd_gui, w, h, z, m, profile, player_go, mine)
 			end
 
-			-- 没开「更好的战略配备」时确保恢复原版天赋池、净化自定义天赋格并清空同步数据
+			if (bal_on or cperk_on) and not self.is_proving_ground_trial then
+				-- 未开分槽但开了战备平衡或自定义天赋：保持原版 7 格绘制，同时开放额外天赋可选与图标裁切
+				if type(gui) == "table" and type(gui.clippable_materials) == "table" then
+					for _, ep in ipairs(BL.EXTRA_PERKS) do
+						if type(ep.icon) == "string" then
+							gui.clippable_materials[ep.icon] = true
+						end
+					end
+
+					for _, ic in ipairs(BL.CUSTOM_ICON_NAMES) do
+						gui.clippable_materials[ic] = true
+					end
+				end
+
+				if mine and type(m) == "table" then
+					local pidx = player_go and player_go.get and player_go:get("index")
+					local pad = self.parent and self.parent.players and pidx and self.parent.players[pidx] and self.parent.players[pidx].pad_number
+					local st = ensure_menu_state(self, m, pad)
+
+					apply_perk_filter(m, st, false, bal_on, clist, csig)
+					pcall(broadcast_loadout_screen, self)
+				end
+
+				return o_draw(self, dt, gui, hd_gui_s, hd_gui, w, h, z, m, profile, player_go, ...)
+			end
+
+			-- 全部开关都关时恢复原版天赋池、净化额外天赋格并清空同步数据
 			if mine and type(m) == "table" then
 				if m.hb_bl then
-					apply_perk_filter(m, m.hb_bl, false)
+					apply_perk_filter(m, m.hb_bl, false, false, {}, "")
 				end
 
 				sanitize_extra_perk_slot(m)
@@ -2108,7 +2540,7 @@ do
 
 		if type(o_view) == "function" then
 			cls.update_loadout_view = function(self, m, ...)
-				if BL.is_active_live() and type(m) == "table" and m.hb_bl then
+				if (BL.is_split_live() or BL.is_balance_live() or BL.has_custom_perks_live()) and type(m) == "table" and m.hb_bl then
 					pcall(snapshot_and_sanitize_menu, m)
 					m.hb_bl.last_fav = nil
 				elseif type(m) == "table" then
@@ -2122,7 +2554,11 @@ do
 		if type(o_exit) == "function" then
 			cls.on_exit = function(self, ...)
 				if type(self.option_menus) == "table" then
-					if BL.is_active_live() and not self.is_proving_ground_trial then
+					local split_on = BL.is_split_live()
+					local bal_on = BL.is_balance_live()
+					local cperk_on = BL.has_custom_perks_live()
+
+					if (split_on or bal_on or cperk_on) and not self.is_proving_ground_trial then
 						pcall(draw_random_extras, self)
 
 						local saved_groups = {}
@@ -2135,7 +2571,7 @@ do
 
 							if type(avp) == "table" and type(avp.groups) == "table" then
 								saved_groups[avp] = avp.groups
-								avp.groups = build_vanilla_perk_groups(st, avp.groups)
+								avp.groups = build_vanilla_perk_groups(st, avp.groups, split_on)
 							end
 						end
 
@@ -2155,7 +2591,7 @@ do
 					else
 						for _, m in ipairs(self.option_menus) do
 							if type(m) == "table" and m.hb_bl then
-								pcall(apply_perk_filter, m, m.hb_bl, false)
+								pcall(apply_perk_filter, m, m.hb_bl, false, false, {}, "")
 							end
 
 							pcall(sanitize_extra_perk_slot, m)
@@ -2224,22 +2660,173 @@ do
 		local sidearm = (lock_s and lock_s ~= "?" and lock_s) or d_side or sel.sidearm or "weapon_pistol"
 		local grenade = (lock_g and lock_g ~= "?" and lock_g) or d_gren or sel.grenade or "grenade_frag"
 
+		local bal_active = BL.is_balance_game() or BL.is_balance_live()
+		local _, cmap = BL.get_custom_perks()
+
+		if type(perk) == "string" and BL.is_any_extra_perk(perk) and not BL.get_active_extra_perk_def(perk, bal_active, cmap) then
+			perk = nil
+		end
+
+		if not bal_active and sidearm == "weapon_saber" then
+			sidearm = "weapon_pistol"
+		end
+
 		return perk, sidearm, grenade
 	end
 
 	BL.resolve_player_selection = resolve_player_selection
 
-	-- 查询指定潜兵单位的真实天赋名（本机直接读状态，远端队友读 Steam member_data，兜底读单位同步 inventory.perk）
+	-- 采集本局各玩家的真实天赋映射，供 netrec.lua 写入 .nrec 文件头（格式：slot:peer=perk;...）
+	function BL.collect_replay_perks(state)
+		local parts = {}
+		local seen = {}
+
+		if type(state) == "table" and type(state.players) == "table" then
+			for _, p in pairs(state.players) do
+				local go = type(p) == "table" and p.player_go or nil
+				local ok_e, exists = pcall(function()
+					return go and go:exists()
+				end)
+
+				if ok_e and exists then
+					local ok_i, s_idx = pcall(function()
+						return go:has("index") and go:get("index")
+					end)
+					local ok_o, peer = pcall(function()
+						return go:owner()
+					end)
+					local ok_a, av = safe_go_get(go, "avatar_unit")
+					local pk = nil
+
+					if ok_a and av and Unit.alive(av) then
+						pk = BL.get_unit_perk(av, state)
+					end
+
+					if (not pk or pk == "") and type(BL.get_peer_selection) == "function" then
+						local ok_p, sel_pk = pcall(BL.get_peer_selection, go)
+
+						if ok_p and type(sel_pk) == "string" and sel_pk ~= "" then
+							pk = sel_pk
+						end
+					end
+
+					if type(pk) == "string" and pk ~= "" then
+						local slot_n = (ok_i and tonumber(s_idx)) or 0
+						local peer_s = (ok_o and peer ~= nil) and tostring(peer):gsub("[;=:\r\n]", "") or ""
+						local key = tostring(slot_n) .. ":" .. peer_s
+
+						if not seen[key] then
+							seen[key] = true
+							parts[#parts + 1] = key .. "=" .. pk:gsub("[;\r\n]", "")
+						end
+					end
+				end
+			end
+		end
+
+		return table.concat(parts, ";")
+	end
+
+	-- 回放期查找指定潜兵对应的录制真实天赋（优先实时 REC.HB_STATE，其次文件头 replay_perks）
+	local function lookup_replay_unit_perk(unit, state, bal_replay)
+		local np = rawget(_G, "HellBoxNetPlayState")
+
+		if type(np) ~= "table" or np.active ~= true then
+			return nil
+		end
+
+		local slot_n, peer_s = nil, nil
+
+		if type(state) == "table" and type(state.players) == "table" then
+			for _, p in pairs(state.players) do
+				local go = type(p) == "table" and p.player_go or nil
+				local ok, av = safe_go_get(go, "avatar_unit")
+
+				if ok and av == unit then
+					local ok_i, si = pcall(function()
+						return go:has("index") and go:get("index")
+					end)
+					local ok_o, po = pcall(function()
+						return go:owner()
+					end)
+
+					if ok_i and tonumber(si) then
+						slot_n = tonumber(si)
+					end
+
+					if ok_o and po ~= nil then
+						peer_s = tostring(po)
+					end
+
+					break
+				end
+			end
+		end
+
+		local hs = np.hb_state
+
+		if type(hs) == "table" and type(hs.perks) == "table" then
+			for _, entry in ipairs(hs.perks) do
+				if type(entry) == "table" and type(entry.perk) == "string" and entry.perk ~= "" then
+					if (slot_n and entry.slot == slot_n)
+							or (peer_s and (entry.mapped_peer == peer_s or entry.peer_id == peer_s)) then
+						if bal_replay or not BL.EXTRA_PERK_MAP[entry.perk] then
+							return entry.perk
+						end
+					end
+				end
+			end
+		end
+
+		local rp = np.replay_perks
+
+		if type(rp) == "table" then
+			local pk = (slot_n and rp.by_slot and rp.by_slot[slot_n])
+				or (peer_s and rp.by_peer and rp.by_peer[peer_s])
+				or nil
+
+			if type(pk) == "string" and pk ~= "" and (bal_replay or not BL.EXTRA_PERK_MAP[pk]) then
+				return pk
+			end
+		end
+
+		return nil
+	end
+
+	-- 查询指定潜兵单位的真实天赋名（本机直接读状态，远端队友读 Steam member_data，回放读录制映射，兜底读单位同步 inventory.perk）
 	function BL.get_unit_perk(unit, state)
 		if not unit or not Unit.alive(unit) then
 			return nil
+		end
+
+		if BL.is_replaying() then
+			local bal_replay = BL.is_balance_replay()
+			local rpk = lookup_replay_unit_perk(unit, state, bal_replay)
+
+			if type(rpk) == "string" and rpk ~= "" then
+				return rpk
+			end
+		end
+
+		local bal_on = BL.is_balance_game()
+		local _, cmap = BL.get_custom_perks()
+		local function perk_allowed(pk)
+			if type(pk) ~= "string" or pk == "" then
+				return false
+			end
+			if BL.is_any_extra_perk(pk) then
+				return BL.get_active_extra_perk_def(pk, bal_on, cmap) ~= nil
+			end
+			return true
 		end
 
 		if EntityAux.has_component(unit, "character") then
 			local st = EntityAux.state_master(unit, "character")
 
 			if type(st) == "table" and st.hb_better_perk then
-				return st.hb_better_perk
+				if perk_allowed(st.hb_better_perk) then
+					return st.hb_better_perk
+				end
 			end
 		end
 
@@ -2257,25 +2844,26 @@ do
 				if ok and av == unit then
 					local pk = BL.get_peer_selection(go)
 
-					if type(pk) == "string" and pk ~= "" then
+					if perk_allowed(pk) then
 						return pk
 					end
 				end
 			end
 		end
 
-		-- 安全兜底：若远端成员数据尚未到达或未开「更好的战略配备」，直接从已同步的 inventory.perk 读取原版天赋（绝不越界查 player_mission）
+		-- 安全兜底：若远端成员数据尚未到达或未开平衡，直接从已同步的 inventory.perk 读取原版天赋（绝不越界查 player_mission）
 		if EntityAux.has_component(unit, "inventory") then
 			local inv = EntityAux.state(unit, "inventory")
 			local pi = type(inv) == "table" and inv.perk or nil
+			local split_on = BL.is_split_game() or BL.is_split_replay()
 
 			if type(pi) == "number" and pi > 0 and LoadoutSettings and LoadoutSettings.perks then
 				local pdef = LoadoutSettings.perks[pi]
 
-				if type(pdef) == "table" and type(pdef.name) == "string" and not BL.SPLIT_PERKS[pdef.name] then
+				if type(pdef) == "table" and type(pdef.name) == "string" and (not split_on or not BL.SPLIT_PERKS[pdef.name]) then
 					return pdef.name
 				end
-			elseif type(pi) == "string" and pi ~= "" and not BL.SPLIT_PERKS[pi] then
+			elseif type(pi) == "string" and pi ~= "" and (not split_on or not BL.SPLIT_PERKS[pi]) then
 				return pi
 			end
 		end
@@ -2283,9 +2871,14 @@ do
 		return nil
 	end
 
-	-- 每帧检查刚出生的本机潜兵：套用副武器、手雷与真实天赋标记
+	-- 每帧检查刚出生的本机潜兵：按分槽/平衡/自定义天赋独立门控套用副武器、手雷与真实天赋标记
 	local function apply_spawned_loadouts(state)
-		if not BL.is_active_game() or state.provinggrounds_seed then
+		local split_on = BL.is_split_game()
+		local bal_on = BL.is_balance_game()
+		local cperk_on = BL.has_custom_perks_game()
+		local _, cmap = BL.get_custom_perks()
+
+		if (not split_on and not bal_on and not cperk_on) or state.provinggrounds_seed then
 			sync_member_perk("")
 			sync_member_bl("")
 
@@ -2311,20 +2904,28 @@ do
 					local pad = p.pad_number or 1
 					local perk, sidearm, grenade = resolve_player_selection(pad)
 
-					-- 确定最终生效天赋（如果是 9 原版保留天赋，保留 inv.perk）
-					local final_perk = perk or (type(inv.perk) == "table" and inv.perk.name)
+					-- 确定最终生效天赋（仅在对应门控开启时放行平衡新天赋或自定义天赋）
+					local raw_inv_perk = (type(inv.perk) == "table" and inv.perk.name)
 						or (type(inv.perk) == "number" and inv.perk > 0 and LoadoutSettings and LoadoutSettings.perks and LoadoutSettings.perks[inv.perk] and LoadoutSettings.perks[inv.perk].name)
 						or inv.perk
+					local final_perk = ((bal_on or cperk_on) and perk) or raw_inv_perk or perk
 
-					if type(final_perk) == "string" and BL.SPLIT_PERKS[final_perk] then
+					if type(final_perk) == "string" and BL.is_any_extra_perk(final_perk)
+							and not BL.get_active_extra_perk_def(final_perk, bal_on, cmap) then
+						final_perk = raw_inv_perk or SAFE_VANILLA_PERK
+					end
+
+					if split_on and type(final_perk) == "string" and BL.SPLIT_PERKS[final_perk] then
 						final_perk = SAFE_VANILLA_PERK
 					end
 
 					cst.hb_better_perk = final_perk
 					sync_member_perk(final_perk)
 
-					-- 若选了新天赋，确保清掉占位原版天赋（inv.perk = 0），彻底杜绝白嫖原版激光红线
-					if type(final_perk) == "string" and BL.EXTRA_PERK_MAP[final_perk] then
+					-- 当选了平衡新天赋或自定义天赋时，清掉占位原版天赋（inv.perk = 0），杜绝白嫖原版激光红线
+					local is_active_extra = type(final_perk) == "string" and BL.get_active_extra_perk_def(final_perk, bal_on, cmap) ~= nil
+
+					if is_active_extra then
 						if type(inv.perk) == "number" and inv.perk > 0 then
 							local old_name = LoadoutSettings and LoadoutSettings.perks and LoadoutSettings.perks[inv.perk] and LoadoutSettings.perks[inv.perk].name
 							local ps = old_name and type(PerkSettings) == "table" and PerkSettings[old_name]
@@ -2351,36 +2952,48 @@ do
 						end
 					end
 
-					-- 1) 替换副武器（除非军刀独立修正参数已强制换军刀且玩家选的不是军刀；这里副武器槽直接优先）
-					local sdef = BL.SIDEARM_MAP[sidearm]
+					-- 1) 仅开启「出击槽位拆分」时替换副武器与手雷
+					if split_on then
+						local sdef = BL.SIDEARM_MAP[sidearm]
 
-					if sdef and sdef.id ~= "weapon_pistol" then
-						-- 尊重用户选择：如果「军刀」独立修正参数同时开着，不要覆盖玩家自选的副武器
-						cst.hellbox_saber = true
-						EntityAux.queue_command_master(unit, "inventory", "set_weapon", {
-							weapon_slot = "sidearm_weapon",
-							weapon_path = sdef.unit_path,
-							upgrade_value = 0,
-							ignore_set_ammo = false,
-							ignore_auto_weapon_switch = inv.current_weapon ~= inv.sidearm_weapon,
-						})
+						if sdef and sdef.id ~= "weapon_pistol" and (bal_on or sdef.id ~= "weapon_saber") then
+							-- 尊重用户选择：如果「军刀」独立修正参数同时开着，不要覆盖玩家自选的副武器
+							cst.hellbox_saber = true
+							EntityAux.queue_command_master(unit, "inventory", "set_weapon", {
+								weapon_slot = "sidearm_weapon",
+								weapon_path = sdef.unit_path,
+								upgrade_value = 0,
+								ignore_set_ammo = false,
+								ignore_auto_weapon_switch = inv.current_weapon ~= inv.sidearm_weapon,
+							})
+						end
+
+						local gdef = BL.GRENADE_MAP[grenade]
+
+						if gdef and gdef.unit_path then
+							EntityAux.queue_command_master(unit, "inventory", "set_grenade_path", gdef.unit_path)
+						end
 					end
 
-					-- 2) 替换手雷路径
-					local gdef = BL.GRENADE_MAP[grenade]
+					-- 2) 仅开启「更好的战备平衡」时通知 better_perks 执行出生级天赋初始化
+					if bal_on then
+						local bp = rawget(_G, "BetterPerks")
 
-					if gdef and gdef.unit_path then
-						EntityAux.queue_command_master(unit, "inventory", "set_grenade_path", gdef.unit_path)
+						if type(bp) == "table" and type(bp.on_unit_spawned) == "function" then
+							pcall(bp.on_unit_spawned, unit, final_perk, state, p)
+						end
 					end
 
-					-- 3) 通知 better_perks 执行出生级天赋初始化（如装填大师满备弹、精准呼叫蓝战备双份）
-					local bp = rawget(_G, "BetterPerks")
+					-- 3) 话题 C：若玩家选择了自定义天赋，通知 HellBoxCustomPerks 执行出生级初始化（满备弹/手雷/护甲等）
+					if cperk_on and type(final_perk) == "string" and cmap[final_perk] then
+						local cp = rawget(_G, "HellBoxCustomPerks")
 
-					if type(bp) == "table" and type(bp.on_unit_spawned) == "function" then
-						pcall(bp.on_unit_spawned, unit, final_perk, state, p)
+						if type(cp) == "table" and type(cp.on_unit_spawned) == "function" then
+							pcall(cp.on_unit_spawned, unit, final_perk, state, p)
+						end
 					end
 
-					log(string.format("spawn pad=%d perk=%s side=%s gren=%s", pad, tostring(final_perk), tostring(sidearm), tostring(grenade)))
+					log(string.format("spawn pad=%d split=%s bal=%s cperk=%s perk=%s side=%s gren=%s", pad, tostring(split_on), tostring(bal_on), tostring(cperk_on), tostring(final_perk), tostring(sidearm), tostring(grenade)))
 				end
 
 				if cst and cst.hb_better_perk then
@@ -2397,7 +3010,7 @@ do
 		end
 	end
 
-	-- 拦截 InventoryComponent.set_loadout：若玩家实际选了新天赋，立即屏蔽占位原版天赋（inv.perk = 0），防止 setup_slave 生成激光红线
+	-- 拦截 InventoryComponent.set_loadout：选了平衡新天赋或自定义天赋时，立即屏蔽占位原版天赋（inv.perk = 0）
 	local function hook_inventory_perk()
 		local ic = rawget(_G, "InventoryComponent")
 
@@ -2409,8 +3022,10 @@ do
 
 		ic.set_loadout = function(self, unit, ctx, loadout_data, loadout_override, ...)
 			local res = { orig(self, unit, ctx, loadout_data, loadout_override, ...) }
+			local bal_on = BL.is_balance_game()
+			local cperk_on = BL.has_custom_perks_game()
 
-			if BL.is_active_game() and unit and Unit.alive(unit) and EntityAux.owned(unit)
+			if (bal_on or cperk_on) and unit and Unit.alive(unit) and EntityAux.owned(unit)
 					and type(ctx) == "table" and type(ctx.state) == "table" then
 				local boot = rawget(_G, "Boot")
 				local st = boot and boot.state_machine and boot.state_machine:get_current_state()
@@ -2435,8 +3050,9 @@ do
 
 					if pad ~= nil then
 						local want_perk = resolve_player_selection(pad)
+						local _, cmap = BL.get_custom_perks()
 
-						if want_perk and BL.EXTRA_PERK_MAP[want_perk] then
+						if want_perk and BL.get_active_extra_perk_def(want_perk, bal_on, cmap) then
 							local inv = ctx.state
 
 							if type(inv.perk) == "number" and inv.perk > 0 then
