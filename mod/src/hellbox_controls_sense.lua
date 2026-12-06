@@ -320,9 +320,16 @@ do
 				uz = tonumber(upos.z) or tonumber(upos[3]) or 0
 			end
 			local cm = (type(state) == "table" and state.camera_manager) or rawget(_G, "CameraManager")
-			local vp = type(cm) == "table" and cm.viewport or nil
-			if type(vp) ~= "table" or type(vp.world_to_viewport) ~= "function" then return end
-			local ok_v, spos = pcall(vp.world_to_viewport, vp, C._sense_vec3(ux, uy, uz + 2.2))
+			local ok_v, spos = false, nil
+			local target_pos = C._sense_vec3(ux, uy, uz + 2.2)
+			if type(cm) == "table" then
+				local vp = cm.viewport
+				if type(vp) == "table" and type(vp.world_to_viewport) == "function" then
+					ok_v, spos = pcall(vp.world_to_viewport, vp, target_pos)
+				elseif type(cm.world_to_viewport) == "function" then
+					ok_v, spos = pcall(cm.world_to_viewport, cm, target_pos)
+				end
+			end
 			if not (ok_v and spos ~= nil) then return end
 			local sx, sy, depth = 0, 0, 0
 			if type(V3) == "table" and type(V3.to_elements) == "function" then
@@ -333,8 +340,8 @@ do
 				sy = tonumber(spos.y) or tonumber(spos[2]) or 0
 				depth = tonumber(spos.z) or tonumber(spos[3]) or 0
 			end
-			-- 镜头背面深度 <= 0 绝不绘制倒影标！
-			if depth <= 0 then return end
+			-- 镜头背面深度 <= 0 或 NaN/Inf 绝不绘制倒影标！
+			if sx ~= sx or sy ~= sy or depth ~= depth or depth <= 0 or depth == math.huge then return end
 			if sx < -40 or sx > w + 40 or sy < -40 or sy > h + 40 then return end
 
 			local gold = C._sense_color(255, 255, 215, 50)
@@ -359,21 +366,23 @@ do
 			end
 			C._k29_hud_id, C._k29_hud_ref = nil, nil
 			local ok_reg, hid = pcall(hud.register_plugin, hud, function(hd_gui, _hdt)
-				local cur_st = C.current_game_state() or state
-				if type(cur_st) == "table" and cur_st.is_paused == true then return end
-				local w, h = 1920, 1080
-				local app = rawget(_G, "Application")
-				if type(app) == "table" and type(app.resolution) == "function" then
-					local ok_r, rw, rh = pcall(app.resolution)
-					if ok_r and type(rw) == "number" and type(rh) == "number" and rw > 0 and rh > 0 then
-						w, h = rw, rh
+				pcall(function()
+					local cur_st = C.current_game_state() or state
+					if type(cur_st) == "table" and cur_st.is_paused == true then return end
+					local w, h = 1920, 1080
+					local app = rawget(_G, "Application")
+					if type(app) == "table" and type(app.resolution) == "function" then
+						local ok_r, rw, rh = pcall(app.resolution)
+						if ok_r and type(rw) == "number" and type(rh) == "number" and rw > 0 and rh > 0 then
+							w, h = rw, rh
+						end
 					end
-				end
-				local gui = type(hd_gui) == "table" and hd_gui.gui or nil
-				if gui ~= nil then
-					C.draw_k29_overlays(gui, w, h)
-				end
-				C.draw_k29_bounty_marker(cur_st, hd_gui, w, h)
+					local gui = type(hd_gui) == "table" and hd_gui.gui or nil
+					if gui ~= nil then
+						C.draw_k29_overlays(gui, w, h)
+					end
+					C.draw_k29_bounty_marker(cur_st, hd_gui, w, h)
+				end)
 			end)
 			if ok_reg and hid ~= nil then
 				C._k29_hud_id = hid
@@ -476,31 +485,33 @@ do
 					C._squad_heal_pct_any(state, avs[i], heal_pct)
 				end
 			end
-			-- 2) 全队补弹（本机 Master 走 ammo_pickup，远端客机发原版合法 rpc_give_ammunition）
+			-- 2) 全队补弹（本机 Master 走 EntityAux.queue_command_master 传入合法 pickup_unit=u 防 AmmoBackpackComponent Unit.name_hash(nil) 崩溃；远端客机发原版合法 rpc_give_ammunition）
 			if C.on("k29_bounty_ammo_on", true) then
+				local ea = rawget(_G, "EntityAux")
 				local em = state.entity_manager
-				if type(em) == "table" and type(em.get_master_entities) == "function" then
+				if type(em) == "table" and type(em.get_master_entities) == "function"
+					and type(ea) == "table" and type(ea.queue_command_master) == "function" then
 					local ok_i, invs = pcall(em.get_master_entities, em, "inventory")
 					if ok_i and type(invs) == "table" then
-						local inv_cls = rawget(_G, "InventoryComponent")
-						for u, ctx in pairs(invs) do
-							if type(inv_cls) == "table" and type(inv_cls.ammo_pickup) == "function" then
-								pcall(inv_cls.ammo_pickup, inv_cls, u, ctx)
+						for u in pairs(invs) do
+							if C.unit_alive(u) then
+								pcall(ea.queue_command_master, u, "inventory", "ammo_pickup", u)
 							end
 						end
 					end
 				end
-				local ea = rawget(_G, "EntityAux")
 				local nr = state.network_router
 				if type(nr) == "table" and type(nr.transmit_to) == "function" then
 					for i = 1, #avs do
 						local av = avs[i]
-						local is_local = (type(ea) == "table" and type(ea.owned) == "function" and select(2, pcall(ea.owned, av)) == true)
-							or (C.health_master_state(state, av) ~= nil)
-						if not is_local then
-							local peer = (type(ea) == "table" and type(ea.owner) == "function" and select(2, pcall(ea.owner, av))) or nil
-							if peer ~= nil then
-								pcall(nr.transmit_to, nr, peer, "rpc_give_ammunition", av, av)
+						if C.unit_alive(av) then
+							local is_local = (type(ea) == "table" and type(ea.owned) == "function" and select(2, pcall(ea.owned, av)) == true)
+								or (C.health_master_state(state, av) ~= nil)
+							if not is_local then
+								local peer = (type(ea) == "table" and type(ea.owner) == "function" and select(2, pcall(ea.owner, av))) or nil
+								if peer ~= nil then
+									pcall(nr.transmit_to, nr, peer, "rpc_give_ammunition", av, av)
+								end
 							end
 						end
 					end
@@ -605,7 +616,9 @@ do
 		end
 
 		C.tick_sense = function(state, dt)
-			C.install_sense_hooks()
+			if not C._hooks_due or C._hooks_due("sense", dt) then
+				C.install_sense_hooks()
+			end
 			if type(state) ~= "table" or state.generated_level == nil then return end
 			C._k29_ensure_hud_plugin(state)
 			C.step_k29_camera(state)

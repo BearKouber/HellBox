@@ -64,8 +64,8 @@ do
 	local function now_sec()
 		local app = rawget(_G, "Application")
 		if type(app) == "table" and type(app.time_since_launch) == "function" then
-			local ok, t = pcall(app.time_since_launch)
-			if ok and type(t) == "number" then return t end
+			local t = app.time_since_launch()
+			if type(t) == "number" then return t end
 		end
 		return os.clock()
 	end
@@ -74,6 +74,9 @@ do
 		if not u then return false end
 		local U = rawget(_G, "Unit")
 		if type(U) ~= "table" or type(U.alive) ~= "function" then return true end
+		if type(u) == "userdata" then
+			return U.alive(u) == true
+		end
 		local ok, res = pcall(U.alive, u)
 		return ok and res == true
 	end
@@ -91,6 +94,9 @@ do
 		if not u then return false end
 		local ea = rawget(_G, "EntityAux")
 		if type(ea) ~= "table" or type(ea.has_component) ~= "function" then return false end
+		if type(u) == "userdata" then
+			return ea.has_component(u, "character") == true
+		end
 		local ok, res = pcall(ea.has_component, u, "character")
 		return ok and res == true
 	end
@@ -871,6 +877,8 @@ do
 		end
 	end
 
+	local dmg_pool = {}
+
 	local function wrap_dmg_entry(cls, method, mark, comp_name, label)
 		if type(cls) ~= "table" or type(cls[method]) ~= "function" then return false end
 		if rawget(cls, mark) then return true end
@@ -881,13 +889,21 @@ do
 			end
 			local stack = B._dmg_stack
 			local depth = #stack + 1
-			stack[depth] = {
-				victim = unit,
-				data = data,
-				comp = comp_name,
-				state = current_game_state(),
-			}
+			local slot = dmg_pool[depth]
+			if not slot then
+				slot = {}
+				dmg_pool[depth] = slot
+			end
+			slot.victim = unit
+			slot.data = data
+			slot.comp = comp_name
+			slot.state = current_game_state()
+			stack[depth] = slot
 			local r = { pcall(orig, self, unit, ctx, cmd, data, ...) }
+			slot.victim = nil
+			slot.data = nil
+			slot.comp = nil
+			slot.state = nil
 			stack[depth] = nil
 			if not r[1] then
 				error(r[2], 0)
@@ -899,6 +915,32 @@ do
 		return true
 	end
 
+	local active_qcm_orig = nil
+	local active_qcm_st = nil
+	local function bus_speed_qcm(s, u, comp, cmd, val, ...)
+		if comp == "mover" and cmd == "move_speed" and type(val) == "number" and val > 0 then
+			local mult = B.speed_mult(active_qcm_st, u)
+			if math.abs(mult - 1.0) > 1e-4 then
+				val = val * mult
+			end
+		end
+		local orig = active_qcm_orig
+		if type(orig) == "function" and orig ~= bus_speed_qcm then
+			return orig(s, u, comp, cmd, val, ...)
+		end
+	end
+	local function finish_speed_um(self, own_qcm, prev_orig, prev_st, ok, ...)
+		self.queue_command_master = own_qcm
+		active_qcm_orig = prev_orig
+		active_qcm_st = prev_st
+		if not ok then error((...), 0) end
+		return ...
+	end
+	local function finish_anim_clamp(ms, orig_spd, ...)
+		ms.move_speed = orig_spd
+		return ...
+	end
+
 	function B.install_hooks()
 		-- 1) CharacterComponent：移速当帧拦截 + 动画上限防滑步
 		local cc = rawget(_G, "CharacterComponent")
@@ -906,25 +948,15 @@ do
 			if type(cc.update_masters) == "function" and not rawget(cc, "_hb_bus_speed") then
 				local orig_um = cc.update_masters
 				cc.update_masters = function(self, entities, dt, ...)
-					if type(entities) == "table" and type(self.queue_command_master) == "function" and any_contrib_active("speed") then
-						local orig_qcm = self.queue_command_master
+					if type(entities) == "table" and type(self.queue_command_master) == "function"
+						and self.queue_command_master ~= bus_speed_qcm and any_contrib_active("speed") then
+						local prev_orig = active_qcm_orig
+						local prev_st = active_qcm_st
 						local own_qcm = rawget(self, "queue_command_master")
-						local st = current_game_state()
-						self.queue_command_master = function(s, u, comp, cmd, val, ...)
-							if comp == "mover" and cmd == "move_speed" and type(val) == "number" and val > 0 then
-								local mult = B.speed_mult(st, u)
-								if math.abs(mult - 1.0) > 1e-4 then
-									val = val * mult
-								end
-							end
-							return orig_qcm(s, u, comp, cmd, val, ...)
-						end
-						local r = { pcall(orig_um, self, entities, dt, ...) }
-						self.queue_command_master = own_qcm
-						if not r[1] then
-							error(r[2], 0)
-						end
-						return unpack(r, 2, table.maxn(r))
+						active_qcm_orig = self.queue_command_master
+						active_qcm_st = current_game_state()
+						self.queue_command_master = bus_speed_qcm
+						return finish_speed_um(self, own_qcm, prev_orig, prev_st, pcall(orig_um, self, entities, dt, ...))
 					end
 					return orig_um(self, entities, dt, ...)
 				end
@@ -941,8 +973,7 @@ do
 						if type(ci) == "table" then
 							local ctl = rawget(_G, "HellBoxControls")
 							if type(ctl) == "table" and type(ctl.orig_value) == "function" then
-								local ok_ov, ov = pcall(ctl.orig_value, ci, "move_speed_sprint_max")
-								if ok_ov then sprint_raw = ov end
+								sprint_raw = ctl.orig_value(ci, "move_speed_sprint_max")
 							else
 								sprint_raw = ci.move_speed_sprint_max
 							end
@@ -1064,7 +1095,20 @@ do
 
 	function B.tick(dt)
 		B._frame = (B._frame or 0) + 1
-		pcall(B.install_hooks)
+		local real_dt = (type(_G.ENGINE_DT) == "number" and _G.ENGINE_DT > 0) and _G.ENGINE_DT
+			or ((type(dt) == "number" and dt > 0) and dt or 0)
+		local cc = rawget(_G, "CharacterComponent")
+		local hc = rawget(_G, "HealthComponent")
+		local sc = rawget(_G, "ShieldComponent")
+		local sg = rawget(_G, "StateGame")
+		local wm = rawget(_G, "WorldManager")
+		if cc ~= B._cc_ref or hc ~= B._hc_ref or sc ~= B._sc_ref or sg ~= B._sg_ref or wm ~= B._wm_table then
+			pcall(B.install_hooks)
+			B._cc_ref = cc
+			B._hc_ref = hc
+			B._sc_ref = sc
+			B._sg_ref = sg
+		end
 		local state = current_game_state()
 		if not state then
 			if B._session_gl ~= nil then
@@ -1077,13 +1121,16 @@ do
 		if gl ~= B._session_gl then
 			B._session_gl = gl
 			B.reset_session(false)
+			pcall(B.install_hooks)
 		end
-		local real_dt = (type(_G.ENGINE_DT) == "number" and _G.ENGINE_DT > 0) and _G.ENGINE_DT
-			or ((type(dt) == "number" and dt > 0) and dt or 0)
 		B._mission_elapsed = (B._mission_elapsed or 0) + real_dt
 
-		pcall(ensure_hud_registered, state)
-		pcall(step_timers, state, real_dt)
+		if B._hud_id == nil or B._hud_ref ~= state.hud then
+			pcall(ensure_hud_registered, state)
+		end
+		if next(B._timers) ~= nil then
+			pcall(step_timers, state, real_dt)
+		end
 
 		B._hp_scan_acc = (B._hp_scan_acc or 0) + real_dt
 		if B._hp_scan_acc >= 1.0 then

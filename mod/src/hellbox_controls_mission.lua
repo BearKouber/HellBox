@@ -2807,7 +2807,9 @@ do
 	end
 
 	C.tick_mission = function(state, dt)
-		C.install_mission_hooks()
+		if not C._hooks_due or C._hooks_due("mission", dt) then
+			C.install_mission_hooks()
+		end
 		pcall(C._step_mission_fail, state)
 		pcall(C._track_landed_players, state)
 		pcall(C.step_k20_wild_mines, state)

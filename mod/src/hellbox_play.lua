@@ -527,6 +527,7 @@ do
 		CODE_CHUNK_SIZE = 1800,
 		CODE_MAX_CHUNKS = 4,
 		VIP_KEY = "hellbox_cmod_vip",
+		JUGG_KEY = "hellbox_cmod_jugg",
 		RACES = { "bugs", "cyborgs", "illuminates" },
 		WEAPON_FILTER = {
 			specialistweapon = "specialistweapon",
@@ -1012,13 +1013,13 @@ do
 
 		if not lobby or not ok_host then
 			G.inherit_on, G.inherit_play = false, nil
-			G.role, G.eff, G.host_state, G.host_raw, G.host_cmod_cards, G.host_cmod_code, G.host_vip_idx, G.host_name, G.published, G.published_cmod_cards, G.published_cmod_code, G.published_vip_idx = "none", nil, nil, nil, "", "", nil, "", nil, nil, nil, nil
+			G.role, G.eff, G.host_state, G.host_raw, G.host_cmod_cards, G.host_cmod_code, G.host_vip_idx, G.host_jugg_idx, G.host_name, G.published, G.published_cmod_cards, G.published_cmod_code, G.published_vip_idx, G.published_jugg_idx = "none", nil, nil, nil, "", "", nil, nil, "", nil, nil, nil, nil, nil
 
 			return
 		end
 
 		if is_host then
-			G.role, G.eff, G.host_state, G.host_raw, G.host_cmod_hash, G.host_cmod_cards, G.host_cmod_code, G.host_vip_idx, G.host_name = "host", nil, nil, nil, "", "", "", nil, ""
+			G.role, G.eff, G.host_state, G.host_raw, G.host_cmod_hash, G.host_cmod_cards, G.host_cmod_code, G.host_vip_idx, G.host_jugg_idx, G.host_name = "host", nil, nil, nil, "", "", "", nil, nil, ""
 
 			-- 批次 0d：这一局中途换我当房主 → 沿用留着的老房主玩法；不是（回飞船 / 本来就是房主）→ 清掉
 			local gate_i = rawget(_G, "HellBoxRoomGate")
@@ -1075,9 +1076,12 @@ do
 				local now = Application.time_since_launch()
 
 				local ccode, cn, chunks, ccode_sig = CMOD.split_code(scode, now)
-				local vip_s = (not G.off and type(cm) == "table" and tonumber(cm.vip_slot_idx)) and tostring(math.floor(tonumber(cm.vip_slot_idx))) or ""
+				local vip_active = not G.off and type(cm) == "table" and type(cm.param_on) == "function" and cm.param_on("vip_mode") == true
+				local vip_s = (vip_active and tonumber(cm.vip_slot_idx)) and tostring(math.floor(tonumber(cm.vip_slot_idx))) or ""
+				local jugg_active = not G.off and type(cm) == "table" and type(cm.param_on) == "function" and cm.param_on("juggernaut_mode") == true
+				local jugg_s = (jugg_active and tonumber(cm.jugg_slot_idx)) and tostring(math.floor(tonumber(cm.jugg_slot_idx))) or ""
 
-				if text ~= G.published or chash ~= G.published_cmod or ccards ~= G.published_cmod_cards or ccode_sig ~= G.published_cmod_code or vip_s ~= G.published_vip_idx or now >= (G.pub_at or 0) then
+				if text ~= G.published or chash ~= G.published_cmod or ccards ~= G.published_cmod_cards or ccode_sig ~= G.published_cmod_code or vip_s ~= G.published_vip_idx or jugg_s ~= G.published_jugg_idx or now >= (G.pub_at or 0) then
 					local api = lobby_api(lobby)
 
 					if api and type(api.set_data) == "function" then
@@ -1092,6 +1096,7 @@ do
 						end
 
 						pcall(api.set_data, lobby.lobby, CMOD.VIP_KEY, vip_s)
+						pcall(api.set_data, lobby.lobby, CMOD.JUGG_KEY, jugg_s)
 					end
 
 					G.published = text
@@ -1099,6 +1104,7 @@ do
 					G.published_cmod_cards = ccards
 					G.published_cmod_code = ccode_sig
 					G.published_vip_idx = vip_s
+					G.published_jugg_idx = jugg_s
 					G.pub_at = now + 30
 				end
 			end
@@ -1106,7 +1112,7 @@ do
 			return
 		end
 
-		G.role, G.published, G.published_cmod, G.published_cmod_cards, G.published_cmod_code, G.published_vip_idx = "guest", nil, nil, nil, nil, nil
+		G.role, G.published, G.published_cmod, G.published_cmod_cards, G.published_cmod_code, G.published_vip_idx, G.published_jugg_idx = "guest", nil, nil, nil, nil, nil, nil
 		G.inherit_on = false
 
 		local raw, why = lobby_read(lobby, KEY)
@@ -1115,6 +1121,7 @@ do
 		local cc, _ = lobby_read(lobby, CMOD.CARDS_KEY)
 		local ccode_in = CMOD.read_code(lobby, lobby_read)
 		local vip_in, _ = lobby_read(lobby, CMOD.VIP_KEY)
+		local jugg_in, _ = lobby_read(lobby, CMOD.JUGG_KEY)
 		local rn, _ = lobby_read(lobby, "name")
 
 		if type(rn) ~= "string" or rn == "" then
@@ -1128,6 +1135,7 @@ do
 		G.host_cmod_cards = type(cc) == "string" and cc or ""
 		G.host_cmod_code = type(ccode_in) == "string" and ccode_in or ""
 		G.host_vip_idx = tonumber(vip_in)
+		G.host_jugg_idx = tonumber(jugg_in)
 		G.host_name = tostring(rn or ""):gsub("[\r\n]+", " "):match("^%s*(.-)%s*$") or ""
 
 		if why then
@@ -1472,6 +1480,7 @@ do
 		local world = state.world_proxy and state.world_proxy:get_world()
 		local pw = world and World.physics_world(world) or nil
 		local at = pos
+		local found_ground = false
 		if world and pw and SpatialSpawnUtlity and SpatialSpawnUtlity.generate_points_in_donut then
 			local pts = SpatialSpawnUtlity.generate_points_in_donut(pos, 2.5, 7, 360, Quaternion.identity(), 6, 1, world)
 			if type(pts) == "table" then
@@ -1479,8 +1488,21 @@ do
 					local gz = drop_ground(pw, p)
 					if gz ~= nil then
 						at = Vector3(p.x, p.y, gz + DROP_LIFT)
+						found_ground = true
 						break
 					end
+				end
+			end
+		end
+		if pw and not found_ground then
+			local gz0 = drop_ground(pw, pos)
+			if gz0 ~= nil then
+				at = Vector3(pos.x, pos.y, gz0 + DROP_LIFT)
+				found_ground = true
+			elseif type(pos) == "table" or type(pos) == "userdata" then
+				local pz = tonumber(pos.z)
+				if pz ~= nil and (pz <= GROUND_MIN or pz >= GROUND_MAX) then
+					return false
 				end
 			end
 		end
@@ -1488,9 +1510,10 @@ do
 		return true
 	end
 
-	-- ------------------------------------------------------------ Boss 入侵（难度 ≥ N12 每击杀 200 敌人出现阵营 Boss；需开多人）
+	-- ------------------------------------------------------------ Boss 入侵（难度 ≥ N12 每击杀 200 敌人出现阵营 Boss；默认原血量 30%）
 	local BOSS_MIN_DIFF = 12
 	local BOSS_KILL_STEP = 200
+	local BOSS_DEFAULT_HP_MULT = 0.3
 	local BOSS_INFO = {
 		bugs = { unit = "characters/bug_boss/bug_boss", pkg = "resource_packages/race_bugs_boss",
 			enemy_type = "bug_boss", label = "HIVE LORD" },
@@ -1856,7 +1879,7 @@ do
 			return false
 		end
 
-		local hp_mult = type(bs.hp_mult) == "number" and bs.hp_mult or 1.0
+		local hp_mult = type(bs.hp_mult) == "number" and bs.hp_mult or BOSS_DEFAULT_HP_MULT
 
 		if math.abs(hp_mult - 1.0) > 0.01 then
 			local applied = false
@@ -2155,7 +2178,31 @@ do
 				label = string.format("%s (+%d)", label, #bosses - max_bars)
 			end
 
-			hd_gui:text(label, Vector3(w * 0.5 - 110, y - 16, 1), Color(255, 255, 220, 120))
+			local half_w = nil
+			local ui_scale = (type(hd_gui.ui_scale) == "number" and hd_gui.ui_scale > 0) and hd_gui.ui_scale or 1
+			if type(hd_gui.get_text_extents) == "function" then
+				local ok_e, tw = pcall(hd_gui.get_text_extents, hd_gui, label)
+				if ok_e and type(tw) == "number" and tw == tw and tw > 0 then
+					half_w = (tw * 0.5) / ui_scale
+				end
+			end
+			if half_w == nil and type(Gui) == "table" and type(Gui.text_extents) == "function"
+				and hd_gui.gui and type(hd_gui.current_font) == "table"
+				and hd_gui.current_font.font and hd_gui.current_font.font_size then
+				local fs = hd_gui.current_font.font_size * (hd_gui.ignore_size_scale and 1 or ui_scale)
+				local ok_g, vmin, vmax = pcall(Gui.text_extents, hd_gui.gui, label, hd_gui.current_font.font, fs)
+				if ok_g and vmin and vmax then
+					local mid = (vmin.x + vmax.x) * 0.5
+					if mid == mid then
+						half_w = mid / ui_scale
+					end
+				end
+			end
+			if half_w == nil then
+				half_w = #label * 4.5
+			end
+
+			hd_gui:text(label, Vector3(w * 0.5 - half_w, y - 16, 1), Color(255, 255, 220, 120))
 			state.hud:draw_health_bar(dt or 0, hd_gui, ui_st, item.hs, pos, 1, "boss", true, nil, true)
 		end
 	end
@@ -2310,7 +2357,7 @@ do
 				kill_step = kill_step,
 				trigger = (type(bp) == "table" and bp.trigger) or "kills",
 				rush = (type(bp) == "table" and bp.rush == true) or false,
-				hp_mult = (type(bp) == "table" and type(bp.hp) == "number" and bp.hp) or 1.0,
+				hp_mult = (type(bp) == "table" and type(bp.hp) == "number" and bp.hp) or BOSS_DEFAULT_HP_MULT,
 				on_demand_only = rawget(gl, "_hb_boss_ondemand") == true,
 				pending = 0,
 				spawned = 0,
@@ -2351,12 +2398,12 @@ do
 		if type(bp) == "table" then
 			bs.trigger = bp.trigger or "kills"
 			bs.rush = bp.rush == true
-			bs.hp_mult = type(bp.hp) == "number" and bp.hp or 1.0
+			bs.hp_mult = type(bp.hp) == "number" and bp.hp or BOSS_DEFAULT_HP_MULT
 			bs.on_demand_only = false
 		else
 			bs.trigger = "kills"
 			bs.rush = false
-			bs.hp_mult = 1.0
+			bs.hp_mult = BOSS_DEFAULT_HP_MULT
 		end
 
 		-- 补设延迟初始化健康组件的 Boss 血量倍率

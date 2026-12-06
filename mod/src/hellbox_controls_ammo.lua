@@ -284,10 +284,12 @@ do
 		if rawget(cls, mark) then return true end
 		local orig_um = cls.update_masters
 		cls.update_masters = function(self, entities, dt, ...)
-			local on = C.on("k10_empty_swap_on", false)
-			local state = on and C.current_game_state() or nil
+			if not C.on("k10_empty_swap_on", false) or type(entities) ~= "table" then
+				return orig_um(self, entities, dt, ...)
+			end
+			local state = C.current_game_state()
 			local tracked = nil
-			if on and type(entities) == "table" then
+			if true then
 				for u, ctx in pairs(entities) do
 					local st = type(ctx) == "table" and ctx.state or nil
 					if type(st) == "table" and (tonumber(st.rounds) or 0) > 0 and not st.is_reloading then
@@ -344,10 +346,12 @@ do
 		if rawget(bc, "_hb_ctl_ammo_bc_um") then return true end
 		local orig_um = bc.update_masters
 		bc.update_masters = function(self, entities, dt, ...)
-			local on = C.on("k10_empty_swap_on", false)
-			local state = on and C.current_game_state() or nil
+			if not C.on("k10_empty_swap_on", false) or type(entities) ~= "table" then
+				return orig_um(self, entities, dt, ...)
+			end
+			local state = C.current_game_state()
 			local tracked = nil
-			if on and type(entities) == "table" then
+			if true then
 				for u, ctx in pairs(entities) do
 					local st = type(ctx) == "table" and ctx.state or nil
 					if type(st) == "table" then
@@ -390,10 +394,12 @@ do
 		if rawget(ac, "_hb_ctl_ammo_ac_um") then return true end
 		local orig_um = ac.update_masters
 		ac.update_masters = function(self, entities, dt, ...)
-			local on = C.on("k10_empty_swap_on", false)
-			local state = on and C.current_game_state() or nil
+			if not C.on("k10_empty_swap_on", false) or type(entities) ~= "table" then
+				return orig_um(self, entities, dt, ...)
+			end
+			local state = C.current_game_state()
 			local fired = nil
-			if on and type(entities) == "table" then
+			if true then
 				local dtv = (type(dt) == "number" and dt > 0) and dt or 0
 				for u, ctx in pairs(entities) do
 					local st = type(ctx) == "table" and ctx.state or nil
@@ -979,8 +985,11 @@ do
 						end
 					end
 				end
+				if not watch_cluster then
+					return orig_um(self, entities, dt, ...)
+				end
 				local r = { pcall(orig_um, self, entities, dt, ...) }
-				if r[1] and watch_cluster then
+				if r[1] then
 					for i = 1, #watch_cluster do
 						local w = watch_cluster[i]
 						if w.st.has_exploded == true and not w.st._hb_k11_cluster_queued then
@@ -1040,7 +1049,9 @@ do
 	end
 
 	C.tick_ammo = function(state, dt)
-		C.install_ammo_hooks()
+		if not C._hooks_due or C._hooks_due("ammo", dt) then
+			C.install_ammo_hooks()
+		end
 		pcall(C.sync_k11_grenade_cap, state)
 		pcall(C._step_k11_cluster, state)
 		if not C.on("k10_empty_swap_on", false) then

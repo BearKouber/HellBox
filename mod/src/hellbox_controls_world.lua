@@ -1095,7 +1095,9 @@ do
 		end
 
 		C.tick_world = function(state, dt)
-			C.install_world_hooks()
+			if not C._hooks_due or C._hooks_due("world", dt) then
+				C.install_world_hooks()
+			end
 			if type(state) ~= "table" or state.generated_level == nil then return end
 			C.step_k25_gravity(state)
 			C.step_k25_hazards(state, dt)

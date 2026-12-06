@@ -310,6 +310,23 @@ do
 			return
 		end
 
+		-- 2026-12-06 防客机镜像串房：玩家以房主开房（非局中换房主沿用）时，若 data-live.txt 残留着上一局当客机写的 guest_mirror=1，
+		-- 严禁把旧房主的 VIP/玩法参数当成自己房主配置套用，先按原版等待客户端重写房主自己的配置。
+		local mirror_blocked = (not guest) and (not inherit) and data.guest_mirror == "1"
+
+		if mirror_blocked ~= (G.guest_mirror_blocked or false) then
+			G.guest_mirror_blocked = mirror_blocked
+
+			if rawget(_G, "HellBoxLog") then
+				HellBoxLog("data_live", mirror_blocked and "检测到残留客机镜像（guest_mirror=1），房主端已忽略以免串入旧房间修正参数"
+					or "房主配置已刷新", "INFO")
+			end
+		end
+
+		if mirror_blocked then
+			data = { seq = data.seq }
+		end
+
 		local raw_copy = {}
 
 		for k, v in pairs(data) do

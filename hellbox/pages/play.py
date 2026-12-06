@@ -72,7 +72,7 @@ class ModeCell(ui.Clickable):
             if on_delete is not None:
                 self.icons.append(ui.TrashButton(self, on_delete, size=24, compact=True, tip="删掉这张卡"))
         else:
-            self.setCursor(Qt.CursorShape.ArrowCursor)
+            self.setCursor(Qt.CursorShape.PointingHandCursor if self.command is not None else Qt.CursorShape.ArrowCursor)
             if on_save is not None:
                 self.icons.append(ui.SaveButton(self, on_save, size=24))
         ui.hover_help(self, lambda: self.title, lambda: self.hint(self))
@@ -93,7 +93,7 @@ class ModeCell(ui.Clickable):
             self.selected, self.tag = selected, tag
             self.set_enabled(enabled)
             if self.locked:
-                self.setCursor(Qt.CursorShape.ArrowCursor)
+                self.setCursor(Qt.CursorShape.PointingHandCursor if (enabled and self.command is not None) else Qt.CursorShape.ArrowCursor)
             self.update()
 
     def paintEvent(self, _e):
@@ -102,7 +102,10 @@ class ModeCell(ui.Clickable):
                 # 2026-12-04（批次 0c）：灰掉时开着的卡仍带一点绿（灰绿），和关着的灰卡分得清
                 fill = ui.DISABLED_ON if self.selected else ui.DISABLED
             elif self.locked:
-                fill = ui.MINT if self.selected else ui.INSET
+                if self.command is not None and self.hovered:
+                    fill = ui.MINT_HOVER if self.selected else ui.PLAIN_HOVER
+                else:
+                    fill = ui.MINT if self.selected else ui.INSET
             elif self.selected:
                 fill = ui.MINT_HOVER if self.hovered else ui.MINT
             else:
@@ -138,8 +141,6 @@ class ModeCell(ui.Clickable):
                            QFontMetrics(tf).elidedText(tag_s, Qt.TextElideMode.ElideRight, tag_w))
 
     def mouseReleaseEvent(self, e):
-        if self.locked:
-            return
         if e.button() == Qt.MouseButton.LeftButton and self.enabled and self.command and self.rect().contains(e.position().toPoint()):
             self.command(self.key)
 
@@ -175,7 +176,7 @@ class PlayPage(Page):
         "off_boots": "自带心肺加速器（体力不消耗），但怪物打你的伤害 +50%。只对安装了 HellBox 的玩家有效。",
         "off_wga": "你打到队友：队友照样受伤，同样大小的伤害也会打回你自己身上。只对安装了 HellBox 的玩家有效。",
         "off_boss_invasion": "在难度 ≥ N12 的普通关卡中，全队每击杀 200 名敌人就会刷出一只对应阵营的 Boss（虫族 / 生化人 / 光能者），并在小地图显示 Boss 图标与血条。联机需先在「联机」页开启 13 人房间。",
-        "off_better_gear_balance": "开启武器、背包、载具、炮台、战备与天赋的全面平衡重做，并解锁 6 项新增专属天赋与 4 项原版天赋增强（含更新后的阵地核心）；可与下方「更自由的战备选择」及各类修正参数自由叠加，受房间门禁保护。",
+        "off_better_gear_balance": "开启武器、背包、载具、炮台、战备与天赋的全面平衡重做，并解锁 6 项新增专属天赋与 4 项原版天赋增强（含太刀挥砍命中全部敌方目标、阵地核心防御塔无限使用且冷却正常）；可与下方「更自由的战备选择」及各类修正参数自由叠加，受房间门禁保护。",
     }
 
     def build(self):
@@ -248,6 +249,10 @@ class PlayPage(Page):
         self.cm_btn_more = ui.Button(None, "更多修正参数", self._cm_more, **seg)
         c2.head_lay.addSpacing(6)
         c2.head_lay.addWidget(self.cm_btn_more, 0, VC)
+        self.cm_btn_guest_detail = ui.Button(None, "查看详细参数", self._open_guest_room_detail, kind="accent", **seg)
+        self.cm_btn_guest_detail.setVisible(False)
+        c2.head_lay.addSpacing(6)
+        c2.head_lay.addWidget(self.cm_btn_guest_detail, 0, VC)
 
         # 分头行动（从联机页挪进修正参数顶部）
         self.split_var = ui.Var(pm.split_on(self.cfg))
@@ -594,37 +599,152 @@ class PlayPage(Page):
         self.sync()
         self.app.say(T("已存到我的卡片库：「{0}」。", tr(item["name"])), "ok")
 
-    def _rebuild_guest_cards(self, ginfo):
-        cards = self._guest_host_cards(ginfo)
+    def _guest_card_hint(self, card):
+        if card.get("official_note"):
+            return card["official_note"]
+        lines = card.get("preview_lines") or []
+        if lines:
+            sep = tr("；")
+            head = sep.join(lines[:5])
+            cnt = card.get("item_count") or len(lines)
+            if cnt > 5:
+                return head + T("（共 {0} 项，点击卡片查看全部详细数值）", cnt)
+            return head + tr("（点击卡片查看详细数值）")
+        return tr(card.get("desc") or "") + tr("（点击卡片查看详情）")
+
+    def _open_guest_card_detail(self, card):
+        from pages import custom_modifiers as cm
+        from pages.modifier_dialogs import HostModifierDetailDialog
+        from pages import mod_registry as mr
+
+        payload = card.get("payload")
+        sections = card.get("sections") or []
+        scope = cm.modifier_scope(payload) if payload else ""
+        rating = mr.calc_rating(payload) if payload else None
+        cname = tr(card.get("name") or "") or tr("修正参数")
+        subtitle = card.get("official_note") or tr(card.get("desc") or "")
+        on_save = self._guest_card_on_save(card)
+        extra_note = ""
+        if not sections and not payload:
+            extra_note = tr("此卡的独立分享码因房间同步长度限制未随卡片附带，可点右上角「查看详细参数」查看本局完整生效配置。")
+        HostModifierDetailDialog(
+            self.app,
+            T("修正参数详情 · {0}", cname),
+            sections,
+            subtitle=subtitle,
+            scope=scope,
+            rating=rating,
+            share_code=card.get("code") or "",
+            on_save=on_save,
+            extra_note=extra_note,
+        ).exec()
+
+    def _open_guest_room_detail(self):
+        from pages.modifier_dialogs import HostModifierDetailDialog
+
+        details = getattr(self, "_guest_details", None)
+        if not isinstance(details, dict):
+            return
+        ginfo = self._guest_info()
+        hname = ginfo.get("host_name") or ""
+        title = T("房主「{0}」房间参数详情", hname) if hname else tr("房主房间参数详情")
+        HostModifierDetailDialog(
+            self.app,
+            title,
+            details.get("all_sections") or [],
+            subtitle=tr("以下为本局从房主同步并生效的全部玩法开关、修正参数与属性数值修改明细。"),
+            scope=details.get("scope") or "",
+            rating=details.get("rating"),
+            cards=details.get("cards") or [],
+            share_code=details.get("share_code") or "",
+        ).exec()
+
+    def _rebuild_guest_cards(self, ginfo, host_rule=None):
+        from pages import custom_modifiers as cm
+
+        rule_sig = tuple(sorted((host_rule or {}).items())) if isinstance(host_rule, dict) else ()
+        hp = ginfo.get("host_play") or {}
+        fl = ginfo.get("follow") or {}
         sig = (
             ginfo.get("host_hb"),
-            tuple((c["id"], c["name"], c["desc"], c.get("code", "")) for c in cards),
+            ginfo.get("plain_room"),
+            ginfo.get("host_cam"),
+            ginfo.get("host_cmod_cards_raw") or "",
+            ginfo.get("host_cmod_code") or "",
+            tuple(sorted(fl.items())),
+            (hp.get("custom"), hp.get("cond"), tuple(hp.get("events") or ()), hp.get("env")),
+            rule_sig,
             tuple(it["id"] for it in self.cm_items),
         )
-        if sig == self._guest_sig:
-            return len(cards)
+        if sig == self._guest_sig and isinstance(getattr(self, "_guest_details", None), dict):
+            return self._guest_details
         self._guest_sig = sig
+        details = cm.resolve_guest_room_details(
+            ginfo, host_rule=host_rule, local_items=self.cm_items,
+            official_notes=self.OFFICIAL_FULL, lo_name_fn=self._lo_name,
+        )
+        self._guest_details = details
         ui.clear_layout(self.guest_cm_lay)
         if not ginfo.get("host_hb"):
             self.guest_cm_lay.addWidget(ui.text(
                 None, "房主没装 HellBox，本局按原版游玩。", muted=True, size=9))
-            return 0
-        if not cards:
+            return details
+        cards = details["cards"]
+        has_mods = bool(details["merged_sections"])
+        if not cards and not has_mods:
             self.guest_cm_lay.addWidget(ui.text(
                 None, "房主没有开启任何修正参数（按原版游玩）。", muted=True, size=9))
-            return 0
+            return details
+
         cells = []
         for card in cards:
             on_save = self._guest_card_on_save(card)
+            preview_desc = tr("；").join(card["preview_lines"][:2]) if card["preview_lines"] else card["desc"]
+            tag_txt = T("点看详情 · {0} 项", card["item_count"]) if card["item_count"] > 0 else tr("点看详情")
             cell = ModeCell(
-                card["id"], card["name"], card["desc"], None,
-                lambda c, d=card["desc"]: tr(self.OFFICIAL_FULL.get(c.key) or d),
+                card["id"], card["name"], preview_desc,
+                lambda _k, c=card: self._open_guest_card_detail(c),
+                lambda _cell, c=card: self._guest_card_hint(c),
                 on_save=on_save, locked=True,
             )
-            cell.set_state(True, True, "")
+            cell.set_state(True, True, tag_txt)
             cells.append(cell)
-        self.guest_cm_lay.addWidget(ui.FlowGrid(cells))
-        return len(cards)
+
+        if details["has_unlinked_data"] and has_mods:
+            extra_title = tr("房主数据 / 难度修改") if not cards else tr("完整生效参数（含数据/难度修改）")
+            extra_desc = tr("；").join(cm.preview_section_lines(details["merged_sections"], limit=2))
+            extra_tag = T("点看详情 · {0} 项", details["mod_items_count"])
+            extra_cell = ModeCell(
+                "_guest_merged_data", extra_title, extra_desc,
+                lambda _k: self._open_guest_room_detail(),
+                lambda _cell: tr("点击查看房主本局所有开启的修正参数、数据修改与精确数值明细。"),
+                locked=True,
+            )
+            extra_cell.set_state(True, True, extra_tag)
+            cells.append(extra_cell)
+
+        if cells:
+            self.guest_cm_lay.addWidget(ui.FlowGrid(cells))
+
+        # 客机参数修改速览盒：进房无需点开弹窗也能一眼看到房主改了哪些具体数值
+        preview_lines = cm.preview_section_lines(details["merged_sections"], limit=6)
+        if preview_lines:
+            sum_box = ui.Box(None, fill=ui.PANEL, border=2, shadow=2, pad=(10, 8, 10, 8))
+            sum_box.lay.addWidget(ui.line(
+                ui.Label("房主参数修改速览", font=ui.f_zh(9, True), fg=ui.INK),
+                8,
+                ui.Label(T("共 {0} 项详细修改", details["total_items"]), font=ui.f_zh(8, True), fg=ui.MUTED),
+                "<>",
+                ui.Button(None, "展开全部明细", self._open_guest_room_detail, font=ui.f_zh(8, True), padx=8, pady=1, shadow=2),
+            ))
+            sum_box.lay.addSpacing(4)
+            body_txt = "\n".join("· " + ln for ln in preview_lines)
+            if details["mod_items_count"] > len(preview_lines):
+                body_txt += "\n" + T("… 还有 {0} 项，点击卡片或「展开全部明细」查看完整对比", details["mod_items_count"] - len(preview_lines))
+            sum_box.lay.addWidget(ui.Label(body_txt, font=ui.f_zh(9), fg=ui.INK, wrap=True))
+            self.guest_cm_lay.addWidget(sum_box)
+
+        return details
 
     # ------------------------------------------------------------ 武装配置
     LO_NAMES = (
@@ -1072,6 +1192,11 @@ class PlayPage(Page):
             self.split_follow.set_text(tr("房主：开") if on_sp else tr("房主：关"))
 
         # ---- 修正参数卡区：客机只读 vs 房主编辑
+        host_rule = None
+        if guest:
+            lo_st = hl.read_status()
+            host_rule = hl.parse_rule((lo_st.get("host_rule") or lo_st.get("rule") or "").strip())
+
         self.cm_btn_random.setVisible(not guest)
         self.cm_btn_import.setVisible(not guest)
         self.cm_box.setVisible(not guest)
@@ -1081,19 +1206,28 @@ class PlayPage(Page):
         if guest:
             hname = ginfo["host_name"]
             if hname:
-                btext = T("你在「{0}」的房间：这一页照房主的来，只能看。你自己的卡和设置都没丢，回到自己当房主时照旧。", hname)
+                btext = T("你在「{0}」的房间：这一页照房主的来，只能看（点卡片或「查看详细参数」可查具体数值）。你自己的卡和设置都没丢，回到自己当房主时照旧。", hname)
             else:
-                btext = tr("你在别人的房间：这一页照房主的来，只能看。你自己的卡和设置都没丢，回到自己当房主时照旧。")
+                btext = tr("你在别人的房间：这一页照房主的来，只能看（点卡片或「查看详细参数」可查具体数值）。你自己的卡和设置都没丢，回到自己当房主时照旧。")
             self.guest_banner.lab.config(text=btext)
-            n_host = self._rebuild_guest_cards(ginfo)
+            details = self._rebuild_guest_cards(ginfo, host_rule=host_rule)
+            n_host = len(details.get("cards") or ())
+            n_items = int(details.get("mod_items_count") or 0)
+            has_detail = bool(ginfo.get("host_hb") and details.get("all_sections"))
+            self.cm_btn_guest_detail.setVisible(has_detail)
             if self.mod_card.note_lab is not None:
                 if not ginfo["host_hb"]:
                     self.mod_card.note_lab.config(text=tr("房主没装 HellBox"))
+                elif n_host and n_items:
+                    self.mod_card.note_lab.config(text=T("房主开了 {0} 张 · 共 {1} 项修改", n_host, n_items))
+                elif n_items:
+                    self.mod_card.note_lab.config(text=T("房主改了 {0} 项数据", n_items))
                 elif n_host:
                     self.mod_card.note_lab.config(text=T("房主开了 {0} 张", n_host))
                 else:
                     self.mod_card.note_lab.config(text=tr("房主未开启"))
         else:
+            self.cm_btn_guest_detail.setVisible(False)
             boss_ok = self._boss_allowed()
             # 13 人房关闭时自动取消开启中的 Boss 卡
             boss_changed = False
@@ -1120,11 +1254,8 @@ class PlayPage(Page):
                     cell.set_state(bool(it.get("enabled")), True, tag)
 
         # ---- 武装配置卡：客机只读 Follow vs 房主下拉
-        host_rule = None
         host_better = False
         if guest:
-            lo_st = hl.read_status()
-            host_rule = hl.parse_rule((lo_st.get("host_rule") or lo_st.get("rule") or "").strip())
             hp = ginfo.get("host_play") or {}
             host_better = ("better_loadout" in (hp.get("events") or ())) or bool(
                 host_rule and (host_rule.get("sidearm") or host_rule.get("grenade"))

@@ -119,8 +119,8 @@ class MechanicsEditor:
             self._slider(plist, "boss_max", "同场上限", [1, 2, 3],
                          lambda v: T("最多 {0} 只", v), "场上同时存活的入侵 Boss 数量上限。")
             self._slider(plist, "boss_hp", "Boss 血量倍率",
-                         [0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0],
-                         lambda v: f"×{v:g}", "入侵 Boss 的生命值独立缩放倍率。")
+                         [0.15, 0.3, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0],
+                         lambda v: f"×{v:g}", "入侵 Boss 的生命值独立缩放倍率（默认 ×0.3，即原血量的 30%）。")
 
         # ---- 命中补给
         plist.section("命中补给 & 精准打击")

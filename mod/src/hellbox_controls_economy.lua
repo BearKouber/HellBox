@@ -34,9 +34,10 @@ do
 
 		C.K27_EXEMPT_WEAPONS = {
 			rep80 = true, rep_80 = true, heal_beam = true, wep_heal_beam = true,
+			repairtool = true, wep_repairtool_01 = true, wep_repairtool = true,
 			rec6 = true, rec_6 = true, demolisher = true, satchelcharge = true, wep_satchelcharge = true,
 			saber = true, sword = true,
-			arc_thrower = true, arc_shotgun = true, wep_arc = true,
+			arc_thrower = true, arc_shotgun = true, wep_arc = true, wep_arcrifle = true, wep_arcshotgun = true,
 			eat17 = true, eat_17 = true, wep_law_01 = true,
 			mgx42 = true, mgx_42 = true, wep_mg_02 = true,
 		}
@@ -182,6 +183,23 @@ do
 			if ws.infinite_ammo == true or (type(winfo) == "table" and winfo.infinite_ammo == true) then
 				return true
 			end
+			-- 一次性/不可换弹武器（如 EAT-17、MGX-42）强制豁免，防止其固定 num_mags 锁死弹药拾取
+			if ws.not_reloadable == true or (type(winfo) == "table" and (winfo.not_reloadable == true
+				or (type(winfo.attributes) == "table" and winfo.attributes.not_reloadable == true))) then
+				return true
+			end
+			-- 组件级兜底豁免：治疗射线（REP-80）/ 电弧武器 / 激光散热武器（受 exempt_laser 开关控制）
+			local ea = rawget(_G, "EntityAux")
+			if type(ea) == "table" and type(ea.has_component) == "function" then
+				local ok_hb, has_hb = pcall(ea.has_component, w_unit, "healbeam")
+				if ok_hb and has_hb then return true end
+				local ok_ac, has_ac = pcall(ea.has_component, w_unit, "arcweapon")
+				if ok_ac and has_ac then return true end
+				if exempt_laser then
+					local ok_bm, has_bm = pcall(ea.has_component, w_unit, "beamweapon")
+					if ok_bm and has_bm then return true end
+				end
+			end
 			local nm = C._econ_weapon_key(w_unit)
 			for key in pairs(C.K27_EXEMPT_WEAPONS) do
 				if string.find(nm, key, 1, true) then return true end
@@ -199,6 +217,51 @@ do
 			local max_m = tonumber(ws.magazines_max) or (type(winfo) == "table" and tonumber(winfo.magazines_max)) or 0
 			if max_m <= 0 then return true end
 			return false
+		end
+
+		-- 计算武器有效备弹匣数；对需背弹药包协作装填的支援武器（RL-112 / MLS-4X），原版 ws.num_mags 恒为 1 不扣减，
+		-- 仅当身上背的是弹药类背包（ammo_backpack 组件或 *_backpack 弹药包路径）时检查其 num_uses，
+		-- 绝不把跳包/无人机/护盾包的 num_uses 误当成导弹备弹；未背弹药包时返回 nil 豁免，避免锁死主武器弹药拾取。
+		C._k27_weapon_reserve_mags = function(inv_state, w_unit, ws, winfo)
+			local is_assisted = (ws.assisted_reload == true)
+				or (type(winfo) == "table" and type(winfo.attributes) == "table" and winfo.attributes.assisted_reload == true)
+			if is_assisted then
+				local bp = type(inv_state) == "table" and inv_state.backpack or nil
+				if bp and C.unit_alive(bp) then
+					local ea = rawget(_G, "EntityAux")
+					local is_ammo_bp = false
+					if type(ea) == "table" and type(ea.has_component) == "function" then
+						local ok_c, has_c = pcall(ea.has_component, bp, "ammo_backpack")
+						if ok_c and has_c then is_ammo_bp = true end
+					end
+					if not is_ammo_bp then
+						local bkey = C._econ_weapon_key(bp)
+						if bkey:find("rpg_backpack", 1, true) or bkey:find("commando_backpack", 1, true)
+							or bkey:find("missile_backpack", 1, true) or bkey:find("ammo_backpack", 1, true) then
+							is_ammo_bp = true
+						end
+					end
+					if is_ammo_bp then
+						local bst = nil
+						if type(ea) == "table" and type(ea.state_master_interface) == "function" then
+							local ok_b, st = pcall(ea.state_master_interface, bp, "backpack")
+							if ok_b and type(st) == "table" then bst = st end
+						end
+						if not bst and type(ea) == "table" and type(ea.state_master) == "function" then
+							local ok_b, st = pcall(ea.state_master, bp, "backpack")
+							if ok_b and type(st) == "table" then bst = st end
+						end
+						if not bst and type(bp) == "table" and type(bp._backpack_state) == "table" then
+							bst = bp._backpack_state
+						end
+						if type(bst) == "table" and type(bst.num_uses) == "number" then
+							return bst.num_uses
+						end
+					end
+				end
+				return nil -- 未背对应弹药包（或背的是跳包/护盾/无人机）：不计入备弹阻塞
+			end
+			return tonumber(ws.num_mags) or tonumber(ws.magazines) or 0
 		end
 
 		-- E187 + E190 + E195 挂钩 InventoryComponent（链式包装，兼容 better_gear.lua:887-906）
@@ -228,10 +291,12 @@ do
 								local ws = C._econ_weapon_state(w_u)
 								local winfo = C._econ_weapon_info(w_u)
 								if ws and not C._k27_is_weapon_exempt(w_u, ws, winfo, exempt_laser) then
-									checked_any = true
-									local cur_m = tonumber(ws.num_mags) or tonumber(ws.magazines) or 0
-									if cur_m > 0 then
-										return true -- 还有备弹，不许补给！
+									local cur_m = C._k27_weapon_reserve_mags(inv_state, w_u, ws, winfo)
+									if cur_m ~= nil then
+										checked_any = true
+										if cur_m > 0 then
+											return true -- 还有备弹，不许补给！
+										end
 									end
 								end
 							end
@@ -1021,7 +1086,9 @@ do
 		end
 
 		C.tick_economy = function(state, dt)
-			C.install_economy_hooks()
+			if not C._hooks_due or C._hooks_due("economy", dt) then
+				C.install_economy_hooks()
+			end
 			if type(state) ~= "table" or state.generated_level == nil then return end
 			C.step_k28_solo_bank(state)
 			C.step_k28_samples_and_obj(state)

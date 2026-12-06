@@ -5,7 +5,7 @@
 """
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import QDialog, QPlainTextEdit, QVBoxLayout
+from PySide6.QtWidgets import QDialog, QFrame, QPlainTextEdit, QScrollArea, QVBoxLayout, QWidget
 
 import ui
 from pages import custom_modifiers as cm
@@ -383,3 +383,169 @@ class RandomGameplayDialog(_BaseDialog):
         else:
             self.result_data = (self.cur_meta, self.cur_payload)
         self.accept()
+
+
+class HostModifierDetailDialog(_BaseDialog):
+    """客机查看房主房间或单张修正参数卡的完整详细参数弹窗（可滚动、分组清晰、支持复制与保存）。"""
+
+    def __init__(self, parent, title, sections, subtitle="", scope="", rating=None,
+                 cards=None, share_code="", on_save=None, extra_note=""):
+        super().__init__(parent, title, fill=ui.SKY, min_w=620)
+        self.box.setMaximumWidth(ui.px(760))
+        self._title = title
+        self._sections = list(sections or [])
+        self._subtitle = subtitle or ""
+        self._cards = list(cards or [])
+        self._share_code = (share_code or "").strip()
+        self._on_save = on_save
+
+        # 顶部标签栏：作用域 + 难度/混乱度 + 改动项总数
+        meta_parts = []
+        self._scope_text = ""
+        if scope == "team":
+            self._scope_text = tr("全队（房主定）")
+            meta_parts.append(ui.Tag(None, "全队（房主定）", fill=ui.MINT, font=ui.f_zh(8, True)))
+        elif scope == "multi":
+            self._scope_text = tr("需 13 人房")
+            meta_parts.append(ui.Tag(None, "需 13 人房", fill=ui.YELLOW, font=ui.f_zh(8, True)))
+        elif scope == "self":
+            self._scope_text = tr("客机也要装")
+            meta_parts.append(ui.Tag(None, "客机也要装", fill=ui.SKY, font=ui.f_zh(8, True)))
+
+        self._rating_text = ""
+        if isinstance(rating, (tuple, list)) and len(rating) == 2 and (rating[0] or rating[1]):
+            self._rating_text = T("难度 {0}/5 · 混乱度 {1}/5", rating[0], rating[1])
+            if meta_parts:
+                meta_parts.append(6)
+            meta_parts.append(ui.Tag(None, self._rating_text, fill=ui.PANEL, font=ui.f_zh(8, True)))
+
+        total_n = cm.count_section_items(self._sections)
+        if meta_parts:
+            meta_parts.append(6)
+        meta_parts.append(ui.Tag(None, T("共 {0} 项修改", total_n), fill=ui.YELLOW, font=ui.f_zh(8, True)))
+        self.box.lay.addWidget(ui.line(*meta_parts))
+
+        if self._subtitle:
+            self.box.lay.addSpacing(6)
+            self.box.lay.addWidget(ui.Label(self._subtitle, font=ui.f_zh(9), fg=ui.MUTED, wrap=True))
+
+        if self._cards:
+            cnames = [tr(c.get("name") or "") for c in self._cards if c.get("name")]
+            if cnames:
+                self.box.lay.addSpacing(6)
+                self.box.lay.addWidget(ui.Label(
+                    T("已启用卡片（{0}）：{1}", len(cnames), tr("、").join(cnames)),
+                    font=ui.f_zh(9, True), fg=ui.INK, wrap=True,
+                ))
+
+        if extra_note:
+            self.box.lay.addSpacing(6)
+            self.box.lay.addWidget(ui.Label(extra_note, font=ui.f_zh(9), fg=ui.MUTED, wrap=True))
+
+        self.box.lay.addSpacing(8)
+
+        # 可滚动分组参数清单
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setMinimumHeight(ui.px(180))
+        scroll.setMaximumHeight(ui.px(440))
+        scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+
+        content = QWidget()
+        content.setStyleSheet("background: transparent;")
+        clay = QVBoxLayout(content)
+        clay.setContentsMargins(0, 0, 6, 0)
+        clay.setSpacing(8)
+
+        if not self._sections:
+            empty_box = ui.Box(None, fill=ui.PANEL, border=2, shadow=2, pad=(12, 10, 12, 10))
+            empty_box.lay.addWidget(ui.Label(
+                "未解析到具体参数条目（可能因房主卡片分享码超长被省略，可点「查看详细参数」查看房间总生效配置）。",
+                font=ui.f_zh(9), fg=ui.MUTED, wrap=True,
+            ))
+            clay.addWidget(empty_box)
+        else:
+            for sec in self._sections:
+                items = sec.get("items") or []
+                if not items:
+                    continue
+                sbox = ui.Box(None, fill=ui.PANEL, border=2, shadow=2, pad=(10, 8, 10, 8))
+                sbox.lay.addWidget(ui.line(
+                    ui.Tag(None, sec["title"], fill=sec.get("color") or ui.SKY, font=ui.f_zh(9, True)),
+                    8,
+                    ui.Label(T("{0} 项", len(items)), font=ui.f_zh(8, True), fg=ui.MUTED),
+                ))
+                sbox.lay.addSpacing(4)
+
+                last_grp = None
+                for it in items:
+                    grp = (it.get("group") or "").strip()
+                    if grp and grp != last_grp:
+                        if last_grp is not None:
+                            sbox.lay.addSpacing(4)
+                        sbox.lay.addWidget(ui.Label(grp, font=ui.f_zh(9, True), fg=ui.INK, wrap=True))
+                        last_grp = grp
+
+                    nm = (it.get("name") or "").strip()
+                    val = (it.get("value") or "").strip()
+                    dflt = (it.get("default") or "").strip()
+                    row_w, row_lay = ui.hbox(spacing=8, margins=(10 if grp else 2, 1, 0, 1))
+                    if nm:
+                        left_lab = ui.Label("· " + nm, font=ui.f_zh(9), fg=ui.INK, wrap=True)
+                        row_lay.addWidget(left_lab, 2, VC)
+                        val_txt = val
+                        if dflt:
+                            val_txt = T("{0}（原版：{1}）", val, dflt)
+                        right_lab = ui.Label(val_txt, font=ui.f_zh(9, True), fg=ui.INK, wrap=True)
+                        right_lab.setAlignment(Qt.AlignmentFlag.AlignRight | VC)
+                        row_lay.addWidget(right_lab, 3, VC)
+                    else:
+                        row_lay.addWidget(ui.Label("· " + val, font=ui.f_zh(9), fg=ui.INK, wrap=True), 1, VC)
+                    sbox.lay.addWidget(row_w)
+
+                    if it.get("detail"):
+                        det_w, det_lay = ui.hbox(margins=(18 if grp else 12, 0, 0, 2))
+                        det_lay.addWidget(ui.Label(it["detail"], font=ui.f_zh(8), fg=ui.MUTED, wrap=True), 1)
+                        sbox.lay.addWidget(det_w)
+
+                clay.addWidget(sbox)
+
+        clay.addStretch(1)
+        scroll.setWidget(content)
+        self.box.lay.addWidget(scroll)
+        self.box.lay.addSpacing(10)
+
+        # 底部操作栏
+        self.tip_lab = ui.Label("", font=ui.f_zh(9, True), fg=ui.GOOD)
+        btn_copy_det = ui.Button(None, "复制参数明细", self._copy_detail, font=ui.f_zh(9, True), padx=10, pady=4, shadow=2)
+        btns = [self.tip_lab, "<>", btn_copy_det]
+        if self._share_code:
+            btns += [8, ui.Button(None, "复制分享码", self._copy_code, font=ui.f_zh(9, True), padx=10, pady=4, shadow=2)]
+        if self._on_save is not None:
+            self.btn_save = ui.Button(None, "存到我的卡片库", self._save_card, kind="primary",
+                                      font=ui.f_zh(9, True), padx=10, pady=4, shadow=2)
+            btns += [8, self.btn_save]
+        btns += [8, ui.Button(None, "关闭", self.accept, kind="accent", font=ui.f_zh(9, True), padx=12, pady=4, shadow=2)]
+        self.box.lay.addWidget(ui.line(*btns))
+
+    def _copy_detail(self):
+        txt = cm.format_sections_text(
+            self._title, self._sections, subtitle=self._subtitle,
+            scope_text=self._scope_text, rating_text=self._rating_text, cards=self._cards,
+        )
+        QGuiApplication.clipboard().setText(txt)
+        self.tip_lab.config(text="已复制参数明细！", fg=ui.GOOD)
+
+    def _copy_code(self):
+        QGuiApplication.clipboard().setText(self._share_code)
+        self.tip_lab.config(text="已复制分享码！", fg=ui.GOOD)
+
+    def _save_card(self):
+        if self._on_save is None:
+            return
+        self._on_save()
+        if hasattr(self, "btn_save"):
+            self.btn_save.set_enabled(False)
+        self.tip_lab.config(text="已存到我的卡片库！", fg=ui.GOOD)

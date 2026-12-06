@@ -1549,7 +1549,9 @@ do
 	end
 
 	C.tick_action = function(state, dt)
-		C.install_action_hooks()
+		if not C._hooks_due or C._hooks_due("action", dt) then
+			C.install_action_hooks()
+		end
 		pcall(C.step_k04_inertia, state)
 		pcall(C.step_k04_never_stop, state)
 		pcall(C.step_k04_ram, state, dt)

@@ -2730,27 +2730,25 @@ do
 			local orig_fn = mc[fn_name]
 			mc[fn_name] = function(self, entities, dt, ...)
 				local chain_on = (C.num("k15_mine_chain", 0.0, 0.0, 6.0) > 0.05) and (type(entities) == "table")
-				local pre = nil
-				if chain_on then
-					pre = {}
-					for u, ctx in pairs(entities) do
-						local st = type(ctx) == "table" and ctx.state or nil
-						if type(st) == "table" and not st.has_exploded then
-							pre[u] = st
-						end
+				if not chain_on then
+					return orig_fn(self, entities, dt, ...)
+				end
+				local pre = {}
+				for u, ctx in pairs(entities) do
+					local st = type(ctx) == "table" and ctx.state or nil
+					if type(st) == "table" and not st.has_exploded then
+						pre[u] = st
 					end
 				end
 
 				local r = { pcall(orig_fn, self, entities, dt, ...) }
 				if not r[1] then error(r[2], 0) end
 
-				if pre then
-					local state = C.current_game_state()
-					local now = C.now_sec()
-					for u, st in pairs(pre) do
-						if st.has_exploded == true and C._k15_is_player_mine(state, u, st) then
-							pcall(C._k15_on_mine_exploded, state, self, u, now)
-						end
+				local state = C.current_game_state()
+				local now = C.now_sec()
+				for u, st in pairs(pre) do
+					if st.has_exploded == true and C._k15_is_player_mine(state, u, st) then
+						pcall(C._k15_on_mine_exploded, state, self, u, now)
 					end
 				end
 				return unpack(r, 2, table.maxn(r))
@@ -2885,7 +2883,9 @@ do
 	end
 
 	C.tick_vehicle = function(state, dt)
-		C.install_vehicle_hooks()
+		if not C._hooks_due or C._hooks_due("vehicle", dt) then
+			C.install_vehicle_hooks()
+		end
 		local now = C.now_sec()
 		local dtv = (type(dt) == "number" and dt > 0) and dt or 0
 		-- K14

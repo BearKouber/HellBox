@@ -594,6 +594,15 @@ do
 			end
 		end)
 
+		-- 11B) 太刀（equipment/wep_saber_01）：改为反装甲 / 无视护甲，且挥砍命中范围内所有敌方目标
+		--      （运行时配合 HealthComponent Hook 兜底无视护甲、MeleeComponent Hook 按单位去重/豁免队友/浅拷贝 dmg_data）
+		for_unit_tables("equipment/wep_saber_01", function(t)
+			save_and_set(t, "melee_info.armorpiercing", true)
+			save_and_set(t, "melee_info.ignore_armor", true)
+			save_and_set(t, "melee_info.armorignore", true)
+			save_and_set(t, "melee_info.hit_all", true)
+		end)
+
 		-- ============ B. 支援武器 & 背包 ============
 		-- 12) MG-94 机枪：弹容量 150 -> 200（+50，MK2 250 -> 300），换弹时间 5s -> 2.5s
 		for_unit_tables("equipment/wep_mg_01", function(t)
@@ -1652,13 +1661,14 @@ do
 
 		if type(ec) == "table" and type(ec.update_target) == "function" and not rawget(ec, "_hb_bg_smoke_ai") then
 			local orig_ut = ec.update_target
+			local masked = {}
 
 			ec.update_target = function(self, enemy_unit, enemy_ctx, ...)
 				if not active() or (next(smoke_areas) == nil and not has_any_mysterious_stealthed()) then
 					return orig_ut(self, enemy_unit, enemy_ctx, ...)
 				end
 
-				local masked = {}
+				local n_masked = 0
 				local em = self and self.entity_manager
 
 				if type(em) == "table" and type(em.get_slave_entities) == "function" then
@@ -1668,23 +1678,19 @@ do
 						for tunit, tctx in pairs(targets) do
 							if Unit.alive(tunit) and type(tctx) == "table" and type(tctx.state) == "table"
 									and tctx.state.targetable and is_unit_stealthed(tunit) then
-								masked[#masked + 1] = tctx.state
+								n_masked = n_masked + 1
+								masked[n_masked] = tctx.state
 								tctx.state.targetable = false
 							end
 						end
 					end
 				end
 
-				local ok, err = pcall(orig_ut, self, enemy_unit, enemy_ctx, ...)
+				orig_ut(self, enemy_unit, enemy_ctx, ...)
 
-				for i = 1, #masked do
+				for i = 1, n_masked do
 					masked[i].targetable = true
-				end
-
-				if not ok then
-					log("update_target err: " .. tostring(err))
-
-					return
+					masked[i] = nil
 				end
 
 				-- 额外保护：若 closest_player_unit 或残留 target_unit 处于隐身中，彻底清空并重置视线
@@ -1788,6 +1794,32 @@ do
 					if tp:find("cyborg_soldier_shield") then
 						data = shallow_copy(data)
 						data.angle_hit = math.pi
+					end
+				end
+
+				-- B2) 太刀（equipment/wep_saber_01）：近战命中补齐穿甲 + 无视护甲（原版 MeleeComponent.overlap_callback 不透传 ignore_armor，
+				--     仅设 armorpiercing=true 只减 15 护甲打不动首领 170~1500 重甲；同时兼容房主与客机挥刀）
+				if data.damage_type == "melee" then
+					local is_saber_hit = up:find("wep_saber") ~= nil
+
+					if not is_saber_hit then
+						local owner_u = data.owner_unit
+
+						if owner_u and Unit.alive(owner_u) and EntityAux.has_component(owner_u, "inventory") then
+							local inv_st = EntityAux.state(owner_u, "inventory")
+							local cw = type(inv_st) == "table" and inv_st.current_weapon or nil
+
+							if cw and Unit.alive(cw) and unit_path_of(cw):find("wep_saber") ~= nil then
+								is_saber_hit = true
+							end
+						end
+					end
+
+					if is_saber_hit then
+						data = shallow_copy(data)
+						data.armorpiercing = true
+						data.ignore_armor = true
+						data.armorignore = true
 					end
 				end
 
@@ -1978,12 +2010,17 @@ do
 		end
 	end
 
+	local function _bg_avatar_inner(go)
+		return go and go:exists() and go:has("avatar_unit") and go:get("avatar_unit")
+	end
+
 	local function sync_sh32_damage_zones(state, on)
 		for _, p in pairs(state.players or {}) do
 			local go = p.player_go
-			local ok, unit = pcall(function()
-				return go and go:exists() and go:has("avatar_unit") and go:get("avatar_unit")
-			end)
+			local ok, unit = false, nil
+			if go then
+				ok, unit = pcall(_bg_avatar_inner, go)
+			end
 
 			if ok and unit and Unit.alive(unit) and EntityAux.has_component(unit, "health") then
 				local mst = EntityAux.has_component_master and EntityAux.has_component_master(unit, "health")
@@ -2024,20 +2061,29 @@ do
 		return best
 	end
 
+	local TESLA_RING_SIDES = { "slave", "master" }
+
 	local function update_tesla_range_rings(state, dt, gear_on)
 		local em = state and state.entity_manager
 		local tg = em and em.component_name_to_contexts and em.component_name_to_contexts.tesla
+		if type(tg) ~= "table" then
+			return
+		end
+		if (type(tg.slave) ~= "table" or next(tg.slave) == nil)
+				and (type(tg.master) ~= "table" or next(tg.master) == nil) then
+			return
+		end
 		local wp = state and state.world_proxy
 		local world = wp and type(wp.get_world) == "function" and wp:get_world() or nil
 
-		if not world or type(tg) ~= "table" then
+		if not world then
 			return
 		end
 
 		local seen_units = {}
 
-		for _, side in ipairs({ "slave", "master" }) do
-			local smap = tg[side]
+		for si = 1, 2 do
+			local smap = tg[TESLA_RING_SIDES[si]]
 
 			if type(smap) == "table" then
 				for unit, ctx in pairs(smap) do
@@ -2244,11 +2290,25 @@ do
 									local max_v = (type(hi) == "table" and tonumber(hi.max_velocity)) or 6
 									local nx, ny, nvx, nvy
 
+									local hx, hy = 1, 0
+
+									if dist > 1e-4 then
+										hx, hy = dx / dist, dy / dist
+									else
+										local ospd = math.sqrt(old.vx * old.vx + old.vy * old.vy)
+
+										if ospd > 1e-4 then
+											hx, hy = old.vx / ospd, old.vy / ospd
+										end
+									end
+
+									-- 2026-12-06 防闪退：严禁把位置贴成与 tpos 水平完全重合或将水平速度清为 (0,0)，
+									-- 否则下一帧原版 HomingComponent.update_masters 会对零向量调 Quaternion.look(0,0,0) 触发引擎 C++ 崩溃。
 									if dist <= 0.05 then
-										nx = tpos.x
-										ny = tpos.y
-										nvx = 0
-										nvy = 0
+										nx = tpos.x - hx * 0.03
+										ny = tpos.y - hy * 0.03
+										nvx = hx * 0.02
+										nvy = hy * 0.02
 									else
 										local ux = dx / dist
 										local uy = dy / dist
@@ -2271,12 +2331,12 @@ do
 										nx = old.x + nvx * dt
 										ny = old.y + nvy * dt
 
-										-- 防单帧冲过目标中心导致来回摆动
+										-- 防单帧冲过目标中心导致来回摆动（同样保留 3cm 偏移与微速防零向量崩溃）
 										if nvx * (tpos.x - nx) + nvy * (tpos.y - ny) < 0 then
-											nx = tpos.x
-											ny = tpos.y
-											nvx = 0
-											nvy = 0
+											nx = tpos.x - ux * 0.03
+											ny = tpos.y - uy * 0.03
+											nvx = ux * 0.02
+											nvy = uy * 0.02
 										end
 									end
 
@@ -2286,9 +2346,7 @@ do
 									st.position = Vector3Aux.box(st.position, Vector3(nx, ny, nz))
 									st.velocity = Vector3Aux.box(st.velocity, Vector3(nvx, nvy, 0))
 
-									if dist > 0.01 then
-										st.rotation = QuaternionAux.box(st.rotation, Quaternion.normalize(Quaternion.look(Vector3(dx / dist, dy / dist, 0))))
-									end
+									st.rotation = QuaternionAux.box(st.rotation, Quaternion.normalize(Quaternion.look(Vector3(hx, hy, 0))))
 
 									st.dirty = true
 								end)
@@ -2694,6 +2752,134 @@ do
 
 			csm._hb_bg_smg_qsaber = true
 		end
+	end
+
+	-- 10B) 太刀全目标横扫（equipment/wep_saber_01）：
+	--      原版 MeleeComponent.overlap_callback 在 hit_all=false 时只选单目标；
+	--      开启 hit_all 后原版未按 unit 去重、未排队友且所有命中共享同一张 dmg_data 表。
+	--      本 Hook 仅在开启「更好的战备平衡」且武器为太刀时介入：
+	--      - 强制本次挥砍命中范围内全部敌方/可破坏目标（与强臂天赋/K06 均兼容）；
+	--      - 单次挥砍内按 hit_unit 严格去重，防止多碰撞体单位（如首领/重甲）重复吃多次伤害；
+	--      - 豁免友方潜兵角色，不误砍队友；仅扫到队友时撤销假 melee_hit；
+	--      - 每次 do_damage 浅拷贝 dmg_data，避免首目标护盾/角度覆写连坐后续目标；
+	--      - 不干扰枪托、刺刀及敌军近战的原版行为。
+	local function is_saber_melee_unit(m_unit, m_ctx)
+		if not m_unit or not Unit.alive(m_unit) then
+			return false
+		end
+
+		if type(Unit.is_a) == "function" then
+			local ok_a, matched = pcall(Unit.is_a, m_unit, "equipment/wep_saber_01")
+
+			if ok_a and matched == true then
+				return true
+			end
+		end
+
+		if unit_path_of(m_unit):find("wep_saber") ~= nil then
+			return true
+		end
+
+		local s = type(m_ctx) == "table" and m_ctx.settings or nil
+		local wi = type(s) == "table" and s.weapon_info or nil
+
+		return type(wi) == "table" and type(wi.attributes) == "table" and wi.attributes.sword == true
+	end
+
+	local function is_friendly_character(u)
+		if not u or not Unit.alive(u) then
+			return false
+		end
+
+		local ok_c, has_char = pcall(EntityAux.has_component, u, "character")
+
+		return ok_c and has_char == true
+	end
+
+	local function hook_saber_sweep()
+		local mc = rawget(_G, "MeleeComponent")
+
+		if type(mc) ~= "table" or type(mc.overlap_callback) ~= "function" or rawget(mc, "_hb_bg_saber_sweep") then
+			return
+		end
+
+		local orig_ov = mc.overlap_callback
+
+		mc.overlap_callback = function(self, ctx_pair, actors, ...)
+			if not active() or type(ctx_pair) ~= "table" or type(actors) ~= "table" then
+				return orig_ov(self, ctx_pair, actors, ...)
+			end
+
+			local m_unit, m_ctx = unpack(ctx_pair)
+			local st = type(m_ctx) == "table" and m_ctx.state or nil
+			local wielder = type(st) == "table" and st.wielder or nil
+
+			if not wielder or not is_friendly_character(wielder) or not is_saber_melee_unit(m_unit, m_ctx) then
+				return orig_ov(self, ctx_pair, actors, ...)
+			end
+
+			local minfo = st.melee_info
+			local active_info = minfo
+
+			if st.special_attack and type(minfo) == "table" and type(minfo.special_attacks) == "table"
+					and type(minfo.special_attacks[st.special_attack]) == "table" then
+				active_info = minfo.special_attacks[st.special_attack]
+			end
+
+			if type(active_info) ~= "table" then
+				return orig_ov(self, ctx_pair, actors, ...)
+			end
+
+			local prev_hit = st.melee_hit
+			local prev_hit_all = active_info.hit_all
+			local need_restore_hit_all = (prev_hit_all ~= true)
+
+			if need_restore_hit_all then
+				active_info.hit_all = true
+			end
+
+			local seen_units = {}
+			local hit_count = 0
+			local prev_raw_dd = rawget(self, "do_damage")
+			local orig_dd = self.do_damage
+
+			if type(orig_dd) == "function" then
+				rawset(self, "do_damage", function(dd_self, dmg_data, origin, hit_unit, hit_pos, ...)
+					if not hit_unit or seen_units[hit_unit] or is_friendly_character(hit_unit) then
+						return
+					end
+
+					seen_units[hit_unit] = true
+					hit_count = hit_count + 1
+
+					local cloned = type(dmg_data) == "table" and shallow_copy(dmg_data) or dmg_data
+
+					return orig_dd(dd_self, cloned, origin, hit_unit, hit_pos, ...)
+				end)
+			end
+
+			local r = { pcall(orig_ov, self, ctx_pair, actors, ...) }
+
+			if type(orig_dd) == "function" then
+				rawset(self, "do_damage", prev_raw_dd)
+			end
+
+			if need_restore_hit_all then
+				active_info.hit_all = prev_hit_all
+			end
+
+			if not r[1] then
+				error(r[2], 0)
+			end
+
+			if hit_count == 0 then
+				st.melee_hit = prev_hit
+			end
+
+			return unpack(r, 2, table.maxn(r))
+		end
+
+		mc._hb_bg_saber_sweep = true
 	end
 
 	-- 11) RL-112 无后座力步枪「不可阻挡」直线穿透（允许穿过 health_info.large 坦克/战车/巨兽，仅被墙体/掩体/护盾挡停）
@@ -3424,25 +3610,34 @@ do
 	end
 
 	local function tick(dt)
-		hook_state_game_exit()
-		hook_burn_priority()
-		hook_grenade_cap_3()
-		hook_smoke_stealth()
-		hook_damage_and_status()
-		hook_explosions()
-		hook_arcshotgun_instant()
-		hook_orbital_strike_objectives()
-		BG._hook_smg_quick_saber()
-		hook_rpg_unstoppable()
-		hook_guard_dog_fix()
-		hook_ninja_stealth()
-		hook_bug_n12_patrols()
-		hook_hellbomb_armed_explode()
-
+		local d = (type(dt) == "number" and dt > 0 and dt < 0.5) and dt or (1 / 60)
 		local st = game_state()
+		local st_changed = (st ~= BG._last_game_state)
 
-		if st ~= BG._last_game_state then
+		BG._hook_acc = (BG._hook_acc or 1.0) + d
+		if st_changed or BG._hook_acc >= 1.0 then
+			BG._hook_acc = 0
+			hook_state_game_exit()
+			hook_burn_priority()
+			hook_grenade_cap_3()
+			hook_smoke_stealth()
+			hook_damage_and_status()
+			hook_explosions()
+			hook_arcshotgun_instant()
+			hook_orbital_strike_objectives()
+			BG._hook_smg_quick_saber()
+			hook_saber_sweep()
+			hook_rpg_unstoppable()
+			hook_guard_dog_fix()
+			hook_ninja_stealth()
+			hook_bug_n12_patrols()
+			hook_hellbomb_armed_explode()
+		end
+
+		if st_changed then
 			BG.clear_match_state()
+			BG._sh32_acc = 0.25
+			BG._mpspd_acc = 0.5
 
 			if st == nil then
 				restore_bug_patrol_groups()
@@ -3472,18 +3667,30 @@ do
 			return
 		end
 
-		local d = (type(dt) == "number" and dt > 0 and dt < 0.5) and dt or (1 / 60)
-
-		if st.provinggrounds_seed then
-			sync_sh32_damage_zones(st, false)
-			sync_multiplayer_enemy_speed(st, false)
+		if st.provinggrounds_seed and st.provinggrounds_seed ~= 0 then
+			if BG._last_on_pg ~= false then
+				BG._last_on_pg = false
+				sync_sh32_damage_zones(st, false)
+				sync_multiplayer_enemy_speed(st, false)
+			end
 			update_tesla_range_rings(st, d, false)
 
 			return
 		end
+		BG._last_on_pg = nil
 
-		sync_sh32_damage_zones(st, on)
-		sync_multiplayer_enemy_speed(st, on)
+		BG._sh32_acc = (BG._sh32_acc or 0.25) + d
+		if BG._sh32_acc >= 0.25 or BG._last_sh32_on ~= on then
+			BG._sh32_acc = 0
+			BG._last_sh32_on = on
+			sync_sh32_damage_zones(st, on)
+		end
+		BG._mpspd_acc = (BG._mpspd_acc or 0.5) + d
+		if BG._mpspd_acc >= 0.5 or BG._last_mpspd_on ~= on then
+			BG._mpspd_acc = 0
+			BG._last_mpspd_on = on
+			sync_multiplayer_enemy_speed(st, on)
+		end
 
 		if not on then
 			if replay_visual_active() then

@@ -1562,10 +1562,8 @@ class ResultsPage(Page):
             if eight_on:
                 if not os.path.exists(build.OUT) or not os.path.exists(build.OUT_PATCH):
                     out_stale = True
-                else:
-                    out_t = os.path.getmtime(build.OUT)
-                    if os.path.isfile(build.EIGHT_PLAYERS_FILE) and os.path.getmtime(build.EIGHT_PLAYERS_FILE) > out_t:
-                        out_stale = True
+                elif not build.eight_capable_now():
+                    out_stale = True
         except OSError:
             out_stale = False
         running = bool(self.app.state.get("running"))

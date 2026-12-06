@@ -73,7 +73,7 @@ MECH_SPEC = [
     (4, "boss_min_diff", "int", 12, "Boss 最低难度"),
     (5, "boss_race", "enum", "match", "Boss 阵营"),
     (6, "boss_max", "int", 1, "同场 Boss 上限"),
-    (7, "boss_hp", "f100", 1.0, "Boss 血量倍率"),
+    (7, "boss_hp", "f100", 0.3, "Boss 血量倍率"),
     # 命中补给
     (8, "hit_ammo_on", "bool", False, "开启命中补给"),
     (9, "hit_ammo_mode", "enum", "vanilla", "命中回弹模式"),
@@ -2175,6 +2175,850 @@ def short_desc(payload):
     ref = tr("平衡参考：")
     lines = [ln for ln in describe_modifier(payload) if not ln.startswith(ref)]
     return tr("；").join(lines[:2]) if lines else tr("（无改动，与原版相同）")
+
+
+# ---------------------------------------------------------------- 详细参数清单（客机查看房主改动明细 / 单卡详情弹窗）
+def _fmt_num(v):
+    if isinstance(v, bool):
+        return tr("是") if v else tr("否")
+    if isinstance(v, (int, float)):
+        if isinstance(v, float) and abs(v - round(v)) < 1e-6:
+            return str(int(round(v)))
+        return f"{float(v):g}"
+    return str(v)
+
+
+def _fmt_unit_val(v, kind=""):
+    if v is None:
+        return tr("无")
+    if isinstance(v, bool):
+        return tr("是") if v else tr("否")
+    if not isinstance(v, (int, float)):
+        return str(v)
+    if kind == "time":
+        return T("{0} 秒", _fmt_num(v))
+    if kind in ("angle", "elev"):
+        return f"{_fmt_num(v)}°"
+    if kind == "count":
+        return str(int(round(v)))
+    return _fmt_num(v)
+
+
+def _fmt_ov_value(raw_val, base=None, kind=""):
+    s = str(raw_val)
+    if s.startswith("*"):
+        m = _safe_float(s[1:])
+        if m is None:
+            return s
+        if isinstance(base, (int, float)) and not isinstance(base, bool):
+            eff = base * m
+            if kind == "count":
+                eff = int(math.floor(eff + 0.5))
+            return f"×{m:g} ({_fmt_unit_val(eff, kind)})"
+        return f"×{m:g}"
+    if s in ("true", "True"):
+        return tr("是")
+    if s in ("false", "False"):
+        return tr("否")
+    fv = _safe_float(s)
+    if fv is not None:
+        return _fmt_unit_val(fv, kind)
+    return s
+
+
+@functools.lru_cache(maxsize=1)
+def _detail_catalogs():
+    ai_dir = Path(paths.ROOT) / "ai"
+
+    # 1. Player fields
+    player_rows = {}
+    try:
+        from pages.player_editor import ROWS as P_ROWS
+        for _sec, rows in P_ROWS:
+            for path, label, orig, _help in rows:
+                player_rows[path] = (label, orig)
+    except Exception:
+        pass
+
+    # 2. Enemy fields & unit names
+    enemy_common = {}
+    enemy_zh_field = {}
+    try:
+        from pages.enemy_editor import COMMON_NAME
+        enemy_common = dict(COMMON_NAME)
+    except Exception:
+        pass
+    try:
+        from pages import enemy_zh as ezh
+        enemy_zh_field = {k: v[0] for k, v in (getattr(ezh, "FIELD", None) or {}).items() if isinstance(v, tuple) and v}
+    except Exception:
+        pass
+    enemy_units = {}
+    try:
+        ed = json.loads((ai_dir / "enemy_fields.json").read_text(encoding="utf-8"))
+        for uname, uinfo in (ed.get("units") or {}).items():
+            rmap = {}
+            for blk in uinfo.get("blocks") or []:
+                for row in blk.get("rows") or []:
+                    p = row.get("path")
+                    if p:
+                        rmap[p] = (row.get("label") or enemy_zh_field.get(p) or p, row.get("value"), row.get("kind") or "")
+            enemy_units[uname] = {"zh": uinfo.get("zh") or uname, "rows": rmap}
+    except (OSError, ValueError):
+        pass
+
+    # 3. Weapon fields & names
+    weapon_common = {}
+    weapon_units = {}
+    weapon_rows = {}
+    try:
+        wd = json.loads((ai_dir / "weapon_fields.json").read_text(encoding="utf-8"))
+        for c in wd.get("common") or []:
+            if isinstance(c, dict) and c.get("key"):
+                weapon_common[c["key"]] = c.get("label") or c["key"]
+        for short, winfo in (wd.get("weapons") or {}).items():
+            wzh = str(winfo.get("zh") or short).replace("\xa0", " ").strip()
+            weapon_units[short] = wzh
+            for blk in winfo.get("blocks") or []:
+                for row in blk.get("rows") or []:
+                    u = row.get("unit") or short
+                    p = row.get("path")
+                    weapon_units.setdefault(u, wzh)
+                    if p:
+                        weapon_rows[(u, p)] = (row.get("label") or p, row.get("value"), row.get("kind") or "")
+    except (OSError, ValueError):
+        pass
+
+    # 4. Stratagem fields & names
+    strat_common = {}
+    strat_info = {}
+    try:
+        import private_overlay
+        with open(private_overlay.path("ai/strat_fields.json"), encoding="utf-8") as f:
+            sd = json.load(f)
+        for c in sd.get("common") or []:
+            if isinstance(c, dict) and c.get("path"):
+                strat_common[c["path"]] = c.get("label") or c["path"]
+        for sname, sinfo in (sd.get("strats") or {}).items():
+            szh = str(sinfo.get("zh") or sname).replace("\xa0", " ").strip()
+            rmap = {}
+            for blk in sinfo.get("blocks") or []:
+                for row in blk.get("rows") or []:
+                    p = row.get("path")
+                    if p:
+                        rmap[p] = (row.get("label") or p, row.get("value"), row.get("kind") or "")
+            strat_info[sname] = {"zh": szh, "rows": rmap}
+    except (OSError, ValueError):
+        pass
+
+    return {
+        "player_rows": player_rows,
+        "enemy_common": enemy_common,
+        "enemy_zh_field": enemy_zh_field,
+        "enemy_units": enemy_units,
+        "weapon_common": weapon_common,
+        "weapon_units": weapon_units,
+        "weapon_rows": weapon_rows,
+        "strat_common": strat_common,
+        "strat_info": strat_info,
+    }
+
+
+def _fmt_mod_default(mr, meta):
+    typ = meta.get("type")
+    d = meta.get("default")
+    if typ not in ("int", "f100"):
+        return mr.format_param_value(meta, d)
+    raw_txt = mr.format_slider_option(meta, d)
+    suf = " " + tr("原版")
+    if raw_txt.endswith(suf) and len(raw_txt) > len(suf):
+        return raw_txt[:-len(suf)]
+    return raw_txt
+
+
+def _fmt_mech_val(key, typ, v):
+    if typ == "bool":
+        return tr("开") if v else tr("关")
+    if typ == "enum":
+        enum_labels = {
+            "boss_trigger": dict(BOSS_TRIGGER_MODES),
+            "boss_race": dict(BOSS_RACES),
+            "hit_ammo_mode": dict(HIT_AMMO_MODES),
+            "env_mode": dict(ENV_MODES),
+            "sidearm": dict(SIDEARM_MODES),
+            "drop_pool": dict(DROP_POOL_MODES),
+        }
+        return tr((enum_labels.get(key) or {}).get(v, str(v)))
+    if typ == "f100":
+        return f"×{float(v):g}"
+    if key in ("boss_interval", "drop_interval", "emp_interval", "emp_duration", "blackout_interval", "blackout_duration"):
+        return T("{0} 秒", int(v))
+    if key == "boss_min_diff":
+        return f"N{int(v)}"
+    return str(v)
+
+
+def _fmt_world_val(key, typ, v):
+    if typ == "enum":
+        enum_labels = {
+            "time_mode": dict(TIME_MODES),
+            "tod_mode": dict(TOD_MODES),
+            "weather": dict(WEATHER_MODES),
+            "garrison_mode": dict(GARRISON_MODES),
+            "garrison_style": dict(GARRISON_STYLES),
+            "confuse_mode": dict(CONFUSE_MODES),
+            "cam_spin": dict(CAM_SPIN_MODES),
+        }
+        return tr((enum_labels.get(key) or {}).get(v, str(v)))
+    if typ == "f100":
+        return f"×{float(v):g}"
+    if key in ("tod_cycle_sec", "extract_time"):
+        return T("{0} 秒", int(v))
+    if key in ("garrison_radius", "despawn_dist", "cam_dist"):
+        return f"{int(v)}m"
+    return str(v)
+
+
+def describe_modifier_sections(payload, official_notes=None):
+    """将一份修正参数负载展开为完整、分组清晰、带精确数值与原版对比的明细列表（供客机详情弹窗使用）。"""
+    from pages import mod_controls as mc
+    from pages import mod_registry as mr
+
+    p = normalize_payload(payload)
+    cats = _detail_catalogs()
+    sections = []
+
+    # 1. 200+ 控件与特性卡片（按主分类展开每一项非默认字段，绝不截断）
+    if "mods" in p:
+        m_full = mr.clean_mods(p["mods"])
+        diff = mr.mods_diff(m_full)
+        seen_keys = set()
+        for cat_key, cat_zh, cat_col, *_ in mr.CATEGORIES:
+            if cat_key in ("rules", "bindings"):
+                continue
+            items = []
+            for ctl in mr.CONTROLS:
+                if ctl["cat"] != cat_key or not mc.control_active(ctl, m_full):
+                    continue
+                grp = f"{ctl['id']} {tr(ctl['title'])}"
+                mp = mc.match_preset(ctl, m_full)
+                if isinstance(mp, dict):
+                    grp = T("{0}（预设：{1}）", grp, tr(mp["name"]))
+                for f in ctl["fields"]:
+                    key = f["key"]
+                    if key in diff and key not in seen_keys:
+                        seen_keys.add(key)
+                        meta = mr.PARAM_BY_KEY[key]
+                        items.append({
+                            "group": grp,
+                            "name": tr(meta["label"]),
+                            "value": mr.format_param_value(meta, diff[key]),
+                            "default": _fmt_mod_default(mr, meta),
+                            "detail": "",
+                        })
+            for card in mr.FEATURE_CARDS:
+                if card["cat"] != cat_key:
+                    continue
+                grp = tr(card["title"])
+                for param in card["params"]:
+                    key = param[1]
+                    if key in diff and key not in seen_keys:
+                        seen_keys.add(key)
+                        meta = mr.PARAM_BY_KEY[key]
+                        detail = ""
+                        if key == "better_gear_balance" and isinstance(official_notes, dict):
+                            detail = tr(official_notes.get("off_better_gear_balance") or "")
+                        items.append({
+                            "group": grp,
+                            "name": tr(meta["label"]),
+                            "value": mr.format_param_value(meta, diff[key]),
+                            "default": _fmt_mod_default(mr, meta),
+                            "detail": detail,
+                        })
+            if items:
+                sections.append({
+                    "key": "mods_" + cat_key,
+                    "title": tr(cat_zh),
+                    "color": cat_col,
+                    "items": items,
+                })
+        leftover = []
+        for key, val in sorted(diff.items()):
+            if key in seen_keys:
+                continue
+            meta = mr.PARAM_BY_KEY.get(key)
+            if meta:
+                leftover.append({
+                    "group": "",
+                    "name": tr(meta["label"]),
+                    "value": mr.format_param_value(meta, val),
+                    "default": _fmt_mod_default(mr, meta),
+                    "detail": "",
+                })
+            else:
+                leftover.append({"group": "", "name": key, "value": str(val), "default": "", "detail": ""})
+        if leftover:
+            sections.append({"key": "mods_other", "title": tr("其他修正参数"), "color": "#7fa8e0", "items": leftover})
+
+    # 2. 战场机制（mechanics）
+    if "mechanics" in p:
+        md = mech_diff(p["mechanics"])
+        m_items = []
+        for _id, key, typ, default, lab in MECH_SPEC:
+            if key not in md:
+                continue
+            m_items.append({
+                "group": "",
+                "name": tr(lab),
+                "value": _fmt_mech_val(key, typ, md[key]),
+                "default": _fmt_mech_val(key, typ, default),
+                "detail": "",
+            })
+        if m_items:
+            sections.append({"key": "mechanics", "title": tr("战场机制"), "color": "#4dd0e1", "items": m_items})
+
+    # 3. 世界规则（旧兼容 world）
+    if "world" in p:
+        wd = world_diff(p["world"])
+        w_items = []
+        for _id, key, typ, default, lab in WORLD_SPEC:
+            if key not in wd:
+                continue
+            w_items.append({
+                "group": "",
+                "name": tr(lab),
+                "value": _fmt_world_val(key, typ, wd[key]),
+                "default": _fmt_world_val(key, typ, default),
+                "detail": "",
+            })
+        if w_items:
+            sections.append({"key": "world", "title": tr("世界与地图规则"), "color": "#64b5f6", "items": w_items})
+
+    # 4. 绝地潜兵静态属性块（player）
+    if "player" in p:
+        pl = p["player"]
+        p_items = []
+        if pl.get("god") in ("heal", "true"):
+            god_zh = tr("加血无敌") if pl["god"] == "heal" else tr("真无敌")
+            p_items.append({"group": "", "name": tr("无敌模式"), "value": god_zh, "default": tr("关"), "detail": ""})
+        prows = cats["player_rows"]
+        for path, mult in sorted((pl.get("common") or {}).items()):
+            lbl, base = prows.get(path, (path, None))
+            val_txt = f"×{float(mult):g}"
+            if isinstance(base, (int, float)):
+                val_txt = f"×{float(mult):g} ({_fmt_num(base * float(mult))})"
+            p_items.append({
+                "group": "",
+                "name": tr(lbl),
+                "value": val_txt,
+                "default": _fmt_num(base) if base is not None else "×1",
+                "detail": "",
+            })
+        if p_items:
+            sections.append({"key": "player", "title": tr("绝地潜兵属性修改"), "color": "#8fd3c1", "items": p_items})
+
+    # 5. 怪物静态属性块（enemy）
+    if "enemy" in p:
+        en = p["enemy"]
+        e_items = []
+        for path, mult in sorted((en.get("common") or {}).items()):
+            lbl = cats["enemy_common"].get(path) or cats["enemy_zh_field"].get(path) or path
+            e_items.append({
+                "group": tr("全怪物通用"),
+                "name": tr(lbl),
+                "value": f"×{float(mult):g}",
+                "default": "×1",
+                "detail": "",
+            })
+        for uname, fs in sorted((en.get("ov") or {}).items()):
+            uinfo = cats["enemy_units"].get(uname) or {"zh": uname, "rows": {}}
+            uzh = tr(uinfo["zh"])
+            rmap = uinfo["rows"]
+            for path, raw_v in sorted((fs or {}).items()):
+                if path in rmap:
+                    lbl, base, kind = rmap[path]
+                else:
+                    lbl, base, kind = (cats["enemy_zh_field"].get(path) or path, None, "")
+                e_items.append({
+                    "group": uzh,
+                    "name": tr(lbl),
+                    "value": _fmt_ov_value(raw_v, base, kind),
+                    "default": _fmt_unit_val(base, kind) if base is not None else "",
+                    "detail": "",
+                })
+        if e_items:
+            sections.append({"key": "enemy", "title": tr("怪物属性修改"), "color": "#c3a6e0", "items": e_items})
+
+    # 6. 出怪逻辑静态属性块（spawn）
+    if "spawn" in p:
+        sp = p["spawn"]
+        race_zh = {"bugs": "虫族", "cyborgs": "生化人", "illuminates": "光能者"}
+        src_zh = (("g", "报复关"), ("a", "警报"), ("p", "巡逻"))
+        spread_zh = {1: "小", 2: "中", 3: "大"}
+        veh_zh = {"only": "只放坦克/战车兵", "none": "不放兵"}
+        sp_items = []
+        for race in ("bugs", "cyborgs", "illuminates"):
+            rd = sp.get(race)
+            if not isinstance(rd, dict) or not rd:
+                continue
+            r_grp = tr(race_zh[race])
+            for sk, szh in src_zh:
+                sd = (rd.get("src") or {}).get(sk) or {}
+                mode = sd.get("mode") or "vanilla"
+                if mode == "mult":
+                    m = _safe_float(sd.get("mult"), 1.0)
+                    sp_items.append({
+                        "group": r_grp,
+                        "name": T("{0}刷怪数量", tr(szh)),
+                        "value": f"×{m:g}",
+                        "default": "×1",
+                        "detail": "",
+                    })
+                elif mode == "none":
+                    sp_items.append({
+                        "group": r_grp,
+                        "name": T("{0}出怪", tr(szh)),
+                        "value": tr("不出"),
+                        "default": tr("原版"),
+                        "detail": "",
+                    })
+                elif mode == "custom":
+                    n_map = len(sd.get("map") or {}) if isinstance(sd.get("map"), dict) else 0
+                    val_s = T("自定义编组（{0} 项）", n_map) if n_map else tr("自定义编组")
+                    sp_items.append({
+                        "group": r_grp,
+                        "name": T("{0}出怪", tr(szh)),
+                        "value": val_s,
+                        "default": tr("原版"),
+                        "detail": "",
+                    })
+                sc = int(sd.get("cap") or 0)
+                if sc > 0:
+                    sp_items.append({
+                        "group": r_grp,
+                        "name": T("{0}同屏上限", tr(szh)),
+                        "value": T("{0} 只", sc),
+                        "default": tr("原版"),
+                        "detail": "",
+                    })
+            cap = int(rd.get("cap") or 0)
+            if cap < 0:
+                sp_items.append({
+                    "group": r_grp,
+                    "name": tr("场上敌人上限"),
+                    "value": tr("破限（不设固定上限）"),
+                    "default": T("{0} 只", 16),
+                    "detail": "",
+                })
+            elif cap > 16:
+                sp_items.append({
+                    "group": r_grp,
+                    "name": tr("场上敌人上限"),
+                    "value": T("{0} 只", cap),
+                    "default": T("{0} 只", 16),
+                    "detail": "",
+                })
+            spr = int(rd.get("spread") or 0)
+            if spr in spread_zh:
+                sp_items.append({
+                    "group": r_grp,
+                    "name": tr("出生时散开"),
+                    "value": tr(spread_zh[spr]),
+                    "default": tr("原版"),
+                    "detail": "",
+                })
+            veh = rd.get("veh")
+            if isinstance(veh, dict):
+                vmode = veh.get("mode") or "vanilla"
+                vn = int(veh.get("n") or 0)
+                if vmode in veh_zh:
+                    sp_items.append({
+                        "group": r_grp,
+                        "name": tr("步兵战车放兵"),
+                        "value": tr(veh_zh[vmode]),
+                        "default": tr("原版"),
+                        "detail": "",
+                    })
+                elif vn > 0:
+                    sp_items.append({
+                        "group": r_grp,
+                        "name": tr("步兵战车放兵数量"),
+                        "value": T("{0} 只", vn),
+                        "default": tr("原版"),
+                        "detail": "",
+                    })
+        if sp_items:
+            sections.append({"key": "spawn", "title": tr("出怪逻辑修改"), "color": "#e3b38c", "items": sp_items})
+
+    # 7. 武器静态属性块（weapon）
+    if "weapon" in p:
+        wp = p["weapon"]
+        w_items = []
+        for key, mult in sorted((wp.get("common") or {}).items()):
+            lbl = cats["weapon_common"].get(key) or key
+            w_items.append({
+                "group": tr("全部武器通用"),
+                "name": tr(lbl),
+                "value": f"×{float(mult):g}",
+                "default": "×1",
+                "detail": "",
+            })
+        for unit, fs in sorted((wp.get("ov") or {}).items()):
+            wzh = tr(cats["weapon_units"].get(unit) or unit)
+            for path, raw_v in sorted((fs or {}).items()):
+                lbl, base, kind = cats["weapon_rows"].get((unit, path), (path, None, ""))
+                w_items.append({
+                    "group": wzh,
+                    "name": tr(lbl),
+                    "value": _fmt_ov_value(raw_v, base, kind),
+                    "default": _fmt_unit_val(base, kind) if base is not None else "",
+                    "detail": "",
+                })
+        if w_items:
+            sections.append({"key": "weapon", "title": tr("武器属性修改"), "color": "#a9bccf", "items": w_items})
+
+    # 8. 五类战略配备静态属性块（strat_*）
+    strat_meta = (
+        ("blue", "战略配备 · 蓝", "#7fa8e0"),
+        ("red", "战略配备 · 红", "#ec7a60"),
+        ("green", "战略配备 · 绿", "#86c98f"),
+        ("vehicle", "战略配备 · 车辆", "#b5ada0"),
+        ("yellow", "战略配备 · 黄", "#f6d469"),
+    )
+    for cat, czh, ccol in strat_meta:
+        k = "strat_" + cat
+        if k not in p:
+            continue
+        st = p[k]
+        s_items = []
+        for path, mult in sorted((st.get("common") or {}).items()):
+            lbl = cats["strat_common"].get(path) or path
+            s_items.append({
+                "group": tr("本类全部通用"),
+                "name": tr(lbl),
+                "value": f"×{float(mult):g}",
+                "default": "×1",
+                "detail": "",
+            })
+        for sname, fs in sorted((st.get("ov") or {}).items()):
+            sinfo = cats["strat_info"].get(sname) or {"zh": sname, "rows": {}}
+            szh = tr(sinfo["zh"])
+            rmap = sinfo["rows"]
+            for path, raw_v in sorted((fs or {}).items()):
+                lbl, base, kind = rmap.get(path, (path, None, ""))
+                s_items.append({
+                    "group": szh,
+                    "name": tr(lbl),
+                    "value": _fmt_ov_value(raw_v, base, kind),
+                    "default": _fmt_unit_val(base, kind) if base is not None else "",
+                    "detail": "",
+                })
+        if s_items:
+            sections.append({"key": k, "title": tr(czh), "color": ccol, "items": s_items})
+
+    # 9. 自定义天赋（custom_perks）
+    if p.get("custom_perks"):
+        from pages import custom_perks_spec as cps
+        cp_items = []
+        for pk in p["custom_perks"]:
+            grp = pk.get("name") or tr("自定义天赋")
+            pdesc = (pk.get("desc") or "").strip()
+            affs = pk.get("affixes") or {}
+            first = True
+            for ak, av in affs.items():
+                aspec = cps.PERK_AFFIX_BY_KEY.get(ak)
+                if aspec:
+                    albl = tr(aspec["label"])
+                    if aspec["type"] == "bool":
+                        aval = tr("开") if av else tr("关")
+                        adef = tr("关")
+                    elif aspec["type"] == "enum":
+                        om = dict(aspec["opts"])
+                        aval = tr(om.get(av, str(av)))
+                        adef = tr(om.get(aspec["default"], str(aspec["default"])))
+                    else:
+                        unit = aspec.get("unit") or ""
+                        if unit == "x":
+                            aval = f"×{float(av):g}"
+                            adef = f"×{float(aspec['default']):g}"
+                        elif unit == "pct":
+                            aval = f"{int(av)}%"
+                            adef = f"{int(aspec['default'])}%"
+                        elif unit == "pct_s":
+                            aval = f"{int(av)}%/s"
+                            adef = f"{int(aspec['default'])}%/s"
+                        elif unit == "delta":
+                            aval = f"{int(av):+d}"
+                            adef = "0"
+                        else:
+                            aval = str(av)
+                            adef = str(aspec["default"])
+                else:
+                    albl, aval, adef = ak, str(av), ""
+                cp_items.append({
+                    "group": grp,
+                    "name": albl,
+                    "value": aval,
+                    "default": adef,
+                    "detail": pdesc if first else "",
+                })
+                first = False
+        if cp_items:
+            sections.append({"key": "custom_perks", "title": tr("自定义天赋"), "color": "#f6d469", "items": cp_items})
+
+    # 10. 平台武器改造（weapon_mods）
+    if p.get("weapon_mods"):
+        from pages import custom_perks_spec as cps
+        wm_items = []
+        for wk, mods in p["weapon_mods"].items():
+            wmeta = cps.WEAPON_BY_KEY.get(wk)
+            wzh = tr(wmeta["zh"]) if wmeta else wk
+            for mk, mv in (mods or {}).items():
+                mspec = cps.WEAPON_MOD_BY_KEY.get(mk)
+                if mspec:
+                    mlbl = tr(mspec["label"])
+                    mval = cps.format_weapon_mod(mk, mv)
+                    if mval.startswith(mlbl):
+                        mval = mval[len(mlbl):].lstrip(" ：:") or mval
+                    mdef = tr("原版")
+                else:
+                    mlbl, mval, mdef = mk, str(mv), ""
+                wm_items.append({"group": wzh, "name": mlbl, "value": mval, "default": mdef, "detail": ""})
+        if wm_items:
+            sections.append({"key": "weapon_mods", "title": tr("平台武器改造"), "color": "#a9bccf", "items": wm_items})
+
+    # 11. 自由合体矩阵（bindings）
+    if p.get("bindings"):
+        b_items = [
+            {"group": "", "name": T("合体 #{0}", idx), "value": mr.binding_text(b), "default": "", "detail": ""}
+            for idx, b in enumerate(p["bindings"], 1)
+        ]
+        sections.append({"key": "bindings", "title": tr("自由合体矩阵"), "color": "#f48fb1", "items": b_items})
+
+    # 12. ECA 触发规则（rules）
+    if p.get("rules"):
+        r_items = [
+            {"group": "", "name": T("规则 #{0}", idx), "value": rule_text(r), "default": "", "detail": ""}
+            for idx, r in enumerate(p["rules"], 1)
+        ]
+        sections.append({"key": "rules", "title": tr("ECA 触发规则"), "color": "#ffb74d", "items": r_items})
+
+    return sections
+
+
+def count_section_items(sections):
+    return sum(len(sec.get("items") or ()) for sec in (sections or ()))
+
+
+def preview_section_lines(sections, limit=6):
+    """提取前 N 条人类可读的参数改动行，供卡片悬停与客机速览使用。"""
+    out = []
+    for sec in sections or ():
+        for it in sec.get("items") or ():
+            grp = (it.get("group") or "").strip()
+            nm = (it.get("name") or "").strip()
+            val = (it.get("value") or "").strip()
+            if grp and sec.get("key") in ("enemy", "weapon", "spawn", "custom_perks", "weapon_mods",
+                                          "strat_blue", "strat_red", "strat_green", "strat_vehicle", "strat_yellow"):
+                line = f"{grp} · {nm}：{val}" if nm else f"{grp}：{val}"
+            elif nm and val:
+                line = f"{nm}：{val}"
+            else:
+                line = val or nm
+            if line:
+                out.append(line)
+                if len(out) >= limit:
+                    return out
+    return out
+
+
+def format_sections_text(title, sections, subtitle="", scope_text="", rating_text="", cards=None):
+    """格式化为纯文本清单，方便客机一键复制到剪贴板。"""
+    lines = [title]
+    if subtitle:
+        lines.append(subtitle)
+    meta_parts = [x for x in (scope_text, rating_text) if x]
+    if meta_parts:
+        lines.append(" | ".join(meta_parts))
+    if cards:
+        cnames = [tr(c.get("name") or "") for c in cards if c.get("name")]
+        if cnames:
+            lines.append(T("已启用卡片（{0}）：{1}", len(cnames), tr("、").join(cnames)))
+    lines.append("")
+    if not sections:
+        lines.append(tr("（无非原版改动）"))
+        return "\n".join(lines)
+    for sec in sections:
+        items = sec.get("items") or []
+        lines.append(f"[{sec['title']}] ({len(items)})")
+        last_grp = None
+        for it in items:
+            grp = (it.get("group") or "").strip()
+            if grp and grp != last_grp:
+                lines.append(f"  - {grp}")
+                last_grp = grp
+            nm = it.get("name") or ""
+            val = it.get("value") or ""
+            dflt = it.get("default") or ""
+            prefix = "    · " if grp else "  · "
+            row = f"{prefix}{nm}：{val}" if nm else f"{prefix}{val}"
+            if dflt:
+                row += T("（原版：{0}）", dflt)
+            lines.append(row)
+            if it.get("detail"):
+                lines.append(f"      {it['detail']}")
+        lines.append("")
+    return "\n".join(lines).rstrip()
+
+
+def _guest_legacy_cards(ginfo):
+    hp = ginfo.get("host_play")
+    if not hp or not hp.get("custom"):
+        return []
+    ids = []
+    if hp.get("env") == "ghost_town":
+        ids.append("off_ghost_town")
+    if hp.get("cond") == "reload_surprise":
+        ids.append("off_reload_surprise")
+    for ev in hp.get("events") or ():
+        oid = LEGACY_TO_OFFICIAL.get(("event", ev))
+        if oid and oid not in ids:
+            ids.append(oid)
+    out = []
+    for oid in ids:
+        spec = OFFICIAL_BY_ID.get(oid)
+        if spec:
+            out.append({"id": oid, "name": spec[1], "desc": spec[2], "code": ""})
+    return out
+
+
+def resolve_guest_room_details(ginfo, host_rule=None, local_items=None, official_notes=None, lo_name_fn=None):
+    """解析客机收到的全部房主房间参数（卡片 + 合并分享码 + 基础模式 + 武装配置），返回结构化详情。"""
+    from pages import mod_registry as mr
+
+    ginfo = ginfo or {}
+    local_by_id = {it["id"]: it for it in (local_items or ()) if isinstance(it, dict) and it.get("id")}
+    raw_cards = decode_cards_sync(ginfo.get("host_cmod_cards_raw") or "")
+    if not raw_cards:
+        raw_cards = _guest_legacy_cards(ginfo)
+
+    enriched_cards = []
+    card_payloads = []
+    any_card_missing_payload = False
+    for card in raw_cards:
+        cid = card.get("id") or ""
+        ccode = (card.get("code") or "").strip()
+        payload = None
+        if ccode:
+            try:
+                _m, payload = decode_code(ccode)
+            except Exception:
+                payload = None
+        if payload is None and cid in OFFICIAL_BY_ID:
+            payload = normalize_payload(OFFICIAL_BY_ID[cid][4])
+        if payload is None and cid in local_by_id:
+            payload = normalize_payload(local_by_id[cid].get("payload"))
+        if payload:
+            card_payloads.append(payload)
+            sections = describe_modifier_sections(payload, official_notes=official_notes)
+        else:
+            any_card_missing_payload = True
+            sections = []
+        note = ""
+        if isinstance(official_notes, dict) and cid in official_notes:
+            note = tr(official_notes[cid])
+        enriched_cards.append({
+            "id": cid,
+            "name": card.get("name") or "",
+            "desc": card.get("desc") or "",
+            "code": ccode,
+            "payload": payload,
+            "sections": sections,
+            "item_count": count_section_items(sections),
+            "preview_lines": preview_section_lines(sections, limit=6),
+            "official_note": note,
+        })
+
+    host_code = (ginfo.get("host_cmod_code") or "").strip()
+    merged_payload = None
+    if host_code:
+        try:
+            _m, merged_payload = decode_code(host_code)
+        except Exception:
+            merged_payload = None
+    cards_merged = merge_payloads(card_payloads) if card_payloads else {}
+    if not merged_payload:
+        merged_payload = cards_merged
+
+    merged_sections = describe_modifier_sections(merged_payload, official_notes=official_notes) if merged_payload else []
+    has_unlinked_data = bool(merged_payload) and (
+        (not enriched_cards) or any_card_missing_payload or (merged_payload != cards_merged)
+    )
+
+    # 房间基础玩法开关（分头行动 / 更自由的战备选择 / 武装配置限制）
+    room_items = []
+    fl = ginfo.get("follow") or {}
+    hp = ginfo.get("host_play") or {}
+    evs = hp.get("events") or ()
+    split_on = bool(fl["split"]) if "split" in fl else ("split" in evs)
+    if split_on:
+        room_items.append({"group": tr("房间模式"), "name": tr("分头行动"), "value": tr("开"), "default": tr("关"), "detail": ""})
+    elif ginfo.get("plain_room") and ginfo.get("host_cam"):
+        room_items.append({"group": tr("房间模式"), "name": tr("分头行动"), "value": tr("开（单独版分屏）"), "default": tr("关"), "detail": ""})
+    better_lo = ("better_loadout" in evs) or bool(host_rule and (host_rule.get("sidearm") or host_rule.get("grenade")))
+    if better_lo:
+        room_items.append({"group": tr("房间模式"), "name": tr("更自由的战备选择"), "value": tr("开"), "default": tr("关"), "detail": ""})
+
+    if isinstance(host_rule, dict) and host_rule:
+        slot_labels = (
+            ("perk", "天赋"), ("primary", "主武器"), ("sidearm", "副武器"), ("grenade", "手雷"),
+            ("s5", "战略配备 1"), ("s6", "战略配备 2"), ("s7", "战略配备 3"), ("s8", "战略配备 4"),
+        )
+        for sk, slab in slot_labels:
+            val = (host_rule.get(sk) or "").strip()
+            if not val:
+                continue
+            if val == "*":
+                vtxt = tr("随机")
+            else:
+                nm = lo_name_fn(sk, val) if callable(lo_name_fn) else ""
+                vtxt = T("固定：{0}", tr(nm) if nm else val)
+            room_items.append({
+                "group": tr("武装配置限制"),
+                "name": tr(slab),
+                "value": vtxt,
+                "default": tr("自由"),
+                "detail": "",
+            })
+
+    all_sections = []
+    if room_items:
+        all_sections.append({"key": "room_modes", "title": tr("房间基础模式与武装"), "color": "#7fa8e0", "items": room_items})
+    all_sections.extend(merged_sections)
+
+    share_code = host_code
+    if not share_code and merged_payload:
+        try:
+            share_code = encode_code(merged_payload, None, fmt="short", include_meta=False)
+        except Exception:
+            share_code = ""
+
+    scope = modifier_scope(merged_payload) if merged_payload else "team"
+    rating = mr.calc_rating(merged_payload) if merged_payload else (0, 0)
+
+    return {
+        "cards": enriched_cards,
+        "merged_payload": merged_payload or {},
+        "merged_sections": merged_sections,
+        "room_items": room_items,
+        "all_sections": all_sections,
+        "total_items": count_section_items(all_sections),
+        "mod_items_count": count_section_items(merged_sections),
+        "has_unlinked_data": has_unlinked_data,
+        "scope": scope,
+        "rating": rating,
+        "share_code": share_code,
+    }
 
 
 # ---------------------------------------------------------------- 从当前数据页快照打包 / 反导

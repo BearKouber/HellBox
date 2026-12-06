@@ -1547,6 +1547,10 @@ do
 			-- 每帧开头扫描一次视觉槽位与本机开图状态：按 Tab 同帧展开/收起，零帧延迟
 			if type(h.update) == "function" and not rawget(h, "_hb8_upd") then
 				local orig_upd = h.update
+				local function finish_upd(self, ...)
+					self._hb8_frame_scanned = false
+					return ...
+				end
 
 				h.update = function(self, dt, players, ...)
 					local ok, slots, own_rank, own_total = pcall(compute_slots, self, players)
@@ -1582,15 +1586,7 @@ do
 						self._hb8_dead_pos = nil
 					end
 
-					local res = { pcall(orig_upd, self, dt, players, ...) }
-
-					self._hb8_frame_scanned = false
-
-					if not res[1] then
-						error(res[2], 0)
-					end
-
-					return unpack(res, 2)
+					return finish_upd(self, orig_upd(self, dt, players, ...))
 				end
 				h._hb8_upd = true
 			end
@@ -1715,6 +1711,14 @@ do
 			-- 本机玩家名字栏高亮（保留 V1.18 体验：本机玩家名字纯白、底色调亮）
 			if type(h.draw_rank_and_title) == "function" then
 				local orig_rank = h.draw_rank_and_title
+				local function finish_rank(old_color, prev_fn, nb, old_bar_color, ...)
+					Color = old_color
+					orig_color_fn = prev_fn
+					if type(nb) == "table" then
+						nb.color = old_bar_color
+					end
+					return ...
+				end
 
 				h.draw_rank_and_title = function(self, info, width, height, player, name, unit, health, force, color_slot, ...)
 					if not is_local_player(player) then
@@ -1739,20 +1743,7 @@ do
 						Color = self_color_proxy
 					end
 
-					local res = { pcall(orig_rank, self, info, width, height, player, name, unit, health, force, color_slot, ...) }
-
-					Color = old_color
-					orig_color_fn = prev_fn
-
-					if type(nb) == "table" then
-						nb.color = old_bar_color
-					end
-
-					if not res[1] then
-						error(res[2], 0)
-					end
-
-					return unpack(res, 2)
+					return finish_rank(old_color, prev_fn, nb, old_bar_color, orig_rank(self, info, width, height, player, name, unit, health, force, color_slot, ...))
 				end
 			end
 
@@ -1762,6 +1753,11 @@ do
 			end
 
 			local orig_pre = h.pre_update_and_draw_hud
+			local pre_margin_box = {}
+			local function finish_pre(s, old_m, old_mm, ...)
+				s.margin, s.margin_menu = old_m, old_mm
+				return ...
+			end
 
 			h.pre_update_and_draw_hud = function(self, dt, pads, vp, i, p, ...)
 				if type(i) ~= "number" or type(p) ~= "table" or not p.player_go or p.player_go:exists() then
@@ -1774,28 +1770,14 @@ do
 
 				local s = HudSettings.settings.player_hud
 				local old_m, old_mm = s.margin, s.margin_menu
-				local ok, err = pcall(function()
-					local pos = design_pos(self, i)
+				local pos = design_pos(self, i)
+				if pos then
 					local x = pos.x - (panel_width(self, i) + s.spacing) * (i - 1)
-					local m = Vector3Aux.box({}, Vector3(x, pos.y, 0))
-
+					local m = Vector3Aux.box(pre_margin_box, Vector3(x, pos.y, 0))
 					s.margin, s.margin_menu = m, m
-				end)
-
-				if not ok then
-					s.margin, s.margin_menu = old_m, old_mm
-					log("join text pos failed: " .. tostring(err))
 				end
 
-				local res = { pcall(orig_pre, self, dt, pads, vp, i, p, ...) }
-
-				s.margin, s.margin_menu = old_m, old_mm
-
-				if not res[1] then
-					error(res[2], 0)
-				end
-
-				return unpack(res, 2)
+				return finish_pre(s, old_m, old_mm, orig_pre(self, dt, pads, vp, i, p, ...))
 			end
 		end
 
@@ -2338,27 +2320,26 @@ do
 				end
 			end
 
-			if full then
-				local text = LocalizationManager:string(done and "loadout_client_loadout_done" or "loadout_client_loadout_in_progress")
-
-				gui:text(text, Vector3(8, icon_y - 22, layer + 10), done and Color(255, 150, 230, 150) or Color(255, 178, 178, 178), nil,
-					FontSettings.fonts.body.font_size - 2)
-			end
-
-			-- 开启「更好的战略配备」时，在 3×4 队友小卡片底部右侧补充显示副武器与手雷图标（以及同步到的真实天赋图标）
+			-- 开启「更好的战略配备」时，先在底部右侧绘制副武器/手雷/天赋小图标并记录剩余宽度 rx，
+			-- 再绘制左侧状态字（必要时自动缩字号），防止状态字与右侧小图标重叠；紧凑 9～13 人卡片空间不足时跳过底栏小图标防撞主图标。
+			local rx = CARD_W - 6
 			local bl = rawget(_G, "BetterLoadout")
+			local ex_h = full and 18 or 14
+			local can_draw_mini = full or (not compact_card and icon_y >= ex_h + 6)
+			local bl_split = type(bl) == "table" and type(bl.is_active_live) == "function" and bl.is_active_live()
+			local bl_any = bl_split
+				or (type(bl) == "table" and type(bl.is_balance_live) == "function" and bl.is_balance_live())
+				or (type(bl) == "table" and type(bl.has_custom_perks_live) == "function" and bl.has_custom_perks_live())
 
-			if type(bl) == "table" and type(bl.is_active_live) == "function" and bl.is_active_live()
+			if can_draw_mini and bl_any
 					and not self.is_proving_ground_trial and not go:get("using_random_loadout")
 					and type(bl.get_peer_selection) == "function" then
 				local ok_sel, pk_id, s_id, g_id = pcall(bl.get_peer_selection, go)
 
 				if ok_sel then
-					local s_def = bl.SIDEARM_MAP and bl.SIDEARM_MAP[s_id]
-					local g_def = bl.GRENADE_MAP and bl.GRENADE_MAP[g_id]
-					local ex_h = full and 22 or 16
-					local ex_y = full and (icon_y - 27) or 3
-					local rx = CARD_W - 6
+					local s_def = bl_split and bl.SIDEARM_MAP and bl.SIDEARM_MAP[s_id]
+					local g_def = bl_split and bl.GRENADE_MAP and bl.GRENADE_MAP[g_id]
+					local ex_y = full and (icon_y - 24) or 3
 
 					local function draw_card_mini_icon(icon_name, max_w, max_h)
 						if type(icon_name) ~= "string" then
@@ -2377,31 +2358,50 @@ do
 						local iy = ex_y + math.floor((max_h - ih) * 0.5)
 
 						pcall(gui.image, gui, icon_name, Vector3(rx, iy, layer + 10), Vector2(iw, ih))
-						rx = rx - 4
+						rx = rx - 3
 					end
 
 					if g_def and g_def.icon then
-						draw_card_mini_icon(g_def.icon, full and 48 or 34, ex_h)
+						draw_card_mini_icon(g_def.icon, full and 36 or 30, ex_h)
 					end
 
 					if s_def and s_def.icon then
-						draw_card_mini_icon(s_def.icon, full and 52 or 38, ex_h)
+						draw_card_mini_icon(s_def.icon, full and 40 or 34, ex_h)
 					end
 
 					if full and type(pk_id) == "string" and pk_id ~= "" then
 						local pk_icon = bl.EXTRA_PERK_MAP and bl.EXTRA_PERK_MAP[pk_id] and bl.EXTRA_PERK_MAP[pk_id].icon
 
+						if not pk_icon and type(bl.get_custom_perks_map) == "function" then
+							local cmap = bl.get_custom_perks_map()
+
+							pk_icon = type(cmap) == "table" and cmap[pk_id] and cmap[pk_id].icon or nil
+						end
+
 						if not pk_icon and type(LoadoutSettings) == "table" and type(LoadoutSettings.perks) == "table" then
 							local p_idx = LoadoutSettings.get_item_id_by_name and LoadoutSettings.get_item_id_by_name("perks", pk_id)
 
-							pk_icon = p_idx and LoadoutSettings.perks[p_idx] and LoadoutSettings.perks[p_idx].icon
+							pk_icon = p_idx and p_idx > 0 and LoadoutSettings.perks[p_idx] and LoadoutSettings.perks[p_idx].icon
 						end
 
 						if pk_icon then
-							draw_card_mini_icon(pk_icon, 48, ex_h)
+							draw_card_mini_icon(pk_icon, 36, ex_h)
 						end
 					end
 				end
+			end
+
+			if full then
+				local text = LocalizationManager:string(done and "loadout_client_loadout_done" or "loadout_client_loadout_in_progress")
+				local st_size = FontSettings.fonts.body.font_size - 2
+				local max_st_w = math.max(48, rx - 12)
+
+				while st_size > 8 and max_st_w < gui:get_text_extents(text, nil, st_size, true) do
+					st_size = st_size - 1
+				end
+
+				gui:text(text, Vector3(8, icon_y - 22, layer + 10), done and Color(255, 150, 230, 150) or Color(255, 178, 178, 178), nil,
+					st_size)
 			end
 
 			gui:move(Vector3.zero())

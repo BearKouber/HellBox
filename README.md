@@ -2,7 +2,7 @@
 
 [English](README.md) | [中文](README_zh.md)
 
-HellBox is created by **07**. **Current version: V1.20.0.**
+HellBox is created by **07**. **Current version: V1.20.1.**
 
 A free, open-source (MIT) MOD toolbox for **HELLDIVERS™ 1** (Steam / Windows): 200+ gameplay modifier elements, online workshop & share codes, 13-player co-op & split screen, native-engine match replays, mission select, and QoL fixes — all controlled from one window. **Never overwrites original game files**; turn off the **Core** switch at the top to return to vanilla anytime.
 

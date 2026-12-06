@@ -1032,36 +1032,44 @@ do
                 end)
                 return unpack(res)
             end)
+            local last_drop_log_t = -999
+            local function check_group_points(self, g, pts)
+                local lv, pw = level(), self.physics_world
+                local removed = 0
+                -- 只看新来的点；从后往前删，前面已经分给成员的点位置不变（原版第 i 只用第 i 个点）
+                for i = #pts, g._hb_checked + 1, -1 do
+                    local p = pts[i]
+                    local bad = lv and no_tile(lv, p.x, p.y)
+                    if not bad and pw then
+                        local h = (tonumber(p.z) or 0) + 1.2
+                        bad = wall(pw, Vector3(g._hb_ref.x, g._hb_ref.y, h), Vector3(p.x, p.y, h)) ~= nil
+                    end
+                    if bad then
+                        table.remove(pts, i)
+                        removed = removed + 1
+                    end
+                end
+                g._hb_checked = #pts
+                if removed > 0 then
+                    if not g._hb_noted then stats.groups = stats.groups + 1 end
+                    g._hb_noted = true
+                    stats.dropped = stats.dropped + removed
+                    local now_t = os.clock()
+                    if now_t - last_drop_log_t >= 30 then
+                        last_drop_log_t = now_t
+                        note(string.format("group: dropped %d outside points (total %d in %d groups)", removed, stats.dropped, stats.groups))
+                    end
+                end
+            end
             wrap("SpawnManager", "update", function(original, self, ...)
                 if enabled("spawn_inside") then
-                    local ok, err = pcall(function()
-                        local g = self.queued_groups and self.queued_groups[1]
-                        local pts = type(g) == "table" and g._hb_ref and g.spawn_points
-                        if type(pts) ~= "table" or #pts <= g._hb_checked then return end
-                        local lv, pw = level(), self.physics_world
-                        local removed = 0
-                        -- 只看新来的点；从后往前删，前面已经分给成员的点位置不变（原版第 i 只用第 i 个点）
-                        for i = #pts, g._hb_checked + 1, -1 do
-                            local p = pts[i]
-                            local bad = lv and no_tile(lv, p.x, p.y)
-                            if not bad and pw then
-                                local h = (tonumber(p.z) or 0) + 1.2
-                                bad = wall(pw, Vector3(g._hb_ref.x, g._hb_ref.y, h), Vector3(p.x, p.y, h)) ~= nil
-                            end
-                            if bad then
-                                table.remove(pts, i)
-                                removed = removed + 1
-                            end
-                        end
-                        g._hb_checked = #pts
-                        if removed > 0 then
-                            if not g._hb_noted then stats.groups = stats.groups + 1 end
-                            g._hb_noted = true
-                            stats.dropped = stats.dropped + removed
-                            note(string.format("group: dropped %d outside points (total %d in %d groups)", removed, stats.dropped, stats.groups))
-                        end
-                    end)
-                    if not ok then note(tostring(err)) end
+                    local qg = self.queued_groups
+                    local g = qg and qg[1]
+                    local pts = type(g) == "table" and g._hb_ref and g.spawn_points
+                    if type(pts) == "table" and #pts > g._hb_checked then
+                        local ok, err = pcall(check_group_points, self, g, pts)
+                        if not ok then note(tostring(err)) end
+                    end
                 end
                 return original(self, ...)
             end)

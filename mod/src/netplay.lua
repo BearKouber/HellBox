@@ -1566,6 +1566,29 @@ do
 				local b = s:read_u8() or 140
 				hud[i] = { text = txt, a = a, r = r, g = g, b = b }
 			end
+			local vip_slot = 0
+			local jugg_slot = 0
+			local player_scales = nil
+			if (s:tell() or payload_end) < payload_end then
+				vip_slot = s:read_u8() or 0
+				if (s:tell() or payload_end) < payload_end then
+					jugg_slot = s:read_u8() or 0
+				end
+				if (s:tell() or payload_end) < payload_end then
+					local scnt = s:read_u8() or 0
+					if scnt > 0 then
+						player_scales = {}
+						for _ = 1, scnt do
+							if (s:tell() or payload_end) + 3 > payload_end then break end
+							local sl = s:read_u8() or 0
+							local sc100 = s:read_u16le() or 100
+							if sl > 0 and sc100 >= 40 and sc100 <= 300 then
+								player_scales[sl] = sc100 / 100.0
+							end
+						end
+					end
+				end
+			end
 			s:seek(payload_end)
 			return rtype, {
 				version = ver,
@@ -1576,6 +1599,9 @@ do
 				weather = weather,
 				perks = perks,
 				hud = hud,
+				vip_slot = vip_slot > 0 and vip_slot or nil,
+				jugg_slot = jugg_slot > 0 and jugg_slot or nil,
+				player_scales = player_scales,
 			}, rec_off, payload_end
 		else
 			-- PLAYER_META 或未知扩展记录：安全跳过
@@ -5729,10 +5755,18 @@ do
 			end,
 			on_hb_state = function(hb_st)
 				R.hb_state = hb_st
+				local cm_s = rawget(_G, "CustomModifiersMod")
+				if raw_type(cm_s) == "table" then
+					cm_s._replay_scale_acc = 1.0
+				end
 			end,
 			on_finish_seek = function(target_ms, camera_pos, _outcome)
 				R.post_seek_nudge_frames = 2 -- 【暂定】暂停态拖进度条后给 2 帧微步进让新单位完成组件注册与位姿渲染
 				R.suppress_obj_banner_frames = CFG.SEEK_OBJ_BANNER_SUPPRESS_FRAMES
+				local cm_s = rawget(_G, "CustomModifiersMod")
+				if raw_type(cm_s) == "table" then
+					cm_s._replay_scale_acc = 1.0
+				end
 				-- 立即放行新创建的任务交互物件，避免卡在 waiting_for_sync
 				pcall(replay_release_waiting_objectives)
 				-- 按目标回放时间重建/裁剪聊天消息记录

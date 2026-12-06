@@ -130,18 +130,21 @@ do
 	C.now_sec = function()
 		local app = rawget(_G, "Application")
 		if type(app) == "table" and type(app.time_since_launch) == "function" then
-			local ok, t = pcall(app.time_since_launch)
-			if ok and type(t) == "number" then return t end
+			local t = app.time_since_launch()
+			if type(t) == "number" then return t end
 		end
 		return os.clock()
 	end
 
 	C.p = function(key, default)
 		local cm = rawget(_G, "CustomModifiersMod")
-		if type(cm) == "table" and type(cm.param) == "function" then
-			local ok, v = pcall(cm.param, key, default)
-			if ok and v ~= nil then
-				return v
+		if type(cm) == "table" then
+			local fn = cm.param
+			if type(fn) == "function" then
+				local v = fn(key, default)
+				if v ~= nil then
+					return v
+				end
 			end
 		end
 		return default
@@ -165,6 +168,9 @@ do
 		if not u then return false end
 		local U = rawget(_G, "Unit")
 		if type(U) ~= "table" or type(U.alive) ~= "function" then return true end
+		if type(u) == "userdata" then
+			return U.alive(u) == true
+		end
 		local ok, res = pcall(U.alive, u)
 		return ok and res == true
 	end
@@ -173,6 +179,9 @@ do
 		if not u then return false end
 		local ea = rawget(_G, "EntityAux")
 		if type(ea) ~= "table" or type(ea.has_component) ~= "function" then return false end
+		if type(u) == "userdata" then
+			return ea.has_component(u, "character") == true
+		end
 		local ok, res = pcall(ea.has_component, u, "character")
 		return ok and res == true
 	end
@@ -181,6 +190,9 @@ do
 		if not u then return false end
 		local ea = rawget(_G, "EntityAux")
 		if type(ea) ~= "table" or type(ea.has_component) ~= "function" then return false end
+		if type(u) == "userdata" then
+			return ea.has_component(u, "enemy") == true
+		end
 		local ok, res = pcall(ea.has_component, u, "enemy")
 		return ok and res == true
 	end
@@ -194,16 +206,20 @@ do
 		return type(sm.get_current_state) == "function" and sm:get_current_state() or nil
 	end
 
+	local function _ctl_go_avatar(go)
+		return go and go:exists() and go:get("avatar_unit") or nil
+	end
+
 	C.all_alive_avatars = function(state)
 		local out = {}
 		if type(state) ~= "table" then return out end
 		for _, p in ipairs(state.players or {}) do
 			local go = p.player_go
-			local ok, av = pcall(function()
-				return go and go:exists() and go:get("avatar_unit") or nil
-			end)
-			if ok and av and C.unit_alive(av) then
-				out[#out + 1] = av
+			if go then
+				local ok, av = pcall(_ctl_go_avatar, go)
+				if ok and av and C.unit_alive(av) then
+					out[#out + 1] = av
+				end
 			end
 		end
 		return out
@@ -553,18 +569,35 @@ do
 		return C._reg_ordered(C._cc_post_cbs, C._cc_post_order, id, fn)
 	end
 
+	local function finish_cc_um(self, entities, dt, state, ...)
+		if type(entities) == "table" and #C._cc_post_order > 0 then
+			for i = 1, #C._cc_post_order do
+				local id = C._cc_post_order[i]
+				local cb = C._cc_post_cbs[id]
+				if type(cb) == "function" then
+					local ok, err = pcall(cb, self, entities, dt, state)
+					if not ok then
+						C.log_limited("cc_post:" .. tostring(id), err)
+					end
+				end
+			end
+		end
+		return ...
+	end
+
 	C._wrap_update_masters = function(cc)
 		if type(cc) ~= "table" or type(cc.update_masters) ~= "function" then return false end
 		if rawget(cc, "_hb_ctl_cc") then return true end
 		local orig_um = cc.update_masters
 		cc.update_masters = function(self, entities, dt, ...)
 			local state = C.current_game_state()
-			local items = {}
+			local items = nil
 			if type(entities) == "table" and #C._ci_override_order > 0 then
-				local seen_ci = {}
+				local seen_ci = nil
 				for _, ctx in pairs(entities) do
 					local ci = type(ctx) == "table" and type(ctx.settings) == "table" and ctx.settings.character_info or nil
-					if type(ci) == "table" and not seen_ci[ci] then
+					if type(ci) == "table" and (not seen_ci or not seen_ci[ci]) then
+						seen_ci = seen_ci or {}
 						seen_ci[ci] = true
 						local merged = nil
 						for i = 1, #C._ci_override_order do
@@ -583,37 +616,20 @@ do
 							end
 						end
 						if merged then
+							items = items or {}
 							items[#items + 1] = { tbl = ci, overrides = merged }
 						end
 					end
 				end
 			end
 
-			local r
-			if #items > 0 then
-				r = { pcall(C.with_multi_overrides, items, orig_um, self, entities, dt, ...) }
-			else
-				r = { pcall(orig_um, self, entities, dt, ...) }
+			if items then
+				return finish_cc_um(self, entities, dt, state, C.with_multi_overrides(items, orig_um, self, entities, dt, ...))
 			end
-
-			if not r[1] then
-				error(r[2], 0)
+			if #C._cc_post_order > 0 then
+				return finish_cc_um(self, entities, dt, state, orig_um(self, entities, dt, ...))
 			end
-
-			if type(entities) == "table" and #C._cc_post_order > 0 then
-				for i = 1, #C._cc_post_order do
-					local id = C._cc_post_order[i]
-					local cb = C._cc_post_cbs[id]
-					if type(cb) == "function" then
-						local ok, err = pcall(cb, self, entities, dt, state)
-						if not ok then
-							C.log_limited("cc_post:" .. tostring(id), err)
-						end
-					end
-				end
-			end
-
-			return unpack(r, 2, table.maxn(r))
+			return orig_um(self, entities, dt, ...)
 		end
 		cc._hb_ctl_cc = true
 		C.log("装上了：CharacterComponent.update_masters", "INFO")
@@ -1851,6 +1867,7 @@ do
 
 	C.reset = function(in_exit)
 		C._scan_acc = 0
+		C._hook_accs = {}
 		C._last_k01_armor = nil
 		C._last_k01_shell_angle = nil
 		C._orig_stack = {}
@@ -1860,8 +1877,21 @@ do
 		C._recent_explosions = {}
 	end
 
+	C._hook_accs = C._hook_accs or {}
+	C._hooks_due = function(tag, dt)
+		local acc = (C._hook_accs[tag] or 1.0) + ((type(dt) == "number" and dt > 0) and dt or 0.016)
+		if acc >= 1.0 then
+			C._hook_accs[tag] = 0
+			return true
+		end
+		C._hook_accs[tag] = acc
+		return false
+	end
+
 	C.tick = function(state, dt)
-		C.install_hooks()
+		if C._hooks_due("base", dt) then
+			C.install_hooks()
+		end
 		local armor_mode = tostring(C.p("k01_armor", "vanilla"))
 		local shell_angle = math.floor(C.num("k01_shell_angle", 150, 60, 240) + 0.5)
 		local param_changed = (armor_mode ~= C._last_k01_armor) or (shell_angle ~= C._last_k01_shell_angle)

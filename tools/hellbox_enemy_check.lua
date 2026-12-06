@@ -2468,12 +2468,32 @@ do
 	check(approx(C.enemy_scale_extra(GAME_STATE, u_ch), 1.8),
 		"E114 clamp: grow*champ (2.0*1.6=3.2) clamped to 1.8")
 
-	-- 冠军死必掉补给（即使 CM.last_loot_at 刚刷新也在 12s 内照掉！）
+	-- 冠军死必掉补给（即使 CM.last_loot_at 刚刷新也在 12s 内照掉！），但同帧/同点连杀多只冠军受 8s 冷却与 14m/20s 空间去重保护
 	CM.last_loot_at = SIM_TIME
 	DROP_LOG = {}
 	ch_s.is_dead = true; ch_s.hitpoints = 0
 	step_world(0.05)
 	check(#DROP_LOG == 1, "E112 loot: champion death drops supply bypassing 12s cooldown (drops=" .. tostring(#DROP_LOG) .. ")")
+
+	-- 紧接着同一位置再杀 2 只冠军（模拟 IFV 密集卸兵 + 10% 冠军叠加）：8s 内不重复堆叠蓝色战备
+	local u_ch2, _, ch2_s = spawn_enemy_full({ path = "characters/bug_warrior/bug_warrior", owned = false, go_id = champ_gid, x = 4, y = 4 })
+	local u_ch3, _, ch3_s = spawn_enemy_full({ path = "characters/bug_warrior/bug_warrior", owned = false, go_id = champ_gid, x = 5, y = 4 })
+	local u_ch4, _, ch4_s = spawn_enemy_full({ path = "characters/bug_warrior/bug_warrior", owned = false, go_id = champ_gid, x = 6, y = 4 })
+	local u_ch5, _, ch5_s = spawn_enemy_full({ path = "characters/bug_warrior/bug_warrior", owned = false, go_id = champ_gid, x = 40, y = 40 })
+	step_world(0.05) -- 先让扫描器登记 4 只存活冠军
+	ch2_s.is_dead = true; ch2_s.hitpoints = 0
+	ch3_s.is_dead = true; ch3_s.hitpoints = 0
+	step_world(0.05)
+	check(#DROP_LOG == 1, "E112 loot throttle: rapid multi-champion clump kills do NOT stack blue beacons (drops=" .. tostring(#DROP_LOG) .. ")")
+
+	-- 推进 9s 后在同点 (<14m, <20s) 杀冠军仍被空间去重拦下；在远处 (>14m) 杀冠军正常掉落
+	SIM_TIME = SIM_TIME + 9.0
+	ch4_s.is_dead = true; ch4_s.hitpoints = 0
+	step_world(0.05)
+	check(#DROP_LOG == 1, "E112 loot spatial dedupe: same hotspot within 14m/20s still skipped (drops=" .. tostring(#DROP_LOG) .. ")")
+	ch5_s.is_dead = true; ch5_s.hitpoints = 0
+	step_world(0.05)
+	check(#DROP_LOG == 2, "E112 loot far spot: >14m after 8s cooldown drops normally (drops=" .. tostring(#DROP_LOG) .. ")")
 	end
 
 	-- ------------------------------------------------------------------------

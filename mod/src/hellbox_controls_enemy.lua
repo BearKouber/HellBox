@@ -1950,7 +1950,9 @@ do
 	end
 
 	C.tick_enemy = function(state, dt)
-		C.install_enemy_hooks()
+		if not C._hooks_due or C._hooks_due("enemy", dt) then
+			C.install_enemy_hooks()
+		end
 		local dtv = (type(dt) == "number" and dt > 0) and dt or 0
 		C._enemy_layer_acc = (C._enemy_layer_acc or 0) + dtv
 		if C._enemy_layer_acc >= 0.5 then

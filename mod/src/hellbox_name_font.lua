@@ -213,6 +213,12 @@ do
 		return self.current_font and self.current_font.font
 	end
 
+	local str_find = string.find
+
+	local function check_hd_swap(self, text, font)
+		return needs_chat(text, font) and chat_ready(self)
+	end
+
 	-- 包一个 HdGui 方法：text_at = 文字是第几个参数，font_at = 字体，material_at = 材质（没有就 nil）
 	local function wrap(name, text_at, font_at, material_at)
 		local original = HdGui[name]
@@ -223,25 +229,20 @@ do
 
 		HdGui[name] = function(self, ...)
 			if on() then
-				local args = { n = select("#", ...), ... }
-				local swap = false
-
-				pcall(function()
-					local font = args[font_at] or current_font(self)
-
-					swap = needs_chat(args[text_at], font) and chat_ready(self)
-				end)
-
-				if swap then
-					args[font_at] = CHAT_FONT
-
-					if material_at then
-						args[material_at] = CHAT_MATERIAL
+				local txt = select(text_at, ...)
+				-- 纯 ASCII 快路径：零表分配、零闭包、零 pcall（95%+ 的 HUD 数字与英文直接放行）
+				if type(txt) == "string" and str_find(txt, "[\128-\255]") then
+					local font = select(font_at, ...) or current_font(self)
+					local ok, swap = pcall(check_hd_swap, self, txt, font)
+					if ok and swap then
+						local args = { n = select("#", ...), ... }
+						args[font_at] = CHAT_FONT
+						if material_at then
+							args[material_at] = CHAT_MATERIAL
+						end
+						args.n = math.max(args.n, font_at, material_at or 0)
+						return original(self, unpack(args, 1, args.n))
 					end
-
-					args.n = math.max(args.n, font_at, material_at or 0)
-
-					return original(self, unpack(args, 1, args.n))
 				end
 			end
 
@@ -300,20 +301,18 @@ do
 		return ok
 	end
 
+	local function drawer_swap_inner(self, text, class, size)
+		local info = self:get_font_info(class, tonumber(size) or 20)
+		return info ~= nil and needs_chat(text, info.font) and drawer_ready(self)
+	end
+
 	local function drawer_swap(self, text, class, size)
-		if type(class) ~= "string" or class == "chat" or type(text) ~= "string" or not string.find(text, "[\128-\255]") then
+		if type(class) ~= "string" or class == "chat" or type(text) ~= "string" or not str_find(text, "[\128-\255]") then
 			return false
 		end
 
-		local swap = false
-
-		pcall(function()
-			local info = self:get_font_info(class, tonumber(size) or 20)
-
-			swap = info ~= nil and needs_chat(text, info.font) and drawer_ready(self)
-		end)
-
-		return swap
+		local ok, swap = pcall(drawer_swap_inner, self, text, class, size)
+		return ok and swap == true
 	end
 
 	-- 包一个 GuiDrawer 方法：text_at = 文字第几个参数，class_at = 字体类，size_at = 字号（都不含 self）
@@ -326,13 +325,15 @@ do
 
 		GuiDrawer[name] = function(self, ...)
 			if on() then
-				local n = select("#", ...)
-				local args = { ... }
-
-				if drawer_swap(self, args[text_at], args[class_at], args[size_at]) then
-					args[class_at] = "chat"
-
-					return original(self, unpack(args, 1, math.max(n, class_at)))
+				local txt = select(text_at, ...)
+				if type(txt) == "string" and str_find(txt, "[\128-\255]") then
+					local cls = select(class_at, ...)
+					if type(cls) == "string" and cls ~= "chat" and drawer_swap(self, txt, cls, select(size_at, ...)) then
+						local n = select("#", ...)
+						local args = { ... }
+						args[class_at] = "chat"
+						return original(self, unpack(args, 1, math.max(n, class_at)))
+					end
 				end
 			end
 

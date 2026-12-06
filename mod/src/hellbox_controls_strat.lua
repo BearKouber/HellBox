@@ -1339,14 +1339,15 @@ do
 	C._wrap_k13_strat_alert = function(sc)
 		if type(sc) ~= "table" then return false end
 		local installed = false
+		local function finish_alert(...)
+			C._k13_in_strat_alert = math.max(0, (C._k13_in_strat_alert or 1) - 1)
+			return ...
+		end
 		if type(sc.update_slaves) == "function" and not rawget(sc, "_hb_ctl_k13_sc_us") then
 			local orig_us = sc.update_slaves
 			sc.update_slaves = function(self, entities, dt, ...)
 				C._k13_in_strat_alert = (C._k13_in_strat_alert or 0) + 1
-				local r = { pcall(orig_us, self, entities, dt, ...) }
-				C._k13_in_strat_alert = math.max(0, (C._k13_in_strat_alert or 1) - 1)
-				if not r[1] then error(r[2], 0) end
-				return unpack(r, 2, table.maxn(r))
+				return finish_alert(orig_us(self, entities, dt, ...))
 			end
 			sc._hb_ctl_k13_sc_us = true
 			C.log("装上了：StratagemComponent.update_slaves (k13_alert_guard)", "INFO")
@@ -1356,10 +1357,7 @@ do
 			local orig_rpc = sc.rpc_activate_stratagem
 			sc.rpc_activate_stratagem = function(self, ...)
 				C._k13_in_strat_alert = (C._k13_in_strat_alert or 0) + 1
-				local r = { pcall(orig_rpc, self, ...) }
-				C._k13_in_strat_alert = math.max(0, (C._k13_in_strat_alert or 1) - 1)
-				if not r[1] then error(r[2], 0) end
-				return unpack(r, 2, table.maxn(r))
+				return finish_alert(orig_rpc(self, ...))
 			end
 			sc._hb_ctl_k13_sc_rpc = true
 			C.log("装上了：StratagemComponent.rpc_activate_stratagem (k13_alert_guard)", "INFO")
@@ -2182,7 +2180,9 @@ do
 	end
 
 	C.tick_strat = function(state, dt)
-		C.install_strat_hooks()
+		if not C._hooks_due or C._hooks_due("strat", dt) then
+			C.install_strat_hooks()
+		end
 		local dtv = (type(dt) == "number" and dt > 0) and dt or 0
 		C._strat_layer_acc = (C._strat_layer_acc or 0) + dtv
 		if C._strat_layer_acc >= 0.5 then

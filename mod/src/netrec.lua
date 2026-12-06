@@ -1940,10 +1940,13 @@ do
 			end
 		end
 
-		-- 采集动态世界视觉态（昼夜/停电/天气）
+		-- 采集动态世界视觉态（昼夜/停电/天气）与 VIP/大魔王/玩家体型缩放（向后兼容尾扩展字段）
 		local flags = bal_on and 1 or 0
 		local tod_s = ""
 		local weather_s = ""
+		local vip_slot = 0
+		local jugg_slot = 0
+		local pscales = {}
 		if cmod_on and raw_type(cm) == "table" then
 			if (tonumber(cm.blackout_rem) or 0) > 0 then
 				flags = flags + 2
@@ -1959,10 +1962,56 @@ do
 			if raw_type(cm.active_weather) == "string" and cm.active_weather ~= "" and cm.active_weather ~= "vanilla" then
 				weather_s = cm.active_weather
 			end
+			local vip_on = raw_type(cm.param_on) == "function" and select(2, pcall(cm.param_on, "vip_mode")) == true
+			local jugg_on = raw_type(cm.param_on) == "function" and select(2, pcall(cm.param_on, "juggernaut_mode")) == true
+			if vip_on then
+				local vs = tonumber(cm.vip_slot_idx)
+				if vs and vs >= 1 and vs <= 255 then
+					vip_slot = math.floor(vs)
+				end
+			end
+			local scaled_map = raw_type(cm.scaled_units) == "table" and cm.scaled_units or nil
+			local players = raw_type(sg) == "table" and raw_type(sg.players) == "table" and sg.players or nil
+			if players then
+				local U = rawget(_G, "Unit")
+				for idx, p in ipairs(players) do
+					if idx >= 1 and idx <= 255 and raw_type(p) == "table" and p.player_go then
+						local ok_av, av = pcall(function()
+							if p.player_go:exists() then
+								return p.player_go:get("avatar_unit")
+							end
+							return nil
+						end)
+						if ok_av and av then
+							if vip_on and vip_slot == 0 and cm.vip_unit ~= nil and av == cm.vip_unit then
+								vip_slot = idx
+							end
+							if jugg_on and jugg_slot == 0 and cm.jugg_unit ~= nil and av == cm.jugg_unit then
+								jugg_slot = idx
+							end
+							local sc = scaled_map and tonumber(scaled_map[av]) or nil
+							if sc == nil and raw_type(U) == "table" and raw_type(U.alive) == "function" and raw_type(U.local_scale) == "function" then
+								local ok_ls, ls = pcall(function()
+									return U.alive(av) and U.local_scale(av, 0) or nil
+								end)
+								if ok_ls and ls and raw_type(ls.x) == "number" then
+									sc = ls.x
+								end
+							end
+							if raw_type(sc) == "number" and sc == sc and math.abs(sc - 1.0) > 0.03 then
+								local sc100 = math.floor(sc * 100 + 0.5)
+								if sc100 < 40 then sc100 = 40 elseif sc100 > 300 then sc100 = 300 end
+								pscales[#pscales + 1] = { slot = idx, sc100 = sc100 }
+							end
+						end
+					end
+				end
+			end
 		end
 
 		-- 纯原版空局且无任何状态行时零写入
-		if not bal_on and not cmod_on and #perks == 0 and #hud_lines == 0 and tod_s == "" and weather_s == "" then
+		if not bal_on and not cmod_on and #perks == 0 and #hud_lines == 0 and tod_s == "" and weather_s == ""
+			and vip_slot == 0 and jugg_slot == 0 and #pscales == 0 then
 			if S.last_hb_state_payload == nil then
 				return
 			end
@@ -1987,6 +2036,15 @@ do
 			local hl = hud_lines[i]
 			pn = pn + 1
 			parts[pn] = ENC.raw_str(hl[1]) .. ENC.u8(hl[2]) .. ENC.u8(hl[3]) .. ENC.u8(hl[4]) .. ENC.u8(hl[5])
+		end
+		if vip_slot > 0 or jugg_slot > 0 or #pscales > 0 then
+			pn = pn + 1
+			parts[pn] = ENC.u8(vip_slot) .. ENC.u8(jugg_slot) .. ENC.u8(#pscales)
+			for i = 1, #pscales do
+				local ps = pscales[i]
+				pn = pn + 1
+				parts[pn] = ENC.u8(ps.slot) .. ENC.u16(ps.sc100)
+			end
 		end
 
 		local payload = concat(parts, "", 1, pn)

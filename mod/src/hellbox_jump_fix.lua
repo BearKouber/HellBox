@@ -45,7 +45,55 @@ do
 		return AIR_TIME
 	end
 
+	local function is_split_screen_active()
+		local hp = rawget(_G, "HellBoxPlay")
+
+		if type(hp) == "table" and type(hp.split_on) == "function" then
+			local ok, on = pcall(hp.split_on)
+
+			if ok and on == true then
+				return true
+			end
+		end
+
+		local gate = rawget(_G, "HellBoxRoomGate")
+
+		if type(gate) == "table" and type(gate.host_camera_mode) == "function" then
+			local ok, mode = pcall(gate.host_camera_mode)
+
+			if ok and type(mode) == "number" and mode > 0 then
+				return true
+			end
+		end
+
+		local bridge = rawget(_G, "CameraCTRLBridge")
+
+		if type(bridge) == "table" and bridge.active == true then
+			return true
+		end
+
+		return false
+	end
+
+	local function unit_scale_of(unit)
+		local cm = rawget(_G, "CustomModifiersMod")
+		local tbl = type(cm) == "table" and cm.scaled_units
+		local sc = type(tbl) == "table" and tbl[unit]
+
+		if type(sc) == "number" and sc == sc and sc > 0 then
+			return sc
+		end
+
+		return 1.0
+	end
+
 	local function inside_visible_screen(pos)
+		-- 分屏模式（CameraCTRL）无全队共享单屏边界；一旦离开同屏状态，world_to_viewport / get_viewport 会因分屏钩子持续误判屏外导致永远拒跳。
+		-- 地面高度射线、障碍距离射线与 Unit.mover_fits_at 仍完整校验可行走落点与碰撞。
+		if is_split_screen_active() then
+			return true
+		end
+
 		local cm = rawget(_G, "CameraManager")
 
 		if type(cm) ~= "table" then
@@ -94,6 +142,9 @@ do
 
 		return true
 	end
+
+	G._is_split_screen_active = is_split_screen_active
+	G._inside_visible_screen = inside_visible_screen
 
 	local function install()
 		local csj = rawget(_G, "CharacterStateJump")
@@ -273,12 +324,24 @@ do
 				if not st.waiting_for_jump_raycast and not st.jump_distance then
 					local p = Unit.world_position(unit, 0)
 					local fwd = Quaternion.forward(Unit.world_rotation(unit, 0))
-
 					local max_dist = st._hb_jump_max_dist or MAX_DIST
+					local sc = unit_scale_of(unit)
+					local check_z = CHECK_Z
+					local ray_start = p
+					local ray_len = max_dist
+
+					if sc > 1.05 then
+						check_z = math.max(CHECK_Z, 2.5 * sc)
+
+						local fwd_off = math.min(2.0, 0.5 * sc)
+
+						ray_start = p + fwd * fwd_off
+						ray_len = math.max(MIN_DIST, max_dist - fwd_off)
+					end
 
 					st.waiting_for_jump_raycast = true
 					st.jump_raycast_wait_t = 0
-					st.distance_check_raycast:cast(p + Vector3(0, 0, CHECK_Z), fwd, max_dist)
+					st.distance_check_raycast:cast(ray_start + Vector3(0, 0, check_z), fwd, ray_len)
 				elseif st.jump_distance then
 					if st.jump_distance < MIN_DIST then
 						if EntityAux.has_component(unit, "customization") then

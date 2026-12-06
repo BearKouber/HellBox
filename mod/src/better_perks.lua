@@ -9,7 +9,7 @@
 --   5. perk_reload_master     装填大师（新）：出生与自己呼叫的战备武器落地直接满备弹；背负补给包时可为所有机甲双臂武器（独立计费、优先补弹药比例最少的一臂，每臂消耗1格补给）及载具机枪/机炮/HAV主炮补弹
 --   6. perk_driver_license    机动车驾驶证（新）：驾驶载具/机甲时，启动与停止加速度+100%，所有载具移动速度+50%
 --   7. perk_mysterious        静默协议（新）：脱战8s进入烟雾级隐身；距敌军身体/车体碰撞边缘2米内持续3s才被发现；仅开枪/丢出战备球/扶人/受击/乘载具破隐（消音「忍者」改为5s内造成伤害超过3s破隐）；破隐前1.5s武器伤害+100%；HUD战备栏旁显示同款CD小贴图
---   8. perk_fortress_core     阵地核心（新）：位于自己已部署绿色战备或进行中的守卫/升旗/保护火箭/保护有血量阵地任务目标（不含人质护送）30m内时，自身伤害/防御+25%、移速+10%，对应绿色防御塔伤害/防御/范围+25%（A/RX-34轨道炮炮台额外获得反重甲，非防御塔绿战备仅伤害+25%）；不在30m内则自身伤害/防御-25%、移速-10%，且距离自己30m外的己方防御塔伤害/防御/范围-25%
+--   8. perk_fortress_core     阵地核心（新）：所有防御塔类战略配备无限使用次数（冷却时间正常）；位于自己已部署绿色战备或进行中的守卫/升旗/保护火箭/保护有血量阵地任务目标（不含人质护送）30m内时，自身伤害/防御+25%、移速+10%，对应绿色防御塔伤害/防御/范围+25%（A/RX-34轨道炮炮台额外获得反重甲，非防御塔绿战备仅伤害+25%）；不在30m内则自身伤害/防御-25%、移速-10%，且距离自己30m外的己方防御塔伤害/防御/范围-25%
 --   9. perk_scavenger         拾荒者（新）：初始个人全属性伤害70%，本局每拾取1个样本增加5%伤害（无上限）与1%移速（移速上限+15%），仅对选用该天赋者生效
 --  10. perk_orbital_authority 轨道火力权限（新）：所有红色进攻战备伤害+25%
 do
@@ -340,6 +340,36 @@ do
 	local laser_marked = {} -- player_unit -> { target = enemy_unit, ttl = sec }
 	local laser_scan_cd = 0
 
+	local function _go_owned_avatar_inner(go)
+		return go and go:exists() and go:owned() and go:has("avatar_unit") and go:get("avatar_unit")
+	end
+
+	local function _go_any_avatar_inner(go)
+		return go and go:exists() and go:has("avatar_unit") and go:get("avatar_unit")
+	end
+
+	local function _go_index_inner(go)
+		return go and go:has("index") and go:get("index")
+	end
+
+	BP._owned_avatar = function(go)
+		if not go then return nil end
+		local ok, u = pcall(_go_owned_avatar_inner, go)
+		return ok and u or nil
+	end
+
+	BP._any_avatar = function(go)
+		if not go then return nil end
+		local ok, u = pcall(_go_any_avatar_inner, go)
+		return ok and u or nil
+	end
+
+	BP._go_index = function(go)
+		if not go then return nil end
+		local ok, idx = pcall(_go_index_inner, go)
+		return ok and idx or nil
+	end
+
 	local function update_laser_priority_targets(state, dt)
 		-- 衰减已有标记
 		for pu, rec in pairs(laser_marked) do
@@ -366,12 +396,9 @@ do
 			laser_scan_cd = 0.06
 
 			for _, p in pairs(state.players or {}) do
-				local go = p.player_go
-				local ok, unit = pcall(function()
-					return go and go:exists() and go:owned() and go:has("avatar_unit") and go:get("avatar_unit")
-				end)
+				local unit = BP._owned_avatar(p.player_go)
 
-				if ok and unit and Unit.alive(unit) and EntityAux.has_component(unit, "character")
+				if unit and Unit.alive(unit) and EntityAux.has_component(unit, "character")
 						and get_perk(unit, state) == "perk_lasersight" then
 					local cst = EntityAux.state_master(unit, "character")
 
@@ -722,7 +749,21 @@ do
 					minfo = minfo.special_attacks[st.special_attack]
 				end
 
-				if type(minfo) ~= "table" or minfo.hit_all then
+				if EntityAux.has_component(wielder, "character") then
+					local cst = EntityAux.state(wielder, "character")
+
+					if type(cst) == "table" and type(cst.extra_melee_power) == "number" then
+						st.extra_melee_power = math.max(cst.extra_melee_power, 100)
+					end
+				end
+
+				local is_saber = (m_unit and Unit.alive(m_unit) and unit_path_of(m_unit):find("wep_saber") ~= nil)
+					or (type(m_ctx) == "table" and type(m_ctx.settings) == "table"
+						and type(m_ctx.settings.weapon_info) == "table"
+						and type(m_ctx.settings.weapon_info.attributes) == "table"
+						and m_ctx.settings.weapon_info.attributes.sword == true)
+
+				if type(minfo) ~= "table" or minfo.hit_all or is_saber then
 					return orig_ov(self, ctx_pair, actors)
 				end
 
@@ -738,14 +779,6 @@ do
 				end
 
 				local fwd = Quaternion.forward(rot)
-
-				if EntityAux.has_component(wielder, "character") then
-					local cst = EntityAux.state(wielder, "character")
-
-					if type(cst) == "table" and type(cst.extra_melee_power) == "number" then
-						st.extra_melee_power = math.max(cst.extra_melee_power, 100)
-					end
-				end
 
 				local dmg_data = {
 					power = (minfo.power or 50) + (st.extra_melee_power or 100),
@@ -981,6 +1014,8 @@ do
 
 						if pk == "perk_precision_call_in" then
 							duplicate_blue_cd_stratagems(unit, gs, self)
+						elseif pk == "perk_fortress_core" and type(BP.apply_fortress_unlimited_turrets) == "function" then
+							BP.apply_fortress_unlimited_turrets(unit, gs, self)
 						end
 					end)
 				end
@@ -990,27 +1025,45 @@ do
 			ic._hb_bp_prec_dup = true
 		end
 
-		-- 4C) 兜底校验 throw_stratagem：确保受精准呼叫复制的蓝战备实际写入 125% 冷却并同步客机
+		-- 4C) 兜底校验 throw_stratagem：
+		--     - 精准呼叫：确保受复制的蓝战备实际写入 125% 冷却并同步客机
+		--     - 阵地核心：确保防御塔类战备不限使用次数且保持正常冷却时间
 		if type(ic) == "table" and type(ic.command_master) == "function" and not rawget(ic, "_hb_bp_prec_cd") then
 			local orig_cm = ic.command_master
 
 			ic.command_master = function(self, unit, ctx, command_name, data, ...)
 				local pre_zero = nil
+				local is_fortress_throw = false
 				local inv = type(ctx) == "table" and ctx.state
 
 				if active() and command_name == "throw_stratagem" and not self.infinite_ammo
 						and type(inv) == "table" and type(inv.stratagems) == "table"
-						and unit and Unit.alive(unit) and get_perk(unit, game_state()) == "perk_precision_call_in" then
-					pre_zero = {}
+						and unit and Unit.alive(unit) then
+					local gs = game_state()
+					local pk = get_perk(unit, gs)
 
-					for i, entry in ipairs(inv.stratagems) do
-						if type(entry) == "table" and entry.id == data and (tonumber(entry.cooldown_timer) or 0) <= 0 then
-							pre_zero[i] = true
+					if pk == "perk_precision_call_in" then
+						pre_zero = {}
+
+						for i, entry in ipairs(inv.stratagems) do
+							if type(entry) == "table" and entry.id == data and (tonumber(entry.cooldown_timer) or 0) <= 0 then
+								pre_zero[i] = true
+							end
+						end
+					elseif pk == "perk_fortress_core" then
+						is_fortress_throw = true
+
+						if type(BP.apply_fortress_unlimited_turrets) == "function" then
+							pcall(BP.apply_fortress_unlimited_turrets, unit, gs, self)
 						end
 					end
 				end
 
 				local res = { orig_cm(self, unit, ctx, command_name, data, ...) }
+
+				if is_fortress_throw and type(BP.apply_fortress_unlimited_turrets) == "function" then
+					pcall(BP.apply_fortress_unlimited_turrets, unit, game_state(), self)
+				end
 
 				if pre_zero and type(inv) == "table" and type(inv.stratagems) == "table" then
 					pcall(function()
@@ -1853,33 +1906,41 @@ do
 		end
 	end
 
+	local WEAPON_PERK_SLOTS = { "primary_weapon", "sidearm_weapon", "support_weapon" }
+	local wep_perk_scan_acc = 0.2
+
 	local function update_vehicles_and_reloads(state, dt)
 		local active_drivers = {} -- vunit -> true
+		wep_perk_scan_acc = wep_perk_scan_acc + dt
+		local do_wep_mods = wep_perk_scan_acc >= 0.2
+		if do_wep_mods then
+			wep_perk_scan_acc = 0
+		end
 
 		for _, p in pairs(state.players or {}) do
-			local go = p.player_go
-			local ok, unit = pcall(function()
-				return go and go:exists() and go:owned() and go:has("avatar_unit") and go:get("avatar_unit")
-			end)
+			local unit = BP._owned_avatar(p.player_go)
 
-			if ok and unit and Unit.alive(unit) and EntityAux.has_component(unit, "character") then
+			if unit and Unit.alive(unit) and EntityAux.has_component(unit, "character") then
 				local cst = EntityAux.state_master(unit, "character")
 				local perk = get_perk(unit, state)
 				-- 引擎真实字段名：cst.current_seat_unit
 				local vunit = type(cst) == "table" and cst.current_seat_unit
 
-				-- 实时维护手持武器天赋增益（激光瞄准 / 装填大师落地满备弹）
-				local inv = EntityAux.has_component(unit, "inventory") and EntityAux.state_master(unit, "inventory")
+				-- 实时维护手持武器天赋增益（0.2s 节流，避免每帧重复扫描 3 个武器槽）
+				if do_wep_mods then
+					local inv = EntityAux.has_component(unit, "inventory") and EntityAux.state_master(unit, "inventory")
 
-				if type(inv) == "table" then
-					for _, slot in ipairs({ "primary_weapon", "sidearm_weapon", "support_weapon" }) do
-						local wu = inv[slot]
+					if type(inv) == "table" then
+						for i = 1, 3 do
+							local slot = WEAPON_PERK_SLOTS[i]
+							local wu = inv[slot]
 
-						if wu and Unit.alive(wu) then
-							-- 出生主/副武器满备弹；自己呼叫的支援武器已在 WeaponPickupComponent 落地时自动满备弹
-							local is_rm_spawn = (perk == "perk_reload_master") and (slot ~= "support_weapon")
+							if wu and Unit.alive(wu) then
+								-- 出生主/副武器满备弹；自己呼叫的支援武器已在 WeaponPickupComponent 落地时自动满备弹
+								local is_rm_spawn = (perk == "perk_reload_master") and (slot ~= "support_weapon")
 
-							apply_weapon_perk_mods(state, wu, perk, is_rm_spawn, slot == "support_weapon")
+								apply_weapon_perk_mods(state, wu, perk, is_rm_spawn, slot == "support_weapon")
+							end
 						end
 					end
 				end
@@ -2050,12 +2111,17 @@ do
 			pcall(EntityAux.queue_command_master, unit, "character", "strong_arm_melee_upgrade", 100)
 		end
 
-		-- 精准呼叫：保底复制有 CD 蓝战备
+		-- 精准呼叫：保底复制有 CD 蓝战备；阵地核心：保底解锁防御塔无限次数（CD 保持正常）
 		if perk_name == "perk_precision_call_in" then
 			local em = type(state) == "table" and state.entity_manager
 			local inv_comp = em and em.components and em.components.inventory
 
 			duplicate_blue_cd_stratagems(unit, state, inv_comp)
+		elseif perk_name == "perk_fortress_core" and type(BP.apply_fortress_unlimited_turrets) == "function" then
+			local em = type(state) == "table" and state.entity_manager
+			local inv_comp = em and em.components and em.components.inventory
+
+			BP.apply_fortress_unlimited_turrets(unit, state, inv_comp)
 		end
 
 		-- 装填大师：出生主/副武器直接满备弹；激光瞄准：立刻套用武器加成
@@ -2787,11 +2853,9 @@ do
 
 		for _, p in pairs(state.players or {}) do
 			local go = p.player_go
-			local ok, unit = pcall(function()
-				return go and go:exists() and go:has("avatar_unit") and go:get("avatar_unit")
-			end)
+			local unit = BP._any_avatar(go)
 
-			if ok and unit and Unit.alive(unit) and EntityAux.has_component(unit, "character")
+			if unit and Unit.alive(unit) and EntityAux.has_component(unit, "character")
 					and get_perk(unit, state) == "perk_mysterious" then
 				seen[unit] = true
 
@@ -2831,14 +2895,12 @@ do
 
 				-- 本人电脑说了算（见 apply_remote_mysterious）；本机玩家照常本地判，并写进成员数据
 				local ok_own, owned = pcall(go.owned, go)
-				local ok_i, s_idx = pcall(function()
-					return go:has("index") and go:get("index")
-				end)
+				local s_idx = BP._go_index(go)
 				local is_own = ok_own and owned == true
 				local synced = nil
 
 				if not is_own then
-					synced = read_remote_mysterious(go, ok_i and s_idx or nil)
+					synced = read_remote_mysterious(go, s_idx)
 				end
 
 				if synced ~= nil then
@@ -3561,16 +3623,245 @@ do
 		local FORTRESS_RADIUS = 30.0
 		local FORTRESS_RADIUS2 = FORTRESS_RADIUS * FORTRESS_RADIUS
 
+		-- 阵地核心无限次数的全部 5 种防御塔类绿色战备（全部自带 180s / Mk3 120s 原版冷却；严禁包含地雷/铁丝网/信标/无人机/烟雾与红蓝载具战备）
+		local FORTRESS_TURRET_STRATAGEMS = {
+			stratagem_turret = true,                 -- A/MG-11 转管机枪炮台
+			stratagem_turret_railcannon = true,      -- A/RX-34 轨道炮炮台
+			stratagem_turret_grenadelauncher = true, -- A/GL-8 发射器炮台
+			stratagem_tesla_tower = true,            -- A/AC-6 特斯拉塔
+			stratagem_mannable_turret = true,        -- AT-47 反坦克炮台
+		}
+		BP.FORTRESS_TURRET_STRATAGEMS = FORTRESS_TURRET_STRATAGEMS
+
 		BP.green_units = BP.green_units or {} -- green_unit -> { owner = unit, owner_go = go, is_turret = bool, is_strat_mine = bool, in_range = bool }
 		BP.red_units = BP.red_units or {} -- red_unit -> owner_unit (or true)
 		BP.weapon_proj_units = BP.weapon_proj_units or {} -- handheld launcher projectile unit -> true
 		BP.fortress_player = BP.fortress_player or {} -- player_unit -> { in_zone = bool }
+		BP.fortress_inf_units = BP.fortress_inf_units or {} -- player_unit -> true（已为该潜兵套用阵地核心防御塔无限次数）
 		BP.turret_range_saved = BP.turret_range_saved or {} -- turret_unit -> { kind, base_check_r, base_wep_r, base_tesla_r, last_mult, inst_ti, inst_wi }
 		BP.turret_proj_owner_turret = BP.turret_proj_owner_turret or {} -- proj_unit -> turret_unit
 		BP.turret_child_to_parent = BP.turret_child_to_parent or {} -- child_weapon_unit -> turret_unit
 		BP.mover_scale_saved = BP.mover_scale_saved or {} -- player_unit -> true
 		BP.recent_uav_owners = BP.recent_uav_owners or {} -- { { owner = unit, t = sec } }
 		BP.match_samples = BP.match_samples or 0
+
+		local function resolve_strat_def(entry)
+			if type(entry) ~= "table" then
+				return nil
+			end
+
+			local def = entry.loadout_info
+
+			if type(def) == "table" and type(def.name) == "string" then
+				return def
+			end
+
+			local ls = rawget(_G, "LoadoutSettings")
+
+			if type(ls) == "table" and type(ls.stratagems) == "table" and entry.id ~= nil then
+				local base = ls.stratagems[entry.id]
+
+				if type(base) == "table" then
+					if type(ls.get_upgraded_stratagem) == "function" then
+						local ok_u, upg = pcall(ls.get_upgraded_stratagem, entry.id, entry.upgrade_value or 0)
+
+						if ok_u and type(upg) == "table" then
+							return upg
+						end
+					end
+
+					return base
+				end
+			end
+
+			return type(def) == "table" and def or nil
+		end
+
+		local function is_fortress_turret_stratagem(entry)
+			local def = resolve_strat_def(entry)
+
+			return type(def) == "table" and type(def.name) == "string" and FORTRESS_TURRET_STRATAGEMS[def.name] == true
+		end
+
+		local function make_fortress_inf_info(def)
+			local copy = shallow_copy(def)
+
+			copy.num_uses = nil
+			copy._hb_fc_inf = true
+
+			return copy
+		end
+
+		local function set_slot_uses(inv_comp, slot, is_master, val)
+			if is_master and type(inv_comp) == "table" and type(inv_comp.set_protected) == "function" then
+				pcall(inv_comp.set_protected, inv_comp, slot, "uses_left", val)
+			else
+				slot.uses_left = val
+			end
+		end
+
+		local function patch_fortress_slots(slots, inv_comp, is_master)
+			if type(slots) ~= "table" then
+				return false
+			end
+
+			local changed = false
+
+			for _, entry in ipairs(slots) do
+				if type(entry) == "table" and is_fortress_turret_stratagem(entry) then
+					local live_def = (type(entry._hb_fc_orig_li) == "table" and entry._hb_fc_orig_li)
+						or (type(entry.loadout_info) == "table" and entry.loadout_info._hb_fc_inf ~= true and entry.loadout_info)
+						or resolve_strat_def(entry)
+
+					if not entry._hb_fc_patched then
+						entry._hb_fc_patched = true
+
+						if type(entry.loadout_info) == "table" and entry.loadout_info._hb_fc_inf ~= true then
+							entry._hb_fc_orig_li = entry.loadout_info
+						end
+
+						if entry.uses_left ~= nil then
+							entry._hb_fc_orig_uses = entry.uses_left
+						elseif type(live_def) == "table" and type(live_def.num_uses) == "number" then
+							entry._hb_fc_orig_uses = live_def.num_uses
+						end
+					end
+
+					if entry.uses_left ~= nil then
+						set_slot_uses(inv_comp, entry, is_master, nil)
+						changed = true
+					end
+
+					if type(live_def) == "table" then
+						if type(entry.loadout_info) ~= "table" or entry.loadout_info._hb_fc_inf ~= true then
+							entry.loadout_info = make_fortress_inf_info(live_def)
+							changed = true
+						elseif entry.loadout_info.cooldown_time ~= live_def.cooldown_time then
+							entry.loadout_info.cooldown_time = live_def.cooldown_time
+						end
+					end
+				end
+			end
+
+			return changed
+		end
+
+		local function restore_fortress_slots(slots, inv_comp, is_master)
+			if type(slots) ~= "table" then
+				return false
+			end
+
+			local changed = false
+
+			for _, entry in ipairs(slots) do
+				if type(entry) == "table" and entry._hb_fc_patched then
+					if type(entry._hb_fc_orig_li) == "table" then
+						entry.loadout_info = entry._hb_fc_orig_li
+					elseif type(entry.loadout_info) == "table" and entry.loadout_info._hb_fc_inf == true then
+						local ls = rawget(_G, "LoadoutSettings")
+
+						if type(ls) == "table" and type(ls.get_upgraded_stratagem) == "function" and entry.id ~= nil then
+							local ok_u, upg = pcall(ls.get_upgraded_stratagem, entry.id, entry.upgrade_value or 0)
+
+							if ok_u and type(upg) == "table" then
+								entry.loadout_info = upg
+							end
+						end
+					end
+
+					if entry._hb_fc_orig_uses ~= nil and entry.uses_left == nil then
+						set_slot_uses(inv_comp, entry, is_master, entry._hb_fc_orig_uses)
+					end
+
+					entry._hb_fc_patched = nil
+					entry._hb_fc_orig_li = nil
+					entry._hb_fc_orig_uses = nil
+					changed = true
+				end
+			end
+
+			return changed
+		end
+
+		function BP.apply_fortress_unlimited_turrets(unit, state, inv_comp)
+			if not active() or not unit or not Unit.alive(unit) or not EntityAux.has_component(unit, "inventory") then
+				return false
+			end
+
+			local st = state or game_state()
+
+			if not inv_comp and type(st) == "table" and type(st.entity_manager) == "table" and type(st.entity_manager.components) == "table" then
+				inv_comp = st.entity_manager.components.inventory
+			end
+
+			local has_master = (EntityAux.has_component_master and EntityAux.has_component_master(unit, "inventory"))
+				or (EntityAux.owned and EntityAux.owned(unit))
+			local m_inv = has_master and EntityAux.state_master(unit, "inventory") or nil
+			local s_inv = EntityAux.state(unit, "inventory")
+			local changed = false
+
+			if type(m_inv) == "table" and type(m_inv.stratagems) == "table" then
+				if patch_fortress_slots(m_inv.stratagems, inv_comp, true) then
+					m_inv.dirty = true
+					changed = true
+				end
+			end
+
+			if type(s_inv) == "table" and s_inv ~= m_inv and type(s_inv.stratagems) == "table" then
+				if patch_fortress_slots(s_inv.stratagems, inv_comp, false) then
+					changed = true
+				end
+			end
+
+			BP.fortress_inf_units[unit] = true
+
+			if changed and type(st) == "table" and type(st.hud) == "table" and type(st.hud.destroy_all_gui_objects) == "function" then
+				pcall(st.hud.destroy_all_gui_objects, st.hud)
+			end
+
+			return changed
+		end
+
+		function BP.restore_fortress_unlimited_turrets(unit, state, inv_comp)
+			if not unit or not Unit.alive(unit) or not EntityAux.has_component(unit, "inventory") then
+				BP.fortress_inf_units[unit] = nil
+
+				return false
+			end
+
+			local st = state or game_state()
+
+			if not inv_comp and type(st) == "table" and type(st.entity_manager) == "table" and type(st.entity_manager.components) == "table" then
+				inv_comp = st.entity_manager.components.inventory
+			end
+
+			local has_master = (EntityAux.has_component_master and EntityAux.has_component_master(unit, "inventory"))
+				or (EntityAux.owned and EntityAux.owned(unit))
+			local m_inv = has_master and EntityAux.state_master(unit, "inventory") or nil
+			local s_inv = EntityAux.state(unit, "inventory")
+			local changed = false
+
+			if type(m_inv) == "table" and type(m_inv.stratagems) == "table" then
+				if restore_fortress_slots(m_inv.stratagems, inv_comp, true) then
+					m_inv.dirty = true
+					changed = true
+				end
+			end
+
+			if type(s_inv) == "table" and s_inv ~= m_inv and type(s_inv.stratagems) == "table" then
+				if restore_fortress_slots(s_inv.stratagems, inv_comp, false) then
+					changed = true
+				end
+			end
+
+			BP.fortress_inf_units[unit] = nil
+
+			if changed and type(st) == "table" and type(st.hud) == "table" and type(st.hud.destroy_all_gui_objects) == "function" then
+				pcall(st.hud.destroy_all_gui_objects, st.hud)
+			end
+
+			return changed
+		end
 
 		function BP.is_fortress_railcannon_boosted(tunit)
 			if not tunit or not Unit.alive(tunit) then
@@ -4974,6 +5265,15 @@ do
 				end
 			end
 
+			if next(BP.fortress_inf_units) then
+				local inv_comp = type(state) == "table" and type(state.entity_manager) == "table"
+					and type(state.entity_manager.components) == "table" and state.entity_manager.components.inventory or nil
+
+				for u in pairs(BP.fortress_inf_units) do
+					pcall(BP.restore_fortress_unlimited_turrets, u, state, inv_comp)
+				end
+			end
+
 			for u in pairs(BP.fortress_player) do
 				BP.fortress_player[u] = nil
 			end
@@ -4981,7 +5281,20 @@ do
 			sync_local_fortress_member_data("")
 		end
 
+		local FORTRESS_SCAN_PAIRS = {
+			{ "turret", true },
+			{ "launcher_turret", true },
+			{ "tesla", true },
+			{ "mine", false },
+			{ "minedrop", false },
+			{ "distractor", false },
+			{ "uav_drone", false },
+			{ "spawn_area_effect", false },
+		}
+		local FORTRESS_SIDES = { "master", "slave" }
+
 		function BP.update_fortress_core(state, dt)
+			BP._was_active = true
 			local em = type(state) == "table" and state.entity_manager
 			local groups = type(em) == "table" and em.component_name_to_contexts
 
@@ -4997,21 +5310,13 @@ do
 					end
 				end
 
-				for _, pair in ipairs({
-					{ "turret", true },
-					{ "launcher_turret", true },
-					{ "tesla", true },
-					{ "mine", false },
-					{ "minedrop", false },
-					{ "distractor", false },
-					{ "uav_drone", false },
-					{ "spawn_area_effect", false },
-				}) do
+				for pi = 1, #FORTRESS_SCAN_PAIRS do
+					local pair = FORTRESS_SCAN_PAIRS[pi]
 					local grp = groups[pair[1]]
 
 					if type(grp) == "table" then
-						for _, side in ipairs({ "master", "slave" }) do
-							local tbl = grp[side]
+						for si = 1, 2 do
+							local tbl = grp[FORTRESS_SIDES[si]]
 
 							if type(tbl) == "table" then
 								for u, ctx in pairs(tbl) do
@@ -5074,13 +5379,12 @@ do
 			local go_to_avatar = {} -- player_go -> alive avatar_unit
 			local avatar_to_go = {} -- avatar_unit -> player_go
 
+			local has_any_fortress = false
 			for _, p in pairs(type(state) == "table" and state.players or {}) do
 				local go = type(p) == "table" and p.player_go
-				local ok, unit = pcall(function()
-					return go and go:exists() and go:has("avatar_unit") and go:get("avatar_unit")
-				end)
+				local unit = BP._any_avatar(go)
 
-				if ok and unit and Unit.alive(unit) and EntityAux.has_component(unit, "character") then
+				if unit and Unit.alive(unit) and EntityAux.has_component(unit, "character") then
 					local hst = EntityAux.has_component(unit, "health") and EntityAux.state(unit, "health")
 					local alive_p = not (type(hst) == "table" and hst.is_dead)
 
@@ -5097,11 +5401,13 @@ do
 						end
 					end
 
-					player_perk[unit] = get_perk(unit, state)
+					local pk = get_perk(unit, state)
+					player_perk[unit] = pk
+					if pk == "perk_fortress_core" then
+						has_any_fortress = true
+					end
 
-					local ok_o, own_f = pcall(function()
-						return go:owned()
-					end)
+					local ok_o, own_f = pcall(go.owned, go)
 
 					player_owned[unit] = (ok_o and own_f == true)
 				end
@@ -5158,23 +5464,25 @@ do
 				end
 			end
 
-			-- 2B) 阵地核心：进行中的守卫/升旗/保护火箭/保护有血量阵地目标（不含人质护送）30m 内同样提供阵地加成
-			local defend_obj_positions = collect_active_defend_objective_positions(groups, player_pos, em)
+			-- 2B) 阵地核心：仅当有玩家装备阵地核心时扫描进行中的守卫目标
+			if has_any_fortress then
+				local defend_obj_positions = collect_active_defend_objective_positions(groups, player_pos, em)
 
-			if #defend_obj_positions > 0 then
-				for unit, pk in pairs(player_perk) do
-					if pk == "perk_fortress_core" and not owner_in_zone[unit] and player_pos[unit] then
-						local opos = player_pos[unit]
+				if #defend_obj_positions > 0 then
+					for unit, pk in pairs(player_perk) do
+						if pk == "perk_fortress_core" and not owner_in_zone[unit] and player_pos[unit] then
+							local opos = player_pos[unit]
 
-						for i = 1, #defend_obj_positions do
-							local dpos = defend_obj_positions[i]
-							local dx = dpos.x - opos.x
-							local dy = dpos.y - opos.y
+							for i = 1, #defend_obj_positions do
+								local dpos = defend_obj_positions[i]
+								local dx = dpos.x - opos.x
+								local dy = dpos.y - opos.y
 
-							if dx * dx + dy * dy <= FORTRESS_RADIUS2 then
-								owner_in_zone[unit] = true
+								if dx * dx + dy * dy <= FORTRESS_RADIUS2 then
+									owner_in_zone[unit] = true
 
-								break
+									break
+								end
 							end
 						end
 					end
@@ -5206,12 +5514,14 @@ do
 				end
 			end
 
-			-- 3) 更新每位潜兵的阵地核心状态（本机同步 Steam member_data hb_fc，队友端优先读取权威同步值防止小蜜蜂等显示错位）& 本机移速缩放
+			-- 3) 更新每位潜兵的阵地核心状态（本机同步 Steam member_data hb_fc，队友端优先读取权威同步值防止小蜜蜂等显示错位）& 本机移速缩放 & 防御塔无限次数
 			local seen_fp = {}
 			local local_fc_entries = {}
+			local inv_comp = type(em) == "table" and type(em.components) == "table" and em.components.inventory or nil
 
 			for unit, pk in pairs(player_perk) do
 				if pk == "perk_fortress_core" then
+					pcall(BP.apply_fortress_unlimited_turrets, unit, state, inv_comp)
 					local in_z = owner_in_zone[unit] == true
 
 					if player_owned[unit] then
@@ -5270,6 +5580,12 @@ do
 					BP.fortress_player[u] = nil
 				end
 			end
+
+			for u in pairs(BP.fortress_inf_units) do
+				if not seen_fp[u] then
+					pcall(BP.restore_fortress_unlimited_turrets, u, state, inv_comp)
+				end
+			end
 		end
 	end
 
@@ -5299,6 +5615,7 @@ do
 		clear_table(BP.red_units)
 		clear_table(BP.weapon_proj_units)
 		clear_table(BP.fortress_player)
+		clear_table(BP.fortress_inf_units)
 		clear_table(BP.turret_range_saved)
 		clear_table(BP.turret_proj_owner_turret)
 		clear_table(BP.turret_child_to_parent)
@@ -5420,57 +5737,57 @@ do
 	-- 主循环接入 WorldManager.update
 	-- ----------------------------------------------------------------------
 	local function tick(dt)
-		hook_state_game_exit()
-		hook_heavy_armor_and_melee()
-		hook_precision_call_in()
-		hook_rm_stratagem_drops()
-		hook_vehicle_reload_fire_lock()
-		hook_vehicle_reload_hud()
-		hook_mysterious_damage_and_hud()
-		BP.hook_new_perks()
-
+		local d = (type(dt) == "number" and dt > 0 and dt < 0.5) and dt or (1 / 60)
 		local st = game_state()
+		local st_changed = (st ~= BP._last_game_state)
 
-		if st ~= BP._last_game_state then
+		BP._hook_acc = (BP._hook_acc or 1.0) + d
+		if st_changed or BP._hook_acc >= 1.0 then
+			BP._hook_acc = 0
+			hook_state_game_exit()
+			hook_heavy_armor_and_melee()
+			hook_precision_call_in()
+			hook_rm_stratagem_drops()
+			hook_vehicle_reload_fire_lock()
+			hook_vehicle_reload_hud()
+			hook_mysterious_damage_and_hud()
+			BP.hook_new_perks()
+		end
+
+		if st_changed then
 			BP.clear_match_state()
 			BP._last_game_state = st
+			BP._fortress_acc = 0.1
 		end
 
-		if not active() then
-			BP.sync_mysterious_targeting(st, false)
-			clear_table(BP.mysterious)
-			pcall(BP.publish_mysterious, {})
-			clear_table(laser_marked)
-			if st and type(BP.restore_fortress_runtime) == "function" then
-				BP.restore_fortress_runtime(st)
+		if not active() or not st or (st.provinggrounds_seed and st.provinggrounds_seed ~= 0) then
+			if BP._was_active ~= false then
+				BP._was_active = false
+				BP.sync_mysterious_targeting(st, false)
+				clear_table(BP.mysterious)
+				pcall(BP.publish_mysterious, {})
+				clear_table(laser_marked)
+				if st and type(BP.restore_fortress_runtime) == "function" then
+					BP.restore_fortress_runtime(st)
+				end
+				restore_driver_boosts(st)
+				restore_patched_weapons(st)
 			end
-			restore_driver_boosts(st)
-			restore_patched_weapons(st)
 
 			return
 		end
 
-		if not st or st.provinggrounds_seed then
-			BP.sync_mysterious_targeting(st, false)
-			clear_table(BP.mysterious)
-			pcall(BP.publish_mysterious, {})
-			clear_table(laser_marked)
-			if st and type(BP.restore_fortress_runtime) == "function" then
-				BP.restore_fortress_runtime(st)
-			end
-			restore_driver_boosts(st)
-			restore_patched_weapons(st)
-
-			return
-		end
-
-		local d = (type(dt) == "number" and dt > 0 and dt < 0.5) and dt or (1 / 60)
-
+		BP._was_active = true
 		update_laser_priority_targets(st, d)
 		update_vehicles_and_reloads(st, d)
 		update_mysterious(st, d)
 		BP.sync_mysterious_targeting(st, true)
-		BP.update_fortress_core(st, d)
+		BP._fortress_acc = (BP._fortress_acc or 0.1) + d
+		if BP._fortress_acc >= 0.1 then
+			local fd = BP._fortress_acc
+			BP._fortress_acc = 0
+			BP.update_fortress_core(st, fd)
+		end
 	end
 
 	local wm = rawget(_G, "WorldManager")

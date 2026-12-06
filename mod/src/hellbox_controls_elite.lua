@@ -35,10 +35,15 @@ do
 	C._k17_ring_acc = C._k17_ring_acc or 0.5
 	C._k17_prune_acc = C._k17_prune_acc or 0
 	C._k18_tripod_tp_cd = C._k18_tripod_tp_cd or {}
+	C._k17_champ_loot_last_t = C._k17_champ_loot_last_t or nil
+	C._k17_champ_loot_spots = C._k17_champ_loot_spots or {}
 
 	C.K17_AURA_MAX_RINGS = 8
 	C.K17_SMALL_RING_MAX = 8
 	C.K17_SMALL_RING_RADIUS = 6.0 -- 对应 ENEMY_RING_SIZES 最小一档 0.75 * 8m = 6m（effects/hb_tesla_ring_075x）
+	C.K17_CHAMP_LOOT_CD = 8.0 -- 野生冠军掉落独立冷却（防 IFV 密集卸兵 + 冠军叠加在同点连刷蓝色战备）
+	C.K17_CHAMP_LOOT_SPOT_RADIUS = 14.0 -- 同位置去重半径（米）
+	C.K17_CHAMP_LOOT_SPOT_TTL = 20.0 -- 同位置去重时长（秒）
 	C.K17_BOSS_TH_HALF = { 0.50 }
 	C.K17_BOSS_TH_THREE = { 0.75, 0.50, 0.25 }
 
@@ -901,11 +906,51 @@ do
 			end
 		end
 
-		-- 3) E112 野生冠军怪击杀必掉补给（不受 12 秒冷却限制）
+		-- 3) E112 野生冠军怪击杀掉补给（独立于 kill_loot_pct 的 12s 冷却，但自带 8s 冷却 + 14m/20s 同点去重，防与 IFV 卸兵叠加堆叠蓝色战备）
 		if C.on("k17_champ_loot_on", true) and C._k17_unit_was_champion(unit, info)
 			and type(cm.safe_drop_strat) == "function" then
-			local strat = C._k17_pick_loot_strat()
-			pcall(cm.safe_drop_strat, state, strat, vec_pos)
+			local cd = C.K17_CHAMP_LOOT_CD or 8.0
+			local can_drop = (C._k17_champ_loot_last_t == nil) or ((now - C._k17_champ_loot_last_t) >= cd)
+			local px, py = nil, nil
+			if can_drop and vec_pos ~= nil then
+				local V3 = rawget(_G, "Vector3")
+				if type(V3) == "table" and type(V3.to_elements) == "function" then
+					local ok_e, ex, ey = pcall(V3.to_elements, vec_pos)
+					if ok_e and type(ex) == "number" and type(ey) == "number" then px, py = ex, ey end
+				elseif type(vec_pos) == "table" then
+					px = tonumber(vec_pos.x) or tonumber(vec_pos[1])
+					py = tonumber(vec_pos.y) or tonumber(vec_pos[2])
+				end
+				if px ~= nil and py ~= nil then
+					local spots = C._k17_champ_loot_spots or {}
+					local ttl = C.K17_CHAMP_LOOT_SPOT_TTL or 20.0
+					local r2 = (C.K17_CHAMP_LOOT_SPOT_RADIUS or 14.0) ^ 2
+					local kept = {}
+					for i = 1, #spots do
+						local sp = spots[i]
+						if type(sp) == "table" and (now - (sp.t or 0)) < ttl then
+							kept[#kept + 1] = sp
+							local dx, dy = px - sp.x, py - sp.y
+							if (dx * dx + dy * dy) <= r2 then
+								can_drop = false
+							end
+						end
+					end
+					C._k17_champ_loot_spots = kept
+				end
+			end
+			if can_drop then
+				local strat = C._k17_pick_loot_strat()
+				local ok_d, dropped = pcall(cm.safe_drop_strat, state, strat, vec_pos)
+				if ok_d and dropped ~= false then
+					C._k17_champ_loot_last_t = now
+					if px ~= nil and py ~= nil then
+						local spots = C._k17_champ_loot_spots or {}
+						spots[#spots + 1] = { x = px, y = py, t = now }
+						C._k17_champ_loot_spots = spots
+					end
+				end
+			end
 		end
 	end
 
@@ -2014,10 +2059,14 @@ do
 		C._k17_ring_acc = 0.5
 		C._k17_prune_acc = 0
 		C._k18_tripod_tp_cd = {}
+		C._k17_champ_loot_last_t = nil
+		C._k17_champ_loot_spots = {}
 	end
 
 	C.tick_elite = function(state, dt)
-		C.install_elite_hooks()
+		if not C._hooks_due or C._hooks_due("elite", dt) then
+			C.install_elite_hooks()
+		end
 		local dtv = (type(dt) == "number" and dt > 0) and dt or 0
 		local now = C.now_sec()
 

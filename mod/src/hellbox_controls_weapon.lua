@@ -1776,15 +1776,18 @@ do
 		if type(fc.update_masters) == "function" and not rawget(fc, "_hb_ctl_wep_fc_um") then
 			local orig_um = fc.update_masters
 			fc.update_masters = function(self, entities, dt, ...)
-				local state = C.current_game_state()
-				local now = C.now_sec()
 				local bipod_on = C.on("k08_bipod_on", false)
-				local bipod_scale = bipod_on and (1.0 - C.num("k08_bipod_spread", 0.70, 0.30, 0.90)) or 1.0
-				local bipod_rel = bipod_on and C.num("k08_bipod_reload", 2.0, 1.0, 2.5) or 1.0
 				local recoil_on = C.num("k08_recoil_force", 0, 0, 20) > 0
 				local jam_on = C.num("k08_jam_chance", 0.0, 0.0, 15.0) > 0
 				local streak_on = C.on("k09_streak_on", false)
 				local first_on = C.num("k09_first_shot_mult", 1.0, 1.0, 6.0) > 1.0 + 1e-4
+				if not (bipod_on or recoil_on or jam_on or streak_on or first_on) then
+					return orig_um(self, entities, dt, ...)
+				end
+				local state = C.current_game_state()
+				local now = C.now_sec()
+				local bipod_scale = bipod_on and (1.0 - C.num("k08_bipod_spread", 0.70, 0.30, 0.90)) or 1.0
+				local bipod_rel = bipod_on and C.num("k08_bipod_reload", 2.0, 1.0, 2.5) or 1.0
 				local items = {}
 				local pre = nil
 
@@ -2180,13 +2183,16 @@ do
 		if type(bc.update_masters) == "function" and not rawget(bc, "_hb_ctl_wep_bc_um") then
 			local orig_um = bc.update_masters
 			bc.update_masters = function(self, entities, dt, ...)
-				local state = C.current_game_state()
 				local recoil_on = C.num("k08_recoil_force", 0, 0, 20) > 0
 				local streak_on = C.on("k09_streak_on", false)
 				local first_on = C.num("k09_first_shot_mult", 1.0, 1.0, 6.0) > 1.0 + 1e-4
+				if not (recoil_on or streak_on or first_on) then
+					return orig_um(self, entities, dt, ...)
+				end
+				local state = C.current_game_state()
 				local firing = nil
 				local items = {}
-				if (recoil_on or streak_on or first_on) and type(entities) == "table" then
+				if type(entities) == "table" then
 					local dtv = tonumber(dt) or 0
 					local now = C.now_sec()
 					for u, ctx in pairs(entities) do
@@ -2288,7 +2294,10 @@ do
 			local first_on = C.num("k09_first_shot_mult", 1.0, 1.0, 6.0) > 1.0 + 1e-4
 			local firing = nil
 			local f_track = nil
-			if (recoil_on or first_on) and type(entities) == "table" then
+			if not (recoil_on or first_on) then
+				return orig_um(self, entities, dt, ...)
+			end
+			if type(entities) == "table" then
 				for u, ctx in pairs(entities) do
 					local st = type(ctx) == "table" and ctx.state or nil
 					if type(st) == "table" then
@@ -2360,16 +2369,19 @@ do
 		if type(ac.update_masters) == "function" and not rawget(ac, "_hb_ctl_wep_ac_um") then
 			local orig_um = ac.update_masters
 			ac.update_masters = function(self, entities, dt, ...)
-				local state = C.current_game_state()
 				local recoil_on = C.num("k08_recoil_force", 0, 0, 20) > 0
 				local streak_on = C.on("k09_streak_on", false)
 				local oc_on = C.on("k09_overheat_on", false)
+				if not (recoil_on or streak_on or oc_on) then
+					return orig_um(self, entities, dt, ...)
+				end
+				local state = C.current_game_state()
 				local overload_on = oc_on and C.on("k09_arc_overload_on", true)
 				local firing = nil
 				local items = {}
 				local dtv = (type(dt) == "number" and dt > 0) and dt or 0
 
-				if (recoil_on or streak_on or oc_on) and type(entities) == "table" then
+				if type(entities) == "table" then
 					for u, ctx in pairs(entities) do
 						local st = type(ctx) == "table" and ctx.state or nil
 						if type(st) == "table" then
@@ -2511,7 +2523,9 @@ do
 	end
 
 	C.tick_weapon = function(state, dt)
-		C.install_weapon_hooks()
+		if not C._hooks_due or C._hooks_due("weapon", dt) then
+			C.install_weapon_hooks()
+		end
 		local dtv = (type(dt) == "number" and dt > 0) and dt or 0
 		local now = C.now_sec()
 		C._wep_layer_acc = (C._wep_layer_acc or 0) + dtv

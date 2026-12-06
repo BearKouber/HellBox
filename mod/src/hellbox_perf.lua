@@ -196,6 +196,9 @@ do
 		-- 1. ViewportProxy.render：走官方 variable_values 机制在 blend 后、apply 前覆盖雾/扬尘/暗角/云影/色彩分级，调用后即还原
 		if not G.hooked.viewport and rawget(_G, "ViewportProxy") and type(ViewportProxy.render) == "function" then
 			local orig_render = ViewportProxy.render
+			local saved_v, saved_t = {}, {}
+			local scratch_vv, scratch_vt = {}, {}
+			local n_se_keys = #PERF_SE_KEYS
 			ViewportProxy.render = function(self, ...)
 				local c = G.cfg
 				if type(c) == "table" and self and self.active and self.shading_environment then
@@ -208,18 +211,17 @@ do
 						local vv = self.variable_values
 						local vt = self.value_types
 						if not vv then
-							vv = {}
+							vv = scratch_vv
 							self.variable_values = vv
 						end
 						if not vt then
-							vt = {}
+							vt = scratch_vt
 							self.value_types = vt
 						end
-						local saved_v, saved_t = {}, {}
-						for i = 1, #PERF_SE_KEYS do
+						for i = 1, n_se_keys do
 							local k = PERF_SE_KEYS[i]
-							saved_v[k] = vv[k]
-							saved_t[k] = vt[k]
+							saved_v[i] = vv[k]
+							saved_t[i] = vt[k]
 						end
 						if want_fog then
 							vv.fog_depth_range = FOG_FAR
@@ -237,20 +239,19 @@ do
 							vv.color_grading_enabled = 0
 							vt.color_grading_enabled = "scalar"
 						end
-						local ok, r1, r2 = pcall(orig_render, self, ...)
-						for i = 1, #PERF_SE_KEYS do
+						local r1, r2 = orig_render(self, ...)
+						for i = 1, n_se_keys do
 							local k = PERF_SE_KEYS[i]
-							vv[k] = saved_v[k]
-							vt[k] = saved_t[k]
+							vv[k] = saved_v[i]
+							vt[k] = saved_t[i]
+							saved_v[i] = nil
+							saved_t[i] = nil
 						end
 						if not had_vv then
 							self.variable_values = nil
 						end
 						if not had_vt then
 							self.value_types = nil
-						end
-						if not ok then
-							error(r1)
 						end
 						return r1, r2
 					end

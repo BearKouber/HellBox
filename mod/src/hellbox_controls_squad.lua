@@ -1327,11 +1327,16 @@ do
 		end
 
 		C.tick_squad = function(state, dt)
-			C.install_squad_hooks()
+			local dtv = (type(dt) == "number" and dt > 0) and dt or 0
+			C._squad_hook_acc = (C._squad_hook_acc or 1.0) + dtv
+			if C._squad_hook_acc >= 1.0 then
+				C._squad_hook_acc = 0
+				C.install_squad_hooks()
+			end
 			if type(state) ~= "table" or state.generated_level == nil then return end
 			if C._k24_squad_start_t == nil then C._k24_squad_start_t = C.now_sec() end
-			-- 垫底扶持阵亡计数双保险（防止 event_delegate 缓存旧回调）
-			if type(state.players) == "table" then
+			-- 垫底扶持阵亡计数双保险（仅当 k24_underdog 开启时扫描，避免关闭时每帧遍历玩家）
+			if tostring(C.p("k24_underdog", "off")) ~= "off" and type(state.players) == "table" then
 				for idx, p in ipairs(state.players) do
 					if type(p) == "table" then
 						local av = p.avatar_unit

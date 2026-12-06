@@ -133,6 +133,10 @@ EntityAux = {
 		if comp == "health" and cmd == "set_hitpoints" and u._health then
 			u._health.hitpoints_real = arg
 			u._health.hitpoints = math.ceil(arg)
+		elseif comp == "inventory" and cmd == "ammo_pickup" then
+			-- 严格校验第 4 参 pickup_unit 非空（缺第 4 参会触发 AmmoBackpackComponent Unit.name_hash(nil) 闪退！）
+			assert(Unit.alive(arg), "inventory ammo_pickup must pass alive pickup_unit as arg4")
+			GIVE_AMMO_RPCS = GIVE_AMMO_RPCS + 1
 		end
 	end,
 }

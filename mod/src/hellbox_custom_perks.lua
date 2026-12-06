@@ -1090,12 +1090,22 @@ do
 
 		-- ============================================================ 5. 主循环（护甲 / 脱战回血 / 倒地流血 / 战备冷却倍率 / 静默隐身）
 		local function step_custom_perks(state, dt)
-			ensure_hooks()
+			local step_dt = (type(dt) == "number" and dt > 0) and dt or 0
+			CP._hook_acc = (CP._hook_acc or 1.0) + step_dt
+			if CP._hook_acc >= 1.0 then
+				CP._hook_acc = 0
+				ensure_hooks()
+			end
 			if type(state) ~= "table" then return end
 			local active = BL.has_custom_perks_game()
+			if not active then
+				if not CP._was_active then return end
+				CP._was_active = false
+			else
+				CP._was_active = true
+			end
 			local ea = rawget(_G, "EntityAux")
 			local now = C.now_sec()
-			local step_dt = (type(dt) == "number" and dt > 0) and dt or 0
 
 			for _, u in ipairs(C.all_alive_avatars(state)) do
 				if C.is_player(u) then

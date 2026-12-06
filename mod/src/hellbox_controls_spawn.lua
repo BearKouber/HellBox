@@ -1386,7 +1386,9 @@ do
 	end
 
 	C.tick_spawn = function(state, dt)
-		C.install_spawn_hooks()
+		if not C._hooks_due or C._hooks_due("spawn", dt) then
+			C.install_spawn_hooks()
+		end
 		pcall(C.step_k19_patrol_mode, state)
 		pcall(C.sync_k19_force_wave, state)
 		local dtv = (type(dt) == "number" and dt > 0) and dt or 0

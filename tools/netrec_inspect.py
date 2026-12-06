@@ -795,6 +795,13 @@ def inspect_file(path: Path) -> int:
                 _hr = pr.u8()
                 _hg = pr.u8()
                 _hb = pr.u8()
+            if pr.remaining() >= 3:
+                _vip_slot = pr.u8()
+                _jugg_slot = pr.u8()
+                scnt = pr.u8()
+                for _ in range(scnt):
+                    _sslot = pr.u8()
+                    _ssc100 = pr.u16()
 
         else:
             issues.append(f"[{ctx_base}] 未知记录类型 0x{rec_type:02X}（长度 {payload_len}）")

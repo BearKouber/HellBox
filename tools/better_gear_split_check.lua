@@ -681,6 +681,314 @@ WorldManager:update(1 / 60)
 check(approx(p_mover.velocity_scale, 1.0), "3L: disabling better_gear_balance auto-resets velocity_scale to 1.0, got " .. tostring(p_mover.velocity_scale))
 check(next(BP.fortress_player) == nil, "3L: disabling better_gear_balance clears fortress_player")
 
+-- ---------------------------------------------------------------------------
+-- 4. 测试太刀挥砍命中所有敌方目标（去重 / 豁免队友 / 浅拷贝 dmg_data / 强臂兼容 / 非太刀不受影响 / 开关还原）
+-- ---------------------------------------------------------------------------
+do
+	Quaternion = Quaternion or {
+		forward = function() return Vector3(1, 0, 0) end,
+	}
+	Vector3.normalize = Vector3.normalize or function(v)
+		local l = math.sqrt((v.x or 0)^2 + (v.y or 0)^2 + (v.z or 0)^2)
+		if l < 1e-6 then return Vector3(1, 0, 0) end
+		return Vector3((v.x or 0) / l, (v.y or 0) / l, (v.z or 0) / l)
+	end
+	Vector3.dot = Vector3.dot or function(a, b)
+		return (a.x or 0)*(b.x or 0) + (a.y or 0)*(b.y or 0) + (a.z or 0)*(b.z or 0)
+	end
+	Unit.world_rotation = Unit.world_rotation or function() return {} end
+	Unit.is_a = Unit.is_a or function(u, path)
+		return type(u) == "table" and u._data and u._data.settings_path == path
+	end
+	Actor = Actor or {
+		unit = function(a) return type(a) == "table" and a.unit or nil end,
+	}
+
+	local saber_tbl = {
+		unit_path = "equipment/wep_saber_01",
+		weapon_info = { attributes = { sword = true } },
+		melee_info = { power = 250, radius = 1.25, duration = 0.33, center_distance = 1.2 },
+	}
+	_unit_settings["equipment/wep_saber_01"] = saber_tbl
+	LuaSettingsManager.settings_by_name["equipment/wep_saber_01"] = saber_tbl
+
+	local dmg_log = {}
+	local zero_first = false
+	MeleeComponent = {}
+	MeleeComponent.__index = MeleeComponent
+	function MeleeComponent:do_damage(dmg_data, origin, hit_unit, hit_pos)
+		dmg_log[#dmg_log + 1] = { target = hit_unit, data = dmg_data, power = dmg_data.power }
+		if zero_first and #dmg_log == 1 then
+			dmg_data.power = 0 -- 模拟首目标护盾/计算覆写 dmg_data
+		end
+	end
+	function MeleeComponent:overlap_callback(ctx_pair, actors)
+		local m_unit, m_ctx = unpack(ctx_pair)
+		local st = m_ctx.state
+		local minfo = st.melee_info
+		local origin = Unit.world_position(m_unit, 0)
+		local fwd = Quaternion.forward(Unit.world_rotation(m_unit, 0))
+		local dmg_data = {
+			power = (minfo.power or 50) + (st.extra_melee_power or 0),
+			armorpiercing = minfo.armorpiercing,
+			owner_unit = st.wielder or m_unit,
+			attacker_unit = m_unit,
+			damage_type = "melee",
+		}
+		local best_score, best_u, best_p = math.huge, nil, nil
+		for _, actor in ipairs(actors or {}) do
+			local hu = Actor.unit(actor)
+			if hu and Unit.alive(hu) and hu ~= m_unit and hu ~= st.wielder and EntityAux.has_component(hu, "health") then
+				local hp = Unit.world_position(hu, 0)
+				if minfo.hit_all then
+					self:do_damage(dmg_data, origin, hu, hp)
+					st.melee_hit = true
+				else
+					local dx, dy = hp.x - origin.x, hp.y - origin.y
+					local score = math.sqrt(dx * dx + dy * dy)
+					if score < best_score then
+						best_score, best_u, best_p = score, hu, hp
+					end
+				end
+			end
+		end
+		if best_u then
+			self:do_damage(dmg_data, origin, best_u, best_p)
+			st.melee_hit = true
+		end
+	end
+
+	-- 触发 1s 钩子安装（安装 better_gear 的 hook_saber_sweep 与 better_perks 的 _hb_bp_melee2）
+	_cmod_params.better_gear_balance = true
+	BG._hook_acc = 2.0
+	BP._hook_acc = 2.0
+	WorldManager:update(1 / 60)
+
+	check(MeleeComponent._hb_bg_saber_sweep == true, "4A: BetterGear installed MeleeComponent._hb_bg_saber_sweep")
+	check(saber_tbl.melee_info.hit_all == true and saber_tbl.melee_info.ignore_armor == true,
+		"4A: apply_all_tables sets saber hit_all & ignore_armor")
+
+	local mc_inst = setmetatable({}, MeleeComponent)
+	local w_saber = make_unit("saber1", 0, 0, {}, "equipment/wep_saber_01")
+	local w_rifle = make_unit("rifle1", 0, 0, {}, "equipment/wep_assaultrifle_01")
+	local e1 = make_unit("enemy1", 1, 0, { health = { is_dead = false }, enemy = {} }, "characters/bug_warrior/bug_warrior")
+	local e2 = make_unit("enemy2", 1.5, 0.2, { health = { is_dead = false }, enemy = {} }, "characters/bug_warrior/bug_warrior")
+	local e3 = make_unit("enemy3", 1.2, -0.3, { health = { is_dead = false }, enemy = {} }, "characters/bug_warrior/bug_warrior")
+	local ally = make_unit("ally1", 1.1, 0.1, { health = { is_dead = false }, character = {} }, "characters/helldiver")
+
+	-- 4B) 太刀挥砍：3 敌（含 e1 双碰撞体）+ 1 队友 -> 命中全部 3 敌各 1 次、跳过队友、dmg_data 独立浅拷贝
+	dmg_log = {}
+	zero_first = true
+	local st_saber = { wielder = p_unit, melee_info = saber_tbl.melee_info, extra_melee_power = 0, melee_hit = false }
+	mc_inst:overlap_callback(
+		{ w_saber, { state = st_saber, settings = saber_tbl } },
+		{ { unit = e1 }, { unit = e1 }, { unit = ally }, { unit = e2 }, { unit = e3 } }
+	)
+	zero_first = false
+	check(#dmg_log == 3 and dmg_log[1].target == e1 and dmg_log[2].target == e2 and dmg_log[3].target == e3
+		and dmg_log[1].data ~= dmg_log[2].data and dmg_log[2].power == 250 and dmg_log[3].power == 250
+		and st_saber.melee_hit == true and rawget(mc_inst, "do_damage") == nil,
+		"4B: saber sweep hits all 3 enemies once (deduped), skips ally, clones dmg_data, cleans up do_damage")
+
+	-- 4C) 太刀仅扫到队友 -> 0 伤害且撤销假 melee_hit
+	dmg_log = {}
+	st_saber.melee_hit = false
+	mc_inst:overlap_callback({ w_saber, { state = st_saber, settings = saber_tbl } }, { { unit = ally } })
+	check(#dmg_log == 0 and st_saber.melee_hit == false, "4C: ally-only saber sweep deals 0 dmg and keeps melee_hit=false")
+
+	-- 4D) 强臂天赋（perk_strong_arm）+ 太刀：仍命中全部 3 敌（不被强臂截断为 2 个）且保留 +100 近战伤害
+	local prev_get_perk = BL.get_unit_perk
+	BL.get_unit_perk = function(u)
+		if u == p_unit then return "perk_strong_arm" end
+		return nil
+	end
+	p_unit._comps.character.extra_melee_power = 100
+	dmg_log = {}
+	local st_saber_sa = { wielder = p_unit, melee_info = { power = 250, radius = 1.25 }, extra_melee_power = 0, melee_hit = false }
+	mc_inst:overlap_callback(
+		{ w_saber, { state = st_saber_sa, settings = saber_tbl } },
+		{ { unit = e1 }, { unit = e2 }, { unit = e3 } }
+	)
+	check(#dmg_log == 3 and dmg_log[1].power == 350 and dmg_log[3].power == 350,
+		"4D: Strong Arm + Saber hits all 3 enemies (not capped at 2) with +100 extra_melee_power, got n=" .. tostring(#dmg_log) .. " p=" .. tostring(dmg_log[1] and dmg_log[1].power))
+	BL.get_unit_perk = prev_get_perk
+
+	-- 4E) 非太刀（步枪枪托，非强臂）：严格保持原版单目标行为
+	dmg_log = {}
+	local rifle_minfo = { power = 50, radius = 1.0 }
+	local st_rifle = { wielder = p_unit, melee_info = rifle_minfo, extra_melee_power = 0, melee_hit = false }
+	mc_inst:overlap_callback(
+		{ w_rifle, { state = st_rifle, settings = {} } },
+		{ { unit = e1 }, { unit = e2 }, { unit = e3 } }
+	)
+	check(#dmg_log == 1 and rifle_minfo.hit_all == nil, "4E: non-saber melee stays single-target")
+
+	-- 4F) 关闭「更好的战备平衡」：还原 saber_tbl.melee_info.hit_all 且太刀回到原版单目标
+	_cmod_params.better_gear_balance = false
+	WorldManager:update(1 / 60)
+	check(saber_tbl.melee_info.hit_all == nil and saber_tbl.melee_info.ignore_armor == nil,
+		"4F: disabling balance restores saber melee_info to vanilla")
+	dmg_log = {}
+	st_saber.melee_hit = false
+	mc_inst:overlap_callback(
+		{ w_saber, { state = st_saber, settings = saber_tbl } },
+		{ { unit = e1 }, { unit = e2 }, { unit = e3 } }
+	)
+	check(#dmg_log == 1, "4F: saber reverts to single-target when balance is off")
+end
+
+-- ---------------------------------------------------------------------------
+-- 5. 测试阵地核心（perk_fortress_core）：全部 5 种防御塔无限使用、CD 正常、不误伤非防御塔、不污染队友、关模式还原
+-- ---------------------------------------------------------------------------
+do
+	local STRATS = {
+		[1] = { id = 1, name = "stratagem_turret", stratagem_type = "defensive", num_uses = 3, cooldown_time = 180 },
+		[2] = { id = 2, name = "stratagem_turret_railcannon", stratagem_type = "defensive", num_uses = 3, cooldown_time = 120 },
+		[3] = { id = 3, name = "stratagem_turret_grenadelauncher", stratagem_type = "defensive", num_uses = 3, cooldown_time = 120 },
+		[4] = { id = 4, name = "stratagem_tesla_tower", stratagem_type = "defensive", num_uses = 3, cooldown_time = 180 },
+		[5] = { id = 5, name = "stratagem_mannable_turret", stratagem_type = "defensive", num_uses = 3, cooldown_time = 180 },
+		[6] = { id = 6, name = "stratagem_minedrop", stratagem_type = "defensive", num_uses = 5, cooldown_time = 45 },
+		[7] = { id = 7, name = "stratagem_barricade", stratagem_type = "defensive", num_uses = 5, cooldown_time = 60 },
+		[8] = { id = 8, name = "stratagem_airstrike", stratagem_type = "offensive", num_uses = nil, cooldown_time = 90 },
+		[9] = { id = 9, name = "stratagem_mech", stratagem_type = "supply", num_uses = 1, cooldown_time = 0 },
+	}
+	LoadoutSettings.stratagems = STRATS
+	LoadoutSettings.get_upgraded_stratagem = function(id) return STRATS[id] end
+
+	local hud_rebuilds = 0
+	_cur_game_state.hud = {
+		destroy_all_gui_objects = function() hud_rebuilds = hud_rebuilds + 1 end,
+	}
+
+	-- 模拟 InventoryComponent（含 set_protected、set_loadout、throw_stratagem 扣次数+起正常 CD）
+	InventoryComponent.set_protected = function(_, tbl, key, val)
+		tbl[key] = val
+	end
+	InventoryComponent.set_loadout = function() end
+	InventoryComponent.command_master = function(self, unit, ctx, cmd, strat_id)
+		if cmd == "throw_stratagem" and ctx and ctx.state and ctx.state.stratagems then
+			for _, s in ipairs(ctx.state.stratagems) do
+				if s.id == strat_id and (tonumber(s.cooldown_timer) or 0) <= 0 then
+					if type(s.uses_left) == "number" then
+						self:set_protected(s, "uses_left", s.uses_left - 1)
+					end
+					local cd = s.loadout_info and tonumber(s.loadout_info.cooldown_time) or 0
+					self:set_protected(s, "cooldown_timer", cd)
+					break
+				end
+			end
+		end
+	end
+	InventoryComponent._hb_bp_prec_dup = nil
+	InventoryComponent._hb_bp_prec_cd = nil
+
+	local function make_slots(ids)
+		local out = {}
+		for _, sid in ipairs(ids) do
+			local def = STRATS[sid]
+			out[#out + 1] = {
+				id = sid,
+				upgrade_value = 2,
+				cooldown_timer = 0,
+				uses_left = def.num_uses,
+				loadout_info = def,
+			}
+		end
+		return out
+	end
+
+	local fc_m_inv = { stratagems = make_slots({ 1, 2, 3, 4, 5, 6, 7, 8, 9 }) }
+	local fc_s_inv = { stratagems = make_slots({ 1, 2, 3, 4, 5, 6, 7, 8, 9 }) }
+	local other_inv = { stratagems = make_slots({ 1, 4, 6 }) }
+
+	local fc_u = make_unit("fc_p1", 0, 0, { character = {}, health = { is_dead = false }, mover = { velocity_scale = 1.0 }, inventory = fc_m_inv })
+	fc_u._owned = true
+	local other_u = make_unit("other_p2", 5, 0, { character = {}, health = { is_dead = false }, mover = { velocity_scale = 1.0 }, inventory = other_inv })
+	other_u._owned = true
+
+	local prev_state_fn = EntityAux.state
+	local prev_state_master_fn = EntityAux.state_master
+	EntityAux.state = function(u, name)
+		if u == fc_u and name == "inventory" then return fc_s_inv end
+		return prev_state_fn(u, name)
+	end
+	EntityAux.state_master = function(u, name)
+		if u == fc_u and name == "inventory" then return fc_m_inv end
+		return prev_state_master_fn(u, name)
+	end
+
+	local function make_go(av, idx)
+		return {
+			exists = function() return true end,
+			owned = function() return true end,
+			has = function(_, k) return k == "avatar_unit" or k == "index" end,
+			get = function(_, k) return k == "avatar_unit" and av or idx end,
+		}
+	end
+	_cur_game_state.players = {
+		{ player_go = make_go(fc_u, 0) },
+		{ player_go = make_go(other_u, 1) },
+	}
+	_cur_game_state.entity_manager.components = { inventory = InventoryComponent }
+	BL.get_unit_perk = function(u)
+		if u == fc_u then return "perk_fortress_core" end
+		if u == other_u then return "perk_lasersight" end
+		return nil
+	end
+
+	-- 开启 balance 并触发 tick 安装 InventoryComponent hooks + 执行 update_fortress_core
+	_cmod_params.better_gear_balance = true
+	BP._hook_acc = 2.0
+	BP._fortress_acc = 1.0
+	WorldManager:update(1 / 60)
+
+	-- 5A) 阵地核心玩家全部 5 种防御塔：master + slave 均 uses_left=nil 且 loadout_info.num_uses=nil，冷却保持原版 180/120
+	for i = 1, 5 do
+		local ms = fc_m_inv.stratagems[i]
+		local ss = fc_s_inv.stratagems[i]
+		check(ms.uses_left == nil and ms.loadout_info.num_uses == nil,
+			"5A master: fortress core turret slot " .. i .. " (" .. STRATS[i].name .. ") has unlimited uses")
+		check(ss.uses_left == nil and ss.loadout_info.num_uses == nil,
+			"5A slave: fortress core turret slot " .. i .. " HUD shows unlimited uses")
+		check(ms.loadout_info.cooldown_time == STRATS[i].cooldown_time,
+			"5A cd: turret slot " .. i .. " keeps vanilla cooldown_time=" .. tostring(STRATS[i].cooldown_time))
+	end
+	check(hud_rebuilds >= 1, "5A: HUD gui objects refreshed after clearing turret uses_left")
+
+	-- 5B) 非防御塔绿战备（地雷/铁丝网）与红/蓝战备不被误改为无限次数
+	check(fc_m_inv.stratagems[6].uses_left == 5 and fc_m_inv.stratagems[7].uses_left == 5 and fc_m_inv.stratagems[9].uses_left == 1,
+		"5B: non-turret stratagems (mines, barricade, mech) keep their original uses_left")
+
+	-- 5C) 同局未装备阵地核心的队友 & 全局 LoadoutSettings.stratagems 绝不被污染
+	check(other_inv.stratagems[1].uses_left == 3 and other_inv.stratagems[2].uses_left == 3,
+		"5C: non-fortress teammate turrets still have 3 uses")
+	check(STRATS[1].num_uses == 3 and STRATS[4].num_uses == 3 and STRATS[5].num_uses == 3,
+		"5C: global LoadoutSettings.stratagems tables untouched")
+
+	-- 5D) 阵地核心玩家扔出防御塔后：uses_left 保持 nil（不消耗次数），cooldown_timer 精确为原版正常 CD（180s / 120s）
+	InventoryComponent:command_master(fc_u, { state = fc_m_inv }, "throw_stratagem", 1)
+	InventoryComponent:command_master(fc_u, { state = fc_m_inv }, "throw_stratagem", 2)
+	check(fc_m_inv.stratagems[1].uses_left == nil and fc_m_inv.stratagems[1].cooldown_timer == 180,
+		"5D: throwing minigun turret consumes 0 uses and starts normal 180s cooldown, got cd=" .. tostring(fc_m_inv.stratagems[1].cooldown_timer))
+	check(fc_m_inv.stratagems[2].uses_left == nil and fc_m_inv.stratagems[2].cooldown_timer == 120,
+		"5D: throwing Mk3 railcannon turret consumes 0 uses and starts normal 120s cooldown, got cd=" .. tostring(fc_m_inv.stratagems[2].cooldown_timer))
+
+	-- 5D2) 非阵地核心队友扔出炮台：正常扣减次数 3 -> 2
+	InventoryComponent:command_master(other_u, { state = other_inv }, "throw_stratagem", 1)
+	check(other_inv.stratagems[1].uses_left == 2 and other_inv.stratagems[1].cooldown_timer == 180,
+		"5D2: non-fortress teammate throwing turret decrements uses 3->2 and starts 180s cd")
+
+	-- 5E) 关闭「更好的战备平衡」后自动还原原版 uses_left 与 loadout_info
+	_cmod_params.better_gear_balance = false
+	WorldManager:update(1 / 60)
+	check(fc_m_inv.stratagems[1].uses_left == 3 and fc_m_inv.stratagems[1].loadout_info == STRATS[1]
+		and fc_s_inv.stratagems[1].uses_left == 3 and fc_s_inv.stratagems[1].loadout_info == STRATS[1],
+		"5E: disabling balance restores turret uses_left=3 and vanilla loadout_info on master & slave")
+
+	EntityAux.state = prev_state_fn
+	EntityAux.state_master = prev_state_master_fn
+end
+
 print(string.format("BETTER_GEAR_SPLIT_CHECK: PASS=%d FAIL=%d", pass, fail))
 if fail > 0 then
 	os.exit(1)

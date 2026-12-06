@@ -69,6 +69,12 @@ local function encode_hb_state(st)
 	for _, h in ipairs(st.hud or {}) do
 		parts[#parts + 1] = raw_str(h.text or "") .. u8(h.a or 255) .. u8(h.r or 240) .. u8(h.g or 220) .. u8(h.b or 140)
 	end
+	if (st.vip_slot or 0) > 0 or (st.jugg_slot or 0) > 0 or (st.player_scales and #st.player_scales > 0) then
+		parts[#parts + 1] = u8(st.vip_slot or 0) .. u8(st.jugg_slot or 0) .. u8(#(st.player_scales or {}))
+		for _, ps in ipairs(st.player_scales or {}) do
+			parts[#parts + 1] = u8(ps.slot) .. u16(ps.sc100)
+		end
+	end
 	return concat(parts)
 end
 
@@ -479,6 +485,65 @@ check(vp_shading.night == 1.0, "replay visuals apply night shading")
 check(cam_particles.hb_cmod_weather == "effects/generated/camera_snow_blowing_snow", "replay visuals apply blizzard particle")
 check(math.abs((unit_scales[u_host] or 1) - 1.35) < 0.01, "replay visuals apply player scale 1.35")
 check(math.abs((unit_scales[u_enemy] or 1) - 1.5) < 0.01, "replay visuals apply enemy scale 1.2 * 1.25 = 1.5")
+
+-- 验证 VIP 回放体型缩放（1. 新录像 REC.HB_STATE player_scales/vip_slot 精确还原 + Seek 切换；2. 旧录像仅靠 hb_cmod_mods + HUD [VIP] 反推）
+local tmp_vip_nrec = (os.getenv("TEMP") or os.getenv("TMP") or ".") .. "/hb_replay_vip_check.nrec"
+build_sample_nrec(tmp_vip_nrec, {
+	{ "hb_cmod_mods", "vip_mode=1;vip_scale=2.2;guard_scale=0.7" },
+}, {
+	bal_on = false,
+	blackout = false,
+	tod = "",
+	weather = "",
+	perks = {},
+	hud = { { text = "[VIP] P2  HP:100%", a = 255, r = 255, g = 220, b = 90 } },
+	vip_slot = 2,
+	jugg_slot = 0,
+	player_scales = { { slot = 1, sc100 = 70 }, { slot = 2, sc100 = 220 }, { slot = 3, sc100 = 70 } },
+}, {
+	bal_on = false,
+	blackout = false,
+	tod = "",
+	weather = "",
+	perks = {},
+	hud = { { text = "[VIP] P3  HP:90%", a = 255, r = 255, g = 220, b = 90 } },
+	vip_slot = 3,
+	jugg_slot = 0,
+	player_scales = { { slot = 1, sc100 = 70 }, { slot = 2, sc100 = 70 }, { slot = 3, sc100 = 220 } },
+})
+local nrec_vip, verr = Core.NrecFile.open(tmp_vip_nrec)
+check(nrec_vip ~= nil, "open VIP sample nrec: " .. tostring(verr))
+local vp_cb = nil
+local vip_player = Core.ReplayPlayer.new(nrec_vip, {
+	real_my_peer = "peer_host",
+	adapter = {
+		on_hb_state = function(rec) vp_cb = rec end,
+	},
+})
+local prev_cmod = R.replay_cmod
+local prev_hs = R.hb_state
+R.replay_cmod = CM.parse_replay_ext(nrec_vip.header.ext)
+vip_player:pump_until(500)
+R.hb_state = vp_cb
+check(type(R.hb_state) == "table" and R.hb_state.vip_slot == 2 and type(R.hb_state.player_scales) == "table" and math.abs((R.hb_state.player_scales[2] or 0) - 2.2) < 0.01, "REC_HB_STATE decodes vip_slot=2 & player_scales[2]=2.2")
+CM._replay_scale_acc = 1.0
+CM.tick(0.016)
+check(math.abs((unit_scales[u_p2] or 1) - 2.2) < 0.02, "replay VIP P2 scaled to 2.2x, got " .. tostring(unit_scales[u_p2]))
+check(math.abs((unit_scales[u_host] or 1) - 0.7) < 0.02, "replay Guard Host scaled to 0.7x, got " .. tostring(unit_scales[u_host]))
+-- Seek 到 13500ms（VIP 转移给 P3）-> P2 还原为护卫 0.7x，P3 变大到 2.2x
+vip_player:seek(13500)
+R.hb_state = vp_cb
+CM._replay_scale_acc = 1.0
+CM.tick(0.016)
+check(math.abs((unit_scales[u_p3] or 1) - 2.2) < 0.02 and math.abs((unit_scales[u_p2] or 1) - 0.7) < 0.02, "replay seek VIP transfer scales P3=2.2x and P2=0.7x")
+-- 旧录像兼容：无 vip_slot/player_scales 字段，仅靠 HUD `[VIP] P2  HP:80%` + hb_cmod_mods 也能让 P2 变大
+R.hb_state = { hud = { { text = "[VIP] P2  HP:80%", a = 255, r = 255, g = 220, b = 90 } } }
+CM._replay_scale_acc = 1.0
+CM.tick(0.016)
+check(math.abs((unit_scales[u_p2] or 1) - 2.2) < 0.02 and math.abs((unit_scales[u_p3] or 1) - 0.7) < 0.02, "legacy replay without vip_slot/player_scales parses [VIP] HUD and scales P2=2.2x")
+nrec_vip:close()
+R.replay_cmod = prev_cmod
+R.hb_state = prev_hs
 
 local map_res = Hud.draw_map(hud_inst)
 local has_synth_uav = false
