@@ -507,13 +507,19 @@ do
 	local wm = rawget(_G, "WorldManager")
 	if type(wm) == "table" and type(wm.update) == "function" and not rawget(wm, "_hb_net_conflict") then
 		local orig = wm.update
+		local next_poll_t = 0
 		wm.update = function(self, ...)
-			local r = { orig(self, ...) }
+			local t = now_sec()
+			if t < next_poll_t then
+				return orig(self, ...)
+			end
+			next_poll_t = t + 0.5
+			local r1, r2 = orig(self, ...)
 			pcall(hook_classes)
 			if is_on() then
 				pcall(sample_network)
 			end
-			return unpack(r)
+			return r1, r2
 		end
 		rawset(wm, "_hb_net_conflict", true)
 	end

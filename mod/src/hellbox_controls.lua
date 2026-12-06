@@ -590,6 +590,16 @@ do
 		if rawget(cc, "_hb_ctl_cc") then return true end
 		local orig_um = cc.update_masters
 		cc.update_masters = function(self, entities, dt, ...)
+			local cm = rawget(_G, "CustomModifiersMod")
+			local has_cm = type(cm) == "table" and (type(cm.mods) ~= "table"
+				or next(cm.mods) ~= nil
+				or (type(cm.world) == "table" and next(cm.world) ~= nil)
+				or (type(cm.mech) == "table" and next(cm.mech) ~= nil))
+			local bl = rawget(_G, "BetterLoadoutMenu")
+			local has_cp = type(bl) == "table" and type(bl.has_custom_perks_game) == "function" and bl.has_custom_perks_game() == true
+			if not has_cm and not has_cp then
+				return orig_um(self, entities, dt, ...)
+			end
 			local state = C.current_game_state()
 			local items = nil
 			if type(entities) == "table" and #C._ci_override_order > 0 then
@@ -1888,10 +1898,32 @@ do
 		return false
 	end
 
+	C._active_tags = C._active_tags or {}
+	C.has_active_params = function()
+		local cm = rawget(_G, "CustomModifiersMod")
+		if type(cm) ~= "table" then return false end
+		if type(cm.mods) ~= "table" then return true end
+		return next(cm.mods) ~= nil
+			or (type(cm.world) == "table" and next(cm.world) ~= nil)
+			or (type(cm.mech) == "table" and next(cm.mech) ~= nil)
+	end
+	C._idle_skip = function(tag)
+		if C.has_active_params() then
+			C._active_tags[tag] = true
+			return false
+		end
+		if C._active_tags[tag] then
+			C._active_tags[tag] = nil
+			return false
+		end
+		return true
+	end
+
 	C.tick = function(state, dt)
 		if C._hooks_due("base", dt) then
 			C.install_hooks()
 		end
+		if C._idle_skip("base") then return end
 		local armor_mode = tostring(C.p("k01_armor", "vanilla"))
 		local shell_angle = math.floor(C.num("k01_shell_angle", 150, 60, 240) + 0.5)
 		local param_changed = (armor_mode ~= C._last_k01_armor) or (shell_angle ~= C._last_k01_shell_angle)

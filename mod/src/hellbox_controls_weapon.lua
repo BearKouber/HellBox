@@ -631,20 +631,28 @@ do
 		end
 	end
 
+	if type(bus.add_dmg_observer_gate) == "function" then
+		bus.add_dmg_observer_gate("k07_vamp", function()
+			return C.on("k07_vamp_on", false)
+		end)
+	end
+
 	C._wrap_vamp_calc = function(cls, mark, comp_name, label)
 		if type(cls) ~= "table" or type(cls.calculate_damage) ~= "function" then return false end
 		if rawget(cls, mark) then return true end
 		local orig = cls.calculate_damage
 		cls.calculate_damage = function(unit, ...)
-			local r = { orig(unit, ...) }
-			local dmg = r[1]
+			if not C.on("k07_vamp_on", false) then
+				return orig(unit, ...)
+			end
+			local dmg, r2, r3, r4 = orig(unit, ...)
 			if type(dmg) == "number" and dmg > 0 then
 				local ok_v, err_v = pcall(C._observe_k07_vamp, unit, dmg, comp_name)
 				if not ok_v then
 					C.log_limited("k07_vamp:" .. comp_name, err_v)
 				end
 			end
-			return unpack(r, 1, table.maxn(r))
+			return dmg, r2, r3, r4
 		end
 		cls[mark] = true
 		C.log("装上了：" .. label, "INFO")

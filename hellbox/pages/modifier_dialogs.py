@@ -5,7 +5,7 @@
 """
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import QDialog, QFrame, QPlainTextEdit, QScrollArea, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QDialog, QFrame, QGridLayout, QPlainTextEdit, QScrollArea, QVBoxLayout, QWidget
 
 import ui
 from pages import custom_modifiers as cm
@@ -549,3 +549,141 @@ class HostModifierDetailDialog(_BaseDialog):
         if hasattr(self, "btn_save"):
             self.btn_save.set_enabled(False)
         self.tip_lab.config(text="已存到我的卡片库！", fg=ui.GOOD)
+
+
+class DropStratPickerDialog(_BaseDialog):
+    """超级地球支援自选战备弹窗（供开发者工坊与玩法页共用）。
+    - restrict_unlocked=True（平台/玩法页）：按房主 strat-unlocks.txt 锁住未解锁战备；
+    - restrict_unlocked=False（开发者工坊）：允许选择全部战备制作分享码，对局中按房主等级与解锁过滤。
+    """
+
+    DROP_ALL = {"red": "全部红色", "blue": "全部蓝色", "green": "全部绿色", "yellow": "全部黄色"}
+    DROP_GROUP = {
+        "red": "红色 · 进攻",
+        "blue": "蓝色 · 补给（含载具）",
+        "green": "绿色 · 防御",
+        "yellow": "黄色 · 特殊",
+    }
+
+    def __init__(self, parent, selected=None, *, restrict_unlocked=False):
+        super().__init__(parent, "选择超级地球支援战备", fill=ui.MINT, min_w=640)
+        from pages import play_modes as pm
+
+        self._restrict = bool(restrict_unlocked)
+        self._unlocked = pm.read_unlocks()
+        self._pool = pm.drop_pool()
+        self._drop_ban = pm.DROP_BAN
+        self.result_strats = None
+
+        hint = (
+            "勾选后会从所选战备里随机空投；仅可勾选当前房主已解锁的战备，局内升级等级自动按房主存档生效。"
+            if self._restrict else
+            "勾选后将作为「自选战备」池写入分享码与当前对局；游戏运行时仍会严格按房主已解锁状态与升级等级生效。"
+        )
+        self.box.lay.addWidget(ui.Label(hint, font=ui.f_zh(9), fg=ui.MUTED, wrap=True))
+        self.box.lay.addSpacing(8)
+
+        seg = dict(font=ui.f_zh(9, True), padx=8, pady=2, shadow=2)
+        btns = []
+        for color, _n, _t in pm.DROP_COLORS:
+            btns += [ui.Button(None, self.DROP_ALL[color], lambda c=color: self._pick_color(c), **seg), 6]
+        if not self._restrict and self._unlocked is not None:
+            btns += [ui.Button(None, "仅选已解锁", self._pick_unlocked, **seg), 6]
+        btns.append(ui.Button(None, "全不选", self._pick_none, **seg))
+        self.count_lab = ui.Label("", font=ui.f_zh(9, True), fg=ui.GOOD)
+        self.box.lay.addWidget(ui.line(*btns, "<>", self.count_lab))
+        self.box.lay.addSpacing(8)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setMinimumHeight(ui.px(320))
+        scroll.setMaximumHeight(ui.px(440))
+        scroll.setStyleSheet(f"QScrollArea {{ background: {ui.PANEL}; border: 2px solid {ui.INK}; }}")
+
+        content = QWidget()
+        ui.filled(content, ui.PANEL)
+        clay = QVBoxLayout(content)
+        clay.setContentsMargins(12, 10, 12, 10)
+        clay.setSpacing(6)
+
+        try:
+            from i18n import is_en
+            en = is_en()
+        except ImportError:
+            en = False
+
+        chosen = set(cm.clean_drop_strats(selected or []))
+        self._vars = {}
+        self._order = []
+        for color, rows in self._pool:
+            clay.addWidget(ui.Label(self.DROP_GROUP.get(color, color), font=ui.f_zh(9, True), fg=ui.MUTED))
+            grid_w = QWidget()
+            grid_l = QGridLayout(grid_w)
+            grid_l.setContentsMargins(0, 0, 0, 6)
+            grid_l.setHorizontalSpacing(10)
+            grid_l.setVerticalSpacing(6)
+            for idx, (key, zh, en_name, _veh) in enumerate(rows):
+                name = en_name if en else zh
+                locked = self._is_locked(key)
+                if locked and not self._restrict:
+                    name = name + tr("（未解锁）")
+                is_ban = key in self._drop_ban
+                v = ui.Var((key in chosen) and (not is_ban) and (not (self._restrict and locked)))
+                cb = ui.CheckBox(None, name, v, command=self._refresh_count, font=ui.f_zh(9, True))
+                if is_ban:
+                    cb.set_enabled(False)
+                    ui.hover_help(cb, name, self._drop_ban[key])
+                elif self._restrict and locked:
+                    cb.set_enabled(False)
+                    ui.hover_help(cb, name, "当前存档尚未解锁该战备（按房主等级 / DLC 解锁）。")
+                elif locked:
+                    ui.hover_help(cb, name, "当前本机尚未解锁：可写入分享码，但仅当房主已解锁时才会在局内掉落。")
+                self._vars[key] = v
+                self._order.append((color, key))
+                grid_l.addWidget(cb, idx // 3, idx % 3, alignment=Qt.AlignmentFlag.AlignLeft)
+            for col in range(3):
+                grid_l.setColumnStretch(col, 1)
+            clay.addWidget(grid_w)
+        clay.addStretch(1)
+        scroll.setWidget(content)
+        self.box.lay.addWidget(scroll)
+        self.box.lay.addSpacing(10)
+
+        self.tip_lab = ui.Label("", font=ui.f_zh(9, True), fg=ui.WARN)
+        btn_cancel = ui.Button(None, "取消", self.reject, font=ui.f_zh(9, True), padx=12, pady=4, shadow=2)
+        btn_ok = ui.Button(None, "确定保存", self._ok, kind="primary", font=ui.f_zh(9, True), padx=14, pady=4, shadow=2)
+        self.box.lay.addWidget(ui.line(self.tip_lab, "<>", btn_cancel, 8, btn_ok))
+        self._refresh_count()
+
+    def _is_locked(self, key):
+        return self._unlocked is not None and key not in self._unlocked
+
+    def _selected_keys(self):
+        return [k for _c, k in self._order if k in self._vars and bool(self._vars[k].get())]
+
+    def _refresh_count(self):
+        n = len(self._selected_keys())
+        self.count_lab.config(text=T("已选 {0} 个", n), fg=ui.GOOD if n > 0 else ui.MUTED)
+        self.tip_lab.config(text="")
+
+    def _pick_color(self, color):
+        for c, k in self._order:
+            if c == color and k not in self._drop_ban and not (self._restrict and self._is_locked(k)):
+                self._vars[k].set(True)
+        self._refresh_count()
+
+    def _pick_unlocked(self):
+        for _c, k in self._order:
+            if k not in self._drop_ban:
+                self._vars[k].set(not self._is_locked(k))
+        self._refresh_count()
+
+    def _pick_none(self):
+        for _c, k in self._order:
+            self._vars[k].set(False)
+        self._refresh_count()
+
+    def _ok(self):
+        self.result_strats = cm.clean_drop_strats(self._selected_keys())
+        self.accept()

@@ -989,6 +989,164 @@ do
 	EntityAux.state_master = prev_state_master_fn
 end
 
+-- ---------------------------------------------------------------------------
+-- 6. 测试「更好的怪物平衡」独立解耦 + 全三族 N12~N15 1+0..1+3 精锐巡逻 + 防卡重甲机制
+-- ---------------------------------------------------------------------------
+do
+	-- 加载 hellbox_controls_spawn.lua 以验证与 SpawnRulesMod / add_spawn_layer_contrib 的复用联动
+	assert(loadfile("mod/src/hellbox_controls_spawn.lua"))()
+
+	local cyb_shield_tbl = {
+		unit_path = "characters/cyborg_soldier_shield/cyborg_soldier_shield",
+		enemy_info = { power = 1.0, attack_range_shoot_max = 10, z_direction = 0.873, movement_speed = 4.5, patrol_speed = 2.0, wounded_movement_speed = 2.0 },
+	}
+	local ill_obs_tbl = {
+		unit_path = "characters/illuminate_observer/illuminate_observer",
+		health_info = { health = 50 },
+		enemy_info = { movement_speed = 7.0, patrol_speed = 5.0, wounded_movement_speed = 3.0 },
+	}
+	_unit_settings["characters/cyborg_soldier_shield/cyborg_soldier_shield"] = cyb_shield_tbl
+	_unit_settings["characters/illuminate_observer/illuminate_observer"] = ill_obs_tbl
+	LuaSettingsManager.settings_by_name["characters/cyborg_soldier_shield/cyborg_soldier_shield"] = cyb_shield_tbl
+	LuaSettingsManager.settings_by_name["characters/illuminate_observer/illuminate_observer"] = ill_obs_tbl
+
+	local seen_spawn_units = nil
+	PatrolManager = {
+		init_host = function(self, diff, race)
+			self.mission_difficulty = diff
+			self.mission_enemy = race
+			self.max_num_patrol_units = (race == "bugs" and 9) or (race == "cyborgs" and 8) or 6
+		end,
+		update_host = function() end,
+		spawn_patrol = function(self, patrol)
+			local info = patrol.patrol_settings.group_info
+			local g = EnemyGroupSettings[info]
+			seen_spawn_units = {}
+			for _, u in ipairs(g.units) do
+				seen_spawn_units[#seen_spawn_units + 1] = { unit_path = u.unit_path, amount = u.amount }
+			end
+			return true
+		end,
+	}
+	EnemyGroupSettings = {
+		bug_scout_jumping_x3 = { units = { { unit_path = "characters/bug_scout_jumping/bug_scout_jumping", amount = 3 } } },
+		cyborg_soldiers_shield_x4 = { units = { { unit_path = "characters/cyborg_soldier_shield/cyborg_soldier_shield", amount = 4 } } },
+		illuminate_observer_obsidian_x1 = { units = { { unit_path = "characters/illuminate_observer/illuminate_observer_obsidian", amount = 1 } } },
+	}
+	GameSettings = { MAX_NUM_ALLOWED_ENEMIES = 16 }
+	DifficultySettings = {
+		get_mission_type = function(seed) return seed == 999 and "genocide" or "mission" end,
+		get_mission_difficulty = function(seed) return seed end,
+	}
+	local last_ctl_layer = nil
+	SpawnRulesMod = {
+		set_ctl = function(layer) last_ctl_layer = layer; return true end,
+		active = function() return { p = "vanilla" } end,
+	}
+
+	-- 重新挂钩 PatrolManager & 注册 spawn_layer_contrib
+	BG._hook_acc = 2.0
+	_cmod_params.better_gear_balance = true
+	_cmod_params.better_enemy_balance = false
+	_cur_game_state.is_server = true
+	_cur_game_state.is_training = false
+	_cur_game_state.generated_level = { seed = 15, mission_type_name = "mission" }
+	_cur_game_state.players = {
+		{ player_go = { exists = function() return true end } },
+		{ player_go = { exists = function() return true end } },
+	}
+	WorldManager:update(1 / 60)
+
+	-- 6A) 仅开战备平衡、关怪物平衡：敌军表数值、多人移速和巡逻队保持 100% 原版
+	check(BG.applied == true and BG.enemy_applied == false, "6A: gear balance on does NOT enable enemy balance")
+	check(approx(cyb_shield_tbl.enemy_info.power, 1.0) and ill_obs_tbl.health_info.health == 50,
+		"6A: cyborg grenade & illuminate HP remain vanilla when only gear balance is on")
+	check(approx(cyb_shield_tbl.enemy_info.movement_speed, 4.5),
+		"6A: multiplayer enemy speed remains vanilla when only gear balance is on")
+
+	-- 6B) 仅开怪物平衡、关战备平衡：敌军表数值 & 多人移速生效，战备表完全还原
+	_cmod_params.better_gear_balance = false
+	_cmod_params.better_enemy_balance = true
+	BG._mpspd_acc = 1.0
+	WorldManager:update(1 / 60)
+	check(BG.applied == false and BG.enemy_applied == true, "6B: enemy balance works independently of gear balance")
+	check(approx(cyb_shield_tbl.enemy_info.power, 1.5) and cyb_shield_tbl.enemy_info.attack_range_shoot_max == 15
+		and approx(cyb_shield_tbl.enemy_info.z_direction, 0.58),
+		"6B: cyborg Legionnaire grenade buff applied")
+	check(ill_obs_tbl.health_info.health == 63, "6B: illuminate HP +25% applied (50 -> 63), got " .. tostring(ill_obs_tbl.health_info.health))
+	check(approx(cyb_shield_tbl.enemy_info.movement_speed, 4.5 * 1.25), "6B: MP enemy speed +25% applied")
+
+	-- 6C) 全三族 N12~N15 1+0 ~ 1+3 并行附加编组（保留原巡逻内容 + 不污染 EnemyGroupSettings + 复用 spawn_layer 抬高上限）
+	local race_cases = {
+		{ race = "bugs", group = "bug_scout_jumping_x3", orig_patrol = 9, leader = "characters/bug_warrior/bug_warrior_commander", escort = "characters/bug_warrior/bug_warrior_elite" },
+		{ race = "cyborgs", group = "cyborg_soldiers_shield_x4", orig_patrol = 8, leader = "characters/cyborg_hulk/cyborg_hulk", escort = "characters/cyborg_berserker/cyborg_berserker_elite" },
+		{ race = "illuminates", group = "illuminate_observer_obsidian_x1", orig_patrol = 6, leader = "characters/illuminate_illusionist/illuminate_illusionist", escort = "characters/illuminate_trickster/illuminate_trickster" },
+	}
+	for _, rc in ipairs(race_cases) do
+		for diff = 12, 15 do
+			local want_escort = diff - 12
+			local want_extra = 1 + want_escort
+			local want_cap = 16 + want_extra * 3 + 8
+			local pm = setmetatable({}, { __index = PatrolManager })
+			_cur_game_state.patrol_manager = pm
+			_cur_game_state.encounter_manager = { selected_waves = {}, active_events = {} }
+			_cur_game_state.generated_level = { seed = diff, mission_type_name = "mission" }
+			pm:init_host(diff, rc.race)
+			check(pm.max_num_patrol_units == rc.orig_patrol + want_extra * 3,
+				string.format("6C %s N%d: patrol cap scaled to %d, got %s", rc.race, diff, rc.orig_patrol + want_extra * 3, tostring(pm.max_num_patrol_units)))
+			local layer = C.build_spawn_layer(_cur_game_state)
+			check(layer.cap == want_cap,
+				string.format("6C %s N%d: spawn_layer.cap=%d (headroom=%d), got %s", rc.race, diff, want_cap, want_cap - pm.max_num_patrol_units, tostring(layer.cap)))
+			seen_spawn_units = nil
+			local ok_sp = pm:spawn_patrol({ patrol_settings = { group_info = rc.group } })
+			check(ok_sp == true and type(seen_spawn_units) == "table", "6C " .. rc.race .. " N" .. diff .. ": spawn_patrol succeeded")
+			local want_len = (want_escort > 0) and 3 or 2
+			check(#seen_spawn_units == want_len
+				and seen_spawn_units[1].unit_path == EnemyGroupSettings[rc.group].units[1].unit_path
+				and seen_spawn_units[2].unit_path == rc.leader and seen_spawn_units[2].amount == 1
+				and (want_escort == 0 or (seen_spawn_units[3].unit_path == rc.escort and seen_spawn_units[3].amount == want_escort)),
+				string.format("6C %s N%d: preserves vanilla patrol + 1 leader + %d escorts", rc.race, diff, want_escort))
+			check(#EnemyGroupSettings[rc.group].units == 1,
+				"6C " .. rc.race .. " N" .. diff .. ": global EnemyGroupSettings not mutated")
+		end
+	end
+
+	-- 6D) 防卡重甲：警报波次排队且场上敌军 >= cap - 10 时巡逻让路（return false）
+	local pm_y = setmetatable({}, { __index = PatrolManager })
+	_cur_game_state.patrol_manager = pm_y
+	_cur_game_state.generated_level = { seed = 15, mission_type_name = "mission" }
+	pm_y:init_host(15, "bugs")
+	GameSettings.MAX_NUM_ALLOWED_ENEMIES = 36
+	local fake_enemies = {}
+	for i = 1, 27 do
+		fake_enemies[make_unit("fe" .. i, i, 0, {})] = true
+	end
+	_cur_game_state.entity_manager.get_slave_entities = function(_, comp)
+		return comp == "enemy" and fake_enemies or {}
+	end
+	_cur_game_state.encounter_manager = { selected_waves = { { name = "heavy_wave" } }, active_events = {} }
+	seen_spawn_units = nil
+	local yielded = pm_y:spawn_patrol({ patrol_settings = { group_info = "bug_scout_jumping_x3" } })
+	check(yielded == false and seen_spawn_units == nil, "6D: patrol yields (returns false) during active alert when field enemies >= cap-10")
+
+	-- 6E) N11 低难度与非普通任务图(报复关)不抬上限、不加巡逻精锐；关闭怪物平衡 100% 还原
+	_cur_game_state.encounter_manager = { selected_waves = {}, active_events = {} }
+	_cur_game_state.generated_level = { seed = 11, mission_type_name = "mission" }
+	pm_y:init_host(11, "bugs")
+	check(C.build_spawn_layer(_cur_game_state).cap == 0 and pm_y.max_num_patrol_units == 9, "6E: N11 stays vanilla")
+	_cur_game_state.generated_level = { seed = 999, mission_type_name = "genocide" }
+	check(C.build_spawn_layer(_cur_game_state).cap == 0, "6E: genocide map cap untouched")
+
+	_cmod_params.better_enemy_balance = false
+	BG._mpspd_acc = 1.0
+	WorldManager:update(1 / 60)
+	check(BG.enemy_applied == false and approx(cyb_shield_tbl.enemy_info.power, 1.0)
+		and ill_obs_tbl.health_info.health == 50 and approx(cyb_shield_tbl.enemy_info.movement_speed, 4.5),
+		"6F: disabling better_enemy_balance restores 100% vanilla enemy stats & speed")
+	pm_y:update_host(1 / 60)
+	check(pm_y.max_num_patrol_units == 9, "6F: disabling better_enemy_balance restores vanilla max_num_patrol_units")
+end
+
 print(string.format("BETTER_GEAR_SPLIT_CHECK: PASS=%d FAIL=%d", pass, fail))
 if fail > 0 then
 	os.exit(1)

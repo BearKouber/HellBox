@@ -1546,7 +1546,7 @@ class ResultsPage(Page):
         self.app.bg(work, done)
 
     # ------------------------------------------------------------ 回放
-    def _replay_capacity_check(self, rec, row, *, refresh_status=False):
+    def _replay_capacity_state(self, *, refresh_status=False):
         try:
             eight_on = build.get_eight_players()
         except OSError:
@@ -1559,7 +1559,7 @@ class ResultsPage(Page):
                 script = "unknown"
         try:
             out_stale = False
-            if eight_on:
+            if script == "on":
                 if not os.path.exists(build.OUT) or not os.path.exists(build.OUT_PATCH):
                     out_stale = True
                 elif not build.eight_capable_now():
@@ -1567,6 +1567,10 @@ class ResultsPage(Page):
         except OSError:
             out_stale = False
         running = bool(self.app.state.get("running"))
+        return eight_on, script, out_stale, running
+
+    def _replay_capacity_check(self, rec, row, *, refresh_status=False):
+        eight_on, script, out_stale, running = self._replay_capacity_state(refresh_status=refresh_status)
         return netrec_index.check_replay_capacity(
             rec,
             row,
@@ -1604,18 +1608,53 @@ class ResultsPage(Page):
             self._update_replay_bar()
             self.app.say(tr("找不到这局的录像文件"), "err")
             return
-        ok_cap, dlg_msg, short_hint = self._replay_capacity_check(rec, self.opened, refresh_status=True)
+        eight_on, script, out_stale, running = self._replay_capacity_state(refresh_status=True)
+        ok_cap, dlg_msg, short_hint = netrec_index.check_replay_capacity(
+            rec,
+            self.opened,
+            eight_on=eight_on,
+            script_status=script,
+            out_stale=out_stale,
+            game_running=running,
+        )
+        enabled_eight_now = False
         if not ok_cap:
-            self.replay_note.config(text=short_hint, fg=ui.BAD)
-            self.app.warn(dlg_msg)
-            return
+            if netrec_index.can_hot_enable_eight(
+                rec,
+                self.opened,
+                eight_on=eight_on,
+                script_status=script,
+                out_stale=out_stale,
+            ):
+                if self.app.busy:
+                    self.app.say(self.app._busy_hint(), "warn")
+                    return
+                if not ui.message(self.app, dlg_msg, "ask", ok="确定", cancel="取消"):
+                    self.replay_note.config(text=short_hint, fg=ui.BAD)
+                    return
+                try:
+                    build.set_eight_players(True)
+                    build.write_live_options()
+                    from pages import room_desc
+                    room_desc.refresh()
+                except OSError as e:
+                    self.app.say(T("没有完成：{0}", e), "err")
+                    return
+                multi = next((p for p in getattr(self.app, "pages", ()) if p.key == "multi"), None)
+                if multi is not None:
+                    multi.sync()
+                enabled_eight_now = True
+            else:
+                self.replay_note.config(text=short_hint, fg=ui.BAD)
+                self.app.warn(dlg_msg)
+                return
         try:
             netrec_index.write_netplay_trigger(rec.path)
         except OSError as e:
             self.app.say(T("没有完成：{0}", e), "err")
             return
         if netrec_index.is_game_running():
-            msg = tr("回到飞船后会自动开始回放")
+            msg = tr("已开启「13 人房间」，回到飞船后会自动开始回放") if enabled_eight_now else tr("回到飞船后会自动开始回放")
             self.replay_triggered = True
             self.replay_note.config(text=msg, fg=ui.GOOD)
             self.app.say(msg, "ok")
@@ -1627,7 +1666,7 @@ class ResultsPage(Page):
                 self.replay_note.config(text=err, fg=ui.BAD)
                 self.app.say(err, "err")
                 return
-            msg = tr("游戏启动后到飞船会自动开始回放")
+            msg = tr("已开启「13 人房间」，游戏启动后到飞船会自动开始回放") if enabled_eight_now else tr("游戏启动后到飞船会自动开始回放")
             self.replay_triggered = True
             self.replay_note.config(text=msg, fg=ui.GOOD)
             self.app.say(msg, "ok")

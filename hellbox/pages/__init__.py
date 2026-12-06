@@ -7,7 +7,6 @@ from pages.character import CharacterPage
 from pages.cursor import CursorPage
 from pages.data_page import DataPage
 from pages.display import DisplayPage
-from pages.hard import HardPage
 from pages.logs import LogsPage
 from pages.mod import ModPage
 from pages.multi import MultiPage
@@ -16,12 +15,12 @@ from pages.play import PlayPage
 from pages.quick import QuickPage
 from pages.results import ResultsPage
 
-PAGES = [QuickPage, PlayPage, HardPage, MultiPage, ModPage, DisplayPage, CursorPage, NamesPage, CharacterPage, ResultsPage, DataPage, LogsPage, AboutPage]
+PAGES = [QuickPage, PlayPage, MultiPage, ModPage, DisplayPage, CursorPage, NamesPage, CharacterPage, ResultsPage, DataPage, LogsPage, AboutPage]
 NAV = [
-    ("出发前", ["quick", "play", "hard", "multi"]),
+    ("出发前", ["quick", "play", "multi"]),
     ("常驻", ["mod", "display", "cursor"]),
     ("我的", ["names", "character", "results", "data", "logs"]),
 ]
 NAV_BOTTOM = ["about"]
-# 发行版隐藏开发者工坊与日志；难度页对所有玩家公开
+# 发行版隐藏开发者工坊与日志；难度项已并入玩法修正参数体系
 DEV_ONLY = {"data", "logs"}

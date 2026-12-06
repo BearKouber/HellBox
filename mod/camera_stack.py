@@ -16,7 +16,7 @@ import struct
 HERE = os.path.dirname(os.path.abspath(__file__))
 CAMERA_LUAC = os.path.join(HERE, "camera", "runtime.luac")
 # 分屏模块字节码的 sha256（半糖 runtime.sha256 第二行；换了新版分屏要一起改）
-CAMERA_LUAC_SHA = "0bf8eec0e3ecf5c20fbfd14c001bc43685a2725fdd625e3df1e4009e27562248"  # 2026-11-30 坦克/载具后排恢复 slave look_ahead 且隔绝 peer_modes 倒车暗号 + 修复分屏掉回复活点(载具摧毁防崩/固定炮台/恢复期保持/复活等go_id/下车阻挡延长); 11-29 手柄LB/RB观战+上下车视角; 13人适配; 分屏刷怪重做
+CAMERA_LUAC_SHA = "878ac25ab46230c09022e468f2276d76e6815897a08cb37dae398e141edcfdcd"  # 2026-12-06 性能优化：去 host.dispatch 每帧表分配、未开分屏时跳过每帧双跑 apply(dt)、report_control 内容未变不写盘；保留 11-30 全部逻辑与 13 人适配
 # 原版启动脚本的 sha256（boot.rs VANILLA_SCRIPT_SHA）：不是这个版本就不接，免得接坏
 VANILLA_SCRIPT_SHA = "8274d9e67af56be5f07bbff994ba4e7366599e439014d665c092c02a9f6ec624"
 BOOT_ID = bytes([0xe2, 0x17, 0xd1, 0x2c, 0xfa, 0x8d, 0x4e, 0xa1, 0x81, 0xdc, 0xbd, 0x8a, 0x61, 0x8a, 0x04, 0x37])

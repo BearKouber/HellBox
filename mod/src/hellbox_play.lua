@@ -1237,11 +1237,16 @@ do
 		return EMP_RACES[race] and "emp" or nil
 	end
 
-	-- 随机掉落：核对过的战备名单（不认识的、DROP_BAN 的去掉；旧的红色轰炸 / 蓝色支援换成整类）
+	-- 随机掉落：核对过的战备名单（不认识的、DROP_BAN 的去掉；旧的红色轰炸 / 蓝色支援换成整类；支持自选战备列表并严格按房主解锁/等级过滤）
 	local function drop_names()
 		local c, out, seen = eff(), {}, {}
+		local cm = rawget(_G, "CustomModifiersMod")
+		local cm_drop = type(cm) == "table" and type(cm.param_on) == "function" and cm.param_on("drop_on")
+		local cm_pool = cm_drop and tostring(cm.param("drop_pool", "red")) or ""
+		local cm_custom = cm_drop and tostring(cm.param("drop_strats", "") or "") or ""
+		local sig = (cm_drop and "1" or "0") .. "|" .. cm_pool .. "|" .. cm_custom
 
-		if c.drop_names then
+		if c.drop_names and c.drop_names_sig == sig then
 			return c.drop_names
 		end
 
@@ -1281,26 +1286,30 @@ do
 		local pgc = rawget(_G, "ProvinggroundsConditions")
 
 		if c.events and c.events.drop then
-			-- V1.20.0：自定义修正参数开启 drop_on 时按 drop_pool 填充默认掉落池；仅当 play.txt 自身也开了 drop 时才叠加旧 drop_list
-			local cm = rawget(_G, "CustomModifiersMod")
-			local cm_drop = type(cm) == "table" and type(cm.param_on) == "function" and cm.param_on("drop_on")
-
+			-- V1.20.0+：自定义修正参数开启 drop_on 时优先使用自选战备列表（drop_pool == "custom" 或 drop_strats 非空），
+			-- 否则按 drop_pool 填充默认掉落池；仅当 play.txt 自身也开了 drop 时才叠加旧 drop_list
 			if not cm_drop or (type(G.cfg) == "table" and type(G.cfg.events) == "table" and G.cfg.events.drop) then
 				for _, name in ipairs(c.drop_list or {}) do
 					add(name)
 				end
 			end
 
-			if cm_drop and pgc then
-				local pool = tostring(cm.param("drop_pool", "red"))
-				if pool == "red" or pool == "mixed" then
-					for _, name in ipairs(pgc.get_all_stratagems_by_subtypes("strike") or {}) do add(name) end
-				end
-				if pool == "blue" or pool == "mixed" then
-					for _, name in ipairs(pgc.get_all_stratagems_by_subtypes("support", "support_weapon") or {}) do add(name) end
-				end
-				if pool == "green" or pool == "mixed" then
-					for _, name in ipairs(pgc.get_all_stratagems_by_subtypes("defensive") or {}) do add(name) end
+			if cm_drop then
+				if cm_pool == "custom" or cm_custom ~= "" then
+					for name in cm_custom:gmatch("[^,%s]+") do
+						add(name)
+					end
+				elseif pgc then
+					local pool = cm_pool
+					if pool == "red" or pool == "mixed" then
+						for _, name in ipairs(pgc.get_all_stratagems_by_subtypes("strike") or {}) do add(name) end
+					end
+					if pool == "blue" or pool == "mixed" then
+						for _, name in ipairs(pgc.get_all_stratagems_by_subtypes("support", "support_weapon") or {}) do add(name) end
+					end
+					if pool == "green" or pool == "mixed" then
+						for _, name in ipairs(pgc.get_all_stratagems_by_subtypes("defensive") or {}) do add(name) end
+					end
 				end
 			end
 		end
@@ -1318,7 +1327,8 @@ do
 		end
 
 		if not unsure then
-			c.drop_names = out  -- 记在这份设置上（play.txt 重读 / 下一关换了一份设置就自然重核对）
+			c.drop_names = out  -- 记在这份设置上（play.txt 重读 / data-live 热更新 / 下一关换了一份设置就自然重核对）
+			c.drop_names_sig = sig
 		end
 
 		return out
@@ -3553,10 +3563,8 @@ do
 			local orig = game.update
 
 			game.update = function(self, dt, ...)
-				local r = { orig(self, dt, ...) }
-				local ok, err = pcall(function()
-					events_update(self, dt or 0)
-				end)
+				local r1, r2 = orig(self, dt, ...)
+				local ok, err = pcall(events_update, self, dt or 0)
 
 				if not ok then
 					G.errors = (G.errors or 0) + 1
@@ -3567,7 +3575,7 @@ do
 					end
 				end
 
-				return unpack(r)
+				return r1, r2
 			end
 		end
 

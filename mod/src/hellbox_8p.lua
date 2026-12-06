@@ -1609,14 +1609,14 @@ do
 				local orig_map = h.draw_map
 
 				h.draw_map = function(self, dt, unit, info, map_gui, i, ...)
-					local res = { orig_map(self, dt, unit, info, map_gui, i, ...) }
+					local r1, r2 = orig_map(self, dt, unit, info, map_gui, i, ...)
 
 					if type(info) == "table" and info.custom_map and not info.custom_map.minimize_huds
 							and info.player_hud_pos and self.hd_gui and type(self.hd_gui.move) == "function" then
 						self.hd_gui:move(Vector3Aux.unbox(info.player_hud_pos))
 					end
 
-					return unpack(res)
+					return r1, r2
 				end
 				h._hb8_draw_map = true
 			end

@@ -2810,6 +2810,7 @@ do
 		if not C._hooks_due or C._hooks_due("mission", dt) then
 			C.install_mission_hooks()
 		end
+		if C._idle_skip and C._idle_skip("mission") and C._mission_fail_pending == nil then return end
 		pcall(C._step_mission_fail, state)
 		pcall(C._track_landed_players, state)
 		pcall(C.step_k20_wild_mines, state)

@@ -137,41 +137,48 @@ do
 		return false
 	end
 
-	local cache, cache_n = {}, 0 -- 字体名 .. "\0" .. 文字 -> 要不要换
+	local cache_by_font, cache_n = {}, 0 -- 字体名 -> { 文字 -> 要不要换 }（二级表，避免每帧拼 key 产生字符串垃圾）
 
 	local function needs_chat(text, font)
-		if type(text) ~= "string" or type(font) ~= "string" or font == CHAT_FONT or not string.find(text, "[\128-\255]") then
+		if type(text) ~= "string" or type(font) ~= "string" or font == CHAT_FONT then
+			return false
+		end
+
+		local fcache = cache_by_font[font]
+		if fcache then
+			local hit = fcache[text]
+			if hit ~= nil then
+				return hit
+			end
+		end
+
+		if not string.find(text, "[\128-\255]") then
 			return false
 		end
 
 		-- 按键图标：游戏写成「╦¬E¬」（制表符 U+2500～257F 当键帽、¬ 当标记），换了字体图标就变成真的制表符（看着像 T）。
 		-- 带图标的这段一律照原版画（2026-11-26 用户实测：键盘捡东西提示 E 显示成 T）。
-		if string.find(text, "\226[\148\149]") or string.find(text, "\194\172", 1, true) then
-			return false
-		end
-
-		local key = font .. "\0" .. text
-		local hit = cache[key]
-
-		if hit ~= nil then
-			return hit
-		end
-
-		local own = font_set(font)
 		local result = false
-
-		if own then
-			chat_set = chat_set or parse(DATA[CHAT_FONT] and (DATA[CHAT_FONT][0] or select(2, next(DATA[CHAT_FONT]))))
-			result = each_codepoint(text, function(c)
-				return c >= 0x80 and not has(own, c) and has(chat_set, c)
-			end)
+		if not (string.find(text, "\226[\148\149]") or string.find(text, "\194\172", 1, true)) then
+			local own = font_set(font)
+			if own then
+				chat_set = chat_set or parse(DATA[CHAT_FONT] and (DATA[CHAT_FONT][0] or select(2, next(DATA[CHAT_FONT]))))
+				result = each_codepoint(text, function(c)
+					return c >= 0x80 and not has(own, c) and has(chat_set, c)
+				end)
+			end
 		end
 
 		if cache_n > 4000 then
-			cache, cache_n = {}, 0
+			cache_by_font, cache_n = {}, 0
+			fcache = nil
 		end
 
-		cache[key] = result
+		if not fcache then
+			fcache = {}
+			cache_by_font[font] = fcache
+		end
+		fcache[text] = result
 		cache_n = cache_n + 1
 
 		return result
@@ -230,18 +237,24 @@ do
 		HdGui[name] = function(self, ...)
 			if on() then
 				local txt = select(text_at, ...)
-				-- 纯 ASCII 快路径：零表分配、零闭包、零 pcall（95%+ 的 HUD 数字与英文直接放行）
-				if type(txt) == "string" and str_find(txt, "[\128-\255]") then
+				if type(txt) == "string" then
 					local font = select(font_at, ...) or current_font(self)
-					local ok, swap = pcall(check_hd_swap, self, txt, font)
-					if ok and swap then
-						local args = { n = select("#", ...), ... }
-						args[font_at] = CHAT_FONT
-						if material_at then
-							args[material_at] = CHAT_MATERIAL
+					local fcache = font and cache_by_font[font]
+					local cached = fcache and fcache[txt]
+					if cached == false then
+						return original(self, ...)
+					end
+					if cached == true or str_find(txt, "[\128-\255]") then
+						local ok, swap = pcall(check_hd_swap, self, txt, font)
+						if ok and swap then
+							local args = { n = select("#", ...), ... }
+							args[font_at] = CHAT_FONT
+							if material_at then
+								args[material_at] = CHAT_MATERIAL
+							end
+							args.n = math.max(args.n, font_at, material_at or 0)
+							return original(self, unpack(args, 1, args.n))
 						end
-						args.n = math.max(args.n, font_at, material_at or 0)
-						return original(self, unpack(args, 1, args.n))
 					end
 				end
 			end

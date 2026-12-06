@@ -1052,6 +1052,7 @@ do
 		if not C._hooks_due or C._hooks_due("ammo", dt) then
 			C.install_ammo_hooks()
 		end
+		if C._idle_skip and C._idle_skip("ammo") then return end
 		pcall(C.sync_k11_grenade_cap, state)
 		pcall(C._step_k11_cluster, state)
 		if not C.on("k10_empty_swap_on", false) then

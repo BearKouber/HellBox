@@ -767,27 +767,32 @@ do
 		local next_check = 0
 
 		G.tick = function(self, ...)
-			pcall(hook_custom_objectives)
-
 			local now = Application.time_since_launch()
 
 			if now >= next_check then
-				next_check = now + 0.5
+				local boot = rawget(_G, "Boot")
+				local sm = type(boot) == "table" and boot.state_machine
+				local in_game = type(sm) == "table" and sm.current_state_name == "game"
+				next_check = now + (in_game and 2.0 or 0.5)
 
-				local ok, err = pcall(serve)
+				pcall(hook_custom_objectives)
 
-				if not ok then
-					G.last = "error"
+				if not in_game or G.pending ~= nil then
+					local ok, err = pcall(serve)
 
-					if rawget(_G, "HellBoxLog") then
-						HellBoxLog("hellbox_start", err)
+					if not ok then
+						G.last = "error"
+
+						if rawget(_G, "HellBoxLog") then
+							HellBoxLog("hellbox_start", err)
+						end
 					end
-				end
 
-				ok, err = pcall(map_tick)
+					ok, err = pcall(map_tick)
 
-				if not ok and rawget(_G, "HellBoxLog") then
-					HellBoxLog("hellbox_start map", err)
+					if not ok and rawget(_G, "HellBoxLog") then
+						HellBoxLog("hellbox_start map", err)
+					end
 				end
 			end
 

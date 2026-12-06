@@ -3720,6 +3720,7 @@ CONTROLS = [
                     ("blue", "全部蓝色补给"),
                     ("green", "全部绿色防御"),
                     ("mixed", "红/蓝/绿混合"),
+                    ("custom", "自选战备"),
                 ],
                 "show_if": {"drop_on": True},
                 "legacy": True,

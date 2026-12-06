@@ -178,7 +178,12 @@ class DataPage(Page):
 
         self.feat_box, self.feat_lay = ui.vbox(spacing=8)
         self.list_card.add(self.feat_box, top=8)
-        self.feat_cards = FeatureCardList(self.feat_lay, self._mods_state, self._on_mod_changed, bindings_getter=self._bindings_state)
+        self.feat_cards = FeatureCardList(
+            self.feat_lay, self._mods_state, self._on_mod_changed,
+            bindings_getter=self._bindings_state,
+            drop_strats_getter=self._drop_strats_state,
+            on_pick_drop_strats=self._pick_drop_strats,
+        )
         self.bind_ed = BindingsEditor(self.feat_lay, self._bindings_state, self._mods_state, self._on_binding_changed)
 
         self.list_body, self.list_lay = ui.vbox()
@@ -190,28 +195,44 @@ class DataPage(Page):
 
     def drop_hidden_settings(self, hidden):
         """app._drop_hidden 调：发行版看不到开发者工坊，把工坊的块/特性/自由合体清回原版；
-        公开的「难度」页滑条和阵营增强不动。"""
+        「难度」页签已移除时，自动把旧难度页残留的滑条与阵营增强清回原版，避免不可见的幽灵难度持续生效。"""
+        from pages import custom_modifiers as cm
         from pages import mod_registry as mr
+        self._sync_hard_from_disk()
         dev = bool(self.app.dev) and not hidden
+        has_hard_page = any(p.key == "hard" for p in getattr(self.app, "pages", ()))
         has_dev_data = (
             any(v is not None for v in self.data["live"].values())
             or bool(mr.mods_diff(self.data.get("mods")))
             or bool(mr.clean_bindings(self.data.get("bindings")))
+            or bool(cm.clean_drop_strats(self.data.get("drop_strats")))
         )
-        if dev or not has_dev_data:
+        has_legacy_hard = (not has_hard_page) and (
+            bool(db.shown_simple(self.data)) or bool(db.has_kon(self.data))
+        )
+        clear_dev = (not dev) and has_dev_data
+        if not clear_dev and not has_legacy_hard:
             return
-        self._sync_hard_from_disk()
-        self.data["live"] = {k: None for k in self.data["live"]}
-        self.data["mods"] = {}
-        self.data["bindings"] = []
+        cleared_parts = []
+        if clear_dev:
+            self.data["live"] = {k: None for k in self.data["live"]}
+            self.data["mods"] = {}
+            self.data["bindings"] = []
+            self.data["drop_strats"] = []
+            cleared_parts.append(tr("开发者模式的数据块、特性卡片与自由合体"))
+        if has_legacy_hard:
+            self.data["simple"] = {k: v for k, v in (self.data.get("simple") or {}).items() if k not in db.HARD_ROWS}
+            self.data["kon"] = db.clean_kon(None)
+            cleared_parts.append(tr("旧版「难度」页滑条与阵营增强"))
         try:
             db.write_live(self.data)
         except OSError as e:
             self.app.say(T("写不进数据文件：{0}", e), "err")
             return
+        room_desc.refresh()
         self.refresh()
         self.app.say(T("这个模式看不到的数据修改已恢复原版：{0}。要用的话在对应模式里重新点。",
-                       tr("开发者模式的数据块、特性卡片与自由合体")), "info")
+                       tr("、").join(cleared_parts)), "info")
 
     def _is_mixed(self):
         return pm.room_mixed(running=bool(self.app.state.get("running")))
@@ -297,14 +318,41 @@ class DataPage(Page):
             self._update_budget()
             self.kinds.update()
 
+    def _drop_strats_state(self):
+        from pages import custom_modifiers as cm
+        cur = cm.clean_drop_strats(self.data.get("drop_strats"))
+        self.data["drop_strats"] = cur
+        return cur
+
+    def _pick_drop_strats(self, cid=None):
+        if self._is_mixed():
+            self.sync()
+            return False
+        from pages import custom_modifiers as cm
+        from pages import mod_registry as mr
+        from pages.modifier_dialogs import DropStratPickerDialog
+        dlg = DropStratPickerDialog(self.app, self._drop_strats_state(), restrict_unlocked=False)
+        if not dlg.exec() or dlg.result_strats is None:
+            return False
+        self.data["drop_strats"] = list(dlg.result_strats)
+        st = mr.clean_mods(self.data.get("mods"))
+        st["drop_on"] = True
+        st["drop_pool"] = "custom"
+        self.data["mods"] = mr.mods_diff(st)
+        self._write(T("已更新超级地球支援自选战备（{0}）", cm.drop_strats_summary(self.data["drop_strats"])))
+        self.refill()
+        return True
+
     def _reset_all_workshop(self):
         if self._is_mixed():
             self.sync()
             return
+        from pages import custom_modifiers as cm
         from pages import mod_registry as mr
         has_any = (
             bool(mr.mods_diff(self.data.get("mods")))
             or bool(mr.clean_bindings(self.data.get("bindings")))
+            or bool(cm.clean_drop_strats(self.data.get("drop_strats")))
             or any(v is not None for v in self.data["live"].values())
         )
         if not has_any:
@@ -314,6 +362,7 @@ class DataPage(Page):
             return
         self.data["mods"] = {}
         self.data["bindings"] = []
+        self.data["drop_strats"] = []
         for k in self.data["live"]:
             self.data["live"][k] = None
         self._write("工坊全部玩法已恢复原版")
@@ -555,7 +604,11 @@ class DataPage(Page):
                 self.editors[kind] = WorldEditor(self.app, self.view)
             elif kind == "mechanics":
                 from pages.mechanics_editor import MechanicsEditor
-                self.editors[kind] = MechanicsEditor(self.app, self.view)
+                self.editors[kind] = MechanicsEditor(
+                    self.app, self.view,
+                    drop_strats_getter=self._drop_strats_state,
+                    on_pick_drop_strats=self._pick_drop_strats,
+                )
             elif kind == "rules":
                 from pages.rules_editor import RulesEditor
                 self.editors[kind] = RulesEditor(self.app, self.view, on_apply_official=self._apply_official_mode)
@@ -601,9 +654,15 @@ class DataPage(Page):
             loaded.append(T("自由合体({0}项)", len(self.data["bindings"])))
         else:
             self.data["bindings"] = []
+        if "drop_strats" in payload:
+            self.data["drop_strats"] = cm.clean_drop_strats(payload["drop_strats"])
+            if self.data["drop_strats"]:
+                loaded.append(T("支援自选战备({0}个)", len(self.data["drop_strats"])))
+        else:
+            self.data["drop_strats"] = []
         first_block_cat = None
         for kind, raw in payload.items():
-            if kind in ("mods", "bindings", "world", "mechanics") or kind not in db.OPEN_KINDS:
+            if kind in ("mods", "bindings", "world", "mechanics", "drop_strats") or kind not in db.OPEN_KINDS:
                 continue
             cells = self.data["blocks"][kind]
             idx = next((i for i, c in enumerate(cells) if c is None), None)
@@ -654,6 +713,7 @@ class DataPage(Page):
             has_workshop = (
                 bool(mr.mods_diff(self.data.get("mods")))
                 or bool(mr.clean_bindings(self.data.get("bindings")))
+                or bool(cm.clean_drop_strats(self.data.get("drop_strats")))
                 or any(v is not None for v in self.data["live"].values())
             )
             clear_ws = False
@@ -668,6 +728,7 @@ class DataPage(Page):
             if clear_ws:
                 self.data["mods"] = {}
                 self.data["bindings"] = []
+                self.data["drop_strats"] = []
                 for k in self.data["live"]:
                     self.data["live"][k] = None
                 db.write_live(self.data)

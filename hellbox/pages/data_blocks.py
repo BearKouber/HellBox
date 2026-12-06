@@ -443,7 +443,7 @@ def effective(data):
 def blank():
     return {"version": 1, "seq": 0, "blocks": {t: [None] * COUNT for t, *_ in TYPES},
             "live": {t: None for t, *_ in TYPES}, "simple": {}, "veh": clean_veh(None),
-            "kon": clean_kon(None), "mods": {}, "bindings": []}
+            "kon": clean_kon(None), "mods": {}, "bindings": [], "drop_strats": []}
 
 
 def load():
@@ -469,8 +469,10 @@ def load():
             out["simple"][key] = val
     out["veh"] = clean_veh(data.get("veh"))
     out["kon"] = clean_kon(data.get("kon"))
+    from pages import custom_modifiers as cm
     from pages import mod_registry as mr
     out["mods"], out["bindings"], _notes = mr.fold_all_players_bindings(data.get("mods"), data.get("bindings"))
+    out["drop_strats"] = cm.clean_drop_strats(data.get("drop_strats"))
     return out
 
 
@@ -680,6 +682,15 @@ def live_text(data, custom_merged=None, custom_sync_code=None, custom_cards_sync
     cweps_cmd = cps.weapon_mods_command(custom_merged.get("weapon_mods"))
     if cweps_cmd:
         extra_parts.append("hb_cweps=" + cweps_cmd)
+    # 超级地球支援自选战备（合并工坊与玩法页启用卡：任一方开启 drop_on 且配置了自选列表即下发，游戏端按房主等级与解锁核对）
+    drop_active = bool(mech_base.get("drop_on")) or bool(mods_folded.get("drop_on"))
+    if drop_active:
+        drop_pool_eff = mods_folded.get("drop_pool") if mods_folded.get("drop_on") else mech_base.get("drop_pool")
+        ds_custom = cm.clean_drop_strats(custom_merged.get("drop_strats"))
+        ds_ws = cm.clean_drop_strats(data.get("drop_strats")) if drop_pool_eff == "custom" else []
+        ds_eff = ds_custom or ds_ws
+        if ds_eff:
+            extra_parts.append("drop_strats=" + cm.drop_strats_command(ds_eff))
     if extra_parts:
         mods_cmd = ";".join(extra_parts) if mods_cmd == "reset" else (mods_cmd + ";" + ";".join(extra_parts))
     lines.append("mods=" + mods_cmd)

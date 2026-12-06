@@ -12,7 +12,7 @@ from pages import room_desc
 from pages.base import Page
 from PySide6.QtCore import QRect, Qt
 from PySide6.QtGui import QFontMetrics, QTextLayout, QTextOption
-from PySide6.QtWidgets import QGridLayout, QSizePolicy, QWidget
+from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QSizePolicy, QWidget
 
 try:
     from i18n import T, tr
@@ -177,6 +177,7 @@ class PlayPage(Page):
         "off_wga": "你打到队友：队友照样受伤，同样大小的伤害也会打回你自己身上。只对安装了 HellBox 的玩家有效。",
         "off_boss_invasion": "在难度 ≥ N12 的普通关卡中，全队每击杀 200 名敌人就会刷出一只对应阵营的 Boss（虫族 / 生化人 / 光能者），并在小地图显示 Boss 图标与血条。联机需先在「联机」页开启 13 人房间。",
         "off_better_gear_balance": "开启武器、背包、载具、炮台、战备与天赋的全面平衡重做，并解锁 6 项新增专属天赋与 4 项原版天赋增强（含太刀挥砍命中全部敌方目标、阵地核心防御塔无限使用且冷却正常）；可与下方「更自由的战备选择」及各类修正参数自由叠加，受房间门禁保护。",
+        "off_better_enemy_balance": "开启敌军全面平衡增强：多人（≥2人）全敌军移速 +25%、生化人带盾军团士兵精准远投、光能全员本体血量 +25%，并在 N12～N15 普通关卡为三族巡逻队并行附加精锐编组（虫族：1 指挥官 + 0～3 精英；生化人：1 巨型者 + 0～3 屠夫；光能：1 幻光大师 + 0～3 光弃者），自动协同抬高上限且警报期让路，不影响重甲刷新。",
     }
 
     def build(self):
@@ -269,6 +270,22 @@ class PlayPage(Page):
         self.cm_cells = []
         c2.add(self.cm_box, top=8)
 
+        # 超级地球支援自选战备条（仅房主且开启「超级地球支援」卡时显示；严格按房主已解锁与升级等级生效）
+        self.drop_pick_box = QWidget()
+        ui.filled(self.drop_pick_box, ui.PANEL)
+        dp_lay = QHBoxLayout(self.drop_pick_box)
+        dp_lay.setContentsMargins(10, 6, 10, 6)
+        dp_lay.setSpacing(8)
+        dp_lay.addWidget(ui.Label("超级地球支援战备：", font=ui.f_zh(9, True), fg=ui.INK), 0, VC)
+        self.drop_pick_lab = ui.ElideLabel("", font=ui.f_zh(9), fg=ui.MUTED)
+        dp_lay.addWidget(self.drop_pick_lab, 1, VC)
+        self.drop_pick_btn = ui.Button(None, "选择战备…", self._cm_pick_drop_strats, kind="accent", **seg)
+        self.drop_reset_btn = ui.Button(None, "恢复默认", self._cm_reset_drop_strats, **seg)
+        dp_lay.addWidget(self.drop_pick_btn, 0, VC)
+        dp_lay.addWidget(self.drop_reset_btn, 0, VC)
+        self.drop_pick_box.setVisible(False)
+        c2.add(self.drop_pick_box, top=8)
+
         # 房主底部提示 + 找回官方卡片
         self.cm_foot, foot_lay = ui.hbox()
         foot_lay.addWidget(ui.text(
@@ -336,7 +353,16 @@ class PlayPage(Page):
     def _cm_hint(self, cell):
         from pages import custom_modifiers as cm
         if cell.key in self.OFFICIAL_FULL:
-            return tr(self.OFFICIAL_FULL[cell.key])
+            base = tr(self.OFFICIAL_FULL[cell.key])
+            if cell.key == "off_drop":
+                it = next((x for x in self.cm_items if x["id"] == "off_drop"), None)
+                if it:
+                    p = it.get("payload") or {}
+                    m = p.get("mechanics") or {}
+                    if m.get("drop_pool") == "custom" or p.get("drop_strats"):
+                        ds = cm.clean_drop_strats(p.get("drop_strats"))
+                        base = base + "\n" + T("当前自选战备池：{0}（仅掉落房主已解锁，升级等级按房主存档）。", cm.drop_strats_summary(ds))
+            return base
         it = next((x for x in self.cm_items if x["id"] == cell.key), None)
         if not it:
             return tr(cell.desc)
@@ -349,7 +375,7 @@ class PlayPage(Page):
         if "--check-ui" in sys.argv:
             return
         synced = db.sync_live_from_disk()
-        for key in ("data", "hard"):
+        for key in ("data",):
             pg = next((p for p in getattr(self.app, "pages", ()) if getattr(p, "key", None) == key), None)
             if pg is not None and isinstance(getattr(pg, "data", None), dict):
                 pg.data["seq"] = synced["seq"]
@@ -389,6 +415,96 @@ class PlayPage(Page):
         self.sync()
         state = tr("已开启") if it["enabled"] else tr("已关闭")
         self.app.say(T("修正参数「{0}」{1}。", tr(it["name"]), state), "ok")
+
+    def _cm_drop_item(self):
+        return next((x for x in self.cm_items if x.get("id") == "off_drop"), None)
+
+    def _cm_pick_drop_strats(self):
+        if self._is_mixed() or self._is_guest():
+            self.sync()
+            return
+        from pages import custom_modifiers as cm
+        from pages.modifier_dialogs import DropStratPickerDialog
+        it = self._cm_drop_item()
+        if not it:
+            return
+        p = it.get("payload") or {}
+        m = p.get("mechanics") or {}
+        if m.get("drop_pool") == "custom" or p.get("drop_strats"):
+            initial = cm.clean_drop_strats(p.get("drop_strats"))
+        else:
+            pool_mode = m.get("drop_pool") or "red"
+            colors = {"red": ("red",), "blue": ("blue",), "green": ("green",), "mixed": ("red", "blue", "green")}.get(pool_mode, ("red",))
+            initial = [
+                key
+                for c, rows in pm.drop_pool()
+                if c in colors
+                for key, _zh, _en, _veh in rows
+                if key not in pm.DROP_BAN
+            ]
+        dlg = DropStratPickerDialog(self.app, initial, restrict_unlocked=True)
+        if not dlg.exec() or dlg.result_strats is None:
+            return
+        chosen = cm.clean_drop_strats(dlg.result_strats)
+        new_p = cm.normalize_payload({"mechanics": {"drop_on": True, "drop_pool": "custom"}, "drop_strats": chosen})
+        meta = {"name": it["name"], "desc": it["desc"], "color_idx": it.get("color_idx", 1)}
+        it["payload"] = new_p
+        it["code"] = cm.encode_code(new_p, meta, fmt="short", include_meta=True)
+        try:
+            cm.save_library(self.cm_items)
+            self._sync_cmod_live()
+        except OSError as e:
+            self.app.say(T("保存自选战备失败：{0}", e), "err")
+            return
+        room_desc.refresh()
+        self.sync()
+        self.app.say(T("已更新超级地球支援战备：{0}（局内按房主等级与已解锁生效）。", cm.drop_strats_summary(chosen)), "ok")
+
+    def _cm_reset_drop_strats(self):
+        if self._is_mixed() or self._is_guest():
+            self.sync()
+            return
+        from pages import custom_modifiers as cm
+        it = self._cm_drop_item()
+        if not it:
+            return
+        new_p = cm.normalize_payload({"mechanics": {"drop_on": True}})
+        meta = {"name": it["name"], "desc": it["desc"], "color_idx": it.get("color_idx", 1)}
+        it["payload"] = new_p
+        it["code"] = cm.encode_code(new_p, meta, fmt="short", include_meta=True)
+        try:
+            cm.save_library(self.cm_items)
+            self._sync_cmod_live()
+        except OSError as e:
+            self.app.say(T("恢复默认战备池失败：{0}", e), "err")
+            return
+        room_desc.refresh()
+        self.sync()
+        self.app.say(tr("已恢复默认战备池（全部红色进攻，按房主等级与已解锁生效）。"), "ok")
+
+    def _sync_drop_picker(self, guest, live, mixed):
+        from pages import custom_modifiers as cm
+        it = None if guest else self._cm_drop_item()
+        show = bool(it and it.get("enabled"))
+        self.drop_pick_box.setVisible(show)
+        if not show:
+            return
+        p = it.get("payload") or {}
+        m = p.get("mechanics") or {}
+        is_custom = (m.get("drop_pool") == "custom") or bool(p.get("drop_strats"))
+        if is_custom:
+            ds = cm.clean_drop_strats(p.get("drop_strats"))
+            self.drop_pick_lab.config(
+                text=T("{0}（按房主等级与已解锁）", cm.drop_strats_summary(ds)),
+                fg=ui.GOOD if ds else ui.WARN,
+            )
+        else:
+            self.drop_pick_lab.config(
+                text=tr("默认：全部红色进攻（按房主等级与已解锁）"),
+                fg=ui.MUTED,
+            )
+        self.drop_pick_btn.set_enabled(live and not mixed)
+        self.drop_reset_btn.set_enabled(live and not mixed and is_custom)
 
     def _cm_restore_official(self):
         if self._is_mixed():
@@ -1252,6 +1368,7 @@ class PlayPage(Page):
                     need_13 = cm.needs_boss_multi(it["payload"])
                     tag = "需 13 人房" if need_13 else ""
                     cell.set_state(bool(it.get("enabled")), True, tag)
+        self._sync_drop_picker(guest=guest, live=live, mixed=mixed)
 
         # ---- 武装配置卡：客机只读 Follow vs 房主下拉
         host_better = False

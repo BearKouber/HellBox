@@ -177,9 +177,15 @@ do
 		end
 
 		local mask, enc, pat, ratio = read_settings()
+		G.mask = mask
+
+		-- 分屏关闭且上次已发过 mask=0（或从未开启）：无需每秒重复写盘（CameraCTRL 5 秒无请求也会自动归 0）
+		if mask == 0 and (G.last_sent_mask == nil or G.last_sent_mask == 0) then
+			return
+		end
 
 		G.serial = G.serial + 1
-		G.mask = mask
+		G.last_sent_mask = mask
 
 		local nonce = "hb" .. tostring(G.serial)
 		local parts = { "CAM2", nonce, bridge.session, OWNER, tostring(G.serial), tostring(mask),
@@ -213,12 +219,11 @@ do
 		local orig = wm.update
 
 		G.wrapped = function(self, dt, ...)
-			pcall(sync_escort_gate)
-
 			local now = Application.time_since_launch()
 
 			if now - G.last >= 1 then
 				G.last = now
+				pcall(sync_escort_gate)
 
 				local ok, err = pcall(send)
 

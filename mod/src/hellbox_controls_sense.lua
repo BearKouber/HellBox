@@ -619,6 +619,7 @@ do
 			if not C._hooks_due or C._hooks_due("sense", dt) then
 				C.install_sense_hooks()
 			end
+			if C._idle_skip and C._idle_skip("sense") then return end
 			if type(state) ~= "table" or state.generated_level == nil then return end
 			C._k29_ensure_hud_plugin(state)
 			C.step_k29_camera(state)

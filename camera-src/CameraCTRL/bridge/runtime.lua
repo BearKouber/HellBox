@@ -10,7 +10,7 @@ return function()
         return existing
     end
     local native_update = assert(rawget(_G, "update"), "missing_game_update")
-    local host = {abi=1, modules={}, order={}, resources={}, errors={}}
+    local host = {abi=1, modules={}, order={}, _snap={}, resources={}, errors={}}
     function host:register(id, callbacks)
         assert(type(id)=="string" and id:match("^[a-z][a-z0-9_]*$"), "invalid_module_id")
         assert(not self.modules[id], "duplicate_bridge_module:"..id)
@@ -21,6 +21,7 @@ return function()
         self.modules[id] = callbacks
         self.order[#self.order+1] = id
         table.sort(self.order)
+        self._snap = {unpack(self.order)}
     end
     -- Future modules must claim shared hook sites before replacing a game method.
     -- A claim is an exclusivity check, not a substitute for restoration.
@@ -36,9 +37,10 @@ return function()
         return false
     end
     local function phase(name, dt, order)
-        for _, id in ipairs(order) do
+        for i = 1, #order do
+            local id = order[i]
             local module=host.modules[id]
-            local callback=module[name]
+            local callback=module and module[name]
             if callback then
                 local ok,problem=pcall(callback,dt)
                 if not ok then
@@ -49,7 +51,7 @@ return function()
         end
     end
     host.dispatch=function(dt)
-        local order={unpack(host.order)}
+        local order=host._snap
         phase("pre",dt,order)
         -- Do not swallow engine failures or update the native simulation twice.
         native_update(dt)
@@ -2718,6 +2720,8 @@ end)()
     local spawn_settings={encounter=2,patrol=4}
     local view_ratio=0
     local reply_nonce,reply_sequence="",0
+    local last_report_payload=nil
+    local idle_off=false
     local result={applied=0,owned=0,detail="off"}
     local function control(now)
         local file=io.open(root.."control-request.txt","rb")
@@ -2746,19 +2750,23 @@ end)()
         end
         if serial<=sequence then return end
         sequence,desired,last_request=serial,mask,now
+        if desired~=0 then idle_off=false end
         spawn_settings={encounter=encounter,patrol=patrol}
         view_ratio=ratio
         reply_nonce,reply_sequence=nonce,serial
     end
     local function report_control()
         if reply_nonce=="" then return end
+        local payload=table.concat({"CAM2",reply_nonce,marker.session,tostring(reply_sequence),tostring(desired),
+            tostring(result.applied),tostring(result.owned),result.detail:gsub("[\r\n]"," "):sub(1,768),"END",""},"\n")
+        if payload==last_report_payload then return end
         local file=io.open(root.."control-status.tmp","wb")
         if not file then return end
-        file:write(table.concat({"CAM2",reply_nonce,marker.session,tostring(reply_sequence),tostring(desired),
-            tostring(result.applied),tostring(result.owned),result.detail:gsub("[\r\n]"," "):sub(1,768),"END",""},"\n"))
+        file:write(payload)
         file:close()
         os.remove(root.."control-status.txt")
         os.rename(root.."control-status.tmp",root.."control-status.txt")
+        last_report_payload=payload
     end
     local function context(game,unit,name)
         local groups=game.entity_manager and game.entity_manager.component_name_to_contexts
@@ -2855,16 +2863,23 @@ end)()
             result.detail=result.detail..";respawn_error="..tostring(respawn_problem)
         end
         local spawn=spawning.tick(desired>=4,spawn_settings)
-        result={applied=result.applied+spawn.applied,owned=result.owned+spawn.owned,
+        local tot_app=result.applied+spawn.applied
+        local tot_own=result.owned+spawn.owned
+        result={applied=tot_app,owned=tot_own,
             detail=result.detail..";spawn="..spawn.detail..";view_config:1;spawn_config:1;spawn_multipliers:"..spawn_settings.encounter.."/"..spawn_settings.patrol}
+        idle_off=(desired==0 and tot_app==0 and tot_own==0)
     end
     host:register("camera",{pre=function(dt)
         local now=Application.time_since_launch()
         if now-last_poll>=0.2 then control(now) end
-        if now-last_request>=5 then desired=0 end
-        apply(dt)
+        if desired~=0 and now-last_request>=5 then desired=0; idle_off=false end
+        if not (desired==0 and idle_off) then
+            apply(dt)
+        end
     end,post=function(dt)
-        apply(dt)
+        if not (desired==0 and idle_off) then
+            apply(dt)
+        end
         tick()
     end})
 end

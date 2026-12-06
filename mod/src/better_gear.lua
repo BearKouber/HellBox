@@ -39,6 +39,37 @@ do
 
 	BG.is_active = active
 
+	-- 独立门控：由官方修正参数「更好的怪物平衡」（better_enemy_balance -> HellBoxRoomGate）统一控制，与战备平衡和分槽彻底解耦
+	local function enemy_active()
+		local bl = rawget(_G, "BetterLoadout")
+
+		if type(bl) == "table" and type(bl.is_enemy_balance_game) == "function" then
+			return bl.is_enemy_balance_game() == true
+		end
+
+		local cm = rawget(_G, "CustomModifiersMod")
+
+		if type(cm) == "table" and type(cm.param_on) == "function" then
+			local ok, on = pcall(cm.param_on, "better_enemy_balance")
+
+			if ok and on == true then
+				local boot = rawget(_G, "Boot")
+				local sm = type(boot) == "table" and boot.state_machine
+				local st = sm and type(sm.get_current_state) == "function" and sm:get_current_state()
+
+				if type(st) == "table" and st.provinggrounds_seed and st.provinggrounds_seed ~= 0 then
+					return false
+				end
+
+				return true
+			end
+		end
+
+		return false
+	end
+
+	BG.is_enemy_active = enemy_active
+
 	-- 回放期只读视觉门控：录像开启了「更好的战备平衡」时仅还原电塔范围光圈与烟雾雷粒子等纯视觉附带效果，不改动任何数值表
 	local function replay_visual_active()
 		local np = rawget(_G, "HellBoxNetPlayState")
@@ -116,6 +147,8 @@ do
 	-- ----------------------------------------------------------------------
 	BG.saved = BG.saved or setmetatable({}, { __mode = "k" }) -- tbl -> { [key] = { had, val } }
 	BG.applied = BG.applied or false
+	BG.enemy_saved = BG.enemy_saved or setmetatable({}, { __mode = "k" }) -- tbl -> { [key] = { had, val } }
+	BG.enemy_applied = BG.enemy_applied or false
 
 	local function inner(t)
 		if type(t) ~= "table" then
@@ -756,15 +789,100 @@ do
 			end
 		end)
 
-		-- ============ F. 「更好的战略配备」敌军增强（生化人/光能者；虫族 N12+ 巡逻队与多人敌军移速 +25% 在机制 Hook 里动态管理） ============
-		-- 33) 生化人·军团士兵（带盾）：投掷力气 +50%，并同步扩展投掷距离至 15m、压平抛射仰角确保飞得更远更准
+		BG.applied = true
+		log("applied new better_gear table overrides")
+	end
+
+	-- ----------------------------------------------------------------------
+	-- 独立的「更好的怪物平衡」表数值安全覆写 & 无损还原（与战备平衡完全解耦）
+	-- ----------------------------------------------------------------------
+	local function enemy_save_and_set(tbl, path, new_val)
+		local parent, k = resolve(tbl, path)
+
+		if type(parent) ~= "table" or k == nil then
+			return false
+		end
+
+		local rec = BG.enemy_saved[parent]
+
+		if not rec then
+			rec = {}
+			BG.enemy_saved[parent] = rec
+		end
+
+		if rec[k] == nil then
+			rec[k] = { parent[k] ~= nil, parent[k] }
+		end
+
+		parent[k] = new_val
+
+		return true
+	end
+
+	local function enemy_get_orig(tbl, path)
+		local parent, k = resolve(tbl, path)
+
+		if type(parent) ~= "table" or k == nil then
+			return nil
+		end
+
+		local rec = BG.enemy_saved[parent]
+
+		if rec and rec[k] ~= nil then
+			return rec[k][2]
+		end
+
+		return parent[k]
+	end
+
+	local function enemy_mul_val(tbl, path, mult, round_int, min_val)
+		local orig = enemy_get_orig(tbl, path)
+
+		if type(orig) ~= "number" then
+			return false
+		end
+
+		local v = orig * mult
+
+		if round_int then
+			v = math.floor(v + 0.5)
+		end
+
+		if min_val and v < min_val then
+			v = min_val
+		end
+
+		return enemy_save_and_set(tbl, path, v)
+	end
+
+	local function restore_enemy_tables()
+		for parent, rec in pairs(BG.enemy_saved) do
+			for k, pair in pairs(rec) do
+				if pair[1] then
+					parent[k] = pair[2]
+				else
+					parent[k] = nil
+				end
+			end
+		end
+
+		BG.enemy_applied = false
+	end
+
+	local function apply_enemy_tables()
+		if BG.enemy_applied then
+			return
+		end
+
+		-- ============ 「更好的怪物平衡」敌军数值增强（生化人/光能者；三族 N12～N15 巡逻与多人敌军移速 +25% 在机制 Hook 里动态管理） ============
+		-- 1) 生化人·军团士兵（带盾）：投掷力气 +50%，并同步扩展投掷距离至 15m、压平抛射仰角确保飞得更远更准
 		for_unit_tables("characters/cyborg_soldier_shield/cyborg_soldier_shield", function(t)
-			mul_val(t, "enemy_info.power", 1.5)
-			save_and_set(t, "enemy_info.attack_range_shoot_max", 15)
-			save_and_set(t, "enemy_info.z_direction", 0.58)
+			enemy_mul_val(t, "enemy_info.power", 1.5)
+			enemy_save_and_set(t, "enemy_info.attack_range_shoot_max", 15)
+			enemy_save_and_set(t, "enemy_info.z_direction", 0.58)
 		end)
 
-		-- 34) 光能者：全部单位本体血量 +25%
+		-- 2) 光能者：全部单位本体血量 +25%
 		for _, illum in ipairs({
 			"characters/illuminate_apprentice/illuminate_apprentice",
 			"characters/illuminate_hunter/illuminate_hunter",
@@ -781,12 +899,12 @@ do
 			"characters/illuminate_boss/illuminate_boss",
 		}) do
 			for_unit_tables(illum, function(t)
-				mul_val(t, "health_info.health", 1.25, true, 1)
+				enemy_mul_val(t, "health_info.health", 1.25, true, 1)
 			end)
 		end
 
-		BG.applied = true
-		log("applied new better_gear table overrides")
+		BG.enemy_applied = true
+		log("applied better_enemy_balance table overrides")
 	end
 
 	-- ----------------------------------------------------------------------
@@ -2633,6 +2751,13 @@ do
 			local orig_update = csm.update
 
 			csm.update = function(unit, ctx, dt, comp, ...)
+				local on_now = active()
+				if not on_now and not quick_saber_return[unit] then
+					if smg_fast_switch[unit] ~= nil then
+						smg_fast_switch[unit] = nil
+					end
+					return orig_update(unit, ctx, dt, comp, ...)
+				end
 				local cst = type(ctx) == "table" and ctx.state or nil
 				local inv = (unit and Unit.alive(unit) and EntityAux.has_component(unit, "inventory"))
 					and (EntityAux.state_master(unit, "inventory") or EntityAux.state(unit, "inventory")) or nil
@@ -2641,7 +2766,7 @@ do
 				local want_fire_melee = false
 				local want_switch_cmd = nil
 
-				if active() and is_char_alive_standing(unit, cst, inv) then
+				if on_now and is_char_alive_standing(unit, cst, inv) then
 					-- 1) 冲锋枪与副武器互切：收枪（cw ~= lw）与掏枪（cw == lw）两段均加速，合计 ~0.04s
 					if st_name == "CharacterStateSwitchWeapon" then
 						local cw = inv.current_weapon
@@ -2683,10 +2808,10 @@ do
 					smg_fast_switch[unit] = nil
 				end
 
-				local res = { orig_update(unit, ctx, dt, comp, ...) }
+				local r1, r2 = orig_update(unit, ctx, dt, comp, ...)
 
 				-- 若在开火态按下近战键且本帧结束后仍处于正常站立非近战态，安全执行状态切换进入太刀挥砍
-				if want_fire_melee and active() and is_char_alive_standing(unit, cst, inv) and cst.new_state == nil then
+				if want_fire_melee and on_now and is_char_alive_standing(unit, cst, inv) and cst.new_state == nil then
 					local after_st = cst.current_state
 					local melee_st = rawget(_G, "CharacterStateMelee")
 
@@ -2747,7 +2872,7 @@ do
 					end
 				end
 
-				return unpack(res)
+				return r1, r2
 			end
 
 			csm._hb_bg_smg_qsaber = true
@@ -3199,85 +3324,442 @@ do
 		ec._hb_bg_ninja = true
 	end
 
-	-- 14) 虫族 N12+ 巡逻队增强：原版巡逻兵额外附带 1 只虫族指挥官 + 3 只精英战士，并同步拉高虫族巡逻在场上限（9 -> 22）
-	local bug_patrol_saved_groups = {} -- group_name -> orig units table
+	-- 14) 「更好的怪物平衡」全三族 N12～N15 精锐巡逻队增强 + 复用 SpawnRulesMod/HellBoxControls 协同防卡重甲：
+	--     - 梯次编组（并行附加在原巡逻队基础上，不覆盖原巡逻内容）：
+	--         N12: 1 头目 + 0 护卫；N13: 1 头目 + 1 护卫；N14: 1 头目 + 2 护卫；N15: 1 头目 + 3 护卫
+	--         • 虫族：1 虫族指挥官 + 0～3 精英部队
+	--         • 生化人：1 巨型者 + 0～3 屠夫
+	--         • 光能者：1 幻光大师 + 0～3 光弃者
+	--     - 防卡重甲双保险：
+	--         1) 复用 HellBoxControls.add_spawn_layer_contrib -> SpawnRulesMod 同步抬高全局与警报上限（N12=27 / N13=30 / N14=33 / N15=36），
+	--            使警报与重甲恒定享有 15～18 个净空位（高于原版 7～10），且不覆盖 K19/数据页更高上限；
+	--         2) 在 PatrolManager.spawn_patrol 内临时替换 EnemyGroupSettings[info]（零污染警报波次），
+	--            且当 EncounterManager 存在活跃/排队警报波次且场上敌军已逼近上限（>= cap - 10）时主动让路跳过巡逻刷新。
+	local PATROL_ELITE_SPEC = {
+		bugs = {
+			leader = "characters/bug_warrior/bug_warrior_commander",
+			escort = "characters/bug_warrior/bug_warrior_elite",
+		},
+		cyborgs = {
+			leader = "characters/cyborg_hulk/cyborg_hulk",
+			escort = "characters/cyborg_berserker/cyborg_berserker_elite",
+		},
+		illuminates = {
+			leader = "characters/illuminate_illusionist/illuminate_illusionist",
+			escort = "characters/illuminate_trickster/illuminate_trickster",
+		},
+	}
 
-	local function restore_bug_patrol_groups()
-		local egs = rawget(_G, "EnemyGroupSettings")
+	BG.PATROL_ELITE_SPEC = PATROL_ELITE_SPEC
 
-		if type(egs) == "table" then
-			for gname, orig_units in pairs(bug_patrol_saved_groups) do
-				if type(egs[gname]) == "table" then
-					egs[gname].units = orig_units
+	local function enemy_patrol_tier(diff)
+		local d = tonumber(diff) or 0
+
+		if d < 12 then
+			return nil
+		end
+
+		local escort_n = math.max(0, math.min(3, math.floor(d) - 12))
+		local extra = 1 + escort_n
+		local patrol_bonus = extra * 3
+		local want_global_cap = math.min(48, 16 + patrol_bonus + 8)
+
+		return escort_n, extra, patrol_bonus, want_global_cap
+	end
+
+	BG.patrol_tier = enemy_patrol_tier
+
+	local function can_get_unit_path(path)
+		if type(path) ~= "string" or path == "" then
+			return false
+		end
+
+		local app = rawget(_G, "Application")
+
+		if type(app) == "table" and type(app.can_get) == "function" then
+			local ok, yes = pcall(app.can_get, "unit", path)
+
+			return ok and yes == true
+		end
+
+		return true
+	end
+
+	local function current_mission_difficulty(state, pm)
+		if type(pm) == "table" and type(pm.mission_difficulty) == "number" then
+			return pm.mission_difficulty
+		end
+
+		state = state or game_state()
+
+		if type(state) == "table" then
+			if type(state.patrol_manager) == "table" and type(state.patrol_manager.mission_difficulty) == "number" then
+				return state.patrol_manager.mission_difficulty
+			end
+
+			if type(state.encounter_manager) == "table" and type(state.encounter_manager.mission_difficulty) == "number" then
+				return state.encounter_manager.mission_difficulty
+			end
+
+			local gl = state.generated_level
+			local ds = rawget(_G, "DifficultySettings")
+
+			if type(gl) == "table" and type(gl.seed) == "number" and type(ds) == "table" and type(ds.get_mission_difficulty) == "function" then
+				local ok, d = pcall(ds.get_mission_difficulty, gl.seed)
+
+				if ok and type(d) == "number" then
+					return d
 				end
 			end
 		end
 
-		bug_patrol_saved_groups = {}
+		return 0
 	end
 
-	local function hook_bug_n12_patrols()
-		local pm = rawget(_G, "PatrolManager")
+	local function is_regular_mission_state(state, pm)
+		local C = rawget(_G, "HellBoxControls")
 
-		if type(pm) ~= "table" or type(pm.init_host) ~= "function" or rawget(pm, "_hb_bg_bug_cmd") then
+		if type(C) == "table" and type(C.is_regular_mission) == "function" then
+			local ok, yes = pcall(C.is_regular_mission, state)
+
+			if ok and state ~= nil then
+				return yes == true
+			end
+		end
+
+		state = state or game_state()
+
+		if type(state) == "table" then
+			if state.is_training == true then
+				return false
+			end
+
+			if state.provinggrounds_seed and state.provinggrounds_seed ~= 0 then
+				return false
+			end
+
+			local gl = state.generated_level
+
+			if type(gl) == "table" then
+				local ds = rawget(_G, "DifficultySettings")
+
+				if type(ds) == "table" and type(ds.get_mission_type) == "function" and type(gl.seed) == "number" then
+					local ok, mt = pcall(ds.get_mission_type, gl.seed)
+
+					if ok and type(mt) == "string" and mt ~= "" then
+						return mt == "mission"
+					end
+				end
+
+				if type(gl.mission_type_name) == "string" and gl.mission_type_name ~= "" then
+					return gl.mission_type_name == "mission"
+				end
+
+				return true
+			end
+		end
+
+		if type(pm) == "table" and type(pm.level) == "table" then
+			local ds = rawget(_G, "DifficultySettings")
+
+			if type(ds) == "table" and type(ds.get_mission_type) == "function" and type(pm.level.seed) == "number" then
+				local ok, mt = pcall(ds.get_mission_type, pm.level.seed)
+
+				if ok and type(mt) == "string" then
+					return mt == "mission"
+				end
+			end
+
+			if type(pm.level.mission_type_name) == "string" then
+				return pm.level.mission_type_name == "mission"
+			end
+		end
+
+		return false
+	end
+
+	local function count_field_enemies_for_yield(state)
+		local C = rawget(_G, "HellBoxControls")
+
+		if type(C) == "table" and type(C._count_field_enemies) == "function" then
+			local ok, n = pcall(C._count_field_enemies, state)
+
+			if ok and type(n) == "number" then
+				return n
+			end
+		end
+
+		local entm = type(state) == "table" and state.entity_manager or nil
+
+		if type(entm) ~= "table" then
+			return 0
+		end
+
+		local n = 0
+
+		if type(entm.all_slaves_iterator) == "function" then
+			local ok, iter, s, k = pcall(entm.all_slaves_iterator, entm, "enemy")
+
+			if ok and type(iter) == "function" then
+				for u in iter, s, k do
+					if u and Unit and type(Unit.alive) == "function" and Unit.alive(u) then
+						n = n + 1
+					end
+				end
+
+				return n
+			end
+		end
+
+		if type(entm.get_slave_entities) == "function" then
+			local ok, list = pcall(entm.get_slave_entities, entm, "enemy")
+
+			if ok and type(list) == "table" then
+				for u in pairs(list) do
+					if u and Unit and type(Unit.alive) == "function" and Unit.alive(u) then
+						n = n + 1
+					end
+				end
+			end
+		end
+
+		return n
+	end
+
+	local function should_patrol_yield_for_alert(state)
+		if type(state) ~= "table" then
+			return false
+		end
+
+		local em = state.encounter_manager
+
+		if type(em) ~= "table" then
+			return false
+		end
+
+		local has_waves = type(em.selected_waves) == "table" and #em.selected_waves > 0
+		local has_events = type(em.active_events) == "table" and #em.active_events > 0
+
+		if not has_waves and not has_events then
+			return false
+		end
+
+		local gs = rawget(_G, "GameSettings")
+		local cur_cap = (type(gs) == "table" and tonumber(gs.MAX_NUM_ALLOWED_ENEMIES)) or 16
+		local cur_enemies = count_field_enemies_for_yield(state)
+
+		return cur_enemies >= math.max(8, cur_cap - 10)
+	end
+
+	local function spawn_rules_overrides_patrol(info)
+		local sr = rawget(_G, "SpawnRulesMod")
+
+		if type(sr) ~= "table" or type(sr.active) ~= "function" then
+			return false
+		end
+
+		local ok, cfg = pcall(sr.active)
+
+		if not ok or type(cfg) ~= "table" then
+			return false
+		end
+
+		if cfg.p == "none" or cfg.p == "only" then
+			return true
+		end
+
+		if type(sr.pmap) == "table" and info and sr.pmap[info] ~= nil then
+			return true
+		end
+
+		return false
+	end
+
+	local function sync_patrol_manager_cap(pm, state)
+		if type(pm) ~= "table" or type(pm.max_num_patrol_units) ~= "number" then
 			return
 		end
 
-		local orig_ih = pm.init_host
-
-		pm.init_host = function(self, difficulty, enemy_race, ...)
-			restore_bug_patrol_groups()
-
-			local res = { orig_ih(self, difficulty, enemy_race, ...) }
-
-			if active() and enemy_race == "bugs" and (tonumber(difficulty) or 0) >= 12 then
-				pcall(function()
-					-- 提高巡逻在场上限，避免每队 +4 只后卡死巡逻刷新
-					if type(self.max_num_patrol_units) == "number" and self.max_num_patrol_units < 22 then
-						self.max_num_patrol_units = 22
-					end
-
-					local egs = rawget(_G, "EnemyGroupSettings")
-
-					if type(egs) ~= "table" or type(self.applicable_patrol_groups) ~= "table" then
-						return
-					end
-
-					local seen = {}
-
-					for _, pcfg in ipairs(self.applicable_patrol_groups) do
-						local gname = type(pcfg) == "table" and pcfg.group_info
-
-						if type(gname) == "string" and not seen[gname] and type(egs[gname]) == "table" and type(egs[gname].units) == "table" then
-							seen[gname] = true
-							bug_patrol_saved_groups[gname] = egs[gname].units
-
-							local new_units = {}
-
-							for i, u in ipairs(egs[gname].units) do
-								new_units[i] = u
-							end
-
-							new_units[#new_units + 1] = {
-								unit_path = "characters/bug_warrior/bug_warrior_commander",
-								amount = 1,
-							}
-							new_units[#new_units + 1] = {
-								unit_path = "characters/bug_warrior/bug_warrior_elite",
-								amount = 3,
-							}
-							egs[gname].units = new_units
-						end
-					end
-
-					log("bug_n12_patrols: added 1 Brood Commander + 3 Elite Warriors to N" .. tostring(difficulty) .. " bug patrols (cap=22)")
-				end)
-			end
-
-			return unpack(res)
+		if pm._hb_eb_orig_patrol_cap == nil then
+			pm._hb_eb_orig_patrol_cap = pm.max_num_patrol_units
 		end
 
-		pm._hb_bg_bug_cmd = true
+		local race = pm.mission_enemy
+		local diff = current_mission_difficulty(state, pm)
+		local _, _, patrol_bonus = enemy_patrol_tier(diff)
+
+		if enemy_active() and patrol_bonus and PATROL_ELITE_SPEC[race] and is_regular_mission_state(state, pm) then
+			local want = pm._hb_eb_orig_patrol_cap + patrol_bonus
+
+			if pm.max_num_patrol_units ~= want then
+				pm.max_num_patrol_units = want
+			end
+		else
+			if pm.max_num_patrol_units ~= pm._hb_eb_orig_patrol_cap then
+				pm.max_num_patrol_units = pm._hb_eb_orig_patrol_cap
+			end
+		end
+	end
+
+	local function register_enemy_balance_spawn_cap()
+		local C = rawget(_G, "HellBoxControls")
+
+		if type(C) ~= "table" or type(C.add_spawn_layer_contrib) ~= "function" or BG._spawn_cap_reg then
+			return
+		end
+
+		C.add_spawn_layer_contrib("better_enemy_balance_cap", function(layer, state)
+			if not enemy_active() or not C.is_regular_mission(state) then
+				return
+			end
+
+			local diff = current_mission_difficulty(state, type(state) == "table" and state.patrol_manager or nil)
+			local _, _, _, want_cap = enemy_patrol_tier(diff)
+
+			if want_cap and want_cap > (tonumber(layer.cap) or 0) then
+				layer.cap = want_cap
+			end
+		end)
+
+		BG._spawn_cap_reg = true
+	end
+
+	local function sync_enemy_spawn_layer_now(state)
+		local C = rawget(_G, "HellBoxControls")
+
+		if type(C) == "table" and type(C.sync_spawn_layer) == "function" then
+			pcall(C.sync_spawn_layer, state)
+		end
+	end
+
+	local function hook_enemy_balance_patrols()
+		register_enemy_balance_spawn_cap()
+
+		local pm = rawget(_G, "PatrolManager")
+
+		if type(pm) ~= "table" then
+			return
+		end
+
+		if type(pm.init_host) == "function" and not rawget(pm, "_hb_bg_eb_patrol_ih") then
+			local orig_ih = pm.init_host
+
+			pm.init_host = function(self, difficulty, enemy_race, ...)
+				if type(self) == "table" then
+					self._hb_eb_orig_patrol_cap = nil
+				end
+
+				local res = { orig_ih(self, difficulty, enemy_race, ...) }
+
+				pcall(function()
+					local st = game_state()
+
+					sync_patrol_manager_cap(self, st)
+
+					if enemy_active() and PATROL_ELITE_SPEC[enemy_race] and (tonumber(difficulty) or 0) >= 12 then
+						sync_enemy_spawn_layer_now(st)
+
+						local escort_n, _, _, want_cap = enemy_patrol_tier(difficulty)
+
+						log("enemy_balance_patrols: armed N" .. tostring(difficulty) .. " " .. tostring(enemy_race)
+							.. " patrols (+1 leader +" .. tostring(escort_n) .. " escorts, patrol_cap="
+							.. tostring(self.max_num_patrol_units) .. ", global_cap>=" .. tostring(want_cap) .. ")")
+					end
+				end)
+
+				return unpack(res)
+			end
+
+			pm._hb_bg_eb_patrol_ih = true
+		end
+
+		if type(pm.update_host) == "function" and not rawget(pm, "_hb_bg_eb_patrol_uh") then
+			local orig_uh = pm.update_host
+
+			pm.update_host = function(self, dt, ...)
+				pcall(sync_patrol_manager_cap, self, game_state())
+
+				return orig_uh(self, dt, ...)
+			end
+
+			pm._hb_bg_eb_patrol_uh = true
+		end
+
+		if type(pm.spawn_patrol) == "function" and not rawget(pm, "_hb_bg_eb_patrol_sp") then
+			local orig_sp = pm.spawn_patrol
+
+			pm.spawn_patrol = function(self, patrol, ...)
+				local st = game_state()
+
+				if not enemy_active() or type(self) ~= "table" or not is_regular_mission_state(st, self) then
+					return orig_sp(self, patrol, ...)
+				end
+
+				local race = self.mission_enemy
+				local spec = PATROL_ELITE_SPEC[race]
+				local diff = current_mission_difficulty(st, self)
+				local escort_n = enemy_patrol_tier(diff)
+
+				if not spec or escort_n == nil then
+					return orig_sp(self, patrol, ...)
+				end
+
+				-- 防卡重甲：警报活跃/排队且场上敌军已逼近上限时，巡逻主动让路
+				if should_patrol_yield_for_alert(st) then
+					return false
+				end
+
+				local info = type(patrol) == "table" and type(patrol.patrol_settings) == "table"
+					and patrol.patrol_settings.group_info
+				local groups = rawget(_G, "EnemyGroupSettings")
+				local old = info and type(groups) == "table" and groups[info]
+
+				if type(old) ~= "table" or type(old.units) ~= "table" or spawn_rules_overrides_patrol(info) then
+					return orig_sp(self, patrol, ...)
+				end
+
+				local new_units = {}
+
+				for i, u in ipairs(old.units) do
+					new_units[i] = u
+				end
+
+				local added = false
+
+				if can_get_unit_path(spec.leader) then
+					new_units[#new_units + 1] = { unit_path = spec.leader, amount = 1 }
+					added = true
+				end
+
+				if escort_n > 0 and can_get_unit_path(spec.escort) then
+					new_units[#new_units + 1] = { unit_path = spec.escort, amount = escort_n }
+					added = true
+				end
+
+				if not added then
+					return orig_sp(self, patrol, ...)
+				end
+
+				local aug = shallow_copy(old)
+
+				aug.units = new_units
+				groups[info] = aug
+
+				local r = { pcall(orig_sp, self, patrol, ...) }
+
+				groups[info] = old
+
+				if not r[1] then
+					log("enemy_balance_patrols spawn err: " .. tostring(r[2]))
+
+					return false
+				end
+
+				return unpack(r, 2, table.maxn(r))
+			end
+
+			pm._hb_bg_eb_patrol_sp = true
+		end
 	end
 
 	-- 15) 多人（玩家数 >= 2）敌军移速 +25%（x1.25），单人或关闭「更好的战略配备」时自动无损还原
@@ -3449,7 +3931,6 @@ do
 
 		sg.on_exit = function(self, ...)
 			pcall(BG.clear_match_state)
-			pcall(restore_bug_patrol_groups)
 
 			local bp = rawget(_G, "BetterPerks")
 
@@ -3461,7 +3942,6 @@ do
 
 			BG._last_game_state = nil
 			pcall(BG.clear_match_state)
-			pcall(restore_bug_patrol_groups)
 
 			if type(bp) == "table" and type(bp.clear_match_state) == "function" then
 				pcall(bp.clear_match_state)
@@ -3630,7 +4110,7 @@ do
 			hook_rpg_unstoppable()
 			hook_guard_dog_fix()
 			hook_ninja_stealth()
-			hook_bug_n12_patrols()
+			hook_enemy_balance_patrols()
 			hook_hellbomb_armed_explode()
 		end
 
@@ -3638,10 +4118,6 @@ do
 			BG.clear_match_state()
 			BG._sh32_acc = 0.25
 			BG._mpspd_acc = 0.5
-
-			if st == nil then
-				restore_bug_patrol_groups()
-			end
 
 			local bp = rawget(_G, "BetterPerks")
 
@@ -3653,12 +4129,24 @@ do
 		end
 
 		local on = active()
+		local enemy_on = enemy_active()
 
 		if on and not BG.applied then
 			run_with_onion(apply_all_tables)
 		elseif not on and BG.applied then
 			run_with_onion(restore_all_tables)
-			restore_bug_patrol_groups()
+		end
+
+		if enemy_on and not BG.enemy_applied then
+			apply_enemy_tables()
+			sync_enemy_spawn_layer_now(st)
+		elseif not enemy_on and BG.enemy_applied then
+			restore_enemy_tables()
+			sync_enemy_spawn_layer_now(st)
+		end
+
+		if st_changed and enemy_on then
+			sync_enemy_spawn_layer_now(st)
 		end
 
 		if not st then
@@ -3686,10 +4174,10 @@ do
 			sync_sh32_damage_zones(st, on)
 		end
 		BG._mpspd_acc = (BG._mpspd_acc or 0.5) + d
-		if BG._mpspd_acc >= 0.5 or BG._last_mpspd_on ~= on then
+		if BG._mpspd_acc >= 0.5 or BG._last_mpspd_on ~= enemy_on then
 			BG._mpspd_acc = 0
-			BG._last_mpspd_on = on
-			sync_multiplayer_enemy_speed(st, on)
+			BG._last_mpspd_on = enemy_on
+			sync_multiplayer_enemy_speed(st, enemy_on)
 		end
 
 		if not on then

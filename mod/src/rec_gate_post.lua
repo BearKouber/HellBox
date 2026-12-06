@@ -23,7 +23,7 @@ do
 	local wrapped = CharacterStateMachine.update
 
 	G.active = false
-	G.calls = CHECK_EVERY
+	G.next_check = -1
 
 	local function heartbeat_fresh()
 		local appdata = os.getenv and os.getenv("APPDATA")
@@ -55,10 +55,11 @@ do
 
 	if wrapped ~= orig then
 		function CharacterStateMachine.update(...)
-			G.calls = G.calls + 1
+			local app = rawget(_G, "Application")
+			local now = (type(app) == "table" and type(app.time_since_launch) == "function" and app.time_since_launch()) or os.clock()
 
-			if G.calls >= CHECK_EVERY then
-				G.calls = 0
+			if now >= G.next_check then
+				G.next_check = now + 2.0
 
 				local ok, fresh = pcall(heartbeat_fresh)
 

@@ -982,8 +982,16 @@ do
             local stats = {groups = 0, dropped = 0, respawn = 0}
             local WALL_GAP = 5 -- 复活落点离墙 / 图边至少留几米（2026-11-26 晚，原来 1.5 米贴边会卡墙）
             HellBoxSpawnInside = stats
+            local note_count, note_last_t = 0, -100
             local function note(text)
-                if rawget(_G, "HellBoxLog") then HellBoxLog("spawn_inside", text) end
+                if not rawget(_G, "HellBoxLog") then return end
+                local app = rawget(_G, "Application")
+                local t = (type(app) == "table" and type(app.time_since_launch) == "function" and app.time_since_launch()) or 0
+                note_count = note_count + 1
+                if note_count <= 3 or (t - note_last_t) >= 15 then
+                    note_last_t = t
+                    HellBoxLog("spawn_inside", text)
+                end
             end
             local function level()
                 local sm = rawget(_G, "Boot") and Boot.state_machine
@@ -1149,7 +1157,10 @@ do
         WorldManager.update = function(self, ...)
             local now = Application and Application.time_since_launch and Application.time_since_launch() or os.clock()
             if now >= next_check then
-                next_check = now + 0.5
+                local boot = rawget(_G, "Boot")
+                local sm = type(boot) == "table" and boot.state_machine
+                local in_game = type(sm) == "table" and sm.current_state_name == "game"
+                next_check = now + (in_game and 1.5 or 0.5)
                 pcall(read_options)
                 safe_install()
             end

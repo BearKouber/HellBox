@@ -124,10 +124,12 @@ def _control_matches_query(ctl, q):
 class ControlCardList:
     """将一组控件卡片渲染到给定 QVBoxLayout 中，改动后回调 on_change(label, rebuild=...)。"""
 
-    def __init__(self, layout, state_getter, on_change):
+    def __init__(self, layout, state_getter, on_change, *, drop_strats_getter=None, on_pick_drop_strats=None):
         self.layout = layout
         self.state_getter = state_getter
         self.on_change = on_change
+        self.drop_strats_getter = drop_strats_getter
+        self.on_pick_drop_strats = on_pick_drop_strats
         self.expanded = set()
         self.collapsed = set()
 
@@ -343,6 +345,17 @@ class ControlCardList:
                                 ),
                             )
                         plist.row(row_label, w, help=help_txt)
+                        if key == "drop_pool" and callable(self.on_pick_drop_strats):
+                            from pages import custom_modifiers as _cm_ds
+                            ds_cur = self.drop_strats_getter() if callable(self.drop_strats_getter) else []
+                            ds_sum = _cm_ds.drop_strats_summary(ds_cur)
+                            ds_lab = ui.ElideLabel(ds_sum, font=ui.f_zh(9, True), fg=ui.GOOD if ds_cur else ui.MUTED)
+                            ds_btn = small_button("自选战备…", lambda c=cid: self.on_pick_drop_strats(c), kind="accent" if cur == "custom" else "plain")
+                            plist.row(
+                                "自选支援战备",
+                                ui.line(ds_lab, 8, ds_btn),
+                                help="自由勾选随机空投的战略配备（红/蓝/绿/黄全分类）；对局时自动按房主等级与已解锁状态过滤，且沿用房主战备升级等级。",
+                            )
                     elif typ in ("int", "f100"):
                         vals = mc.field_options(f)
                         if not any(mc._val_equal(f, x, cur) for x in vals):

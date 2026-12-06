@@ -18,7 +18,7 @@ do
 	G.cam_wanted = G.cam_wanted or {}
 	G.hooked = G.hooked or {}
 
-	local POLL_INTERVAL = 0.5
+	local POLL_INTERVAL = 1.5
 	local SCORCH_TYPES = {
 		airstrike = true,
 		artillery = true,

@@ -297,21 +297,35 @@ do
 			return
 		end
 
-		file_timer = 0.8
+		file_timer = 2.0
 
 		local alive_now = hb_alive()
 		local changed = (G.last_alive ~= nil and G.last_alive ~= alive_now)
 
 		G.last_alive = alive_now
 
-		local appdata = os.getenv and os.getenv("APPDATA")
-		local f = appdata and io and io.open and io.open(appdata .. "/Arrowhead/Helldivers/hellbox/names.txt", "rb")
+		local text = nil
+		local sh = rawget(_G, "_hb_names_shared")
+		local app = rawget(_G, "Application")
+		local now = (type(app) == "table" and type(app.time_since_launch) == "function" and app.time_since_launch()) or os.clock()
+		if type(sh) == "table" and sh.text ~= nil and (now - (sh.t or -10)) < 2.0 then
+			text = sh.text
+		else
+			local appdata = os.getenv and os.getenv("APPDATA")
+			local f = appdata and io and io.open and io.open(appdata .. "/Arrowhead/Helldivers/hellbox/names.txt", "rb")
+			if f then
+				text = f:read("*a") or ""
+				f:close()
+				if type(sh) ~= "table" then
+					sh = {}
+					rawset(_G, "_hb_names_shared", sh)
+				end
+				sh.t = now
+				sh.text = text
+			end
+		end
 
-		if f then
-			local text = f:read("*a") or ""
-
-			f:close()
-
+		if text then
 			if text ~= G.file_text and text:match("^HBNAMES1") then
 				G.file_text = text
 
@@ -338,16 +352,22 @@ do
 
 	if type(wm) == "table" and type(wm.update) == "function" and wm.update ~= G.wrapped then
 		local orig = wm.update
+		local poll_acc = 0.5
 
 		G.wrapped = function(self, dt, ...)
-			local ok, err = pcall(poll_mailbox)
+			poll_acc = poll_acc + (type(dt) == "number" and dt or 0.016)
+			if poll_acc >= 0.5 then
+				local step_dt = poll_acc
+				poll_acc = 0
+				local ok, err = pcall(poll_mailbox)
 
-			if not ok then
-				G.errors = (G.errors or 0) + 1
-				G.last_error = err
+				if not ok then
+					G.errors = (G.errors or 0) + 1
+					G.last_error = err
+				end
+
+				pcall(poll_file, step_dt)
 			end
-
-			pcall(poll_file, dt)
 
 			return orig(self, dt, ...)
 		end

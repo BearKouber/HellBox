@@ -339,6 +339,7 @@ _ATOMS_HARDCORE = [
     ("150秒死守撤离", {"extract_time": 150, "despawn_dist": 120}, [], "pace"),
     ("换弹丢余弹", {"reload_waste_mag": True, "strat_scatter": 10}, [], "hud"),
     ("样本伏击", {}, [{"event": "pickup_sample", "cond": "always", "cond_val": 0, "target": "self", "action": "ambush_here", "val": 5, "dur": 0, "chance": 100, "cd": 6}], "r_samp"),
+    ("更好的怪物平衡", {"better_enemy_balance": True}, [], "better_enemy_balance"),
 ]
 
 _ATOMS_ROGUELIKE = [

@@ -677,23 +677,35 @@ do
 		})
 	end
 
+	local function finish_elite_cs(ok, ...)
+		C._elite_in_cs = math.max(0, (C._elite_in_cs or 1) - 1)
+		if not ok then
+			error((...), 0)
+		end
+		return ...
+	end
+
 	C._wrap_elite_hc_cs = function(hc)
 		if type(hc) ~= "table" or type(hc.command_slave) ~= "function" or rawget(hc, "_hb_ctl_elite_hc_cs") then
 			return false
 		end
 		local orig_cs = hc.command_slave
 		hc.command_slave = function(self, unit, ctx, cmd, data, ...)
-			C._elite_in_cs = (C._elite_in_cs or 0) + 1
-			local r = { pcall(orig_cs, self, unit, ctx, cmd, data, ...) }
-			C._elite_in_cs = math.max(0, (C._elite_in_cs or 1) - 1)
-			if not r[1] then
-				error(r[2], 0)
+			if math.floor(C.num("k17_affix_n", 0, 0, 2) + 0.5) <= 0 then
+				return orig_cs(self, unit, ctx, cmd, data, ...)
 			end
-			return unpack(r, 2, table.maxn(r))
+			C._elite_in_cs = (C._elite_in_cs or 0) + 1
+			return finish_elite_cs(pcall(orig_cs, self, unit, ctx, cmd, data, ...))
 		end
 		hc._hb_ctl_elite_hc_cs = true
 		C.log("装上了：HealthComponent.command_slave (k17_thorns_guard)", "INFO")
 		return true
+	end
+
+	if type(bus.add_dmg_observer_gate) == "function" then
+		bus.add_dmg_observer_gate("k17_thorns", function()
+			return math.floor(C.num("k17_affix_n", 0, 0, 2) + 0.5) > 0
+		end)
 	end
 
 	C._wrap_elite_thorns_calc = function(cls, mark, comp_name, label)
@@ -702,15 +714,17 @@ do
 		end
 		local orig_calc = cls.calculate_damage
 		cls.calculate_damage = function(unit, ...)
-			local r = { orig_calc(unit, ...) }
-			local dmg = r[1]
+			if math.floor(C.num("k17_affix_n", 0, 0, 2) + 0.5) <= 0 then
+				return orig_calc(unit, ...)
+			end
+			local dmg, r2, r3, r4 = orig_calc(unit, ...)
 			if type(dmg) == "number" and dmg > 0 then
 				local ok_t, err_t = pcall(C._observe_k17_thorns, unit, dmg, comp_name)
 				if not ok_t then
 					C.log_limited("k17_thorns:" .. comp_name, err_t)
 				end
 			end
-			return unpack(r, 1, table.maxn(r))
+			return dmg, r2, r3, r4
 		end
 		cls[mark] = true
 		C.log("装上了：" .. label, "INFO")
@@ -1489,33 +1503,30 @@ do
 		end
 
 		cls.update = function(unit, ctx, dt, comp, full_update, ...)
-			local r = { pcall(orig_upd, unit, ctx, dt, comp, full_update, ...) }
-			if not r[1] then
-				error(r[2], 0)
-			end
 			if not C.on("k18_ifv_downed_on", false) then
-				return unpack(r, 2, table.maxn(r))
+				return orig_upd(unit, ctx, dt, comp, full_update, ...)
 			end
+			local r1, r2, r3 = orig_upd(unit, ctx, dt, comp, full_update, ...)
 			local st = type(ctx) == "table" and ctx.state or nil
 			if type(st) ~= "table" or st.new_state ~= nil then
-				return unpack(r, 2, table.maxn(r))
+				return r1, r2, r3
 			end
 			local hs = st.health_state
 			if (type(hs) == "table" and hs.is_dead == true) or not C.unit_alive(unit) then
-				return unpack(r, 2, table.maxn(r))
+				return r1, r2, r3
 			end
 			local gstate = C.current_game_state()
 			if not C.enemy_is_owned(gstate, unit) then
-				return unpack(r, 2, table.maxn(r))
+				return r1, r2, r3
 			end
 			local settings = type(ctx) == "table" and ctx.settings or nil
 			local ei = type(settings) == "table" and C._enemy_inner(settings.enemy_info) or nil
 			if type(ei) ~= "table" or type(ei.spawn_unit_path) ~= "string" then
-				return unpack(r, 2, table.maxn(r))
+				return r1, r2, r3
 			end
 			if type(comp) ~= "table" or type(comp.encounter_manager) ~= "table"
 				or type(comp.encounter_manager.spawn_enemy) ~= "function" then
-				return unpack(r, 2, table.maxn(r))
+				return r1, r2, r3
 			end
 
 			local interval = math.max(0.25, tonumber(ei.spawn_interval) or 1.0)
@@ -1562,7 +1573,7 @@ do
 				end
 			end
 
-			return unpack(r, 2, table.maxn(r))
+			return r1, r2, r3
 		end
 
 		cls._hb_ctl_elite_ifv_cons = true
@@ -1616,27 +1627,28 @@ do
 		if type(orig_upd) == "function" then
 			cls.update = function(unit, ctx, dt, comp, ...)
 				local st = type(ctx) == "table" and ctx.state or nil
-				local dtv = (type(dt) == "number" and dt > 0) and dt or 0
-				if type(st) == "table" then
-					if st.waiting_for_teleport_raycast then
-						st._hb_k18_tp_wait_t = (st._hb_k18_tp_wait_t or 0) + dtv
-						if st._hb_k18_tp_wait_t >= 0.5 then
-							st.waiting_for_teleport_raycast = false
-							st.can_teleport = false
-							st._hb_k18_tp_wait_t = nil
-						end
-					else
+				if type(st) ~= "table" or (not st.waiting_for_teleport_raycast and not st.is_teleporting) then
+					if type(st) == "table" and st._hb_k18_tp_wait_t ~= nil then
 						st._hb_k18_tp_wait_t = nil
 					end
+					return orig_upd(unit, ctx, dt, comp, ...)
+				end
+				local dtv = (type(dt) == "number" and dt > 0) and dt or 0
+				if st.waiting_for_teleport_raycast then
+					st._hb_k18_tp_wait_t = (st._hb_k18_tp_wait_t or 0) + dtv
+					if st._hb_k18_tp_wait_t >= 0.5 then
+						st.waiting_for_teleport_raycast = false
+						st.can_teleport = false
+						st._hb_k18_tp_wait_t = nil
+					end
+				else
+					st._hb_k18_tp_wait_t = nil
 				end
 
-				local r = { pcall(orig_upd, unit, ctx, dt, comp, ...) }
-				if not r[1] then
-					error(r[2], 0)
-				end
+				local r1, r2, r3 = orig_upd(unit, ctx, dt, comp, ...)
 
 				-- 兜底原版 L324-329（timer < rec 与 timer > rec 严格不等导致浮点正好相等时卡住）
-				if type(st) == "table" and st.new_state == nil and st.is_teleporting and st.has_landed then
+				if st.new_state == nil and st.is_teleporting and st.has_landed then
 					local settings = type(ctx) == "table" and ctx.settings or nil
 					local ei = type(settings) == "table" and C._enemy_inner(settings.enemy_info) or nil
 					local rec_dur = type(ei) == "table" and tonumber(ei.teleport_recovery) or nil
@@ -1655,7 +1667,7 @@ do
 					end
 				end
 
-				return unpack(r, 2, table.maxn(r))
+				return r1, r2, r3
 			end
 		end
 
@@ -2067,6 +2079,7 @@ do
 		if not C._hooks_due or C._hooks_due("elite", dt) then
 			C.install_elite_hooks()
 		end
+		if C._idle_skip and C._idle_skip("elite") then return end
 		local dtv = (type(dt) == "number" and dt > 0) and dt or 0
 		local now = C.now_sec()
 

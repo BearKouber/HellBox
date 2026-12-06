@@ -379,8 +379,9 @@ def test_official_cards_regression():
     check(isinstance(k01_m, dict) and k01_m["id"] == "recon_boots", f"off_boots matches K01 recon_boots preset: {k01_m}")
     check(isinstance(k04_m, dict) and k04_m["id"] == "recon_boots", f"off_boots matches K04 recon_boots preset: {k04_m}")
 
-    # 批次 6 / 批次 5 / 批次 4 基线：移除已下架官方卡 off_saber / off_blackout，其余完全一致 + 新增 off_better_gear_balance
+    # 批次 6 / 批次 5 / 批次 4 基线：移除已下架官方卡 off_saber / off_blackout，其余完全一致 + 新增 off_better_gear_balance / off_better_enemy_balance
     retired_off = getattr(cm, "RETIRED_OFFICIAL_IDS", {"off_saber", "off_blackout"})
+    added_official_ids = {"off_better_gear_balance", "off_better_enemy_balance"}
     for bp_name, baseline_path in (
         ("batch6", r"P:\Claude\Neuro\.work\hellbox-modifiers-1204\开发\批次6\official_before.json"),
         ("batch5", r"P:\Claude\Neuro\.work\hellbox-modifiers-1204\开发\批次5\official_before.json"),
@@ -389,8 +390,8 @@ def test_official_cards_regression():
         if os.path.isfile(baseline_path):
             before_cur = json.loads(open(baseline_path, encoding="utf-8").read())
             kept_ids = set(before_cur.keys()) - retired_off
-            check(set(decoded.keys()) == kept_ids | {"off_better_gear_balance"},
-                  f"official card ids match {bp_name} baseline - retired + off_better_gear_balance")
+            check(set(decoded.keys()) == kept_ids | added_official_ids,
+                  f"official card ids match {bp_name} baseline - retired + better balance cards")
             check(all(decoded[cid] == before_cur[cid] for cid in kept_ids),
                   f"all kept baseline official cards decode identically to {bp_name} official_before.json")
 
@@ -411,8 +412,8 @@ def test_official_cards_regression():
         if os.path.isfile(baseline_path):
             before = json.loads(open(baseline_path, encoding="utf-8").read())
             kept_ids = set(before.keys()) - retired_off
-            check(set(decoded.keys()) == kept_ids | {"off_better_gear_balance"},
-                  f"official card ids match {bp_name} baseline - retired + off_better_gear_balance")
+            check(set(decoded.keys()) == kept_ids | added_official_ids,
+                  f"official card ids match {bp_name} baseline - retired + better balance cards")
             other_same = all(decoded[cid] == before[cid] for cid in kept_ids if cid != "off_boots")
             check(other_same, f"kept non-boots official cards decode identically to {bp_name} official_before.json")
             check(decoded["off_boots"][0] == before["off_boots"][0],
@@ -660,8 +661,8 @@ def test_legacy_fields_and_cards():
     # 批次 5 旧卡搬家检查：enemy_mutations / enemy_death_chaos 整张删除，enemy 分类不再有老卡片
     for removed_card in ("enemy_mutations", "enemy_death_chaos"):
         check(removed_card not in mr.CARD_BY_ID, f"{removed_card} removed from FEATURE_CARDS")
-    check(mr.CARDS_BY_CAT["enemy"] == [],
-          f"enemy category has no legacy FEATURE_CARDS left: {mr.CARDS_BY_CAT['enemy']}")
+    check([c["id"] for c in mr.CARDS_BY_CAT["enemy"]] == ["better_enemy_balance"],
+          f"enemy category only has better_enemy_balance: {[c['id'] for c in mr.CARDS_BY_CAT['enemy']]}")
     check([c["id"] for c in mr.CONTROLS_BY_CAT["enemy"]] == ["K16", "K17", "K18"],
           f"enemy category controls are K16/K17/K18: {[c['id'] for c in mr.CONTROLS_BY_CAT['enemy']]}")
 
@@ -1576,7 +1577,7 @@ def test_batch7_k23_k29():
     if os.path.exists(b7_off):
         before = json.load(open(b7_off, encoding="utf-8"))
         for c in cm.official_cards():
-            if c["id"] == "off_better_gear_balance":
+            if c["id"] in ("off_better_gear_balance", "off_better_enemy_balance"):
                 continue
             _, dec = cm.decode_code(c["code"])
             b_rec = before.get(c["id"]) or {}
@@ -1629,25 +1630,37 @@ def test_topic_a_wrapup():
     check(len(dbr) == 1 and dbr[0]["effect"] == "hp_mult" and approx(dbr[0]["val"], 1.5),
           f"retired v15 binding eid=16 skipped cleanly: {dbr}")
 
-    # 2) better_gear_balance (pid=1900) 走第 16 节往返无损 & 官方卡增量补发
+    # 2) better_gear_balance (pid=1900) & better_enemy_balance (pid=1901) 走第 16 节往返无损 & 官方卡默认开启与增量补发
     bg_meta = mr.PARAM_BY_KEY.get("better_gear_balance")
     check(bg_meta is not None and bg_meta["id"] == 1900 and bg_meta["type"] == "bool" and bg_meta["default"] is False,
           f"better_gear_balance registered at pid=1900: {bg_meta}")
-    bg_pl = cm.normalize_payload({"mods": {"better_gear_balance": True}})
-    for fmt in ("short", "digits"):
-        c_bg = cm.encode_code(bg_pl, None, fmt=fmt, include_meta=False)
-        _, d_bg = cm.decode_code(c_bg)
-        check(d_bg == bg_pl, f"better_gear_balance roundtrip exact ({fmt})")
+    be_meta = mr.PARAM_BY_KEY.get("better_enemy_balance")
+    check(be_meta is not None and be_meta["id"] == 1901 and be_meta["type"] == "bool" and be_meta["default"] is False,
+          f"better_enemy_balance registered at pid=1901: {be_meta}")
+    for key in ("better_gear_balance", "better_enemy_balance"):
+        pl = cm.normalize_payload({"mods": {key: True}})
+        for fmt in ("short", "digits"):
+            code_v = cm.encode_code(pl, None, fmt=fmt, include_meta=False)
+            _, dec_v = cm.decode_code(code_v)
+            check(dec_v == pl, f"{key} roundtrip exact ({fmt})")
     check("off_better_gear_balance" in cm.OFFICIAL_BY_ID, "off_better_gear_balance in OFFICIAL_BY_ID")
-    # 模拟老用户库（official_init=True 但不含 official_seen）自动补发新官方卡，已 seen 的不重复补发
+    check("off_better_enemy_balance" in cm.OFFICIAL_BY_ID, "off_better_enemy_balance in OFFICIAL_BY_ID")
+    # 模拟老用户库（official_init=True 但不含 official_seen）自动补发新官方卡且默认开启，已 seen 的不重复补发
     import tempfile
     with tempfile.TemporaryDirectory() as td:
+        p0 = os.path.join(td, "fresh.json")
+        items_fresh, changed_fresh = cm.ensure_official_cards(p0, migrate_play=False)
+        fresh_on = {it["id"] for it in items_fresh if it.get("enabled")}
+        check(changed_fresh and fresh_on == {"off_better_gear_balance", "off_better_enemy_balance"},
+              f"fresh official cards enable gear+enemy balance by default, got {fresh_on}")
         p1 = os.path.join(td, "legacy.json")
         with open(p1, "w", encoding="utf-8") as f:
             json.dump({"official_init": True, "items": [cm.official_cards()[0]]}, f)
         items_out, changed = cm.ensure_official_cards(p1)
-        check(changed and any(it["id"] == "off_better_gear_balance" for it in items_out),
-              "ensure_official_cards incrementally adds off_better_gear_balance to legacy library")
+        by_id = {it["id"]: it for it in items_out}
+        check(changed and by_id.get("off_better_gear_balance", {}).get("enabled") is True
+              and by_id.get("off_better_enemy_balance", {}).get("enabled") is True,
+              "ensure_official_cards incrementally adds gear+enemy balance enabled by default to legacy library")
         p2 = os.path.join(td, "seen.json")
         with open(p2, "w", encoding="utf-8") as f:
             json.dump({"official_init": True, "official_seen": [s[0] for s in cm.OFFICIAL_SPECS], "items": []}, f)

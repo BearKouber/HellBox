@@ -1333,6 +1333,7 @@ do
 				C._squad_hook_acc = 0
 				C.install_squad_hooks()
 			end
+			if C._idle_skip and C._idle_skip("squad") then return end
 			if type(state) ~= "table" or state.generated_level == nil then return end
 			if C._k24_squad_start_t == nil then C._k24_squad_start_t = C.now_sec() end
 			-- 垫底扶持阵亡计数双保险（仅当 k24_underdog 开启时扫描，避免关闭时每帧遍历玩家）

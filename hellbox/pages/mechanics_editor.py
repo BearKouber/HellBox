@@ -22,8 +22,10 @@ VC = Qt.AlignmentFlag.AlignVCenter
 
 
 class MechanicsEditor:
-    def __init__(self, app, view):
+    def __init__(self, app, view, drop_strats_getter=None, on_pick_drop_strats=None):
         self.app, self.view = app, view
+        self.drop_strats_getter = drop_strats_getter
+        self.on_pick_drop_strats = on_pick_drop_strats
         self.state = dict(cm.DEFAULT_MECH)
         self.dirty = False
 
@@ -169,7 +171,13 @@ class MechanicsEditor:
             self._slider(plist, "drop_interval", "空投间隔",
                          [5, 10, 15, 20, 30, 45, 60],
                          lambda v: T("每 {0} 秒", v), "两次随机空投之间的等待秒数（原版约 20 秒）。")
-            self._drop(plist, "drop_pool", "掉落战备池", cm.DROP_POOL_MODES, "选择随机空投会从哪一类战备里抽取。")
+            self._drop(plist, "drop_pool", "掉落战备池", cm.DROP_POOL_MODES, "选择随机空投会从哪一类战备里抽取（选「自选战备」可自由勾选）。")
+            if callable(getattr(self, "on_pick_drop_strats", None)):
+                ds_cur = self.drop_strats_getter() if callable(getattr(self, "drop_strats_getter", None)) else []
+                ds_lab = ui.ElideLabel(cm.drop_strats_summary(ds_cur), font=ui.f_zh(9, True), fg=ui.GOOD if ds_cur else ui.MUTED)
+                ds_btn = small_button("自选战备…", self._pick_drop_strats, kind="accent" if m.get("drop_pool") == "custom" else "plain")
+                plist.row("自选支援战备", ui.line(ds_lab, 8, ds_btn),
+                          help="自由勾选随机空投的战略配备，对局时按房主等级与解锁过滤。")
 
         self._toggle(plist, "emp_on", "开启电磁干扰（EMP）", "周期性触发电磁干扰，短时间禁用战略配备。", rebuild=True)
         if m["emp_on"]:
@@ -194,6 +202,14 @@ class MechanicsEditor:
                      "缩小全阵营敌人的群体排斥半径，允许怪潮更密集压迫（等同 K-ON 密集参数）。")
 
         self._mark()
+
+    def _pick_drop_strats(self):
+        if callable(self.on_pick_drop_strats):
+            if self.on_pick_drop_strats():
+                self.state["drop_on"] = True
+                self.state["drop_pool"] = "custom"
+                self.dirty = True
+                self._refresh()
 
     def _reset(self):
         self.state = dict(cm.DEFAULT_MECH)

@@ -30,7 +30,7 @@ SUB_OF = {
 class FeatureCardList:
     """将一组特性卡片渲染到给定 QVBoxLayout 中，改动后回调 on_change(label)。"""
 
-    def __init__(self, layout, state_getter, on_change, bindings_getter=None):
+    def __init__(self, layout, state_getter, on_change, bindings_getter=None, *, drop_strats_getter=None, on_pick_drop_strats=None):
         self.layout = layout
         self.state_getter = state_getter
         self.bindings_getter = bindings_getter
@@ -38,7 +38,11 @@ class FeatureCardList:
         self.expanded = set()
         self.collapsed = set()
         self.expert_open = set()
-        self.control_cards = ControlCardList(layout, state_getter, on_change)
+        self.control_cards = ControlCardList(
+            layout, state_getter, on_change,
+            drop_strats_getter=drop_strats_getter,
+            on_pick_drop_strats=on_pick_drop_strats,
+        )
 
     def _set_val(self, key, val, card_id, label_txt, rebuild=False):
         st = self.state_getter()

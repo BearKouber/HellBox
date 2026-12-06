@@ -167,6 +167,58 @@ do
 		return true
 	end
 
+	-- 「更好的怪物平衡」官方修正参数门控（与 better_gear_balance 独立解耦，同样走 HellBoxRoomGate + 客机大厅卡片快速通道）
+	function BL.is_enemy_balance_live()
+		local cm = rawget(_G, "CustomModifiersMod")
+
+		if type(cm) == "table" and type(cm.param_on) == "function" then
+			local ok, on = pcall(cm.param_on, "better_enemy_balance")
+
+			if ok and on == true then
+				return true
+			end
+		end
+
+		local hp = rawget(_G, "HellBoxPlay")
+
+		if type(hp) == "table" then
+			ensure_lobby_role_fresh(hp)
+
+			if hp.role == "guest" and not hp.off and (type(hp.cfg) ~= "table" or hp.cfg.follow ~= false) then
+				local gate = rawget(_G, "HellBoxRoomGate")
+				local plain = false
+
+				if type(gate) == "table" and type(gate.plain_guest) == "function" then
+					local ok_p, yes = pcall(gate.plain_guest)
+
+					plain = ok_p and yes == true
+				end
+
+				if not plain and type(hp.host_cmod_cards) == "string" and hp.host_cmod_cards:find("off_better_enemy_balance", 1, true) then
+					return true
+				end
+			end
+		end
+
+		return false
+	end
+
+	function BL.is_enemy_balance_game()
+		if not BL.is_enemy_balance_live() then
+			return false
+		end
+
+		local boot = rawget(_G, "Boot")
+		local sm = type(boot) == "table" and boot.state_machine
+		local st = sm and type(sm.get_current_state) == "function" and sm:get_current_state()
+
+		if type(st) == "table" and st.provinggrounds_seed and st.provinggrounds_seed ~= 0 then
+			return false
+		end
+
+		return true
+	end
+
 	-- 回放期只读门控：录像开启了「更好的战备平衡」或「出击槽位拆分」时仅用于回放表现层/HUD，不干扰游戏逻辑
 	function BL.is_replaying()
 		local np = rawget(_G, "HellBoxNetPlayState")

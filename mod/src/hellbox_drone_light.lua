@@ -658,13 +658,13 @@ do
 	if type(wm) == "table" and type(wm.update) == "function" and not rawget(wm, "_hb_drone_light") then
 		local orig = wm.update
 		wm.update = function(self, ...)
-			local r = { orig(self, ...) }
+			local r1, r2 = orig(self, ...)
 			local ok, problem = pcall(update)
 			if not ok and not G.failed then
 				G.failed = true
 				log("drone light error: " .. tostring(problem))
 			end
-			return unpack(r)
+			return r1, r2
 		end
 		rawset(wm, "_hb_drone_light", true)
 	end

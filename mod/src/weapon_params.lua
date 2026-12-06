@@ -1142,12 +1142,18 @@ do
 
 	if type(wm) == "table" and type(wm.update) == "function" and not rawget(wm, "_weapon_params_hooked") then
 		local orig = wm.update
+		local next_hook_t = 0
 
 		wm.update = function(self, dt, ...)
-			local ok, err = pcall(hook_all)
+			local app = rawget(_G, "Application")
+			local now = (type(app) == "table" and type(app.time_since_launch) == "function" and app.time_since_launch()) or 0
+			if now >= next_hook_t then
+				next_hook_t = now + 1.0
+				local ok, err = pcall(hook_all)
 
-			if not ok then
-				note_error(err)
+				if not ok then
+					note_error(err)
+				end
 			end
 
 			return orig(self, dt, ...)

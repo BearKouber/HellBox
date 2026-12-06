@@ -260,7 +260,7 @@ do
 		enemy_grow_hit = true, boss_rush = true, sample_reveal = true,
 		vip_mode = true, vip_dive_boom = true, vip_hud_mark = true,
 		potato_grow = true, juggernaut_mode = true,
-		sample_shop = true, better_gear_balance = true,
+		sample_shop = true, better_gear_balance = true, better_enemy_balance = true,
 		ghost_drone_light = true, ghost_beacon_light = true, ghost_veh_light = true,
 	}
 
@@ -1892,6 +1892,8 @@ do
 		G.lava_active_until = 0
 		G.lava_tick_acc = 0
 		G.swap_acc = 0
+		G.swap_poll_acc = 0
+		G.last_swap_seq = nil
 		G.roulette_acc = 0
 		G.limit_barrage_acc = 0
 		G.starter_veh_done = false
@@ -2762,24 +2764,175 @@ do
 		return evs, env, cond
 	end
 
-	local function swap_two_players(state)
-		-- 原版客户端对各自角色位置权威，仅对本机可控制角色（如单机多手柄同屏）安全互换
-		local avs = owned_avatars(state)
-		if #avs < 2 then return end
-		local i = math.random(1, #avs)
-		local j = ((i % #avs) + 1)
-		safe_call("swap_pos", function()
-			local p1 = Unit.world_position(avs[i], 0)
-			local p2 = Unit.world_position(avs[j], 0)
-			local m1 = Unit.mover and Unit.mover(avs[i])
-			local m2 = Unit.mover and Unit.mover(avs[j])
-			if m1 and m2 and Mover and Mover.set_position then
-				Mover.set_position(m1, p2)
-				Mover.set_position(m2, p1)
+	-- 灵魂乱换：单机多手柄直接本机互换；联机由房主通过 Steam/LAN Lobby `hb_swap` 下发目标坐标（带 mission_seed + seq 防跨局串台），各客户端对自己权威角色执行原版 mover/position_teleport
+	local function swap_lobby_io()
+		local ng = rawget(_G, "NetworkGlobal")
+		local lobby = type(ng) == "table" and ng.lobby or nil
+		if type(lobby) ~= "table" or not lobby.lobby or type(lobby.is_valid) ~= "function" then
+			return nil, nil
+		end
+		local ok_v, valid = pcall(lobby.is_valid, lobby)
+		if not (ok_v and valid) then return nil, nil end
+		local api = (lobby.backend_type == "STEAM" and rawget(_G, "SteamLobby"))
+			or (lobby.backend_type == "LAN" and rawget(_G, "LanLobby")) or nil
+		if type(api) ~= "table" then return nil, nil end
+		return lobby.lobby, api
+	end
+
+	local function swap_mission_seed(state)
+		local s = (type(state) == "table" and tonumber(state.mission_seed))
+			or (type(state) == "table" and type(state.generated_level) == "table" and (tonumber(state.generated_level.seed) or tonumber(state.generated_level.mission_seed)))
+			or 0
+		return math.floor(s)
+	end
+
+	local function swap_teleport_unit(u, pos)
+		if not unit_alive(u) or not pos then return false end
+		if player_seat_unit(u) ~= nil then return false end
+		return safe_call("swap_pos", function()
+			local ea = rawget(_G, "EntityAux")
+			local v3a = rawget(_G, "Vector3Aux")
+			if type(ea) == "table" and type(ea.queue_command_master) == "function"
+				and type(v3a) == "table" and type(v3a.box) == "function" then
+				ea.queue_command_master(u, "mover", "position_teleport", v3a.box({ x = 0, y = 0, z = 0 }, pos))
+			else
+				local mv = Unit.mover and Unit.mover(u)
+				if mv and Mover and Mover.set_position then
+					Mover.set_position(mv, pos)
+				end
+				if Unit.teleport_local_position then
+					Unit.teleport_local_position(u, 0, pos)
+				elseif Unit.set_local_position then
+					Unit.set_local_position(u, 0, pos)
+				end
 			end
-			Unit.set_local_position(avs[i], 0, p2)
-			Unit.set_local_position(avs[j], 0, p1)
 		end)
+	end
+
+	local function swap_parse_msg(raw)
+		if type(raw) ~= "string" or raw:sub(1, 5) ~= "HBS1|" then return nil end
+		local seq_s, seed_s, t1_s, t2_s = raw:match("^HBS1|(%d+)|(%-?%d+)|([^|]+)|([^|]+)$")
+		local seq = tonumber(seq_s)
+		local seed = tonumber(seed_s)
+		if not seq or not seed then return nil end
+		local function parse_target(ts)
+			local peer, idx_s, xs, ys, zs = ts:match("^([^:]*):(%d+):([^,]+),([^,]+),([^,]+)$")
+			local idx, x, y, z = tonumber(idx_s), tonumber(xs), tonumber(ys), tonumber(zs)
+			if not idx or not x or not y or not z then return nil end
+			return { peer = peer or "", idx = idx, x = x, y = y, z = z }
+		end
+		local t1, t2 = parse_target(t1_s), parse_target(t2_s)
+		if not t1 or not t2 then return nil end
+		return { seq = seq, seed = seed, t1 = t1, t2 = t2 }
+	end
+
+	local function swap_poll_remote(state)
+		if type(state) ~= "table" or state.is_server == true or is_off() or is_replaying() then return end
+		local raw_lobby, api = swap_lobby_io()
+		if not raw_lobby or type(api.data) ~= "function" then return end
+		local ok_d, raw = pcall(api.data, raw_lobby, "hb_swap")
+		if not ok_d or type(raw) ~= "string" or raw == "" then
+			if G.last_swap_seq == nil then G.last_swap_seq = 0 end
+			return
+		end
+		local msg = swap_parse_msg(raw)
+		if not msg then
+			if G.last_swap_seq == nil then G.last_swap_seq = 0 end
+			return
+		end
+		local cur_seed = swap_mission_seed(state)
+		if msg.seed ~= cur_seed then
+			if G.last_swap_seq == nil then G.last_swap_seq = 0 end
+			return
+		end
+		-- 首次轮询若读到进局前的旧 seq，记住基准不立刻误触（仅在新 seq 出现时执行）
+		if G.last_swap_seq == nil then
+			G.last_swap_seq = msg.seq
+			return
+		end
+		if msg.seq <= G.last_swap_seq then return end
+		G.last_swap_seq = msg.seq
+		local V3 = rawget(_G, "Vector3")
+		if not V3 then return end
+		local entries = player_entries(state)
+		local my_entries = {}
+		for _, e in ipairs(entries) do
+			if e.owned and player_seat_unit(e.unit) == nil then
+				local hi = safe_hp_info(e.unit)
+				if not hi or not hi.is_downed then
+					my_entries[#my_entries + 1] = e
+				end
+			end
+		end
+		if #my_entries == 0 then return end
+		for _, tgt in ipairs({ msg.t1, msg.t2 }) do
+			local hit = nil
+			for _, e in ipairs(my_entries) do
+				local ep = e.owner ~= nil and tostring(e.owner) or ""
+				if tgt.peer ~= "" and ep ~= "" and ep == tgt.peer and e.idx == tgt.idx then
+					hit = e; break
+				end
+			end
+			if not hit then
+				for _, e in ipairs(my_entries) do
+					local ep = e.owner ~= nil and tostring(e.owner) or ""
+					if (tgt.peer ~= "" and ep ~= "" and ep == tgt.peer and #my_entries == 1)
+						or (tgt.peer == "" and e.idx == tgt.idx) then
+						hit = e; break
+					end
+				end
+			end
+			if hit then
+				swap_teleport_unit(hit.unit, V3(tgt.x, tgt.y, tgt.z))
+			end
+		end
+	end
+
+	local function swap_two_players(state)
+		if type(state) ~= "table" then return end
+		local entries = player_entries(state)
+		local cands = {}
+		for _, e in ipairs(entries) do
+			if player_seat_unit(e.unit) == nil then
+				local hi = safe_hp_info(e.unit)
+				if not hi or not hi.is_downed then
+					cands[#cands + 1] = e
+				end
+			end
+		end
+		if #cands < 2 then return end
+		local i = math.random(1, #cands)
+		local j = math.random(1, #cands - 1)
+		if j >= i then j = j + 1 end
+		local e1, e2 = cands[i], cands[j]
+		local ok_p, p1, p2 = pcall(function()
+			return Unit.world_position(e1.unit, 0), Unit.world_position(e2.unit, 0)
+		end)
+		if not (ok_p and p1 and p2) then return end
+		if e1.owned then swap_teleport_unit(e1.unit, p2) end
+		if e2.owned then swap_teleport_unit(e2.unit, p1) end
+		if not e1.owned or not e2.owned then
+			local raw_lobby, api = swap_lobby_io()
+			if raw_lobby and type(api.set_data) == "function" then
+				local cur_seq = tonumber(G.swap_seq) or 0
+				if type(api.data) == "function" then
+					local ok_d, prev = pcall(api.data, raw_lobby, "hb_swap")
+					local pm = ok_d and swap_parse_msg(prev) or nil
+					if pm and pm.seq > cur_seq then cur_seq = pm.seq end
+				end
+				cur_seq = cur_seq + 1
+				G.swap_seq = cur_seq
+				local peer1 = e1.owner ~= nil and tostring(e1.owner):gsub("[|:,]", "") or ""
+				local peer2 = e2.owner ~= nil and tostring(e2.owner):gsub("[|:,]", "") or ""
+				local payload = string.format(
+					"HBS1|%d|%d|%s:%d:%.2f,%.2f,%.2f|%s:%d:%.2f,%.2f,%.2f",
+					cur_seq, swap_mission_seed(state),
+					peer1, tonumber(e1.idx) or 1, p2.x, p2.y, p2.z,
+					peer2, tonumber(e2.idx) or 2, p1.x, p1.y, p1.z
+				)
+				pcall(api.set_data, raw_lobby, "hb_swap", payload)
+			end
+		end
 	end
 
 	local function apply_confuse_to_owned(state, tpl_name, targets)
@@ -3194,6 +3347,11 @@ do
 	-- ============================================================ 局内实时 HUD 状态栏行生成（交由 HellBoxBus 统一排布）
 	local function build_status_hud_lines(state, now)
 		if is_off() or not state then return nil end
+		if next(G.mods) == nil and next(G.world) == nil and next(G.mech) == nil
+			and (G.safe_zone_rad or 0) <= 0 and (G.buff_dmg or 0) <= 0 and (G.buff_speed or 0) <= 0
+			and (G.god_until or 0) <= 0 and (G.emp_active_until or 0) <= 0 and (G.lava_active_until or 0) <= 0 then
+			return nil
+		end
 		local lines = {}
 		if G.param_on("vip_mode") and G.param("vip_hud_mark", true) ~= false and G.vip_unit and unit_alive(G.vip_unit) then
 			local hi = safe_hp_info(G.vip_unit)
@@ -3603,6 +3761,22 @@ do
 			if G.swap_acc >= swap_sec then
 				G.swap_acc = 0
 				swap_two_players(state)
+			end
+		elseif state.is_server ~= true then
+			local need_swap_poll = swap_sec > 0
+			if not need_swap_poll then
+				for _, rl in ipairs(G.rules or {}) do
+					if type(rl) == "table" and rl.action == "swap_pos" then
+						need_swap_poll = true; break
+					end
+				end
+			end
+			if need_swap_poll then
+				G.swap_poll_acc = (G.swap_poll_acc or 0) + dt
+				if G.swap_poll_acc >= 0.1 then
+					G.swap_poll_acc = 0
+					swap_poll_remote(state)
+				end
 			end
 		end
 
@@ -5097,13 +5271,26 @@ do
 					sp.spawn_entity = own_se
 					if not ok then error(r1) end
 					-- 仅在放大体型（s > 1.03）时向外推远出弹点，防止大体型自爆；缩小体型（s < 1，如保镖 0.8x）保持原版安全出弹点，避免把雷鸣弹拉进自己身体或地面
+					-- 2026-12-06 录像 20261206_162104 实测：1.4× VIP 鱼跃重建 c_damage_zone 后，仅按原偏移 ×s 仍会与放大碰撞体重叠，
+					-- PhysX 首帧解算直接将雷鸣弹以 100~1189 m/s 弹飞上天（z=20~212m）并在身边自爆。
+					-- 修复：1) 水平方向多推 0.55*(s-1) 米、垂直高度压平避免过高的同时用 teleport_local_position 同步；
+					--       2) 标记 rec.from_launcher=true，交由 ThrowableComponent.command_master 前 0.18s 改用 explosive_ground_only 过滤自身碰撞体。
 					if s > 1.03 then
 						local ok_m, err_m = pcall(function()
 							local wpos = Unit.world_position(unit, 0)
+							local xy_mult = s + (s - 1.0) * 0.55
+							local z_mult = 1.0 + (s - 1.0) * 0.65
 							for _, proj in ipairs(spawned) do
 								if unit_alive(proj) then
+									local rec = G.proj_scale[proj]
+									if type(rec) == "table" then rec.from_launcher = true end
 									local pp = Unit.local_position(proj, 0)
-									Unit.set_local_position(proj, 0, wpos + (pp - wpos) * s)
+									local d = pp - wpos
+									local np = Vector3(wpos.x + d.x * xy_mult, wpos.y + d.y * xy_mult, wpos.z + d.z * z_mult)
+									if Unit.teleport_local_position then
+										Unit.teleport_local_position(proj, 0, np)
+									end
+									Unit.set_local_position(proj, 0, np)
 								end
 							end
 						end)
@@ -5117,23 +5304,37 @@ do
 			all_done = false
 		end
 
-		-- 保险：体型变了的人打出的弹，出膛 0.3 秒内、离自己还不到 2.5×体型 米时撞到东西不算（只弹开、不爆），免得把自己炸死
+		-- 保险：放大体型（s > 1.03）打出的弹，出膛 0.35 秒内若直接撞到发射者本人、或碰撞点/当前位置离自己不到 2.5×体型 米时忽略爆炸
+		-- （仅限放大体型防自身放大碰撞体首帧穿模弹飞；缩小体型不再拦截，保证小潜兵贴脸发射正常引爆）
 		local exc = rawget(_G, "ExplosiveComponent")
 		if type(exc) == "table" and type(exc.command_master) == "function" then
 			if not rawget(exc, "_hb_cmod_selfhit") then
 				local orig_ecm = exc.command_master
-				exc.command_master = function(self, unit, ctx, msg, ...)
+				exc.command_master = function(self, unit, ctx, msg, data, ...)
 					if msg == "on_collided" and not is_off() then
 						local rec = G.proj_scale[unit]
-						if type(rec) == "table" and rec.s and rec.owner and (now_sec() - (rec.t or 0)) < 0.3 then
-							local ok_d, near = pcall(function()
-								return unit_alive(rec.owner)
-									and Vector3.distance(Unit.world_position(unit, 0), Unit.world_position(rec.owner, 0)) < 2.5 * rec.s
-							end)
-							if ok_d and near then return end
+						local age = type(rec) == "table" and (now_sec() - (rec.t or 0)) or 99
+						if type(rec) == "table" and type(rec.s) == "number" and rec.s > 1.03 and rec.owner and age < 0.35 then
+							if type(data) == "table" and data.collided_unit == rec.owner then
+								return
+							end
+							if age < 0.25 then
+								local ok_d, near = pcall(function()
+									if not unit_alive(rec.owner) then return false end
+									local op = Unit.world_position(rec.owner, 0)
+									local lim = 2.5 * rec.s
+									if Vector3.distance(Unit.world_position(unit, 0), op) < lim then return true end
+									if type(data) == "table" and type(data.position) == "table" and Vector3Aux and Vector3Aux.unbox then
+										local cp = Vector3Aux.unbox(data.position)
+										if cp and Vector3.distance(cp, op) < lim then return true end
+									end
+									return false
+								end)
+								if ok_d and near then return end
+							end
 						end
 					end
-					return orig_ecm(self, unit, ctx, msg, ...)
+					return orig_ecm(self, unit, ctx, msg, data, ...)
 				end
 				exc._hb_cmod_selfhit = true
 			end
@@ -5191,7 +5392,7 @@ do
 			local matches = {}
 			for _, e in ipairs(entries) do
 				if e.owner ~= nil and e.owner == peer then
-					matches[#matches + 1] = e.unit
+					matches[#matches + 1] = e
 				end
 			end
 			if #matches == 0 then return nil end
@@ -5199,35 +5400,36 @@ do
 				and select(2, pcall(ea.has_component, u, "stratagem")) == true
 			local U = rawget(_G, "Unit")
 			local V3 = rawget(_G, "Vector3")
-			local best, best_d = matches[1], 1e9
+			local best_e, best_d = matches[1], 1e9
 			if (#matches > 1 or is_strat) and type(U) == "table" and type(U.world_position) == "function"
 				and type(V3) == "table" and type(V3.distance) == "function" then
 				local ok_up, up = pcall(U.world_position, u, 0)
 				if ok_up and up then
-					for _, mu in ipairs(matches) do
-						local ok_mp, mp = pcall(U.world_position, mu, 0)
+					for _, me in ipairs(matches) do
+						local ok_mp, mp = pcall(U.world_position, me.unit, 0)
 						if ok_mp and mp then
 							local d = V3.distance(up, mp)
 							if type(d) == "number" and d < best_d then
-								best_d, best = d, mu
+								best_d, best_e = d, me
 							end
 						end
 					end
 				end
 			end
-			-- 房主脚本凭空空投的超级地球战备球（无 owner_unit 且离房主 > 4.5m）不继承房主体型
-			if is_strat and best_d > 4.5 and best_d < 1e8 then
+			-- 仅对房主脚本凭空空投的超级地球战备球（无 owner_unit 且离房主 > 4.5m）跳过继承；
+			-- 客机玩家投出的战备球一律保留归属，房主本人投出的球会在 setup_slave / 手持瞬间缓存且永不过期。
+			if is_strat and best_e.is_host == true and best_d > 4.5 and best_d < 1e8 then
 				return nil
 			end
-			return best
+			return best_e.unit
 		end
 
 		local function throwable_scale(u)
 			local rec = G.proj_scale[u]
 			local now = now_sec()
 			if type(rec) == "table" then
+				if type(rec.s) == "number" then return rec.s end
 				local age = now - (rec.t or 0)
-				if type(rec.s) == "number" and age < 20 then return rec.s end
 				if rec.s == false and age < 0.25 then return false end
 			end
 			local owner = resolve_proj_owner(u)
@@ -5249,23 +5451,88 @@ do
 		end
 
 		-- 12-04 实测：雷鸣弹/手雷带物理刚体，根节点 0 不可缩放（会被 PhysX 覆写或死锁），改为缩放直接子节点；
-		-- 主客机统一策略：有直接子节点时优先缩子节点（与主端完全一致），仅无子节点且无 PhysX 刚体时才缩根节点 0。
+		-- 记录每个直接子节点原始 local_scale，在战备球落地销毁刚体切回根节点 0 缩放时可无损还原、避免二次缩放。
 		G.proj_scale_log_n = G.proj_scale_log_n or 0
-		local function scale_children(u, v)
+		local function scale_children(u, v, rec)
 			local U = rawget(_G, "Unit")
+			local V3 = rawget(_G, "Vector3")
 			if type(U) ~= "table" or type(U.num_scene_graph_items) ~= "function"
-				or type(U.scene_graph_parent) ~= "function" or type(U.set_local_scale) ~= "function" then
+				or type(U.scene_graph_parent) ~= "function" or type(U.set_local_scale) ~= "function" or not V3 then
 				return 0, 0
 			end
-			local n = U.num_scene_graph_items(u)
+			local n = tonumber(U.num_scene_graph_items(u)) or 0
+			local has_ls = type(U.local_scale) == "function"
+			local bases = nil
+			if type(rec) == "table" then
+				bases = rec.child_bases
+				if not bases then
+					bases = {}
+					rec.child_bases = bases
+				end
+			end
+			local sx, sy, sz = v.x or 1, v.y or 1, v.z or 1
 			local hit = 0
-			for i = 1, (tonumber(n) or 0) - 1 do
+			for i = 1, n - 1 do
 				if U.scene_graph_parent(u, i) == 0 then
-					U.set_local_scale(u, i, v)
+					if bases then
+						local b = bases[i]
+						if not b then
+							local bx, by, bz = 1, 1, 1
+							if has_ls then
+								local ok_l, ls = pcall(U.local_scale, u, i)
+								if ok_l and ls and type(ls.x) == "number" and ls.x == ls.x and ls.x > 1e-4 then
+									bx, by, bz = ls.x, ls.y, ls.z
+								end
+							end
+							b = { bx, by, bz }
+							bases[i] = b
+						end
+						U.set_local_scale(u, i, V3(b[1] * sx, b[2] * sy, b[3] * sz))
+					else
+						U.set_local_scale(u, i, v)
+					end
 					hit = hit + 1
 				end
 			end
 			return hit, n
+		end
+		local function restore_children_scale(u, rec)
+			local U = rawget(_G, "Unit")
+			local V3 = rawget(_G, "Vector3")
+			if type(U) ~= "table" or type(U.num_scene_graph_items) ~= "function"
+				or type(U.scene_graph_parent) ~= "function" or type(U.set_local_scale) ~= "function" or not V3 then
+				return
+			end
+			local bases = type(rec) == "table" and rec.child_bases or nil
+			if type(bases) == "table" then
+				for i, b in pairs(bases) do
+					if type(i) == "number" and type(b) == "table" then
+						pcall(U.set_local_scale, u, i, V3(b[1] or 1, b[2] or 1, b[3] or 1))
+					end
+				end
+				return
+			end
+			local n = tonumber(U.num_scene_graph_items(u)) or 0
+			local v1 = V3(1, 1, 1)
+			for i = 1, n - 1 do
+				if U.scene_graph_parent(u, i) == 0 then
+					pcall(U.set_local_scale, u, i, v1)
+				end
+			end
+		end
+		local function has_live_physx_actor(u)
+			local U = rawget(_G, "Unit")
+			if type(U) == "table" and type(U.num_actors) == "function" and type(U.actor) == "function" then
+				local ok_n, na = pcall(U.num_actors, u)
+				if ok_n and type(na) == "number" and na > 0 then
+					for i = 0, na - 1 do
+						local ok_a, act = pcall(U.actor, u, i)
+						if ok_a and act ~= nil then return true end
+					end
+					return false
+				end
+			end
+			return false
 		end
 		local function has_physx_actor(u)
 			local U = rawget(_G, "Unit")
@@ -5325,7 +5592,7 @@ do
 			if not cur_ws then
 				-- 无法读取 world_pose 时，仅在需要还原（target_s == 1.0 且曾修改过）时复位
 				if math.abs(want_world - 1.0) <= 0.03 and G.attached_scaled[u] then
-					if has_physx_actor(u) then
+					if has_live_physx_actor(u) then
 						pcall(scale_children, u, V3(1, 1, 1))
 					else
 						pcall(U.set_local_scale, u, 0, V3(1, 1, 1))
@@ -5339,7 +5606,7 @@ do
 			local want_ls = clamp(want_world / parent_sc, 0.25, 4.0)
 			if math.abs(want_ls - 1.0) <= 0.03 then
 				if math.abs(cur_ls - 1.0) > 0.03 or G.attached_scaled[u] then
-					if has_physx_actor(u) then
+					if has_live_physx_actor(u) then
 						pcall(scale_children, u, V3(1, 1, 1))
 					else
 						pcall(U.set_local_scale, u, 0, V3(1, 1, 1))
@@ -5350,7 +5617,7 @@ do
 			end
 			if math.abs(cur_ls - want_ls) > 0.03 then
 				local v = V3(want_ls, want_ls, want_ls)
-				if has_physx_actor(u) then
+				if has_live_physx_actor(u) then
 					pcall(scale_children, u, v)
 				else
 					pcall(U.set_local_scale, u, 0, v)
@@ -5368,6 +5635,8 @@ do
 			local s = throwable_scale(u)
 			local rec = G.proj_scale[u]
 			if not (type(s) == "number" and type(rec) == "table") then return end
+			-- 已落地展开并切换为根节点 0 缩放的战备球由 StratagemComponent.update_slaves 接管，不再覆写
+			if rec.mode == "strat_root" then return end
 			-- 仍在手里握着的手雷/战备球由 InventoryComponent 的 sync_attached_scale 管理，绝不提前打 done 标记！
 			if G.held_in_hand[u] then
 				rec.in_hand = true
@@ -5379,6 +5648,7 @@ do
 				rec.done = false
 				rec.mode = nil
 				rec.verify = 0
+				rec.child_bases = nil
 			end
 			if rec.done then return end
 			local V3 = rawget(_G, "Vector3")
@@ -5386,7 +5656,7 @@ do
 			local v = V3(s, s, s)
 			-- 严禁对带动态 PhysX 刚体的抛射物缩放根节点 0，防 Stingray/PhysX 死锁卡死！
 			if has_physx_actor(u) then
-				local ok_c, hit = pcall(scale_children, u, v)
+				local ok_c, hit = pcall(scale_children, u, v, rec)
 				rec.mode = "child_actor"
 				rec.verify = (rec.verify or 0) + 1
 				if ok_c and (hit or 0) > 0 and rec.verify >= 2 then
@@ -5398,7 +5668,7 @@ do
 			end
 			-- ThrowableComponent 从端（无刚体）与主端保持 100% 一致：优先缩直接子节点并复位节点 0，仅无子节点时缩节点 0
 			if is_throwable then
-				local ok_c, hit = pcall(scale_children, u, v)
+				local ok_c, hit = pcall(scale_children, u, v, rec)
 				if ok_c and (hit or 0) > 0 then
 					pcall(Unit.set_local_scale, u, 0, V3(1, 1, 1))
 					rec.mode = "child_sym"
@@ -5419,10 +5689,81 @@ do
 				else
 					rec.mode = "child"
 					pcall(Unit.set_local_scale, u, 0, V3(1, 1, 1))
-					pcall(scale_children, u, v)
+					pcall(scale_children, u, v, rec)
 				end
 				rec.done = true
 			end
+		end
+
+		-- 战备球落地展开状态（m_beacon / m_metal_shell）与光柱（beam / beam_red / beam_yellow）统一跟随投掷者体型：
+		-- 球落地触发 on_activate_* 后，单元 Flow 图会销毁动态刚体 g_grenade 并播放展开动画/显示光柱（动画会覆写子节点 local_scale）；
+		-- 此时刚体已销毁（客机从端从未创建过刚体），无损还原直接子节点并改缩根节点 0 即可让展开模型与光柱在主端/客机/回放中同步按体型缩放。
+		local function sync_deployed_stratagem_scales(contexts)
+			if not can_visual_scale_now() or type(contexts) ~= "table" then return end
+			local U = rawget(_G, "Unit")
+			local V3 = rawget(_G, "Vector3")
+			if type(U) ~= "table" or type(U.set_local_scale) ~= "function" or not V3 then return end
+			local has_ls = type(U.local_scale) == "function"
+			for u, ctx in pairs(contexts) do
+				if unit_alive(u) and not G.held_in_hand[u] then
+					local s = throwable_scale(u)
+					local rec = G.proj_scale[u]
+					if type(s) == "number" and type(rec) == "table" then
+						local st = type(ctx) == "table" and ctx.state or nil
+						if type(st) == "table" and st.has_been_enabled == true then
+							if not has_live_physx_actor(u) then
+								if rec.mode ~= "strat_root" then
+									restore_children_scale(u, rec)
+									rec.mode = "strat_root"
+									rec.done = true
+								end
+								local need_set = true
+								if has_ls then
+									local ok_l, cur = pcall(U.local_scale, u, 0)
+									if ok_l and cur and type(cur.x) == "number"
+										and math.abs(cur.x - s) <= 0.02
+										and math.abs((cur.y or cur.x) - s) <= 0.02
+										and math.abs((cur.z or cur.x) - s) <= 0.02 then
+										need_set = false
+									end
+								end
+								if need_set then
+									pcall(U.set_local_scale, u, 0, V3(s, s, s))
+								end
+							else
+								-- 极少数首帧刚体尚未销毁前先维持子节点缩放，待 Flow destroy_actor 完成后自动切入 strat_root
+								pcall(scale_children, u, V3(s, s, s), rec)
+							end
+						end
+					end
+				end
+			end
+		end
+
+		if type(sc) == "table" and type(sc.update_slaves) == "function" then
+			if not rawget(sc, "_hb_cmod_strat_sc") then
+				if type(sc.setup_slave) == "function" then
+					local orig_sss = sc.setup_slave
+					sc.setup_slave = function(self, unit, ctx, data, ...)
+						local r1, r2, r3 = orig_sss(self, unit, ctx, data, ...)
+						if can_visual_scale_now() and unit then
+							pcall(throwable_scale, unit)
+						end
+						return r1, r2, r3
+					end
+				end
+				local orig_sus = sc.update_slaves
+				sc.update_slaves = function(self, contexts, dt, ...)
+					local r1, r2, r3 = orig_sus(self, contexts, dt, ...)
+					if can_visual_scale_now() and type(contexts) == "table" then
+						pcall(sync_deployed_stratagem_scales, contexts)
+					end
+					return r1, r2, r3
+				end
+				sc._hb_cmod_strat_sc = true
+			end
+		else
+			all_done = false
 		end
 
 		local function scale_throwables(contexts, is_throwable)
@@ -5465,6 +5806,7 @@ do
 							rec.done = false
 							rec.mode = nil
 							rec.verify = 0
+							rec.child_bases = nil
 						end
 						if G.attached_scaled[unit] then
 							pcall(Unit.set_local_scale, unit, 0, Vector3(1, 1, 1))
@@ -5494,6 +5836,18 @@ do
 							local spd = math.sqrt(dist * 18)
 							if spd ~= spd or spd >= math.huge then return end
 							local dir = Vector3.normalize(raw_dir)
+							-- 2026-12-06 修复放大体型发射器（雷鸣/榴弹）首帧与自身 c_damage_zone 穿模弹飞：
+							-- 出膛前 0.18s 改用 explosive_ground_only（仅撞地面不撞自身角色碰撞体），到点后原版自动切回 end_filter ("explosive")
+							local rec_p = G.proj_scale[unit]
+							if sc > 1.03 and type(rec_p) == "table" and rec_p.from_launcher
+								and type(info.collision_filter_change_info) == "table"
+								and type(Actor) == "table" and type(Actor.set_collision_filter) == "function" then
+								pcall(Actor.set_collision_filter, a, "explosive_ground_only")
+								if type(ctx.state) == "table" then
+									local cur_t = tonumber(ctx.state.collision_filter_change_timer) or 0
+									ctx.state.collision_filter_change_timer = math.max(cur_t, 0.18)
+								end
+							end
 							Actor.set_velocity(a, spd * dir)
 						end)
 						if not ok_t then log("throw scale err: " .. tostring(err_t)) end
@@ -5600,11 +5954,12 @@ do
 							if not still then
 								G.held_in_hand[hu] = nil
 								local rec = G.proj_scale[hu]
-								if type(rec) == "table" then
+								if type(rec) == "table" and rec.mode ~= "strat_root" then
 									rec.in_hand = false
 									rec.done = false
 									rec.mode = nil
 									rec.verify = 0
+									rec.child_bases = nil
 								end
 							end
 						end
@@ -5946,6 +6301,171 @@ do
 			all_done = false
 		end
 
+		-- 7.6 缩小体型登撤离飞船补偿（ObjectiveExtractLZComponent.update_slaves）：
+		-- 原版撤离登机依赖 PhysicsWorld.overlap(sphere 1.9m, damage_query) 扫潜兵受击碰撞体；
+		-- 潜兵缩小体型（set_local_scale < 1.0）后 damage_query 碰撞体缩到脚底，但未缩放的 Mover 仍被飞船外壳 c_shuttle 挡在门外，
+		-- 导致小体型潜兵贴门一直无法触发 overlap_callback_extract_players。
+		-- 在 shuttle_state == 6（已着陆开门）时，对本机拥有且体型缩小（< 0.99）的存活非乘车潜兵补做原版等价距离检测并复用原版登机流程。
+		local oelz = rawget(_G, "ObjectiveExtractLZComponent")
+		if type(oelz) == "table" and type(oelz.update_slaves) == "function" then
+			if not rawget(oelz, "_hb_cmod_small_extract") then
+				local orig_lz_us = oelz.update_slaves
+				oelz.update_slaves = function(self, entities, dt, ...)
+					local r = { orig_lz_us(self, entities, dt, ...) }
+					safe_call("small_extract_board", function()
+						if is_off() or is_replaying() or type(entities) ~= "table" then return end
+						if next(G.scaled_units) == nil then return end
+						local st = current_game_state()
+						if type(st) ~= "table" or type(st.players) ~= "table" then return end
+						local U = rawget(_G, "Unit")
+						local V3A = rawget(_G, "Vector3Aux")
+						local V3 = rawget(_G, "Vector3")
+						local Q = rawget(_G, "Quaternion")
+						local ea = rawget(_G, "EntityAux")
+						if type(U) ~= "table" or type(U.world_position) ~= "function"
+							or type(ea) ~= "table" or type(ea.owned) ~= "function" then
+							return
+						end
+
+						-- 先收集本机拥有且当前体型缩小（< 0.99）的存活非乘车潜兵
+						local shrunk_avs = nil
+						local ex_map = type(self.extracted_units) == "table" and self.extracted_units or nil
+						for _, p in ipairs(st.players) do
+							if type(p) == "table" and p.player_go then
+								local ok_ex, exists = pcall(function() return p.player_go:exists() end)
+								if ok_ex and exists then
+									local ok_av, av = pcall(function() return p.player_go:get("avatar_unit") end)
+									if ok_av and av and unit_alive(av) and (not ex_map or not ex_map[av]) then
+										local ok_own, owned = pcall(ea.owned, av)
+										if ok_own and owned == true then
+											local sc = G.scaled_units[av]
+											if type(sc) ~= "number" and type(U.local_scale) == "function" then
+												local ok_ls, ls = pcall(U.local_scale, av, 0)
+												if ok_ls and ls and type(ls.x) == "number" then sc = ls.x end
+											end
+											if type(sc) == "number" and sc < 0.99 then
+												local ok_hc, has_c = pcall(ea.has_component, av, "character")
+												local ok_hs, hs = pcall(ea.state, av, "health")
+												local ok_cs, cs = pcall(ea.state, av, "character")
+												local alive_ok = ok_hc and has_c == true and ok_hs and type(hs) == "table" and not hs.is_dead
+												local not_seated = not (ok_cs and type(cs) == "table" and cs.current_seat_unit and unit_alive(cs.current_seat_unit))
+												if alive_ok and not_seated then
+													local ok_pos, upos = pcall(U.world_position, av, 0)
+													if ok_pos and upos and type(upos.x) == "number" and type(upos.y) == "number" then
+														shrunk_avs = shrunk_avs or {}
+														shrunk_avs[#shrunk_avs + 1] = { u = av, x = upos.x, y = upos.y, z = tonumber(upos.z) or 0 }
+													end
+												end
+											end
+										end
+									end
+								end
+							end
+						end
+						if not shrunk_avs or #shrunk_avs == 0 then return end
+
+						local fwd_x, fwd_y = -1.0, 0.0
+						if type(Q) == "table" and type(Q.forward) == "function" and (type(V3) == "table" or type(V3) == "function") then
+							local ok_f, f = pcall(function()
+								return Q.forward(Q(V3(0, 0, 1), math.rad(90)))
+							end)
+							if ok_f and f and type(f.x) == "number" and type(f.y) == "number" then
+								fwd_x, fwd_y = f.x, f.y
+							end
+						end
+
+						local BOARD_R2 = 2.35 * 2.35 -- 原版 1.9m 球半径 + 标准潜兵半径 ~0.45m
+						local DOOR_R2 = 1.30 * 1.30  -- 两侧舱门 climb_in 骨骼兜底半径
+						local host_peer = nil
+						local host_resolved = false
+
+						for lz_u, ctx in pairs(entities) do
+							local lzs = type(ctx) == "table" and ctx.state or nil
+							if type(lzs) == "table" and lzs.shuttle_state == 6 and lzs.shuttle and unit_alive(lzs.shuttle) and lzs.shuttle_position then
+								local sp = nil
+								if type(V3A) == "table" and type(V3A.unbox) == "function" then
+									local ok_s, res = pcall(V3A.unbox, lzs.shuttle_position)
+									if ok_s and res then sp = res end
+								elseif type(lzs.shuttle_position) == "table" and type(lzs.shuttle_position.x) == "number" then
+									sp = lzs.shuttle_position
+								end
+								if sp and type(sp.x) == "number" and type(sp.y) == "number" then
+									local cx = sp.x + fwd_x * 1.5
+									local cy = sp.y + fwd_y * 1.5
+									local cz = tonumber(sp.z) or 0
+									local doors = {}
+									if type(U.has_node) == "function" and type(U.node) == "function" then
+										for _, nname in ipairs({ "j_right_character_climb_in", "j_left_character_climb_in" }) do
+											local ok_hn, hn = pcall(U.has_node, lzs.shuttle, nname)
+											if ok_hn and hn then
+												local ok_nd, nd = pcall(U.node, lzs.shuttle, nname)
+												if ok_nd and nd ~= nil then
+													local ok_dp, dp = pcall(U.world_position, lzs.shuttle, nd)
+													if ok_dp and dp and type(dp.x) == "number" and type(dp.y) == "number" then
+														doors[#doors + 1] = { x = dp.x, y = dp.y, z = tonumber(dp.z) or cz }
+													end
+												end
+											end
+										end
+									end
+
+									for _, item in ipairs(shrunk_avs) do
+										local u = item.u
+										if not (self.extracted_units and self.extracted_units[u]) then
+											local dx = item.x - cx
+											local dy = item.y - cy
+											local dz = math.abs(item.z - cz)
+											local in_range = (dx * dx + dy * dy) <= BOARD_R2 and dz <= 2.5
+											if not in_range then
+												for _, dp in ipairs(doors) do
+													local ddx = item.x - dp.x
+													local ddy = item.y - dp.y
+													if (ddx * ddx + ddy * ddy) <= DOOR_R2 and math.abs(item.z - dp.z) <= 2.5 then
+														in_range = true
+														break
+													end
+												end
+											end
+											if in_range then
+												if not host_resolved then
+													host_resolved = true
+													local gs_cls = rawget(_G, "GameSession")
+													if type(gs_cls) == "table" and type(gs_cls.game_session_host) == "function"
+														and type(self.network_session_handler) == "table"
+														and type(self.network_session_handler.get_network_session) == "function" then
+														local ok_h, hp = pcall(function()
+															local ns = self.network_session_handler:get_network_session()
+															return ns and gs_cls.game_session_host(ns) or nil
+														end)
+														if ok_h then host_peer = hp end
+													end
+												end
+												self.extracted_units = self.extracted_units or {}
+												self.extracted_units[u] = true
+												if host_peer ~= nil and type(self.network_router) == "table" and type(self.network_router.transmit_to) == "function" then
+													pcall(self.network_router.transmit_to, self.network_router, host_peer, "rpc_extract_avatar_enter", lz_u)
+												end
+												if type(self.trigger_event) == "function" then
+													pcall(self.trigger_event, self, "on_avatar_extract", u, lzs.shuttle)
+												end
+												lzs.player_boarding_timer = 1
+												lzs.avatars_in_dropship = (tonumber(lzs.avatars_in_dropship) or 0) + 1
+												lzs.dirty = true
+											end
+										end
+									end
+								end
+							end
+						end
+					end)
+					return unpack(r)
+				end
+				oelz._hb_cmod_small_extract = true
+			end
+		else
+			all_done = false
+		end
+
 		return all_done
 	end
 
@@ -6179,9 +6699,9 @@ do
 				end
 				local orig_fum = fc.update_masters
 				fc.update_masters = function(self, entities, dt, ...)
-					safe_call("fc_sync_m", function()
-						local gen = G.weapon_mod_gen or 0
-						if gen > 0 and type(entities) == "table" and type(self.reload_master) == "function" then
+					local gen = G.weapon_mod_gen or 0
+					if gen > 0 and type(entities) == "table" and type(self.reload_master) == "function" then
+						safe_call("fc_sync_m", function()
 							for u, ctx in pairs(entities) do
 								if G.weapon_synced_m[u] ~= gen then
 									G.weapon_synced_m[u] = gen
@@ -6203,24 +6723,24 @@ do
 									end
 								end
 							end
-						end
-					end)
+						end)
+					end
 					return orig_fum(self, entities, dt, ...)
 				end
 				if type(fc.update_slaves) == "function" then
 					local orig_fus = fc.update_slaves
 					fc.update_slaves = function(self, entities, dt, ...)
-						safe_call("fc_sync_s", function()
-							local gen = G.weapon_mod_gen or 0
-							if gen > 0 and type(entities) == "table" and type(self.reload_slave) == "function" then
+						local gen = G.weapon_mod_gen or 0
+						if gen > 0 and type(entities) == "table" and type(self.reload_slave) == "function" then
+							safe_call("fc_sync_s", function()
 								for u, ctx in pairs(entities) do
 									if G.weapon_synced_s[u] ~= gen then
 										G.weapon_synced_s[u] = gen
 										pcall(self.reload_slave, self, u, ctx, G.weapon_setup_arg[u])
 									end
 								end
-							end
-						end)
+							end)
+						end
 						return orig_fus(self, entities, dt, ...)
 					end
 				end
@@ -6321,6 +6841,13 @@ do
 			if not rawget(hc, "_hb_cmod_wrapped") then
 				local orig_cm = hc.command_master
 				hc.command_master = function(self, unit, ctx, cmd, data, ...)
+					if (cmd ~= "do_damage" and cmd ~= "request_do_damage") or type(data) ~= "table"
+						or (next(G.mods) == nil and next(G.world) == nil and next(G.mech) == nil
+							and #G.bindings == 0 and #G.rules == 0 and next(G.scaled_units) == nil
+							and (G.god_until or 0) <= 0)
+						or is_off() then
+						return orig_cm(self, unit, ctx, cmd, data, ...)
+					end
 					local st = current_game_state()
 					local pre_hs = type(ctx) == "table" and ctx.state or nil
 					local was_alive = type(pre_hs) == "table" and (pre_hs.hitpoints_real or pre_hs.hitpoints or 1) > (pre_hs.constitution or 0)
@@ -6368,11 +6895,6 @@ do
 
 							if is_p then
 								if G.is_brief_god() then return true end
-								-- 体型变了的人不吃自己的爆炸 / 毒气（12-04：爆炸范围跟着放大后，2.2 倍的人被 8 米外自己的雷鸣炸掉 251 血还中毒）
-								if data.owner_unit == unit and data.attacker_unit ~= unit and data.damage_type ~= "melee" then
-									local my_s = G.scaled_units[unit]
-									if type(my_s) == "number" and math.abs(my_s - 1.0) > 0.03 then return true end
-								end
 								if unit_owned(unit) then
 									local ppm = rawget(_G, "PlayerParamsMod")
 									if type(ppm) == "table" and type(ppm.god) == "string" and ppm.god ~= "false" and ppm.god ~= "" then
@@ -7134,10 +7656,31 @@ do
 			if is_off() then return 1.0 end
 			return G.resolve_profile(st, u).speed_mult
 		end, function()
-			return not is_off()
+			if is_off() then return false end
+			if G.param_on("vip_mode") or (G.buff_speed or 0) > 0 or (#(G.bindings or {}) > 0) then
+				return true
+			end
+			if (tonumber(G.param("hot_potato_sec", 0)) or 0) > 0 and G.param_on("potato_grow") then
+				return true
+			end
+			if math.abs((tonumber(G.param("k01_move", 1.0)) or 1.0) - 1.0) > 1e-4 then
+				return true
+			end
+			return false
 		end)
 		bus.add("damage", "cmod_profile", damage_contrib, function()
-			return not is_off()
+			if is_off() then return false end
+			if G.param_on("vip_mode") or G.param_on("juggernaut_mode") or G.param_on("marksman_on")
+				or (G.buff_dmg or 0) > 0 or (#(G.bindings or {}) > 0) then
+				return true
+			end
+			if math.abs((tonumber(G.param("k01_dmg_out", 1.0)) or 1.0) - 1.0) > 1e-4
+				or math.abs((tonumber(G.param("k01_dmg_in", 1.0)) or 1.0) - 1.0) > 1e-4
+				or (tonumber(G.param("backstab_mult", 1.0)) or 1.0) > 1.05
+				or (tonumber(G.param("last_round_mult", 1.0)) or 1.0) > 1.05 then
+				return true
+			end
+			return false
 		end)
 		bus.add("hp", "cmod_profile", function(st, u)
 			if is_off() then return 1.0 end

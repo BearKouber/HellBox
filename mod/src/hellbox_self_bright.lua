@@ -202,7 +202,11 @@ do
 		local orig = wm.update
 
 		wm.update = function(self, ...)
-			local r = { orig(self, ...) }
+			local t = Application and Application.time_since_launch and Application.time_since_launch() or 0
+			if t < next_t then
+				return orig(self, ...)
+			end
+			local r1, r2 = orig(self, ...)
 			local ok, problem = pcall(G.update)
 
 			if not ok and not G.failed then
@@ -210,7 +214,7 @@ do
 				log("self bright error: " .. tostring(problem))
 			end
 
-			return unpack(r)
+			return r1, r2
 		end
 		rawset(wm, "_hb_self_bright", true)
 	end

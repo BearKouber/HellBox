@@ -551,9 +551,14 @@ def check_synthetic_tests() -> None:
 
         # 容量拦截判定矩阵
         ok1, msg1, hint1 = netrec_index.check_replay_capacity(m6, None, eight_on=False, script_status="on")
-        assert not ok1 and "6" in msg1 and "8 人房间" in msg1 and "6" in hint1
+        assert not ok1 and "6" in msg1 and "13 人房间" in msg1 and "开启多人模式" in msg1 and "关闭游戏" not in msg1 and "6" in hint1
+        assert netrec_index.can_hot_enable_eight(m6, None, eight_on=False, script_status="on")
+        assert not netrec_index.can_hot_enable_eight(m6, None, eight_on=False, script_status="off")
+        assert not netrec_index.can_hot_enable_eight(m6, None, eight_on=False, script_status="on", out_stale=True)
         ok2, msg2, _ = netrec_index.check_replay_capacity(m6, None, eight_on=True, script_status="off")
         assert not ok2 and "核心" in msg2
+        ok2b, msg2b, _ = netrec_index.check_replay_capacity(m6, None, eight_on=False, script_status="off")
+        assert not ok2b and "核心" in msg2b
         ok3, msg3, _ = netrec_index.check_replay_capacity(m6, None, eight_on=True, script_status="old")
         assert not ok3 and "核心" in msg3
         ok4, msg4, _ = netrec_index.check_replay_capacity(m6, None, eight_on=True, script_status="on", out_stale=True)

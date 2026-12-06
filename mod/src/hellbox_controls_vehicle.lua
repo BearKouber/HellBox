@@ -2886,6 +2886,7 @@ do
 		if not C._hooks_due or C._hooks_due("vehicle", dt) then
 			C.install_vehicle_hooks()
 		end
+		if C._idle_skip and C._idle_skip("vehicle") then return end
 		local now = C.now_sec()
 		local dtv = (type(dt) == "number" and dt > 0) and dt or 0
 		-- K14

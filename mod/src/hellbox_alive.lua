@@ -63,11 +63,17 @@ do
 	end
 
 	local function clock()
-		local ok, t = pcall(function()
-			return Application.time_since_launch()
-		end)
-
-		return ok and t or os.clock()
+		local app = rawget(_G, "Application")
+		if type(app) == "table" then
+			local fn = app.time_since_launch
+			if type(fn) == "function" then
+				local t = fn()
+				if type(t) == "number" then
+					return t
+				end
+			end
+		end
+		return os.clock()
 	end
 
 	local function log(msg)

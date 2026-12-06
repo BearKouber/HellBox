@@ -218,7 +218,7 @@ do
 			return
 		end
 
-		if t - (G.last_beat or -10) >= 2 then
+		if t - (G.last_beat or -10) >= 10 then
 			G.last_beat = t
 			flush()
 		end
@@ -242,7 +242,10 @@ do
 		local orig = wm.update
 
 		G.wrapped = function(self, ...)
-			pcall(tick)
+			local t = Application and Application.time_since_launch and Application.time_since_launch() or 0
+			if t - (G.last_check or -10) >= 0.5 then
+				pcall(tick)
+			end
 
 			return orig(self, ...)
 		end

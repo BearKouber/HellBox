@@ -1552,6 +1552,7 @@ do
 		if not C._hooks_due or C._hooks_due("action", dt) then
 			C.install_action_hooks()
 		end
+		if C._idle_skip and C._idle_skip("action") then return end
 		pcall(C.step_k04_inertia, state)
 		pcall(C.step_k04_never_stop, state)
 		pcall(C.step_k04_ram, state, dt)

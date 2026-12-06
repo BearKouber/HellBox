@@ -60,7 +60,67 @@ DROP_POOL_MODES = [
     ("blue", "全部蓝色补给"),
     ("green", "全部绿色防御"),
     ("mixed", "红/蓝/绿混合"),
+    ("custom", "自选战备"),
 ]
+
+
+@functools.lru_cache(maxsize=1)
+def _drop_strat_catalog():
+    """所有允许用于超级地球支援自选的战备字典 {key: (zh, en, color)}。"""
+    cat = {}
+    for color, rows in pm.drop_pool():
+        for k, zh, en, _veh in rows:
+            if k not in pm.DROP_BAN:
+                cat[k] = (zh, en, color)
+    return cat
+
+
+def clean_drop_strats(raw):
+    """清洗超级地球支援自选战备列表（支持 list/tuple/set/逗号字符串，剔除禁用项与未知 key，去重保序）。"""
+    if isinstance(raw, str):
+        items = pm.split_list(raw)
+    elif isinstance(raw, (list, tuple, set)):
+        items = list(raw)
+    else:
+        return []
+    cat = _drop_strat_catalog()
+    out = []
+    seen = set()
+    for x in items:
+        if not isinstance(x, str):
+            continue
+        k = x.strip()
+        if not k or k in seen or k in pm.DROP_BAN:
+            continue
+        if cat and k not in cat:
+            continue
+        seen.add(k)
+        out.append(k)
+    return out
+
+
+def drop_strats_command(raw):
+    keys = clean_drop_strats(raw)
+    return ",".join(keys)
+
+
+def drop_strats_summary(raw, limit=4):
+    """返回人类可读的自选战备摘要（如「已选 5 个（空袭、补给…）」）。"""
+    keys = clean_drop_strats(raw)
+    if not keys:
+        return tr("未选（按上方默认池）")
+    cat = _drop_strat_catalog()
+    try:
+        from i18n import is_en
+        en = is_en()
+    except ImportError:
+        en = False
+    names = []
+    for k in keys[:limit]:
+        info = cat.get(k)
+        names.append((info[1] if en else info[0]) if info else k)
+    tail = "…" if len(keys) > limit else ""
+    return T("已选 {0} 个（{1}）", len(keys), tr("、").join(names) + tail)
 
 # 每项：(id, key, type, default, label_zh)
 # type: "bool" | "int" | "f100" | "enum"
@@ -1213,6 +1273,12 @@ def normalize_payload(payload):
     if wmods:
         out["weapon_mods"] = wmods
 
+    # 13. 超级地球支援自选战备列表（drop_strats）
+    dstrats = clean_drop_strats(p.get("drop_strats"))
+    drop_active = bool((out.get("mechanics") or {}).get("drop_on")) or bool((out.get("mods") or {}).get("drop_on"))
+    if dstrats and drop_active:
+        out["drop_strats"] = dstrats
+
     return out
 
 
@@ -1313,6 +1379,8 @@ def _pack_body(payload, meta=None):
         mask |= 1 << 17
     if "weapon_mods" in p:
         mask |= 1 << 18
+    if "drop_strats" in p:
+        mask |= 1 << 19
 
     _put_varint(body, mask)
 
@@ -1518,6 +1586,17 @@ def _pack_body(payload, meta=None):
                     opts = [o[0] for o in mspec["opts"]]
                     sec.append(3)
                     _put_varint(sec, opts.index(mv))
+        _put_varint(body, len(sec))
+        body.extend(sec)
+
+    if mask & (1 << 19):
+        # 节位 19：超级地球支援自选战备列表（长度前缀 + 版本字节 + strat_u 符号索引表，老解码器天然静默忽略）
+        sec = bytearray()
+        sec.append(1)  # ver = 1
+        dlist = clean_drop_strats(p.get("drop_strats"))
+        _put_varint(sec, len(dlist))
+        for sk in dlist:
+            _put_sym(sec, sk, dicts["strat_u"])
         _put_varint(body, len(sec))
         body.extend(sec)
 
@@ -1905,6 +1984,28 @@ def _unpack_body(body):
                 if cleaned_w:
                     p["weapon_mods"] = cleaned_w
 
+    if mask & (1 << 19):
+        seg_len, pos = _get_varint(body, pos)
+        seg_end = pos + seg_len
+        if seg_end > len(body):
+            raise ValueError("空投自选战备段不完整")
+        spos = pos
+        pos = seg_end
+        if spos < seg_end:
+            sver = body[spos]
+            spos += 1
+            if sver == 1:
+                nd, spos = _get_varint(body, spos)
+                dlist = []
+                for _ in range(nd):
+                    if spos >= seg_end:
+                        break
+                    sk, spos = _get_sym(body, spos, dicts["strat_u"])
+                    dlist.append(sk)
+                cleaned_d = clean_drop_strats(dlist)
+                if cleaned_d:
+                    p["drop_strats"] = cleaned_d
+
     return meta, normalize_payload(p)
 
 
@@ -2145,6 +2246,8 @@ def describe_modifier(payload):
             lines.append(tr(zh) + tr("：") + strat_editor.summary(p[k]))
     if "mechanics" in p:
         lines.append(tr("机制：") + mech_summary(p["mechanics"]))
+    if p.get("drop_strats"):
+        lines.append(tr("超级地球支援战备：") + drop_strats_summary(p["drop_strats"]))
     if p.get("custom_perks"):
         from pages import custom_perks_spec as cps
         pk_parts = [f"{pk['name']} ({cps.perk_auto_desc(pk)})" for pk in p["custom_perks"]]
@@ -2428,6 +2531,8 @@ def describe_modifier_sections(payload, official_notes=None):
                         detail = ""
                         if key == "better_gear_balance" and isinstance(official_notes, dict):
                             detail = tr(official_notes.get("off_better_gear_balance") or "")
+                        elif key == "better_enemy_balance" and isinstance(official_notes, dict):
+                            detail = tr(official_notes.get("off_better_enemy_balance") or "")
                         items.append({
                             "group": grp,
                             "name": tr(meta["label"]),
@@ -2787,6 +2892,29 @@ def describe_modifier_sections(payload, official_notes=None):
         if wm_items:
             sections.append({"key": "weapon_mods", "title": tr("平台武器改造"), "color": "#a9bccf", "items": wm_items})
 
+    # 10.5 超级地球支援自选战备（drop_strats）
+    if p.get("drop_strats"):
+        ds_list = clean_drop_strats(p["drop_strats"])
+        cat = _drop_strat_catalog()
+        try:
+            from i18n import is_en
+            _en = is_en()
+        except ImportError:
+            _en = False
+        ds_names = [((cat[k][1] if _en else cat[k][0]) if k in cat else k) for k in ds_list]
+        sections.append({
+            "key": "drop_strats",
+            "title": tr("超级地球支援自选战备"),
+            "color": "#8fd3c1",
+            "items": [{
+                "group": tr("周期随机空投（按房主等级与解锁过滤）"),
+                "name": T("自选战备（共 {0} 个）", len(ds_list)),
+                "value": tr("、").join(ds_names),
+                "default": tr("全部红色进攻"),
+                "detail": tr("对局中仅掉落房主已解锁的战备，且等级沿用房主军械库升级。"),
+            }],
+        })
+
     # 11. 自由合体矩阵（bindings）
     if p.get("bindings"):
         b_items = [
@@ -3085,6 +3213,13 @@ def snapshot_from_data(data):
     if rules:
         payload["rules"] = rules
 
+    dstrats = clean_drop_strats(data.get("drop_strats"))
+    if dstrats and (
+        (payload.get("mods") or {}).get("drop_on")
+        or (payload.get("mechanics") or {}).get("drop_on")
+    ):
+        payload["drop_strats"] = dstrats
+
     return normalize_payload(payload)
 
 
@@ -3113,6 +3248,7 @@ def merge_payloads(payloads):
     rules_acc = []
     custom_perks_acc = []
     weapon_mods_acc = {}
+    drop_strats_acc = []
     for raw in payloads:
         p = normalize_payload(raw)
         if "player" in p:
@@ -3166,6 +3302,8 @@ def merge_payloads(payloads):
                         dst[mk] = round(float(dst[mk]) * float(mv), 2)
                     else:
                         dst[mk] = mv
+        if "drop_strats" in p:
+            drop_strats_acc = list(p["drop_strats"])
 
     md = mech_diff(mech_acc)
     if md:
@@ -3192,6 +3330,10 @@ def merge_payloads(payloads):
         wm2 = cps.clean_weapon_mods(weapon_mods_acc)
         if wm2:
             out["weapon_mods"] = wm2
+    if drop_strats_acc and (mech_acc.get("drop_on") or mods_acc.get("drop_on")):
+        ds2 = clean_drop_strats(drop_strats_acc)
+        if ds2:
+            out["drop_strats"] = ds2
     return out
 
 
@@ -3219,7 +3361,10 @@ OFFICIAL_SPECS = [
      {"mechanics": {"boss_on": True}}, ("event", "boss_invasion")),
     ("off_better_gear_balance", "更好的战备平衡", "重做武器/载具/炮台/战备与天赋，新增 6 项专属天赋", 1,
      {"mods": {"better_gear_balance": True}}, None),
+    ("off_better_enemy_balance", "更好的怪物平衡", "多人敌军提速、军团扔雷、光能加血与三族 N12+ 精锐巡逻", 3,
+     {"mods": {"better_enemy_balance": True}}, None),
 ]
+DEFAULT_ENABLED_OFFICIAL_IDS = {"off_better_gear_balance", "off_better_enemy_balance"}
 RETIRED_OFFICIAL_IDS = {"off_saber", "off_blackout"}
 OFFICIAL_IDS = {row[0] for row in OFFICIAL_SPECS}
 OFFICIAL_BY_ID = {row[0]: row for row in OFFICIAL_SPECS}
@@ -3271,7 +3416,8 @@ def _legacy_enabled_from_play():
 
 def ensure_official_cards(path=None, migrate_play=True, write=True):
     """首次升级时生成官方卡并一次性把 play.txt 旧内置玩法迁到官方卡（保留备份；不碰 split 与 better_loadout）；
-    后续版本新增的官方卡会按 official_seen 增量补入一次（用户主动删除过的不再强加）。"""
+    后续版本新增的官方卡会按 official_seen 增量补入一次（用户主动删除过的不再强加）；
+    DEFAULT_ENABLED_OFFICIAL_IDS 在首次初始化或首次补发时默认开启。"""
     fp = Path(path) if path else FILE
     raw = None
     try:
@@ -3285,14 +3431,17 @@ def ensure_official_cards(path=None, migrate_play=True, write=True):
         seen_officials = raw.get("official_seen")
         if not isinstance(seen_officials, list):
             # 老版本尚无 official_seen：视原官方卡已发放过，仅补发后续新增官方卡
-            seen_set = set(OFFICIAL_IDS) - {"off_better_gear_balance"}
+            seen_set = set(OFFICIAL_IDS) - {"off_better_gear_balance", "off_better_enemy_balance"}
         else:
             seen_set = set(seen_officials)
         missing_new = [oid for oid, *_ in OFFICIAL_SPECS if oid not in seen_set]
         if not missing_new and not removed_retired:
             return cleaned, False
         existing_ids = {it["id"] for it in cleaned}
-        add_cards = [c for c in official_cards() if c["id"] in missing_new and c["id"] not in existing_ids]
+        add_cards = [
+            c for c in official_cards(DEFAULT_ENABLED_OFFICIAL_IDS)
+            if c["id"] in missing_new and c["id"] not in existing_ids
+        ]
         if add_cards:
             officials = [it for it in cleaned if it.get("id") in OFFICIAL_IDS]
             customs = [it for it in cleaned if it.get("id") not in OFFICIAL_IDS]
@@ -3309,10 +3458,11 @@ def ensure_official_cards(path=None, migrate_play=True, write=True):
         return merged, bool(add_cards or removed_retired)
 
     existing = load_library(fp)
-    on_ids = set()
+    on_ids = set(DEFAULT_ENABLED_OFFICIAL_IDS)
     cfg = None
     if migrate_play and path is None:
-        cfg, on_ids = _legacy_enabled_from_play()
+        cfg, legacy_on = _legacy_enabled_from_play()
+        on_ids |= legacy_on
 
     cards = official_cards(on_ids)
     seen = {c["id"] for c in cards}

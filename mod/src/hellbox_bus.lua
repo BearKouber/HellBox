@@ -8,8 +8,13 @@ do
 
 	B.version = 1
 	B._contribs = B._contribs or { speed = {}, damage = {}, hp = {} }
+	B._contrib_list = B._contrib_list or { speed = {}, damage = {}, hp = {} }
+	B._dmg_obs_gates = B._dmg_obs_gates or {}
+	B._dmg_obs_list = B._dmg_obs_list or {}
 	B._err_counts = B._err_counts or {}
 	B._hud_providers = B._hud_providers or {}
+	B._hud_ordered = B._hud_ordered or {}
+	B._hud_dirty = true
 	B._timers = B._timers or {}
 	B._tick_cbs = B._tick_cbs or {}
 	B._tick_order = B._tick_order or {}
@@ -246,6 +251,18 @@ do
 		return out
 	end
 
+	local function rebuild_contrib_list(bus)
+		local bucket = B._contribs[bus]
+		local list = {}
+		if type(bucket) == "table" then
+			for _, c in pairs(bucket) do
+				list[#list + 1] = c
+			end
+		end
+		B._contrib_list[bus] = list
+		return list
+	end
+
 	-- ============================================================ 贡献者注册与聚合
 	function B.add(bus, id, fn, active_fn)
 		local bucket = B._contribs[bus]
@@ -257,6 +274,7 @@ do
 			fn = fn,
 			active_fn = type(active_fn) == "function" and active_fn or nil,
 		}
+		rebuild_contrib_list(bus)
 		if bus == "hp" then
 			B._hp_scan_acc = 1.0
 		end
@@ -267,6 +285,7 @@ do
 		local bucket = B._contribs[bus]
 		if type(bucket) ~= "table" or id == nil then return false end
 		bucket[id] = nil
+		rebuild_contrib_list(bus)
 		if bus == "hp" then
 			B._hp_scan_acc = 1.0
 		end
@@ -274,20 +293,17 @@ do
 	end
 
 	local function contrib_is_active(bus, id, c)
-		if not c.active_fn then return true end
-		local ok, act = pcall(c.active_fn)
-		if not ok then
-			log_limited(bus .. ":act:" .. tostring(id), act)
-			return true
-		end
-		return act ~= false
+		local afn = c.active_fn
+		if not afn then return true end
+		return afn() ~= false
 	end
 
 	local function any_contrib_active(bus)
-		local bucket = B._contribs[bus]
-		if type(bucket) ~= "table" then return false end
-		for id, c in pairs(bucket) do
-			if contrib_is_active(bus, id, c) then
+		local list = B._contrib_list[bus]
+		if not list then return false end
+		for i = 1, #list do
+			local c = list[i]
+			if contrib_is_active(bus, c.id, c) then
 				return true
 			end
 		end
@@ -295,15 +311,16 @@ do
 	end
 
 	local function eval_bus(bus, allow_zero, lo, hi, ...)
-		local bucket = B._contribs[bus]
-		if type(bucket) ~= "table" then return 1.0 end
+		local list = B._contrib_list[bus]
+		if not list or #list == 0 then return 1.0 end
 		local total = 1.0
 		local has_zero = false
-		for id, c in pairs(bucket) do
-			if contrib_is_active(bus, id, c) then
+		for i = 1, #list do
+			local c = list[i]
+			if contrib_is_active(bus, c.id, c) then
 				local ok, v = pcall(c.fn, ...)
 				if not ok then
-					log_limited(bus .. ":" .. tostring(id), v)
+					log_limited(bus .. ":" .. tostring(c.id), v)
 				elseif is_finite_num(v) and (allow_zero and v >= 0 or v > 0) then
 					if v == 0 then
 						has_zero = true
@@ -628,6 +645,11 @@ do
 	end
 
 	-- ============================================================ 3.5 局内 HUD 顶栏统一排布
+	local function hud_provider_cmp(a, b)
+		if a.order ~= b.order then return a.order < b.order end
+		return tostring(a.id) < tostring(b.id)
+	end
+
 	function B.hud_add(id, order, fn)
 		if id == nil or type(fn) ~= "function" then return false end
 		B._hud_providers[id] = {
@@ -635,41 +657,51 @@ do
 			order = tonumber(order) or 500,
 			fn = fn,
 		}
+		B._hud_dirty = true
 		return true
 	end
 
 	function B.hud_remove(id)
 		if id == nil then return false end
 		B._hud_providers[id] = nil
+		B._hud_dirty = true
 		return true
 	end
 
+	local hud_lines_buf = {}
+
 	local function draw_unified_hud(state, hd_gui, hdt)
 		if not state or not hd_gui then return end
-		local ordered = {}
-		for _, p in pairs(B._hud_providers) do
-			ordered[#ordered + 1] = p
+		local ordered = B._hud_ordered
+		if B._hud_dirty then
+			ordered = {}
+			for _, p in pairs(B._hud_providers) do
+				ordered[#ordered + 1] = p
+			end
+			table.sort(ordered, hud_provider_cmp)
+			B._hud_ordered = ordered
+			B._hud_dirty = false
 		end
-		if #ordered == 0 then return end
-		table.sort(ordered, function(a, b)
-			if a.order ~= b.order then return a.order < b.order end
-			return tostring(a.id) < tostring(b.id)
-		end)
+		local n_prov = #ordered
+		if n_prov == 0 then return end
 		local now = now_sec()
-		local lines = {}
-		for _, p in ipairs(ordered) do
+		local n_lines = 0
+		for i = 1, n_prov do
+			local p = ordered[i]
 			local ok, res = pcall(p.fn, state, now)
 			if not ok then
 				log_limited("hud:" .. tostring(p.id), res)
 			elseif type(res) == "table" then
-				for _, item in ipairs(res) do
+				for j = 1, #res do
+					local item = res[j]
 					if type(item) == "table" and item[1] ~= nil then
-						lines[#lines + 1] = item
+						n_lines = n_lines + 1
+						hud_lines_buf[n_lines] = item
 					end
 				end
 			end
 		end
-		if #lines == 0 then return end
+		if n_lines == 0 then return end
 
 		local prev_font = hd_gui.current_font
 		hd_gui:move(Vector3.zero())
@@ -677,7 +709,9 @@ do
 		pcall(hd_gui.set_current_font, hd_gui, "body")
 		local scale_user = hd_gui.ui_scale_user or 1
 		-- Bitsquid 坐标系 y=0 在屏幕底部，放在左下角玩家 HUD 上方（160px 起向上排）
-		for i, item in ipairs(lines) do
+		for i = 1, n_lines do
+			local item = hud_lines_buf[i]
+			hud_lines_buf[i] = nil
 			local y = (160 + (i - 1) * 24) / scale_user
 			pcall(hd_gui.text, hd_gui, item[1], Vector3(26, y, 2), item[2])
 		end
@@ -877,14 +911,46 @@ do
 		end
 	end
 
+	function B.add_dmg_observer_gate(id, fn)
+		if id == nil then return false end
+		B._dmg_obs_gates[id] = type(fn) == "function" and fn or nil
+		local list = {}
+		for _, g in pairs(B._dmg_obs_gates) do
+			list[#list + 1] = g
+		end
+		B._dmg_obs_list = list
+		return true
+	end
+
+	local function need_dmg_stack()
+		if any_contrib_active("damage") then return true end
+		local obs = B._dmg_obs_list
+		for i = 1, #obs do
+			if obs[i]() == true then return true end
+		end
+		return false
+	end
+
 	local dmg_pool = {}
+
+	local function finish_dmg_entry(stack, depth, slot, ok, ...)
+		slot.victim = nil
+		slot.data = nil
+		slot.comp = nil
+		slot.state = nil
+		stack[depth] = nil
+		if not ok then
+			error((...), 0)
+		end
+		return ...
+	end
 
 	local function wrap_dmg_entry(cls, method, mark, comp_name, label)
 		if type(cls) ~= "table" or type(cls[method]) ~= "function" then return false end
 		if rawget(cls, mark) then return true end
 		local orig = cls[method]
 		cls[method] = function(self, unit, ctx, cmd, data, ...)
-			if cmd ~= "do_damage" or type(data) ~= "table" then
+			if cmd ~= "do_damage" or type(data) ~= "table" or not need_dmg_stack() then
 				return orig(self, unit, ctx, cmd, data, ...)
 			end
 			local stack = B._dmg_stack
@@ -899,16 +965,7 @@ do
 			slot.comp = comp_name
 			slot.state = current_game_state()
 			stack[depth] = slot
-			local r = { pcall(orig, self, unit, ctx, cmd, data, ...) }
-			slot.victim = nil
-			slot.data = nil
-			slot.comp = nil
-			slot.state = nil
-			stack[depth] = nil
-			if not r[1] then
-				error(r[2], 0)
-			end
-			return unpack(r, 2, table.maxn(r))
+			return finish_dmg_entry(stack, depth, slot, pcall(orig, self, unit, ctx, cmd, data, ...))
 		end
 		cls[mark] = true
 		bus_log("装上了：" .. label, "INFO")
@@ -936,8 +993,9 @@ do
 		if not ok then error((...), 0) end
 		return ...
 	end
-	local function finish_anim_clamp(ms, orig_spd, ...)
+	local function finish_anim_pcall(ms, orig_spd, ok, ...)
 		ms.move_speed = orig_spd
+		if not ok then error((...), 0) end
 		return ...
 	end
 
@@ -982,12 +1040,7 @@ do
 						if ms.move_speed > sprint_max then
 							local orig_spd = ms.move_speed
 							ms.move_speed = sprint_max
-							local r = { pcall(orig_anim, self, unit, ctx, dt, ...) }
-							ms.move_speed = orig_spd
-							if not r[1] then
-								error(r[2], 0)
-							end
-							return unpack(r, 2, table.maxn(r))
+							return finish_anim_pcall(ms, orig_spd, pcall(orig_anim, self, unit, ctx, dt, ...))
 						end
 					end
 					return orig_anim(self, unit, ctx, dt, ...)
@@ -1036,22 +1089,20 @@ do
 			if type(sc.calculate_damage) == "function" and not rawget(sc, "_hb_bus_calc") then
 				local orig_calc = sc.calculate_damage
 				sc.calculate_damage = function(unit, ...)
-					local r = { orig_calc(unit, ...) }
-					local dmg = r[1]
+					local dmg, broken, r3, r4 = orig_calc(unit, ...)
 					local stack = B._dmg_stack
 					local top = stack[#stack]
 					if top and top.comp == "shield" and top.victim == unit and type(dmg) == "number" and dmg > 0 then
 						local mult = B.damage_mult(top.state, unit, top.data, "shield")
 						if math.abs(mult - 1.0) > 1e-6 then
 							dmg = dmg * mult
-							r[1] = dmg
 							local ss = aux_state(unit, "shield") or get_shield_state(top.state, unit)
 							if type(ss) == "table" and type(ss.shieldpoints) == "number" then
-								r[2] = (ss.shieldpoints - dmg <= 0)
+								broken = (ss.shieldpoints - dmg <= 0)
 							end
 						end
 					end
-					return unpack(r, 1, table.maxn(r))
+					return dmg, broken, r3, r4
 				end
 				sc._hb_bus_calc = true
 				bus_log("装上了：ShieldComponent.calculate_damage", "INFO")

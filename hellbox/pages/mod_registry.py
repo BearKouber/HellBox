@@ -140,6 +140,19 @@ FEATURE_CARDS = [
 
     # ==================== 6. 敌军生态 ====================
     # 原 enemy_mutations (400..403) 与 enemy_death_chaos (404..407) 已并入控件 K17
+    {
+        "id": "better_enemy_balance",
+        "master": "better_enemy_balance",
+        "cat": "enemy",
+        "sub": "敌军与三族巡逻平衡增强",
+        "title": "更好的怪物平衡",
+        "desc": "多人敌军提速、军团士兵精准扔雷、光能加血，以及三族 N12～N15 巡逻队附加 1+0～1+3 精锐编组（自动防卡重甲）。",
+        "scope": "self",
+        "tags": "guaiwu dijun pingheng better enemy patrol 怪物 敌军 平衡 巡逻 指挥官 巨型者 屠夫 幻光大师 光弃者",
+        "params": [
+            (1901, "better_enemy_balance", "bool", False, "开启更好的怪物平衡", None, "多人(≥2人)全敌军移速 +25%、带盾军团士兵精准远投、光能全员血量 +25%，并在 N12～N15 普通关卡为三族巡逻队并行附加精锐头目与 0～3 名护卫（协同抬高上限且警报期让路，不影响重甲刷新）。"),
+        ],
+    },
 
     # ==================== 7. 出怪与任务 ====================
     # 原 obj_garrison (500..503) 与 mission_pacing (513..519) 已并入控件 K19 / K20 / K21

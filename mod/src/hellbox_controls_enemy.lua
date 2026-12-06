@@ -178,8 +178,14 @@ do
 		if type(ea) ~= "table" or type(ea.go_id) ~= "function" then
 			return nil
 		end
-		local ok, id = pcall(ea.go_id, u)
-		if ok and C.is_finite(id) and id >= 0 and id % 1 == 0 then
+		local id
+		if type(u) == "userdata" then
+			id = ea.go_id(u)
+		else
+			local ok, res = pcall(ea.go_id, u)
+			if ok then id = res end
+		end
+		if C.is_finite(id) and id >= 0 and id % 1 == 0 then
 			return id
 		end
 		return nil
@@ -189,9 +195,16 @@ do
 		if not u then return false end
 		local ea = rawget(_G, "EntityAux")
 		if type(ea) == "table" and type(ea.owned) == "function" then
-			local ok, yes = pcall(ea.owned, u)
-			if ok and yes ~= nil then
-				return yes == true
+			if type(u) == "userdata" then
+				local yes = ea.owned(u)
+				if yes ~= nil then
+					return yes == true
+				end
+			else
+				local ok, yes = pcall(ea.owned, u)
+				if ok and yes ~= nil then
+					return yes == true
+				end
 			end
 		end
 		return C.comp_master_state(state, "enemy", u) ~= nil
@@ -381,17 +394,13 @@ do
 	end
 
 	C.any_enemy_speed_active = function()
-		for i = 1, #C._enemy_speed_order do
-			local id = C._enemy_speed_order[i]
-			local item = C._enemy_speed_contribs[id]
+		local order = C._enemy_speed_order
+		local contribs = C._enemy_speed_contribs
+		for i = 1, #order do
+			local item = contribs[order[i]]
 			if type(item) == "table" and type(item.fn) == "function" then
-				if not item.active_fn then
-					return true
-				end
-				local ok, yes = pcall(item.active_fn)
-				if not ok then
-					C.log_limited("enemy_speed_act:" .. tostring(id), yes)
-				elseif yes == true then
+				local afn = item.active_fn
+				if not afn or afn() == true then
 					return true
 				end
 			end
@@ -401,16 +410,14 @@ do
 
 	C.eval_enemy_speed = function(state, unit)
 		local total = 1.0
-		for i = 1, #C._enemy_speed_order do
-			local id = C._enemy_speed_order[i]
-			local item = C._enemy_speed_contribs[id]
+		local order = C._enemy_speed_order
+		local contribs = C._enemy_speed_contribs
+		for i = 1, #order do
+			local id = order[i]
+			local item = contribs[id]
 			if type(item) == "table" and type(item.fn) == "function" then
-				local active = true
-				if item.active_fn then
-					local ok_a, yes = pcall(item.active_fn)
-					active = ok_a and yes == true
-				end
-				if active then
+				local afn = item.active_fn
+				if not afn or afn() == true then
 					local ok, v = pcall(item.fn, state, unit)
 					if not ok then
 						C.log_limited("enemy_speed:" .. tostring(id), v)
@@ -425,6 +432,17 @@ do
 
 	-- 原版依据：lua__components__enemy_component.lua:863, 945
 	-- EnemyComponent.update_masters(self, entities, dt) -> EnemyHelper.calculate_movement(state.enemy_helper, dir, wanted_speed * slow_mult, ...)
+	local active_eh_mults = {}
+	local active_eh_orig = nil
+	local function eh_calc_wrapped(helper, wanted_dir, wanted_speed, ...)
+		local m = active_eh_mults[helper]
+		if m ~= nil and type(wanted_speed) == "number" then
+			wanted_speed = wanted_speed * m
+		end
+		return active_eh_orig(helper, wanted_dir, wanted_speed, ...)
+	end
+	local eh_override_box = { calculate_movement = eh_calc_wrapped }
+
 	C._wrap_enemy_speed = function(ec)
 		if type(ec) ~= "table" or type(ec.update_masters) ~= "function" or rawget(ec, "_hb_ctl_enemy_speed") then
 			return false
@@ -439,7 +457,8 @@ do
 				return orig(self, entities, dt, ...)
 			end
 			local state = C.current_game_state()
-			local helper_mults = nil
+			local has_any = false
+			for k in pairs(active_eh_mults) do active_eh_mults[k] = nil end
 			for unit, ctx in pairs(entities) do
 				if C.unit_alive(unit) and C.enemy_is_owned(state, unit) then
 					local st = type(ctx) == "table" and ctx.state or nil
@@ -447,24 +466,24 @@ do
 					if helper ~= nil then
 						local m = C.eval_enemy_speed(state, unit)
 						if math.abs(m - 1.0) > 1e-4 then
-							if not helper_mults then helper_mults = {} end
-							helper_mults[helper] = m
+							active_eh_mults[helper] = m
+							has_any = true
 						end
 					end
 				end
 			end
-			if not helper_mults then
+			if not has_any then
 				return orig(self, entities, dt, ...)
 			end
-			local orig_calc = eh.calculate_movement
-			local wrapped_calc = function(helper, wanted_dir, wanted_speed, ...)
-				local m = helper_mults[helper]
-				if m ~= nil and type(wanted_speed) == "number" then
-					wanted_speed = wanted_speed * m
-				end
-				return orig_calc(helper, wanted_dir, wanted_speed, ...)
+			local prev_orig = active_eh_orig
+			active_eh_orig = eh.calculate_movement
+			local function restore_eh(ok, ...)
+				active_eh_orig = prev_orig
+				for k in pairs(active_eh_mults) do active_eh_mults[k] = nil end
+				if not ok then error((...), 0) end
+				return ...
 			end
-			return C.with_overrides(eh, { calculate_movement = wrapped_calc }, orig, self, entities, dt, ...)
+			return restore_eh(pcall(C.with_overrides, eh, eh_override_box, orig, self, entities, dt, ...))
 		end
 		ec._hb_ctl_enemy_speed = true
 		C.log("装上了：EnemyComponent.update_masters (enemy_speed)", "INFO")
@@ -543,46 +562,38 @@ do
 	end
 
 	C.enemy_scan_active = function()
-		for i = 1, #C._enemy_scan_gate_order do
-			local id = C._enemy_scan_gate_order[i]
-			local fn = C._enemy_scan_gates[id]
-			if type(fn) == "function" then
-				local ok, yes = pcall(fn)
-				if not ok then
-					C.log_limited("enemy_scan_gate:" .. tostring(id), yes)
-				elseif yes == true then
+		local gorder = C._enemy_scan_gate_order
+		local gates = C._enemy_scan_gates
+		for i = 1, #gorder do
+			local fn = gates[gorder[i]]
+			if type(fn) == "function" and fn() == true then
+				return true
+			end
+		end
+		local dorder = C._enemy_dead_order
+		local dcbs = C._enemy_dead_cbs
+		local dact = C._enemy_dead_active
+		for i = 1, #dorder do
+			local id = dorder[i]
+			if type(dcbs[id]) == "function" then
+				local afn = dact[id]
+				if type(afn) == "function" then
+					if afn() == true then return true end
+				elseif gates[id] == nil then
 					return true
 				end
 			end
 		end
-		for i = 1, #C._enemy_dead_order do
-			local id = C._enemy_dead_order[i]
-			if type(C._enemy_dead_cbs[id]) == "function" then
-				local afn = C._enemy_dead_active[id]
+		local sorder = C._enemy_spawn_order
+		local scbs = C._enemy_spawn_cbs
+		local sact = C._enemy_spawn_active
+		for i = 1, #sorder do
+			local id = sorder[i]
+			if type(scbs[id]) == "function" then
+				local afn = sact[id]
 				if type(afn) == "function" then
-					local ok, yes = pcall(afn)
-					if not ok then
-						C.log_limited("enemy_dead_act:" .. tostring(id), yes)
-					elseif yes == true then
-						return true
-					end
-				elseif C._enemy_scan_gates[id] == nil then
-					return true
-				end
-			end
-		end
-		for i = 1, #C._enemy_spawn_order do
-			local id = C._enemy_spawn_order[i]
-			if type(C._enemy_spawn_cbs[id]) == "function" then
-				local afn = C._enemy_spawn_active[id]
-				if type(afn) == "function" then
-					local ok, yes = pcall(afn)
-					if not ok then
-						C.log_limited("enemy_spawn_act:" .. tostring(id), yes)
-					elseif yes == true then
-						return true
-					end
-				elseif C._enemy_scan_gates[id] == nil then
+					if afn() == true then return true end
+				elseif gates[id] == nil then
 					return true
 				end
 			end
@@ -590,16 +601,27 @@ do
 		return false
 	end
 
-	C._read_unit_pos_tbl = function(unit)
+	C._read_unit_pos_tbl = function(unit, reuse)
 		local U = rawget(_G, "Unit")
 		if not unit or type(U) ~= "table" or type(U.world_position) ~= "function" then
 			return nil
 		end
-		local ok, p = pcall(U.world_position, unit, 0)
-		if ok and p ~= nil then
+		local p
+		if type(unit) == "userdata" then
+			p = U.world_position(unit, 0)
+		else
+			local ok, res = pcall(U.world_position, unit, 0)
+			if ok then p = res end
+		end
+		if p ~= nil then
 			local x, y, z = p.x, p.y, p.z
 			if type(x) == "number" and type(y) == "number" then
-				return { x = x, y = y, z = type(z) == "number" and z or 0 }
+				local zv = type(z) == "number" and z or 0
+				if type(reuse) == "table" then
+					reuse.x, reuse.y, reuse.z = x, y, zv
+					return reuse
+				end
+				return { x = x, y = y, z = zv }
 			end
 		end
 		return nil
@@ -695,14 +717,30 @@ do
 		end
 
 		local now = C.now_sec()
-		local seen = {}
+		local gen = (C._enemy_scan_gen or 0) + 1
+		C._enemy_scan_gen = gen
+		local groups = em.component_name_to_contexts
+		local hgrp = type(groups) == "table" and groups.health or nil
+		local h_masters = type(hgrp) == "table" and hgrp.master or nil
+		local h_slaves = type(hgrp) == "table" and hgrp.slave or nil
+		local track = C._enemy_track
 
 		for unit in pairs(slaves) do
 			if unit then
-				seen[unit] = true
 				local alive_u = C.unit_alive(unit)
-				local s_hs = C.health_slave_state(state, unit)
-				local m_hs = C.health_master_state(state, unit)
+				local s_hs, m_hs
+				if h_slaves then
+					local sc = h_slaves[unit]
+					s_hs = (type(sc) == "table" and type(sc.state) == "table") and sc.state or nil
+				else
+					s_hs = C.health_slave_state(state, unit)
+				end
+				if h_masters then
+					local mc = h_masters[unit]
+					m_hs = (type(mc) == "table" and type(mc.state) == "table") and mc.state or nil
+				else
+					m_hs = C.health_master_state(state, unit)
+				end
 				local hs = s_hs or m_hs
 				local hp = (type(m_hs) == "table" and tonumber(m_hs.hitpoints_real))
 					or (type(hs) == "table" and (tonumber(hs.hitpoints) or tonumber(hs.hitpoints_real)))
@@ -714,16 +752,15 @@ do
 					or (hp ~= nil and hp <= cons)
 
 				local go_id = C.enemy_go_id(unit)
-				local rec = C._enemy_track[unit]
+				local rec = track[unit]
 
 				-- 句柄复用了不同的网络对象号：按新单位重建记录
 				if type(rec) == "table" and rec.go_id ~= nil and go_id ~= nil and rec.go_id ~= go_id then
 					rec = nil
 				end
 
-				local pos = alive_u and C._read_unit_pos_tbl(unit) or nil
-
 				if not rec then
+					local pos = alive_u and C._read_unit_pos_tbl(unit) or nil
 					-- C-0：_build_enemy_info 仅在第一次见到该单位时算一次，存入 rec.info
 					local info = C._build_enemy_info(state, unit)
 					if not is_dead then
@@ -735,35 +772,43 @@ do
 							last_hp = hp,
 							cons = cons,
 							last_seen = now,
+							scan_gen = gen,
 							info = info,
 							go_id = go_id,
 						}
-						C._enemy_track[unit] = rec
+						track[unit] = rec
 						if not just_enabled then
 							C._fire_enemy_spawned(state, unit, info)
 						end
 					else
-						C._enemy_track[unit] = {
+						track[unit] = {
 							alive = false,
 							dead_fired = true,
 							preexisting = just_enabled and true or nil,
 							pos = pos,
 							last_hp = hp,
 							last_seen = now,
+							scan_gen = gen,
 							info = info,
 							go_id = go_id,
 						}
 					end
 				else
 					rec.last_seen = now
+					rec.scan_gen = gen
 					if go_id ~= nil then rec.go_id = go_id end
 					if not is_dead then
-						if pos then rec.pos = pos end
+						if alive_u then
+							local p = C._read_unit_pos_tbl(unit, rec.pos)
+							if p then rec.pos = p end
+						end
 						if hp ~= nil then rec.last_hp = hp end
 						rec.cons = cons
 					elseif rec.alive and not rec.dead_fired then
 						rec.alive = false
 						rec.dead_fired = true
+						local pos = alive_u and C._read_unit_pos_tbl(unit, rec.pos) or rec.pos
+						if pos then rec.pos = pos end
 						-- C-0：死亡时复用 rec.info，仅刷新 owned（防中途迁移变更）
 						local info = rec.info
 						if type(info) == "table" then
@@ -774,8 +819,7 @@ do
 							info = C._build_enemy_info(state, unit)
 							rec.info = info
 						end
-						local dpos = pos or rec.pos
-						C._fire_enemy_dead(state, unit, dpos, info)
+						C._fire_enemy_dead(state, unit, rec.pos, info)
 					end
 				end
 			end
@@ -783,8 +827,8 @@ do
 
 		-- 本帧从实体表消失的单位：若消失前最后看到是活的且血 <= 0，补发一次死亡；清理已过期条目
 		local to_drop = nil
-		for unit, rec in pairs(C._enemy_track) do
-			if not seen[unit] then
+		for unit, rec in pairs(track) do
+			if rec.scan_gen ~= gen then
 				if rec.alive and not rec.dead_fired then
 					local hp_zero = (type(rec.last_hp) == "number" and rec.last_hp <= (rec.cons or 0))
 					if hp_zero then
@@ -810,7 +854,7 @@ do
 		end
 		if to_drop then
 			for i = 1, #to_drop do
-				C._enemy_track[to_drop[i]] = nil
+				track[to_drop[i]] = nil
 			end
 		end
 	end
@@ -1960,7 +2004,12 @@ do
 			if C._enemy_layer_acc >= 0.5 then C._enemy_layer_acc = 0 end
 			pcall(C.sync_enemy_layer)
 		end
-		pcall(C.scan_enemies, state)
+		-- 20Hz 节流扫描敌军（120 FPS 下省 6 倍扫描，同时 50ms 响应不影响死亡/生成事件）
+		C._enemy_scan_acc = (C._enemy_scan_acc or 0.05) + dtv
+		if C._enemy_scan_acc >= 0.05 or dtv == 0 then
+			C._enemy_scan_acc = 0
+			pcall(C.scan_enemies, state)
+		end
 		local now = C.now_sec()
 		C._k16_rt_dt = (C._k16_rt_dt or 0) + dtv
 		C._k16_rt_acc = (C._k16_rt_acc or 0.25) + dtv

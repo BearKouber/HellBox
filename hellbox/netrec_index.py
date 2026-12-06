@@ -369,6 +369,24 @@ def required_slots_for_match(rec: NrecMeta | None, row: dict | None = None) -> i
     return max(1, need)
 
 
+def can_hot_enable_eight(
+    rec: NrecMeta | None,
+    row: dict | None = None,
+    *,
+    eight_on: bool,
+    script_status: str | None,
+    out_stale: bool = False,
+) -> bool:
+    """仅因多人模式开关未开而被拦、且多人核心已就绪，可通过热切换直接开启并播放。"""
+    need = required_slots_for_match(rec, row)
+    return (
+        need > VANILLA_MAX_PLAYERS
+        and not eight_on
+        and script_status == "on"
+        and not out_stale
+    )
+
+
 def check_replay_capacity(
     rec: NrecMeta | None,
     row: dict | None = None,
@@ -389,20 +407,6 @@ def check_replay_capacity(
     if need <= VANILLA_MAX_PLAYERS:
         return True, "", ""
 
-    if not eight_on:
-        return (
-            False,
-            T(
-                "这局录像有 {0} 个玩家位置，但现在是 4 人模式，直接播会闪退。\n\n"
-                "怎么解决：\n"
-                "1. 先关闭游戏；\n"
-                "2. 到「联机」页打开「13 人房间」；\n"
-                "3. 打开游戏后再点回放。",
-                need,
-            ),
-            T("这局需要 {0} 人位置，需先开启「13 人房间」", need),
-        )
-
     if script_status is None:
         return (
             False,
@@ -422,13 +426,21 @@ def check_replay_capacity(
         )
 
     if script_status == "off":
-        return (
-            False,
-            T(
+        if eight_on:
+            msg = T(
                 "这局录像有 {0} 个玩家位置，你虽然开了「13 人房间」开关，但「核心」还没开，游戏现在还是 4 人原版，直接播会闪退。\n\n"
                 "请先关闭游戏，在「关于」页打开「核心」装好 13 人版，再重新开游戏点回放。",
                 need,
-            ),
+            )
+        else:
+            msg = T(
+                "这局录像有 {0} 个玩家位置，但「核心」还没开，游戏现在还是 4 人原版，直接播会闪退。\n\n"
+                "请先关闭游戏，打开「核心」并开启「13 人房间」后再点回放。",
+                need,
+            )
+        return (
+            False,
+            msg,
             T("这局需要 {0} 人位置，请先打开「核心」", need),
         )
 
@@ -441,6 +453,17 @@ def check_replay_capacity(
                 need,
             ),
             T("这局需要 {0} 人位置，多人核心尚未生效", need),
+        )
+
+    if not eight_on:
+        return (
+            False,
+            T(
+                "当前未开启多人模式（「13 人房间」），这局录像有 {0} 个玩家位置，需要开启多人模式后才能观看多人回放。\n\n"
+                "是否现在开启多人模式并观看回放？",
+                need,
+            ),
+            T("这局需要 {0} 人位置，需先开启「13 人房间」", need),
         )
 
     return True, "", ""

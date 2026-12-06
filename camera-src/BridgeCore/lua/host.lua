@@ -7,7 +7,7 @@ return function()
         return existing
     end
     local native_update = assert(rawget(_G, "update"), "missing_game_update")
-    local host = {abi=1, modules={}, order={}, resources={}, errors={}}
+    local host = {abi=1, modules={}, order={}, _snap={}, resources={}, errors={}}
     function host:register(id, callbacks)
         assert(type(id)=="string" and id:match("^[a-z][a-z0-9_]*$"), "invalid_module_id")
         assert(not self.modules[id], "duplicate_bridge_module:"..id)
@@ -18,6 +18,7 @@ return function()
         self.modules[id] = callbacks
         self.order[#self.order+1] = id
         table.sort(self.order)
+        self._snap = {unpack(self.order)}
     end
     -- Future modules must claim shared hook sites before replacing a game method.
     -- A claim is an exclusivity check, not a substitute for restoration.
@@ -33,9 +34,10 @@ return function()
         return false
     end
     local function phase(name, dt, order)
-        for _, id in ipairs(order) do
+        for i = 1, #order do
+            local id = order[i]
             local module=host.modules[id]
-            local callback=module[name]
+            local callback=module and module[name]
             if callback then
                 local ok,problem=pcall(callback,dt)
                 if not ok then
@@ -46,7 +48,7 @@ return function()
         end
     end
     host.dispatch=function(dt)
-        local order={unpack(host.order)}
+        local order=host._snap
         phase("pre",dt,order)
         -- Do not swallow engine failures or update the native simulation twice.
         native_update(dt)

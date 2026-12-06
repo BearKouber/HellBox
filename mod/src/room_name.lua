@@ -379,6 +379,29 @@ do
 
 	local name_file_timer = 0
 
+	local function read_shared_names()
+		local sh = rawget(_G, "_hb_names_shared")
+		local app = rawget(_G, "Application")
+		local now = (type(app) == "table" and type(app.time_since_launch) == "function" and app.time_since_launch()) or os.clock()
+		if type(sh) == "table" and sh.text ~= nil and (now - (sh.t or -10)) < 2.0 then
+			return sh.text
+		end
+		local appdata = os.getenv and os.getenv("APPDATA")
+		local f = appdata and io and io.open and io.open(appdata .. "/Arrowhead/Helldivers/hellbox/names.txt", "rb")
+		if not f then
+			return nil
+		end
+		local text = f:read("*a") or ""
+		f:close()
+		if type(sh) ~= "table" then
+			sh = {}
+			rawset(_G, "_hb_names_shared", sh)
+		end
+		sh.t = now
+		sh.text = text
+		return text
+	end
+
 	local function read_name_file(dt)
 		name_file_timer = name_file_timer - (dt or 0)
 
@@ -386,18 +409,13 @@ do
 			return
 		end
 
-		name_file_timer = 0.8
+		name_file_timer = 2.0
 
-		local appdata = os.getenv and os.getenv("APPDATA")
-		local f = appdata and io and io.open and io.open(appdata .. "/Arrowhead/Helldivers/hellbox/names.txt", "rb")
+		local text = read_shared_names()
 
-		if not f then
+		if not text then
 			return
 		end
-
-		local text = f:read("*a") or ""
-
-		f:close()
 
 		if text == G.name_file_text or not text:match("^HBNAMES1") then
 			return
@@ -500,13 +518,19 @@ do
 
 	if type(wm) == "table" and type(wm.update) == "function" and wm.update ~= G.wrapped then
 		local orig = wm.update
+		local enforce_acc = 0.5
 
 		G.wrapped = function(self, dt, ...)
-			local ok, err = pcall(enforce, dt)
+			enforce_acc = enforce_acc + (type(dt) == "number" and dt or 0.016)
+			if enforce_acc >= 0.5 then
+				local step_dt = enforce_acc
+				enforce_acc = 0
+				local ok, err = pcall(enforce, step_dt)
 
-			if not ok then
-				G.errors = (G.errors or 0) + 1
-				G.last_error = err
+				if not ok then
+					G.errors = (G.errors or 0) + 1
+					G.last_error = err
+				end
 			end
 
 			return orig(self, dt, ...)

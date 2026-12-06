@@ -2183,6 +2183,7 @@ do
 		if not C._hooks_due or C._hooks_due("strat", dt) then
 			C.install_strat_hooks()
 		end
+		if C._idle_skip and C._idle_skip("strat") then return end
 		local dtv = (type(dt) == "number" and dt > 0) and dt or 0
 		C._strat_layer_acc = (C._strat_layer_acc or 0) + dtv
 		if C._strat_layer_acc >= 0.5 then

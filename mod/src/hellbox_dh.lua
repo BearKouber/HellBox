@@ -234,12 +234,11 @@ else
 		local orig = cls.draw_hud
 		-- draw_hud 除了 self 还有 11 个参数，各版本不一样，原样转发
 		cls.draw_hud = function(self, ...)
-			local count = select("#", ...)
-			local args = {...}
-			local result = orig(self, unpack(args, 1, count))
-			if on("dh_ping") then
-				pcall(draw_ping, self, args[4], args[9])
+			if not on("dh_ping") then
+				return orig(self, ...)
 			end
+			local result = orig(self, ...)
+			pcall(draw_ping, self, select(4, ...), select(9, ...))
 			return result
 		end
 		return true
@@ -414,15 +413,21 @@ else
 			return false
 		end
 		local orig_update = cls.update
+		local next_qol_sync = 0
 		cls.update = function(self, ...)
 			local result = orig_update(self, ...)
 			if on("dh_qol_fix") then
-				pcall(function()
-					local q = Application.user_setting("qol", "display_player_text")
-					if q ~= nil then
-						self.display_player_text = q
+				local t = Application and Application.time_since_launch and Application.time_since_launch() or 0
+				if t >= next_qol_sync then
+					next_qol_sync = t + 0.5
+					local us = Application and Application.user_setting
+					if type(us) == "function" then
+						local ok_q, q = pcall(us, "qol", "display_player_text")
+						if ok_q and q ~= nil then
+							self.display_player_text = q
+						end
 					end
-				end)
+				end
 			end
 			return result
 		end
