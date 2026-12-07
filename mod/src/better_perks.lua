@@ -749,11 +749,23 @@ do
 					minfo = minfo.special_attacks[st.special_attack]
 				end
 
-				if EntityAux.has_component(wielder, "character") then
-					local cst = EntityAux.state(wielder, "character")
+				local cst = nil
+				local prev_cst_emp = nil
+				local patched_cst_emp = false
 
-					if type(cst) == "table" and type(cst.extra_melee_power) == "number" then
-						st.extra_melee_power = math.max(cst.extra_melee_power, 100)
+				if EntityAux.has_component(wielder, "character") then
+					cst = EntityAux.state(wielder, "character")
+
+					if type(cst) == "table" then
+						local cur_emp = tonumber(cst.extra_melee_power) or 0
+						st.extra_melee_power = math.max(cur_emp, 100)
+						-- 远端客机在房主侧的从端 character.extra_melee_power 默认为 0（strong_arm_melee_upgrade 仅本机生效）；
+						-- 临时补齐至 100 再调原版 orig_ov，保证太刀等走 orig_ov 的近战在房主预测端同样按 +100 计算，调用后立即还原零残留
+						if cur_emp < 100 then
+							prev_cst_emp = cst.extra_melee_power
+							cst.extra_melee_power = 100
+							patched_cst_emp = true
+						end
 					end
 				end
 
@@ -764,7 +776,18 @@ do
 						and m_ctx.settings.weapon_info.attributes.sword == true)
 
 				if type(minfo) ~= "table" or minfo.hit_all or is_saber then
-					return orig_ov(self, ctx_pair, actors)
+					local r = { pcall(orig_ov, self, ctx_pair, actors) }
+					if patched_cst_emp and type(cst) == "table" then
+						cst.extra_melee_power = prev_cst_emp
+					end
+					if not r[1] then
+						error(r[2], 0)
+					end
+					return unpack(r, 2, table.maxn(r))
+				end
+
+				if patched_cst_emp and type(cst) == "table" then
+					cst.extra_melee_power = prev_cst_emp
 				end
 
 				if st.special_attack then

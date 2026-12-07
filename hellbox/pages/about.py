@@ -15,7 +15,6 @@ import ui
 import updater
 from pages import data_blocks as db
 from pages.base import Page
-from pages.record import UPLOAD_URL
 from PySide6.QtWidgets import QSizePolicy
 try:
     from i18n import T, tr
@@ -113,14 +112,9 @@ class AboutPage(Page):
         self.rec_var = ui.Var(netrec_index.is_recording_enabled())
         up.row("每局自动录像", ui.Toggle(None, self.rec_var, command=self._rec_flip),
                help="每局对局自动录成回放（游戏数据，不是视频），在「战绩」页点回放就能看。只保留最近 100 局，更早的连同战绩自动删掉。")
-        ubox = ui.Box(None, fill=ui.INSET, border=2, shadow=0, pad=(8, 3, 8, 3), vertical=False)
-        ubox.lay.addWidget(ui.ElideLabel(UPLOAD_URL, font=ui.f_mono(9), fg=ui.INK), 1)
-        ubox.setMinimumWidth(240)
-        ubox.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        up.row("上传地址", ubox, 8,
-               ui.Button(None, "复制地址", self._copy_upload_url, font=ui.f_zh(9, True), padx=9, pady=2, shadow=2), 6,
-               ui.Button(None, "打开上传页", self._open_upload, kind="primary", font=ui.f_zh(9, True), padx=9, pady=2, shadow=2),
-               help="作者在做潜兵 AI，需要真人对局录像。点「打开上传页」会打开录像文件夹和上传表单，登录 Google 后把录像（.nrec 文件）拖进去。录像是游戏数据（不是视频），里面有同局玩家的游戏名，传不传由你决定。")
+        up.row("一键上传", ui.Label("自动压缩直传（支持多选，免翻墙）", font=ui.f_zh(9), fg=ui.MUTED), 8,
+               ui.Button(None, "去战绩批量上传", self._open_batch_upload, kind="primary", font=ui.f_zh(9, True), padx=9, pady=2, shadow=2),
+               help="作者在做潜兵 AI，需要真人对局录像。点「去战绩批量上传」可直接勾选一局或多局战绩，自动压缩并发送给作者（仅含游戏内数据，无画面和声音，仅作者可见）。传不传由你决定。")
         up.add(ui.text(up.body, "对局默认自动录制并保留最近 100 局。作者在做潜兵 AI，需要真人对局录像；传不传完全由你决定。",
                        muted=True, size=9), top=6)
         self.view.row(up)
@@ -196,24 +190,11 @@ class AboutPage(Page):
         self.dev_row.setVisible(bool(getattr(self.app, "dev_build", False)))
 
     # ---------------------------------------------------------------- 上传回放
-    def _copy_upload_url(self):
-        QGuiApplication.clipboard().setText(UPLOAD_URL)
-        self.app.say(tr("上传地址已复制。"), "ok")
-
-    def _open_upload(self):
-        import webbrowser
-        folder = netrec_index.default_netrec_dir()
-        try:
-            folder.mkdir(parents=True, exist_ok=True)
-            os.startfile(str(folder))
-        except OSError as e:
-            self.app.say(T("打不开文件夹：{0}", e), "err")
-        try:
-            webbrowser.open(UPLOAD_URL)
-        except Exception as e:
-            self.app.say(T("打不开浏览器：{0}", e), "err")
-            return
-        self.app.say(tr("已打开录像文件夹和上传页：登录 Google 后把录像拖进表单。"), "ok")
+    def _open_batch_upload(self):
+        self.app.show_page("results")
+        res_page = next((p for p in getattr(self.app, "pages", []) if getattr(p, "key", None) == "results"), None)
+        if res_page is not None and hasattr(res_page, "_open_batch_upload"):
+            self.app.after(120, res_page._open_batch_upload)
 
     # ---------------------------------------------------------------- 其他
     def _open_home(self):

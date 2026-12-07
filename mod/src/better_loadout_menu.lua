@@ -532,7 +532,7 @@ do
 			icon = "wepicon_saber_01",
 			unit_path = "equipment/wep_saber_01",
 			req_perk = nil,
-			desc = "试炼场礼仪军刀，强力近战副武器，无视护甲且挥砍可命中范围内所有敌方目标。",
+			desc = "试炼场礼仪军刀，高伤近战副武器，挥砍可命中范围内所有敌方目标（配合有力的臂膀可破首领护甲）。",
 		},
 	}
 

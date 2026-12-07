@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import sys
+import threading
 import time
 import zipfile
 from datetime import datetime
@@ -14,12 +15,13 @@ from pathlib import Path
 
 from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QTimer
 from PySide6.QtGui import QCursor, QGuiApplication
-from PySide6.QtWidgets import QFileDialog
+from PySide6.QtWidgets import QDialog, QFileDialog, QVBoxLayout
 
 import build
 import loadout_data
 import netrec_index
 import places
+import replay_uploader
 import safe_write
 import ui
 from pages.base import Page
@@ -40,6 +42,8 @@ FEED = Path(places.GAME_DATA) / "hellbox-results-feed.txt"
 SHARE_FORMAT = "hellbox-match"
 SHARE_VERSION = 1
 LIST_RIGHT_PAD = 74
+SELECT_LEFT_PAD = 38
+SELECT_RIGHT_PAD = 92
 FIELDS = ("epoch", "seed", "race", "difficulty", "mode", "won", "extracted", "stars", "seconds",
           "done", "total", "kills", "deaths", "samples", "teamkills", "players")
 PFIELDS = ("kills", "deaths", "teamkills", "shots", "hits", "samples", "extracted", "me")
@@ -751,10 +755,10 @@ STRAT_CAT_COLOR = {
 }
 
 
-def _paint_cols(p, rect, texts, font, weights, right_pad=12, translate=True):
+def _paint_cols(p, rect, texts, font, weights, right_pad=12, translate=True, left_pad=12):
     total = sum(weights)
-    x = rect.left() + 12
-    width = rect.width() - 12 - right_pad
+    x = rect.left() + left_pad
+    width = rect.width() - left_pad - right_pad
     p.setFont(font)
     fm = ui._fm(font)
     for (text, color), wt in zip(texts, weights):
@@ -1161,28 +1165,110 @@ class PlayerDetailPanel(ui.QWidget):
 
 
 class HeaderRow(ui.QWidget):
-    def __init__(self, cols, right_pad=12):
+    def __init__(self, cols, right_pad=12, on_toggle_all=None):
         super().__init__()
         self.cols = cols
         self.right_pad = right_pad
+        self.on_toggle_all = on_toggle_all
+        self.select_mode = False
+        self.all_checked = False
+        self.partial_checked = False
+        self.has_uploadable = False
+        self.setMouseTracking(True)
         self.setFixedHeight(30)
+
+    def set_select_state(self, select_mode, *, all_checked=False, partial_checked=False, has_uploadable=False):
+        self.select_mode = bool(select_mode)
+        self.all_checked = bool(all_checked)
+        self.partial_checked = bool(partial_checked)
+        self.has_uploadable = bool(has_uploadable)
+        if not self.select_mode:
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+        self.update()
+
+    def _in_checkbox(self, pos):
+        return self.select_mode and self.has_uploadable and 0 <= pos.x() <= SELECT_LEFT_PAD + 4 and 0 <= pos.y() < self.height()
+
+    def mouseMoveEvent(self, e):
+        super().mouseMoveEvent(e)
+        self.setCursor(
+            Qt.CursorShape.PointingHandCursor if self._in_checkbox(e.position().toPoint()) else Qt.CursorShape.ArrowCursor
+        )
+
+    def leaveEvent(self, e):
+        super().leaveEvent(e)
+        self.setCursor(Qt.CursorShape.ArrowCursor)
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton and self._in_checkbox(e.position().toPoint()):
+            if self.on_toggle_all:
+                self.on_toggle_all()
 
     def paintEvent(self, _e):
         with ui.painter(self) as p:
             p.fillRect(self.rect(), ui.qc(ui.INK))
-            _paint_cols(p, self.rect(), [(c, ui.CARD) for c, _w in self.cols], ui.f_zh(9, True),
-                        [w for _c, w in self.cols], right_pad=self.right_pad)
+            if self.select_mode:
+                s = 16
+                bx = 12
+                by = (self.height() - s) // 2
+                border_col = ui.CARD if self.has_uploadable else ui.MUTED
+                fill_col = (ui.MINT if self.all_checked else ui.WHITE) if self.has_uploadable else ui.INK
+                p.fillRect(bx, by, s, s, ui.qc(border_col))
+                p.fillRect(bx + 2, by + 2, s - 4, s - 4, ui.qc(fill_col))
+                if self.has_uploadable and self.all_checked:
+                    p.fillRect(bx + 5, by + 5, 6, 6, ui.qc(ui.INK))
+                elif self.has_uploadable and self.partial_checked:
+                    p.fillRect(bx + 4, by + 7, 8, 2, ui.qc(ui.INK))
+                _paint_cols(
+                    p, self.rect(), [(c, ui.CARD) for c, _w in self.cols], ui.f_zh(9, True),
+                    [w for _c, w in self.cols], right_pad=SELECT_RIGHT_PAD, left_pad=SELECT_LEFT_PAD,
+                )
+                p.setFont(ui.f_zh(9, True))
+                p.setPen(ui.qc(ui.CARD))
+                p.drawText(
+                    self.rect().adjusted(0, 0, -12, 0),
+                    Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                    tr("录像"),
+                )
+            else:
+                _paint_cols(
+                    p, self.rect(), [(c, ui.CARD) for c, _w in self.cols], ui.f_zh(9, True),
+                    [w for _c, w in self.cols], right_pad=self.right_pad,
+                )
 
 
 class ResultRow(ui.Clickable):
 
-    def __init__(self, ident, row, stripe, command, on_delete=None, rec=None):
+    def __init__(
+        self,
+        ident,
+        row,
+        stripe,
+        command,
+        on_delete=None,
+        rec=None,
+        *,
+        select_mode=False,
+        selected=False,
+        uploaded=False,
+        uploadable=False,
+        raw_bytes=0,
+        on_toggle=None,
+    ):
         super().__init__()
         self.ident, self.row, self.stripe, self.command, self.rec = ident, row, stripe, command, rec
+        self.select_mode = bool(select_mode)
+        self.uploadable = bool(uploadable)
+        self.selected = bool(selected) and self.uploadable
+        self.uploaded = bool(uploaded)
+        self.raw_bytes = int(raw_bytes or 0)
+        self.on_toggle = on_toggle
         self.texts = cells(row)
         self.setFixedHeight(32)
+        if self.select_mode and not self.uploadable:
+            self.setCursor(Qt.CursorShape.ArrowCursor)
         self.trash_btn = None
-        if on_delete is not None:
+        if on_delete is not None and not self.select_mode:
             self.trash_btn = ui.TrashButton(
                 self,
                 lambda: on_delete(self.ident, self.row, self.rec),
@@ -1191,6 +1277,18 @@ class ResultRow(ui.Clickable):
                 tip="删除这条战绩",
             )
             self._place_trash()
+
+    def set_selected(self, on):
+        on = bool(on) and self.uploadable
+        if on != self.selected:
+            self.selected = on
+            self.update()
+
+    def set_uploaded(self, on):
+        on = bool(on)
+        if on != self.uploaded:
+            self.uploaded = on
+            self.update()
 
     def _place_trash(self):
         if self.trash_btn is not None:
@@ -1203,6 +1301,51 @@ class ResultRow(ui.Clickable):
 
     def paintEvent(self, _e):
         with ui.painter(self) as p:
+            if self.select_mode:
+                if not self.uploadable:
+                    bg = ui.INSET if self.stripe else ui.CARD
+                elif self.selected:
+                    bg = ui.MINT_HOVER if self.hovered else ui.YELLOW_HOVER
+                else:
+                    bg = ui.MINT_HOVER if self.hovered else (ui.INSET if self.stripe else ui.CARD)
+                p.fillRect(self.rect(), ui.qc(bg))
+                p.fillRect(0, self.height() - 1, self.width(), 1, ui.qc(ui.DOT))
+
+                s = 16
+                bx = 12
+                by = (self.height() - s) // 2
+                if self.uploadable:
+                    p.fillRect(bx + 2, by + 2, s, s, ui.qc(ui.INK))
+                    p.fillRect(bx, by, s, s, ui.qc(ui.INK))
+                    p.fillRect(bx + 2, by + 2, s - 4, s - 4, ui.qc(ui.MINT if self.selected else ui.WHITE))
+                    if self.selected:
+                        p.fillRect(bx + 5, by + 5, 6, 6, ui.qc(ui.INK))
+                else:
+                    p.fillRect(bx, by, s, s, ui.qc(ui.MUTED))
+                    p.fillRect(bx + 2, by + 2, s - 4, s - 4, ui.qc(ui.DISABLED))
+
+                row_texts = self.texts if self.uploadable else [(t, ui.MUTED) for t, _c in self.texts]
+                _paint_cols(
+                    p, self.rect(), row_texts, ui.f_zh(10, True),
+                    [w for _c, w in COLS], right_pad=SELECT_RIGHT_PAD, left_pad=SELECT_LEFT_PAD,
+                )
+
+                right_rect = self.rect().adjusted(0, 0, -12, 0)
+                align_r = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+                if not self.uploadable:
+                    p.setFont(ui.f_zh(8, True))
+                    p.setPen(ui.qc(ui.MUTED))
+                    p.drawText(right_rect, align_r, tr("无录像"))
+                elif self.uploaded:
+                    p.setFont(ui.f_zh(8, True))
+                    p.setPen(ui.qc(ui.GOOD))
+                    p.drawText(right_rect, align_r, tr("已上传"))
+                else:
+                    p.setFont(ui.f_mono(8, True))
+                    p.setPen(ui.qc(ui.MUTED))
+                    p.drawText(right_rect, align_r, f"{max(0.1, self.raw_bytes / (1024 * 1024)):.1f} MB")
+                return
+
             bg = ui.MINT_HOVER if self.hovered else (ui.INSET if self.stripe else ui.CARD)
             p.fillRect(self.rect(), ui.qc(bg))
             p.fillRect(0, self.height() - 1, self.width(), 1, ui.qc(ui.DOT))
@@ -1220,6 +1363,10 @@ class ResultRow(ui.Clickable):
 
     def mouseReleaseEvent(self, e):
         if e.button() == Qt.MouseButton.LeftButton and self.rect().contains(e.position().toPoint()):
+            if self.select_mode:
+                if self.on_toggle:
+                    self.on_toggle(self.ident, self.uploadable)
+                return
             if self.trash_btn is not None and self.trash_btn.geometry().contains(e.position().toPoint()):
                 return
             self.command(self.ident, self.row)
@@ -1243,6 +1390,80 @@ class Stat(ui.QWidget):
             p.setPen(ui.qc(ui.INK))
             p.setFont(self.vfont)
             p.drawText(r.adjusted(10, 0, -6, -4), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignBottom, tr(self.value))
+
+
+class _UploadNoteDialog(QDialog):
+    """确认上传回放并填写备注的轻量弹窗（单局与列表多选共用）。"""
+
+    def __init__(self, parent, items):
+        """items: list of (ident, row, rec, brief_text, raw_bytes, was_uploaded)"""
+        super().__init__(parent)
+        self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setModal(True)
+        self.note_var = ui.Var("")
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        box = ui.Box(self, fill=ui.CARD, border=2, shadow=6, pad=(20, 16, 20, 16))
+        outer.addWidget(box)
+
+        count = len(items)
+        total_raw = sum(int(it[4] or 0) for it in items)
+        dup_count = sum(1 for it in items if it[5])
+        raw_mb = total_raw / (1024 * 1024)
+        est_mb = max(0.1, raw_mb * 0.5)
+
+        head, hl = ui.hbox(spacing=8)
+        hl.addWidget(ui.Label("上传回放给作者", font=ui.f_zh(12, True)), 0, Qt.AlignmentFlag.AlignVCenter)
+        if count == 1 and dup_count:
+            hl.addWidget(ui.Tag(None, "已上传过", fill=ui.MINT, font=ui.f_zh(8, True)), 0, Qt.AlignmentFlag.AlignVCenter)
+        elif count > 1:
+            hl.addWidget(ui.Tag(None, T("已选 {0} 局", count), fill=ui.MINT, font=ui.f_zh(8, True)), 0, Qt.AlignmentFlag.AlignVCenter)
+        hl.addStretch(1)
+        box.lay.addWidget(head)
+        box.lay.addSpacing(8)
+
+        if count == 1:
+            desc = T("{0}\n原始录像约 {1:.1f} MB，将自动压缩为 .hbmatch（预计约 {2:.1f} MB）发送给作者。", items[0][3], raw_mb, est_mb)
+        else:
+            desc = T("共选 {0} 局回放（原始录像约 {1:.1f} MB，预计压缩后约 {2:.1f} MB），将自动打包发送给作者。", count, raw_mb, est_mb)
+            if dup_count:
+                desc += "\n" + T("（其中 {0} 局之前已上传过）", dup_count)
+        info = ui.Label(desc, font=ui.f_zh(9), wrap=True)
+        info.setMinimumWidth(ui.px(400))
+        info.setMaximumWidth(ui.px(520))
+        box.lay.addWidget(info)
+        box.lay.addSpacing(10)
+
+        box.lay.addWidget(ui.Label("附言备注（选填，例如：Bug 对局说明 / AI 训练素材）：", font=ui.f_zh(9), fg=ui.MUTED))
+        box.lay.addSpacing(4)
+        self.entry = ui.Entry(None, self.note_var, width=42, font=ui.f_zh(10), shadow=2, expand=True)
+        self.entry.edit.setMaxLength(240)
+        self.entry.edit.setPlaceholderText(tr("留空也可直接上传…"))
+        self.entry.edit.returnPressed.connect(self.accept)
+        box.lay.addWidget(self.entry)
+        box.lay.addSpacing(8)
+
+        priv = ui.Label("仅上传战绩与游戏内回放数据（无画面与声音），仅作者可见，不对外公开。", font=ui.f_zh(8), fg=ui.MUTED, wrap=True)
+        priv.setMaximumWidth(ui.px(520))
+        box.lay.addWidget(priv)
+        box.lay.addSpacing(14)
+
+        row, rl = ui.hbox(spacing=10)
+        rl.addStretch(1)
+        rl.addWidget(ui.Button(None, "确认上传", self.accept, kind="primary", padx=14, pady=4))
+        rl.addWidget(ui.Button(None, "取消", self.reject, padx=12, pady=4))
+        box.lay.addWidget(row)
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self.adjustSize()
+        par = self.parentWidget()
+        if par is not None:
+            win = par.window()
+            c = win.mapToGlobal(win.rect().center())
+            self.move(c.x() - self.width() // 2, c.y() - self.height() // 2)
+        self.entry.edit.setFocus()
 
 
 class ResultsPage(Page):
@@ -1269,22 +1490,67 @@ class ResultsPage(Page):
         self._player_rows = []
         self._hover_idx = None
         self._hover_pos = None
+        self._select_mode = False
+        self._selected_idents = set()
+        self._result_rows = []
+        self._uploaded_map = {}
+        self._batch_uploading = False
+        self._upload_cancel_flag = False
+        self._upload_bridge = ui.Bridge()
 
         # ---- 列表
         self.list_card = ui.Card(self.view, "RESULTS", "最近的战斗", fill=ui.MINT, note="始终保留最近 100 局")
         self.filter = ui.Var(-1)
         self.seg = ui.Segmented(None, FILTERS, self.filter, command=lambda _v: self.refresh(), padx=9, pady=4, shadow=3)
+        self.btn_batch_upload = ui.Button(None, "上传回放", self._open_batch_upload, kind="primary", font=ui.f_zh(9, True), padx=10, pady=3, shadow=3)
+        ui.hover_help(self.btn_batch_upload, "上传回放给作者", "直接在当前战绩列表多选（支持全选），填写备注后一键压缩打包上传给作者（用于 AI 潜兵训练与研究，无需翻墙或登 Google）。")
         self.btn_import = ui.Button(None, "导入战绩 / 回放", self._import_files, kind="accent", font=ui.f_zh(9, True), padx=10, pady=3, shadow=3)
         ui.hover_help(self.btn_import, "导入别人的战绩或回放", "支持导入别人发来的 HellBox 战绩包（.hbmatch / .zip）或录像文件（.nrec），导入后可在列表里直接回放。")
         bar_w, bar_lay = ui.hbox()
         vc = Qt.AlignmentFlag.AlignVCenter
         bar_lay.addWidget(self.seg, 0, vc)
         bar_lay.addStretch(1)
+        bar_lay.addWidget(self.btn_batch_upload, 0, vc)
+        bar_lay.addSpacing(8)
         bar_lay.addWidget(self.btn_import, 0, vc)
         self.list_card.add(bar_w)
+
+        # 原地多选工具栏（点击「上传回放」后显示）
+        self.select_bar = ui.Box(None, fill=ui.YELLOW_HOVER, border=2, shadow=3, pad=(10, 6, 10, 6), vertical=False)
+        self.btn_sel_all = ui.Button(None, "全选", self._toggle_select_all_shown, kind="accent", font=ui.f_zh(9, True), padx=8, pady=2, shadow=2)
+        self.btn_sel_new = ui.Button(None, "全选未上传", self._select_unuploaded_shown, font=ui.f_zh(9, True), padx=8, pady=2, shadow=2)
+        self.btn_sel_clear = ui.Button(None, "清空", self._clear_upload_selection, font=ui.f_zh(9, True), padx=8, pady=2, shadow=2)
+        self.sel_info_lbl = ui.Label("", font=ui.f_zh(9, True), fg=ui.INK)
+        self.btn_sel_confirm = ui.Button(None, "确定上传", self._confirm_selected_upload, kind="primary", font=ui.f_zh(9, True), padx=12, pady=2, shadow=2)
+        self.btn_sel_cancel = ui.Button(None, "取消", self._exit_upload_select, font=ui.f_zh(9, True), padx=10, pady=2, shadow=2)
+        self.select_bar.lay.addWidget(self.btn_sel_all, 0, vc)
+        self.select_bar.lay.addSpacing(6)
+        self.select_bar.lay.addWidget(self.btn_sel_new, 0, vc)
+        self.select_bar.lay.addSpacing(6)
+        self.select_bar.lay.addWidget(self.btn_sel_clear, 0, vc)
+        self.select_bar.lay.addSpacing(10)
+        self.select_bar.lay.addWidget(self.sel_info_lbl, 0, vc)
+        self.select_bar.lay.addStretch(1)
+        self.select_bar.lay.addWidget(self.btn_sel_confirm, 0, vc)
+        self.select_bar.lay.addSpacing(8)
+        self.select_bar.lay.addWidget(self.btn_sel_cancel, 0, vc)
+        self.list_card.add(self.select_bar, top=8)
+        self.select_bar.hide()
+
+        # 后台上传进度条（上传期间在列表顶部展示，不阻塞浏览）
+        self.progress_bar = ui.Box(None, fill=ui.SKY, border=2, shadow=3, pad=(10, 6, 10, 6), vertical=False)
+        self.progress_lbl = ui.Label("", font=ui.f_zh(9, True), fg=ui.INK)
+        self.btn_cancel_queue = ui.Button(None, "取消剩余", self._cancel_upload_queue, font=ui.f_zh(9, True), padx=10, pady=2, shadow=2)
+        self.progress_bar.lay.addWidget(self.progress_lbl, 0, vc)
+        self.progress_bar.lay.addStretch(1)
+        self.progress_bar.lay.addWidget(self.btn_cancel_queue, 0, vc)
+        self.list_card.add(self.progress_bar, top=8)
+        self.progress_bar.hide()
+
         self.summary = self.list_card.add(ui.text(self.list_card.body, "", bold=True, size=10), top=8)
         frame = ui.Box(fill=ui.CARD, border=2, shadow=4)
-        frame.lay.addWidget(HeaderRow(COLS, right_pad=LIST_RIGHT_PAD))
+        self.header_row = HeaderRow(COLS, right_pad=LIST_RIGHT_PAD, on_toggle_all=self._toggle_select_all_shown)
+        frame.lay.addWidget(self.header_row)
         self.list_box, self.list_lay = ui.vbox()
         frame.lay.addWidget(self.list_box)
         self.empty = ui.text(None, "还没有记录。打完一局（结算画面出来）就会自动记下来。", muted=True, size=10)
@@ -1300,6 +1566,8 @@ class ResultsPage(Page):
         self.btn_replay = ui.Button(None, tr("回放"), self._start_replay, kind="primary", padx=12, pady=3)
         self.btn_share = ui.Button(None, "发给别人", self._export_opened, kind="accent", padx=10, pady=3)
         ui.hover_help(self.btn_share, "发给别人", "把这局的战绩和回放录像打包成一个 .hbmatch 文件，发给好友导入即可查看战绩并播放回放。")
+        self.btn_upload = ui.Button(None, "上传给作者", self._upload_opened, kind="accent", padx=10, pady=3)
+        ui.hover_help(self.btn_upload, "上传给作者", "一键把这局战绩与回放录像压缩上传给作者（用于 AI 潜兵训练与研究，仅作者可见，无需翻墙）。")
         self.btn_delete = ui.TrashButton(None, self._delete_opened, size=26, compact=False, tip="删除这条战绩")
         ui.hover_help(self.btn_delete, "删除战绩", "删除当前这条战绩记录（如有录像，可选择是否连同录像一起删除）。")
         self.replay_note = ui.text(None, "", muted=True, size=9)
@@ -1308,6 +1576,8 @@ class ResultsPage(Page):
         top_lay.addWidget(self.btn_replay, 0, vc)
         top_lay.addSpacing(8)
         top_lay.addWidget(self.btn_share, 0, vc)
+        top_lay.addSpacing(8)
+        top_lay.addWidget(self.btn_upload, 0, vc)
         top_lay.addSpacing(10)
         top_lay.addWidget(self.replay_note, 1, vc)
         top_lay.addSpacing(8)
@@ -1366,7 +1636,7 @@ class ResultsPage(Page):
             return
         d = ui.MessageDialog(
             self.app,
-            "作者正在做一个 AI 潜兵，需要高质量的真人战斗回放数据。如果你有打得好的精彩对局，可以把回放上传给作者帮忙（在「关于」页或「录制」页可打开上传入口），传不传完全由你决定。",
+            "作者正在做一个 AI 潜兵，需要高质量的真人战斗回放数据。如果你有打得好的精彩对局，可以直接在本页点「上传回放」多选（或点开某局按「上传给作者」）一键发给作者，传不传完全由你决定。",
             "info", "知道了", check="不再提醒", title="AI 潜兵回放征集")
         d.exec()
         if d.check_var.get():
@@ -1409,18 +1679,107 @@ class ResultsPage(Page):
             self.summary.config(text=T('读取战绩失败：{0}', result))
 
     # ------------------------------------------------------------ 列表
+    def _rec_file_info(self, row):
+        if not isinstance(row, dict):
+            return None, False, 0
+        rec = rec_for(row, self.recs)
+        if rec is None or not getattr(rec, "path", None):
+            return None, False, 0
+        try:
+            if not rec.path.is_file():
+                return rec, False, 0
+            return rec, True, rec.path.stat().st_size
+        except OSError:
+            return rec, False, 0
+
+    def _sync_list_bars(self):
+        self.btn_batch_upload.setVisible(not self._select_mode)
+        self.btn_import.setVisible(not self._select_mode)
+        self.btn_batch_upload.set_enabled(not self._batch_uploading)
+        self.btn_batch_upload.set_text("正在上传…" if self._batch_uploading else "上传回放")
+        self.select_bar.setVisible(self._select_mode)
+        self.progress_bar.setVisible(self._batch_uploading and not self._select_mode)
+        self.summary.setVisible(not self._select_mode)
+
+    def _sync_selection_ui(self):
+        self._sync_list_bars()
+        if not self._select_mode:
+            self.header_row.set_select_state(False)
+            return
+
+        for r in self._result_rows:
+            r.set_selected(r.ident in self._selected_idents)
+
+        uploadable_rows = [r for r in self._result_rows if r.uploadable]
+        has_up = bool(uploadable_rows)
+        sel_in_view = sum(1 for r in uploadable_rows if r.ident in self._selected_idents)
+        all_checked = has_up and sel_in_view == len(uploadable_rows)
+        partial_checked = has_up and 0 < sel_in_view < len(uploadable_rows)
+
+        self.header_row.set_select_state(
+            True,
+            all_checked=all_checked,
+            partial_checked=partial_checked,
+            has_uploadable=has_up,
+        )
+        self.btn_sel_all.set_enabled(has_up)
+        self.btn_sel_all.set_text("取消全选" if all_checked else "全选")
+        self.btn_sel_new.set_enabled(any(not r.uploaded for r in uploadable_rows))
+
+        size_by_id = {r.ident: r.raw_bytes for r in self._result_rows if r.uploadable}
+        valid_ids = set()
+        total_bytes = 0
+        for ident in list(self._selected_idents):
+            if ident in size_by_id:
+                valid_ids.add(ident)
+                total_bytes += size_by_id[ident]
+            else:
+                row = self.rows.get(ident)
+                _rec, ok_file, raw_bytes = self._rec_file_info(row)
+                if ok_file:
+                    valid_ids.add(ident)
+                    total_bytes += raw_bytes
+        self._selected_idents = valid_ids
+
+        n_sel = len(self._selected_idents)
+        self.btn_sel_clear.set_enabled(n_sel > 0)
+        self.btn_sel_confirm.set_enabled(n_sel > 0)
+        if n_sel > 0:
+            est_mb = max(0.1, total_bytes / (1024 * 1024) * 0.5)
+            self.sel_info_lbl.config(text=T("已选 {0} 局 · 预计约 {1:.1f} MB", n_sel, est_mb), fg=ui.INK)
+        else:
+            self.sel_info_lbl.config(text=tr("请勾选要上传的回放"), fg=ui.MUTED)
+
     def refresh(self):
         f = self.filter.get()
         shown = sorted(((k, r) for k, r in self.rows.items() if in_filter(r, f)),
                        key=lambda kv: kv[1]["epoch"], reverse=True)
+        self._uploaded_map = replay_uploader.load_uploaded_map()
         ui.clear_layout(self.list_lay)
+        self._result_rows = []
         for i, (ident, row) in enumerate(shown[:SHOW_MAX]):
-            rec = rec_for(row, self.recs)
-            self.list_lay.addWidget(ResultRow(ident, row, i % 2, self.open_detail, on_delete=self._delete_row, rec=rec))
+            rec, ok_file, raw_bytes = self._rec_file_info(row)
+            rwidget = ResultRow(
+                ident,
+                row,
+                i % 2,
+                self.open_detail,
+                on_delete=self._delete_row,
+                rec=rec,
+                select_mode=self._select_mode,
+                selected=(ident in self._selected_idents),
+                uploaded=(str(ident) in self._uploaded_map),
+                uploadable=ok_file,
+                raw_bytes=raw_bytes,
+                on_toggle=self._on_row_toggle,
+            )
+            self._result_rows.append(rwidget)
+            self.list_lay.addWidget(rwidget)
         self.empty.setVisible(not shown)
         recent = [r for _k, r in shown[:20]]
         wins = sum(r["won"] for r in recent)
         self.summary.config(text=T('共 {0} 局 · 最近 {1} 局通关 {2} 局', len(shown), len(recent), wins) if recent else "")
+        self._sync_selection_ui()
 
     # ------------------------------------------------------------ 删除、分享导出与导入
     def _delete_opened(self):
@@ -1499,6 +1858,261 @@ class ResultsPage(Page):
                         pass
 
         self.app.bg(lambda: export_match(ident, row, rec, chosen), done)
+
+    # ------------------------------------------------------------ 上传给作者（单局 / 原地多选批量）
+    @staticmethod
+    def _match_brief_line(row):
+        when = datetime.fromtimestamp(int(row.get("epoch") or 0)).strftime("%m-%d %H:%M") if row.get("epoch") else "-"
+        race_i = int(row.get("race") if row.get("race") is not None else -1)
+        race = tr(RACES[race_i]) if 0 <= race_i < len(RACES) else tr("其他")
+        diff = int(row.get("difficulty") or 0)
+        word, _color = outcome(row)
+        players = int(row.get("players") or len(row.get("list") or []) or 1)
+        sec = int(row.get("seconds") or 0)
+        dur = time_text(sec) if sec > 0 else ""
+        parts = [when, f"N{diff}" if diff > 0 else "", race, tr(word), T("{0} 人", players), dur]
+        return " · ".join(p for p in parts if p)
+
+    def _on_row_toggle(self, ident, uploadable):
+        if not self._select_mode:
+            return
+        if not uploadable:
+            self.app.say(tr("这局没有可上传的回放录像文件。"), "warn")
+            return
+        if ident in self._selected_idents:
+            self._selected_idents.discard(ident)
+        else:
+            self._selected_idents.add(ident)
+        self._sync_selection_ui()
+
+    def _toggle_select_all_shown(self):
+        if not self._select_mode:
+            return
+        uploadable_ids = [r.ident for r in self._result_rows if r.uploadable]
+        if not uploadable_ids:
+            return
+        if all(i in self._selected_idents for i in uploadable_ids):
+            for i in uploadable_ids:
+                self._selected_idents.discard(i)
+        else:
+            self._selected_idents.update(uploadable_ids)
+        self._sync_selection_ui()
+
+    def _select_unuploaded_shown(self):
+        if not self._select_mode:
+            return
+        uploadable_rows = [r for r in self._result_rows if r.uploadable]
+        new_ids = [r.ident for r in uploadable_rows if not r.uploaded]
+        if not new_ids:
+            self.app.say(tr("当前列表中的回放都已上传过。"), "info")
+            return
+        for r in uploadable_rows:
+            if r.uploaded:
+                self._selected_idents.discard(r.ident)
+            else:
+                self._selected_idents.add(r.ident)
+        self._sync_selection_ui()
+
+    def _clear_upload_selection(self):
+        if not self._select_mode:
+            return
+        self._selected_idents.clear()
+        self._sync_selection_ui()
+
+    def _exit_upload_select(self):
+        if not self._select_mode:
+            return
+        self._select_mode = False
+        self._selected_idents.clear()
+        self.refresh()
+
+    def _open_batch_upload(self):
+        if self._batch_uploading:
+            self.app.say(tr("正在上传中，请稍候…"), "info")
+            return
+        if self.opened is not None:
+            self.close_detail()
+        if self._select_mode:
+            return
+
+        f = self.filter.get()
+        cur_has = any(self._rec_file_info(r)[1] for r in self.rows.values() if in_filter(r, f))
+        if not cur_has:
+            any_has = any(self._rec_file_info(r)[1] for r in self.rows.values())
+            if not any_has:
+                self.app.say(tr("当前列表里没有带回放录像的战绩可上传。"), "warn")
+                return
+            self.filter.set(-1)
+
+        self._select_mode = True
+        self._selected_idents.clear()
+        self.refresh()
+
+    def _confirm_selected_upload(self):
+        if self._batch_uploading:
+            self.app.say(tr("正在上传中，请稍候…"), "info")
+            return
+        umap = replay_uploader.load_uploaded_map()
+        chosen = []
+        for ident in list(self._selected_idents):
+            row = self.rows.get(ident)
+            if row is None:
+                continue
+            rec, ok_file, raw_bytes = self._rec_file_info(row)
+            if ok_file:
+                chosen.append((ident, row, rec, self._match_brief_line(row), raw_bytes, str(ident) in umap))
+        chosen.sort(key=lambda it: int(it[1].get("epoch") or 0), reverse=True)
+        if not chosen:
+            self.app.say(tr("请先勾选至少一局带录像的战绩。"), "warn")
+            self._sync_selection_ui()
+            return
+        dlg = _UploadNoteDialog(self.app, chosen)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        note = dlg.note_var.get().strip()
+        self._select_mode = False
+        self._selected_idents.clear()
+        self.refresh()
+        self._start_upload_queue(chosen, note)
+
+    def _upload_opened(self):
+        if self.opened is None:
+            return
+        if self._batch_uploading:
+            self.app.say(tr("正在上传中，请稍候…"), "info")
+            return
+        ident = self.opened_ident
+        row = self.opened
+        rec, ok_file, raw_bytes = self._rec_file_info(row)
+        if not ok_file:
+            self.app.say(tr("这局没有可上传的回放录像文件。"), "warn")
+            return
+        item = (ident, row, rec, self._match_brief_line(row), raw_bytes, replay_uploader.is_uploaded(ident))
+        dlg = _UploadNoteDialog(self.app, [item])
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        note = dlg.note_var.get().strip()
+        self._start_upload_queue([item], note)
+
+    def _cancel_upload_queue(self):
+        if not self._batch_uploading:
+            return
+        self._upload_cancel_flag = True
+        self.btn_cancel_queue.set_enabled(False)
+        self.progress_lbl.config(text=tr("正在等待当前这一局完成后停止…"), fg=ui.WARN)
+
+    def _start_upload_queue(self, items, note):
+        if self._batch_uploading or not items:
+            return
+        self._batch_uploading = True
+        self._upload_cancel_flag = False
+        total = len(items)
+        ver = str(getattr(self.app, "version", "") or "")
+
+        self.btn_cancel_queue.setVisible(total > 1)
+        self.btn_cancel_queue.set_enabled(True)
+        self.btn_cancel_queue.set_text("取消剩余")
+        init_msg = tr("正在压缩打包…") if total > 1 else tr("正在压缩并上传回放给作者…")
+        self.progress_lbl.config(
+            text=T("正在上传回放 [{0}/{1}]：{2}", 1, total, init_msg) if total > 1 else init_msg,
+            fg=ui.INK,
+        )
+        self._sync_list_bars()
+        if self.opened is not None:
+            self._update_replay_bar(keep_feedback=True)
+        self.app.say(tr("正在压缩并上传回放给作者…"), "info")
+
+        def _emit(ev):
+            self._upload_bridge.call.emit(lambda e=ev: self._on_upload_event(e))
+
+        def worker():
+            ok_cnt = 0
+            dup_cnt = 0
+            sent_bytes = 0
+            fail_list = []
+            for idx, (ident, row, rec, _brief, _raw, _was_up) in enumerate(items, start=1):
+                if self._upload_cancel_flag:
+                    break
+                _emit(("progress", idx, total, tr("正在压缩打包…")))
+                try:
+                    def _on_stage(st, i=idx):
+                        if st == "uploading":
+                            _emit(("progress", i, total, tr("正在上传…")))
+
+                    def _on_prog(sent, tot, i=idx):
+                        pct = int(sent * 100 / max(1, tot))
+                        _emit(("progress", i, total, T("正在上传 {0}%…", pct)))
+
+                    res = replay_uploader.upload_match_replay(
+                        ident,
+                        row,
+                        rec,
+                        note=note,
+                        hellbox_version=ver,
+                        on_stage=_on_stage,
+                        on_progress=_on_prog,
+                    )
+                    sent_bytes += int(res.get("file_size") or 0)
+                    if res.get("duplicate"):
+                        dup_cnt += 1
+                    else:
+                        ok_cnt += 1
+                    _emit(("item_done", ident, res))
+                except Exception as exc:  # noqa: BLE001
+                    fail_list.append(str(exc) if total == 1 else f"#{idx}: {exc}")
+            _emit(("done", total, ok_cnt, dup_cnt, sent_bytes, fail_list, self._upload_cancel_flag))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_upload_event(self, ev):
+        kind = ev[0]
+        if kind == "progress":
+            _, idx, total, msg = ev
+            if not self._upload_cancel_flag:
+                shown_txt = T("正在上传回放 [{0}/{1}]：{2}", idx, total, msg) if total > 1 else msg
+                self.progress_lbl.config(text=shown_txt, fg=ui.INK)
+        elif kind == "item_done":
+            _, done_ident, res = ev
+            self._uploaded_map[str(done_ident)] = res
+            for r in self._result_rows:
+                if r.ident == done_ident:
+                    r.set_uploaded(True)
+                    break
+            if self.opened_ident == done_ident:
+                self._update_replay_bar(keep_feedback=True)
+        elif kind == "done":
+            _, total, ok_cnt, dup_cnt, sent_bytes, fail_list, cancelled = ev
+            self._batch_uploading = False
+            self._upload_cancel_flag = False
+            self._sync_list_bars()
+            if self.opened is not None:
+                self._update_replay_bar(keep_feedback=True)
+
+            mb = sent_bytes / (1024 * 1024)
+            if total == 1:
+                if fail_list:
+                    self.app.say(T("上传失败：{0}", fail_list[0]), "err")
+                elif dup_cnt:
+                    self.app.say(tr("这局回放之前已上传过（服务端已保留记录），感谢分享！"), "ok")
+                else:
+                    self.app.say(T("上传成功（{0:.1f} MB）！感谢为 AI 潜兵贡献对局回放。", mb), "ok")
+                return
+
+            parts = []
+            if ok_cnt:
+                parts.append(T("新上传 {0} 局（{1:.1f} MB）", ok_cnt, mb))
+            if dup_cnt:
+                parts.append(T("服务端已有 {0} 局", dup_cnt))
+            if fail_list:
+                parts.append(T("失败 {0} 局（{1}）", len(fail_list), fail_list[0]))
+            if cancelled:
+                parts.append(tr("已取消剩余队列"))
+            if not parts:
+                self.app.say(tr("未上传任何回放。"), "info")
+                return
+            summary = T("完成：{0}", tr("，").join(parts))
+            lvl = "err" if (fail_list and not ok_cnt and not dup_cnt) else ("warn" if (fail_list or cancelled) else "ok")
+            self.app.say(summary, lvl)
 
     def _import_files(self):
         paths, _flt = QFileDialog.getOpenFileNames(
@@ -1586,10 +2200,18 @@ class ResultsPage(Page):
         self.opened_rec = rec
         if rec is None:
             self.btn_replay.set_enabled(False)
+            self.btn_upload.set_enabled(False)
+            self.btn_upload.set_text("上传给作者")
             note = tr("这局没有录像") if netrec_index.is_recording_enabled() else tr("这局没有录像（录制没开，在「录制」页打开）")
             self.replay_note.config(text=note, fg=ui.MUTED)
         else:
             self.btn_replay.set_enabled(True)
+            if self._batch_uploading:
+                self.btn_upload.set_enabled(False)
+                self.btn_upload.set_text("正在上传…")
+            else:
+                self.btn_upload.set_enabled(True)
+                self.btn_upload.set_text("已上传" if replay_uploader.is_uploaded(self.opened_ident) else "上传给作者")
             ok_cap, _dlg_msg, short_hint = self._replay_capacity_check(rec, self.opened)
             if not ok_cap:
                 self.replay_note.config(text=short_hint, fg=ui.BAD)

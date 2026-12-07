@@ -25,7 +25,7 @@ FROM_DISK = ["build", "bundle", "cursor_mod", "cursor_patch", "aura_ring_mod", "
 HIDDEN = ["hashlib", "functools", "copy", "random", "re", "shutil", "struct", "subprocess", "zlib", "winreg", "json", "time", "math", "base64", "bisect",
           "ctypes", "ctypes.wintypes", "dataclasses", "concurrent", "concurrent.futures", "concurrent.futures.thread", "gzip", "queue", "collections", "argparse", "datetime", "winsound", "webbrowser", "pymem", "pymem.process", "pymem.memory",
           "pymem.exception", "pymem.ressources", "pymem.pattern", "pymem.ptypes", "pymem.thread",
-          "pages.mod_registry", "pages.mod_controls", "pages.random_gameplay", "pages.feature_cards_widget", "pages.control_cards_widget", "pages.bindings_editor", "pages.custom_modifiers", "pages.custom_perks_spec", "urllib.parse",
+          "pages.mod_registry", "pages.mod_controls", "pages.random_gameplay", "pages.feature_cards_widget", "pages.control_cards_widget", "pages.bindings_editor", "pages.custom_modifiers", "pages.custom_perks_spec", "urllib.parse", "replay_uploader",
           "pages.hard", "pages.mechanics_editor", "pages.world_editor", "pages.rules_editor", "pages.modifier_dialogs",
           "pages.player_editor", "pages.enemy_editor", "pages.weapon_editor", "pages.strat_editor", "pages.spawn"]
 

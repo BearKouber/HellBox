@@ -765,8 +765,12 @@ do
 	WorldManager:update(1 / 60)
 
 	check(MeleeComponent._hb_bg_saber_sweep == true, "4A: BetterGear installed MeleeComponent._hb_bg_saber_sweep")
-	check(saber_tbl.melee_info.hit_all == true and saber_tbl.melee_info.ignore_armor == true,
-		"4A: apply_all_tables sets saber hit_all & ignore_armor")
+	check(saber_tbl.melee_info.hit_all == true
+		and saber_tbl.melee_info.power == 300
+		and saber_tbl.melee_info.ignore_armor == nil
+		and saber_tbl.melee_info.armorignore == nil
+		and saber_tbl.melee_info.armorpiercing == nil,
+		"4A: apply_all_tables sets saber power=300 & hit_all=true without ignore_armor/armorpiercing")
 
 	local mc_inst = setmetatable({}, MeleeComponent)
 	local w_saber = make_unit("saber1", 0, 0, {}, "equipment/wep_saber_01")
@@ -776,7 +780,7 @@ do
 	local e3 = make_unit("enemy3", 1.2, -0.3, { health = { is_dead = false }, enemy = {} }, "characters/bug_warrior/bug_warrior")
 	local ally = make_unit("ally1", 1.1, 0.1, { health = { is_dead = false }, character = {} }, "characters/helldiver")
 
-	-- 4B) 太刀挥砍：3 敌（含 e1 双碰撞体）+ 1 队友 -> 命中全部 3 敌各 1 次、跳过队友、dmg_data 独立浅拷贝
+	-- 4B) 太刀挥砍（不带强臂）：威力=300（<=首领 300 护甲，0 伤；<坦克 1000 护甲，0 伤）、命中全部 3 敌各 1 次、跳过队友、dmg_data 独立浅拷贝
 	dmg_log = {}
 	zero_first = true
 	local st_saber = { wielder = p_unit, melee_info = saber_tbl.melee_info, extra_melee_power = 0, melee_hit = false }
@@ -786,9 +790,11 @@ do
 	)
 	zero_first = false
 	check(#dmg_log == 3 and dmg_log[1].target == e1 and dmg_log[2].target == e2 and dmg_log[3].target == e3
-		and dmg_log[1].data ~= dmg_log[2].data and dmg_log[2].power == 250 and dmg_log[3].power == 250
+		and dmg_log[1].data ~= dmg_log[2].data and dmg_log[2].power == 300 and dmg_log[3].power == 300
+		and not dmg_log[2].data.ignore_armor and not dmg_log[2].data.armorpiercing
+		and math.max(0, dmg_log[2].power - 300) == 0
 		and st_saber.melee_hit == true and rawget(mc_inst, "do_damage") == nil,
-		"4B: saber sweep hits all 3 enemies once (deduped), skips ally, clones dmg_data, cleans up do_damage")
+		"4B: saber without Strong Arm has power=300 (0 dmg vs Warlord 300 armor), hits all 3 enemies once, skips ally")
 
 	-- 4C) 太刀仅扫到队友 -> 0 伤害且撤销假 melee_hit
 	dmg_log = {}
@@ -796,21 +802,25 @@ do
 	mc_inst:overlap_callback({ w_saber, { state = st_saber, settings = saber_tbl } }, { { unit = ally } })
 	check(#dmg_log == 0 and st_saber.melee_hit == false, "4C: ally-only saber sweep deals 0 dmg and keeps melee_hit=false")
 
-	-- 4D) 强臂天赋（perk_strong_arm）+ 太刀：仍命中全部 3 敌（不被强臂截断为 2 个）且保留 +100 近战伤害
+	-- 4D) 强臂天赋（perk_strong_arm）+ 太刀（模拟远端客机从端 character.extra_melee_power=0）：
+	--     仍命中全部 3 敌且威力=300+100=400（对首领 300 甲造 100 伤，对坦克 1000 甲仍为 0 伤），调用后还原从端 extra_melee_power=0
 	local prev_get_perk = BL.get_unit_perk
 	BL.get_unit_perk = function(u)
 		if u == p_unit then return "perk_strong_arm" end
 		return nil
 	end
-	p_unit._comps.character.extra_melee_power = 100
+	p_unit._comps.character.extra_melee_power = 0
 	dmg_log = {}
-	local st_saber_sa = { wielder = p_unit, melee_info = { power = 250, radius = 1.25 }, extra_melee_power = 0, melee_hit = false }
+	local st_saber_sa = { wielder = p_unit, melee_info = saber_tbl.melee_info, extra_melee_power = 0, melee_hit = false }
 	mc_inst:overlap_callback(
 		{ w_saber, { state = st_saber_sa, settings = saber_tbl } },
 		{ { unit = e1 }, { unit = e2 }, { unit = e3 } }
 	)
-	check(#dmg_log == 3 and dmg_log[1].power == 350 and dmg_log[3].power == 350,
-		"4D: Strong Arm + Saber hits all 3 enemies (not capped at 2) with +100 extra_melee_power, got n=" .. tostring(#dmg_log) .. " p=" .. tostring(dmg_log[1] and dmg_log[1].power))
+	check(#dmg_log == 3 and dmg_log[1].power == 400 and dmg_log[3].power == 400
+		and math.max(0, dmg_log[1].power - 300) == 100
+		and math.max(0, dmg_log[1].power - 1000) == 0
+		and p_unit._comps.character.extra_melee_power == 0,
+		"4D: Strong Arm + Saber (even remote slave emp=0) hits all 3 enemies with power=400 (100 vs Warlord, 0 vs Tank), got n=" .. tostring(#dmg_log) .. " p=" .. tostring(dmg_log[1] and dmg_log[1].power))
 	BL.get_unit_perk = prev_get_perk
 
 	-- 4E) 非太刀（步枪枪托，非强臂）：严格保持原版单目标行为
@@ -823,11 +833,11 @@ do
 	)
 	check(#dmg_log == 1 and rifle_minfo.hit_all == nil, "4E: non-saber melee stays single-target")
 
-	-- 4F) 关闭「更好的战备平衡」：还原 saber_tbl.melee_info.hit_all 且太刀回到原版单目标
+	-- 4F) 关闭「更好的战备平衡」：还原 saber_tbl.melee_info 为原版 power=250 / hit_all=nil 且回到单目标
 	_cmod_params.better_gear_balance = false
 	WorldManager:update(1 / 60)
-	check(saber_tbl.melee_info.hit_all == nil and saber_tbl.melee_info.ignore_armor == nil,
-		"4F: disabling balance restores saber melee_info to vanilla")
+	check(saber_tbl.melee_info.hit_all == nil and saber_tbl.melee_info.power == 250 and saber_tbl.melee_info.ignore_armor == nil,
+		"4F: disabling balance restores saber melee_info to vanilla power=250")
 	dmg_log = {}
 	st_saber.melee_hit = false
 	mc_inst:overlap_callback(

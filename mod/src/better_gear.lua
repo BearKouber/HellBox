@@ -627,12 +627,12 @@ do
 			end
 		end)
 
-		-- 11B) 太刀（equipment/wep_saber_01）：改为反装甲 / 无视护甲，且挥砍命中范围内所有敌方目标
-		--      （运行时配合 HealthComponent Hook 兜底无视护甲、MeleeComponent Hook 按单位去重/豁免队友/浅拷贝 dmg_data）
+		-- 11B) 太刀（equipment/wep_saber_01）：移除无视护甲/穿甲，基础伤害 250 -> 300，保留挥砍命中范围内所有敌方目标
+		--      - 不带「有力的臂膀」（威力 300）：砍不动首领（cyborg_hulk_assassinate，armor_min=300），但可一刀秒杀生化兵/武斗虫并砍动巨型者（200 甲）
+		--      - 携带「有力的臂膀」（威力 300+100=400）：可砍动首领（每刀 100 伤害）
+		--      - 无论带不带「有力的臂膀」：均无法打动坦克重甲（步兵战车/巨兽/坦克虫甲壳 armor_min=1000~2000）
 		for_unit_tables("equipment/wep_saber_01", function(t)
-			save_and_set(t, "melee_info.armorpiercing", true)
-			save_and_set(t, "melee_info.ignore_armor", true)
-			save_and_set(t, "melee_info.armorignore", true)
+			save_and_set(t, "melee_info.power", 300)
 			save_and_set(t, "melee_info.hit_all", true)
 		end)
 
@@ -1912,32 +1912,6 @@ do
 					if tp:find("cyborg_soldier_shield") then
 						data = shallow_copy(data)
 						data.angle_hit = math.pi
-					end
-				end
-
-				-- B2) 太刀（equipment/wep_saber_01）：近战命中补齐穿甲 + 无视护甲（原版 MeleeComponent.overlap_callback 不透传 ignore_armor，
-				--     仅设 armorpiercing=true 只减 15 护甲打不动首领 170~1500 重甲；同时兼容房主与客机挥刀）
-				if data.damage_type == "melee" then
-					local is_saber_hit = up:find("wep_saber") ~= nil
-
-					if not is_saber_hit then
-						local owner_u = data.owner_unit
-
-						if owner_u and Unit.alive(owner_u) and EntityAux.has_component(owner_u, "inventory") then
-							local inv_st = EntityAux.state(owner_u, "inventory")
-							local cw = type(inv_st) == "table" and inv_st.current_weapon or nil
-
-							if cw and Unit.alive(cw) and unit_path_of(cw):find("wep_saber") ~= nil then
-								is_saber_hit = true
-							end
-						end
-					end
-
-					if is_saber_hit then
-						data = shallow_copy(data)
-						data.armorpiercing = true
-						data.ignore_armor = true
-						data.armorignore = true
 					end
 				end
 
