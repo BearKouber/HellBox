@@ -11,7 +11,7 @@ import ui
 from i18n import T, tr
 from pages import mod_controls as mc
 from pages import mod_registry as mr
-from pages.edit_util import ParamList, small_button
+from pages.edit_util import ParamList, parse_num_input, small_button
 
 VC = Qt.AlignmentFlag.AlignVCenter
 
@@ -362,7 +362,18 @@ class ControlCardList:
                             vals = sorted(set(vals + [cur]))
                         var = ui.Var(cur)
                         s_opts = [(v, mr.format_slider_option(meta, v)) for v in vals]
-                        sl = ui.StepSlider(None, s_opts, var, width=230, text_width=104)
+
+                        def parse_ctl(text, f_spec=f):
+                            fv = parse_num_input(text)
+                            if fv is None:
+                                return None
+                            return mc.snap(f_spec, fv)
+
+                        sl = ui.StepSlider(
+                            None, s_opts, var, width=230, text_width=104,
+                            on_type=parse_ctl,
+                            format_val=lambda v, m_spec=meta: mr.format_slider_option(m_spec, v),
+                        )
                         sl.changed = not mc._val_equal(f, cur, default)
 
                         def on_sl(v, k=key, c=cid, lb=label, f_spec=f, m_spec=meta, s=sl):

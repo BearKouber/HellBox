@@ -100,6 +100,7 @@ do
 	-- Unit 键缓存（Unit 为 lightuserdata，必须由 reset_session 与 StateGame.on_exit 显式重建清空）
 	G.split_children = G.split_children or {}
 	G.scaled_units = G.scaled_units or {}
+	G.ragdoll_units = G.ragdoll_units or {}
 	G.cape_fix = G.cape_fix or {}
 	G.kill_counts = G.kill_counts or {}
 	G.hit_counts = G.hit_counts or {}
@@ -581,9 +582,50 @@ do
 		return nil
 	end
 
+	local function has_dynamic_physx_actor(u)
+		local U = rawget(_G, "Unit")
+		local A = rawget(_G, "Actor")
+		if type(U) ~= "table" or type(U.num_actors) ~= "function" or type(U.actor) ~= "function"
+			or type(A) ~= "table" or type(A.is_dynamic) ~= "function" then
+			return false
+		end
+		local has_kin = type(A.is_kinematic) == "function"
+		local ok_n, na = pcall(U.num_actors, u)
+		if not (ok_n and type(na) == "number" and na > 0) then return false end
+		for i = 0, na - 1 do
+			local ok_a, act = pcall(U.actor, u, i)
+			if ok_a and act ~= nil then
+				local ok_d, is_dyn = pcall(A.is_dynamic, act)
+				if ok_d and is_dyn == true then
+					if not has_kin then return true end
+					local ok_k, is_kin = pcall(A.is_kinematic, act)
+					if ok_k and is_kin == false then
+						return true
+					end
+				end
+			end
+		end
+		return false
+	end
+
 	local function safe_scale(u, s)
 		if not unit_alive(u) then return false end
 		local sc = clamp(tonumber(s) or 1.0, 0.4, 3.0)
+		local is_non_unit = math.abs(sc - 1.0) >= 0.015
+		-- 严禁对已进入布娃娃/死亡/带有动态非运动学 PhysX 刚体的单位执行非 1.0 缩放，防止 PhysX 关节约束爆炸导致闪退或卡死
+		if is_non_unit then
+			if G.ragdoll_units and G.ragdoll_units[u] then return false end
+			local ea = rawget(_G, "EntityAux")
+			if type(ea) == "table" and type(ea.has_component) == "function" and type(ea.state) == "function" then
+				local ok_h, is_dead = pcall(function()
+					if not ea.has_component(u, "health") then return false end
+					local hs = ea.state(u, "health")
+					return type(hs) == "table" and hs.is_dead == true
+				end)
+				if ok_h and is_dead then return false end
+			end
+			if has_dynamic_physx_actor(u) then return false end
+		end
 		local U = rawget(_G, "Unit")
 		local V3 = rawget(_G, "Vector3")
 		if type(U) == "table" and type(U.set_local_scale) == "function" and (type(V3) == "table" or type(V3) == "function") then
@@ -595,7 +637,7 @@ do
 			end
 			if cur_x ~= nil then
 				if math.abs(cur_x - sc) < 0.02 then
-					G.scaled_units[u] = (math.abs(sc - 1.0) < 0.015) and nil or sc
+					G.scaled_units[u] = (not is_non_unit) and nil or sc
 					return true
 				end
 			else
@@ -604,7 +646,7 @@ do
 			end
 			local ok = pcall(U.set_local_scale, u, 0, V3(sc, sc, sc))
 			if ok then
-				if math.abs(sc - 1.0) < 0.015 then
+				if not is_non_unit then
 					G.scaled_units[u] = nil
 				else
 					G.scaled_units[u] = sc
@@ -1897,6 +1939,14 @@ do
 		G.last_swap_seq = nil
 		G.last_swap_gid = nil
 		G.swap_host_cleared = false
+		G.swap_cam_snap_frames = 0
+		if G.swap_cam_saved_interp ~= nil then
+			local cm = rawget(_G, "CameraManager")
+			if type(cm) == "table" then
+				cm.follow_position_interp = G.swap_cam_saved_interp
+			end
+			G.swap_cam_saved_interp = nil
+		end
 		G.roulette_acc = 0
 		G.limit_barrage_acc = 0
 		G.starter_veh_done = false
@@ -1933,6 +1983,7 @@ do
 		-- 硬约束：无条件重建所有以 Unit(lightuserdata) 为键的表，不调用 Unit.alive
 		G.split_children = {}
 		G.scaled_units = {}
+		G.ragdoll_units = {}
 		G.cape_fix = {}
 		G.cape_log_n = 0
 		G.kill_counts = {}
@@ -2971,6 +3022,50 @@ do
 		pcall(U.animation_event, u, "teleport_cape")
 	end
 
+	local function ensure_swap_cam_hook()
+		local cm = rawget(_G, "CameraManager")
+		if type(cm) ~= "table" or type(cm.update) ~= "function" then return false end
+		if G._cm_swap_snap_wrapped == cm.update or G._cm_swap_snap_tbl == cm then return true end
+		local orig_upd = cm.update
+		local wrapped = function(owner, dt, ...)
+			local frames = tonumber(G.swap_cam_snap_frames) or 0
+			if frames > 0 and type(owner) == "table" then
+				if G.swap_cam_saved_interp == nil and type(owner.follow_position_interp) == "number" then
+					G.swap_cam_saved_interp = owner.follow_position_interp
+				end
+				-- 原版 CameraManager.update 使用 pos + (goal - pos) * dt * interp，
+				-- 让 interp = 1 / dt 使单帧精确收敛 100% 且绝不过冲；
+				-- 返回前把 interp 设为 120，使紧随其后的分屏 CameraCTRL visual() 按 1 - exp(-120 * dt) 同步瞬移到位。
+				local safe_dt = (type(dt) == "number" and dt > 0.001) and dt or 0.016
+				owner.follow_position_interp = math.min(120, 1.0 / safe_dt)
+				local ok, r1, r2, r3 = pcall(orig_upd, owner, dt, ...)
+				G.swap_cam_snap_frames = frames - 1
+				if ok then
+					owner.follow_position_interp = 120
+					return r1, r2, r3
+				else
+					owner.follow_position_interp = G.swap_cam_saved_interp or 0.6
+					G.swap_cam_saved_interp = nil
+					G.swap_cam_snap_frames = 0
+					error(r1)
+				end
+			elseif G.swap_cam_saved_interp ~= nil and type(owner) == "table" then
+				owner.follow_position_interp = G.swap_cam_saved_interp
+				G.swap_cam_saved_interp = nil
+			end
+			return orig_upd(owner, dt, ...)
+		end
+		cm.update = wrapped
+		G._cm_swap_snap_wrapped = wrapped
+		G._cm_swap_snap_tbl = cm
+		return true
+	end
+
+	local function request_swap_cam_snap(frames)
+		pcall(ensure_swap_cam_hook)
+		G.swap_cam_snap_frames = math.max(tonumber(G.swap_cam_snap_frames) or 0, tonumber(frames) or 8)
+	end
+
 	local function swap_teleport_unit(u, pos, state, slot_idx)
 		if not unit_alive(u) or not pos then return false end
 		if not unit_owned(u) then return false end
@@ -2998,6 +3093,7 @@ do
 					Unit.set_local_position(u, 0, dest)
 				end
 			end
+			request_swap_cam_snap(8)
 			return true
 		end)
 	end
@@ -5300,10 +5396,19 @@ do
 						return orig_ha(self, unit, ctx, ...)
 					end
 				end
-				-- 5.2 缩放体型进入 ragdoll_die 前先复位为 1.0 倍（主/从端及回放统一）：
-				-- 2.5× 巨人等缩放角色直接切动态布娃娃会引发 PhysX 关节/碰撞体约束爆炸，导致单帧 300~5000ms 严重卡顿甚至卡死。
+				-- 5.2 缩放体型进入 ragdoll_die 前先复位为 1.0 倍（主/从端、远端 RPC 及回放统一）：
+				-- 2.5× 巨人等缩放角色直接切动态布娃娃会引发 PhysX 关节/碰撞体约束爆炸，导致严重卡顿甚至闪退。
+				local RAGDOLL_EVENTS = {
+					ragdoll_die = true,
+					ragdoll = true,
+					death_ragdoll = true,
+					death_no_ragdoll = true,
+				}
 				local function reset_scale_for_ragdoll(unit, world_proxy)
 					if not unit or not unit_alive(unit) then return end
+					if type(G.ragdoll_units) == "table" then
+						G.ragdoll_units[unit] = true
+					end
 					local U = rawget(_G, "Unit")
 					local V3 = rawget(_G, "Vector3")
 					if type(U) ~= "table" or type(U.set_local_scale) ~= "function" or not V3 then return end
@@ -5315,9 +5420,11 @@ do
 						end
 					end
 					if not need then return end
-					pcall(U.set_local_scale, unit, 0, V3(1, 1, 1))
 					G.scaled_units[unit] = nil
 					G.cape_fix[unit] = nil
+					-- 若已生成动态 PhysX 布娃娃刚体则不可再改根节点缩放，仅清缓存防止后续脉冲再碰
+					if has_dynamic_physx_actor(unit) then return end
+					pcall(U.set_local_scale, unit, 0, V3(1, 1, 1))
 					local W = rawget(_G, "World")
 					local world = nil
 					if type(world_proxy) == "table" and type(world_proxy.get_world) == "function" then
@@ -5334,7 +5441,7 @@ do
 							end
 						end
 					end
-					if world and type(W) == "table" and type(W.update_unit) == "function" then
+					if world and unit_alive(unit) and type(W) == "table" and type(W.update_unit) == "function" then
 						pcall(W.update_unit, world, unit)
 					end
 				end
@@ -5342,10 +5449,39 @@ do
 				if type(cc.command_slave) == "function" then
 					local orig_cs = cc.command_slave
 					cc.command_slave = function(self, unit, ctx, msg, arg, ...)
-						if msg == "animation_event" and (arg == "ragdoll_die" or arg == "ragdoll" or arg == "death_ragdoll") then
+						if msg == "animation_event" and arg ~= nil and RAGDOLL_EVENTS[arg] then
 							pcall(reset_scale_for_ragdoll, unit, type(self) == "table" and self.world_proxy or nil)
 						end
 						return orig_cs(self, unit, ctx, msg, arg, ...)
+					end
+				end
+				-- 联机远端队友阵亡走 CharacterComponent.rpc_animation_event（直调 Unit.animation_event/flow_event，不经过 command_slave）
+				if type(cc.rpc_animation_event) == "function" then
+					local orig_rpc_ae = cc.rpc_animation_event
+					cc.rpc_animation_event = function(self, sender, unit, ev, ...)
+						if ev ~= nil and RAGDOLL_EVENTS[ev] then
+							pcall(reset_scale_for_ragdoll, unit, type(self) == "table" and self.world_proxy or nil)
+						end
+						return orig_rpc_ae(self, sender, unit, ev, ...)
+					end
+				end
+				-- 兜底：若从端 is_dead 先于动画事件同步（如热加入/断线迁移），提前复位缩放并标记 ragdoll_units
+				if type(cc.update_slaves) == "function" then
+					local orig_cc_us = cc.update_slaves
+					cc.update_slaves = function(self, entities, dt, ...)
+						if next(G.scaled_units) ~= nil and type(entities) == "table" then
+							local wp = type(self) == "table" and self.world_proxy or nil
+							for u, ctx in pairs(entities) do
+								if G.scaled_units[u] ~= nil then
+									local cst = type(ctx) == "table" and ctx.state or nil
+									local hst = type(cst) == "table" and cst.health_state or nil
+									if type(hst) == "table" and hst.is_dead == true then
+										pcall(reset_scale_for_ragdoll, u, wp)
+									end
+								end
+							end
+						end
+						return orig_cc_us(self, entities, dt, ...)
 					end
 				end
 				cc._hb_cmod_cc = true
@@ -5360,7 +5496,7 @@ do
 			if not rawget(csm, "_hb_cmod_ragdoll") then
 				local orig_ae = csm.animation_event
 				csm.animation_event = function(unit, ev, ...)
-					if (ev == "ragdoll_die" or ev == "ragdoll" or ev == "death_ragdoll") and type(G._reset_scale_for_ragdoll) == "function" then
+					if (ev == "ragdoll_die" or ev == "ragdoll" or ev == "death_ragdoll" or ev == "death_no_ragdoll") and type(G._reset_scale_for_ragdoll) == "function" then
 						pcall(G._reset_scale_for_ragdoll, unit, nil)
 					end
 					return orig_ae(unit, ev, ...)
@@ -5745,7 +5881,7 @@ do
 		}
 		local function is_enemy_projectile_unit(u)
 			local U = rawget(_G, "Unit")
-			if not u or type(U) ~= "table" or type(U.is_a) ~= "function" then return false end
+			if not u or not unit_alive(u) or type(U) ~= "table" or type(U.is_a) ~= "function" then return false end
 			for i = 1, #ENEMY_PROJECTILE_PATHS do
 				local ok_a, matched = pcall(U.is_a, u, ENEMY_PROJECTILE_PATHS[i])
 				if ok_a and matched == true then return true end
@@ -5754,7 +5890,7 @@ do
 		end
 
 		local function resolve_proj_owner(u)
-			if not u then return nil, false end
+			if not u or not unit_alive(u) then return nil, false end
 			local ho = G.held_owner[u]
 			if ho and unit_alive(ho) then return ho, false end
 			local ea = rawget(_G, "EntityAux")
@@ -5842,6 +5978,9 @@ do
 				if rec.permanent == true then return false end
 				local age = now - (rec.t or 0)
 				if rec.s == false and age < 0.25 then return false end
+			end
+			if not u or not unit_alive(u) then
+				return nil
 			end
 			local owner, permanent = resolve_proj_owner(u)
 			if not owner then
@@ -6029,11 +6168,15 @@ do
 			if math.abs(cur_ls - want_ls) > 0.03 then
 				local v = V3(want_ls, want_ls, want_ls)
 				if has_live_physx_actor(u) then
-					pcall(scale_children, u, v)
+					local prev_sc = G.attached_scaled[u]
+					if type(prev_sc) ~= "number" or math.abs(prev_sc - want_ls) > 0.03 then
+						pcall(scale_children, u, v)
+						G.attached_scaled[u] = want_ls
+					end
 				else
 					pcall(U.set_local_scale, u, 0, v)
+					G.attached_scaled[u] = want_ls
 				end
-				G.attached_scaled[u] = want_ls
 			end
 		end
 
@@ -6259,7 +6402,9 @@ do
 									ctx.state.collision_filter_change_timer = math.max(cur_t, 0.18)
 								end
 							end
-							Actor.set_velocity(a, spd * dir)
+							if not (type(Actor.is_kinematic) == "function" and Actor.is_kinematic(a)) then
+								Actor.set_velocity(a, spd * dir)
+							end
 						end)
 						if not ok_t then log("throw scale err: " .. tostring(err_t)) end
 					end
@@ -8087,6 +8232,7 @@ do
 		local ok1 = install_hooks_movement_and_actions()
 		local ok2 = install_hooks_inventory_and_weapons()
 		local ok3 = install_hooks_combat_and_world()
+		pcall(ensure_swap_cam_hook)
 		if ok1 and ok2 and ok3 then
 			G._all_hooks_done = true
 		end

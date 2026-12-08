@@ -289,11 +289,36 @@ class CursorPage(Page):
         self.custom.rgb = self.color
         self.custom.draw(True)
         self.custom.setVisible(custom)
+        self._sync_cursor_apply_btn()
 
     def schedule(self):
         self.op_text.config(text=f"{int(self.opacity.get())}%")
+        self._sync_cursor_apply_btn()
         ui.cancel(self._pending)
         self._pending = ui.after(60, self.refresh)
+
+    def _is_cursor_same_as_installed(self):
+        icfg = cursor_mod.installed_cfg()
+        if icfg is None and self.app.state.get("cursor") == "on":
+            saved = cursor_mod.load()
+            if saved.get("on"):
+                icfg = saved
+        if not isinstance(icfg, dict):
+            return False
+        cur = self.current()
+        return (
+            list(icfg.get("color") or [])[:3] == list(cur.get("color") or [])[:3]
+            and int(icfg.get("opacity", 100)) == int(cur.get("opacity", 100))
+            and bool(icfg.get("outline", True)) == bool(cur.get("outline", True))
+            and str(icfg.get("mode", "keep")) == str(cur.get("mode", "keep"))
+        )
+
+    def _sync_cursor_apply_btn(self):
+        running = bool(self.app.state.get("running"))
+        ok = not self.app.busy and not running and cursor_mod.ready()
+        already = self._is_cursor_same_as_installed()
+        self.btn_install.set_text("当前已是此颜色" if already else "应用到游戏")
+        self.btn_install.set_enabled(ok and not already)
 
     def refresh(self):
         self._pending = None
@@ -351,6 +376,18 @@ class CursorPage(Page):
         self.ring_custom.setVisible(custom)
         for rt in self.ring_tiles:
             rt.set_color(self.ring_color)
+        self._sync_ring_apply_btn()
+
+    def _is_ring_same_as_installed(self):
+        ic = aura_ring_mod.installed_color()
+        return ic is not None and tuple(ic) == tuple(self.ring_color)
+
+    def _sync_ring_apply_btn(self):
+        running = bool(self.app.state.get("running"))
+        ring_ok = not self.app.busy and not running
+        already = self._is_ring_same_as_installed()
+        self.btn_ring_install.set_text("当前已是此颜色" if already else "应用光圈颜色")
+        self.btn_ring_install.set_enabled(ring_ok and not already)
 
     def install_ring(self):
         col = list(self.ring_color)
@@ -369,14 +406,14 @@ class CursorPage(Page):
     def sync(self):
         running = bool(self.app.state["running"])
         ok = not self.app.busy and not running and cursor_mod.ready()
-        self.btn_install.set_enabled(ok)
+        self._sync_cursor_apply_btn()
         self.btn_restore.set_enabled(ok and self.app.state["cursor"] != "off")
         self.hint.config(text="游戏正在运行，请先关闭游戏再安装。" if running else "", fg=ui.WARN)
         self.hint.setVisible(running)
         text, color = CURSOR_STATE.get(self.app.state.get("cursor"), ("…", ui.MUTED))
         self.state_lab.config(text=T("现在：{0}", tr(text)), fg=color)
         ring_ok = not self.app.busy and not running
-        self.btn_ring_install.set_enabled(ring_ok)
+        self._sync_ring_apply_btn()
         rst = aura_ring_mod.status()
         self.btn_ring_restore.set_enabled(ring_ok and rst != "off")
         rtext, rcol = CURSOR_STATE.get(rst, ("…", ui.MUTED))

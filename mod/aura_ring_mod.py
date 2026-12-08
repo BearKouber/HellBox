@@ -83,6 +83,35 @@ def status():
     return "old"
 
 
+def installed_color():
+    """返回当前实际已装进游戏的敌人光圈 RGB 元组；原版蓝、未安装或补丁版本过旧时返回 None。"""
+    import better_icons
+    import patch_files
+    try:
+        cdir = _contents_dir()
+    except Exception:
+        return None
+    if not os.path.exists(os.path.join(cdir, better_icons.TESLA_BUNDLE)):
+        return None
+    if not patch_files.installed(cdir, better_icons.TESLA_BUNDLE):
+        return None
+    rec = patch_files.record_of(cdir, better_icons.TESLA_BUNDLE)
+    if not rec:
+        return None
+    ver = str(rec.get("ver") or "")
+    prefix = f"{better_icons.TESLA_RING_VER}_rgb_"
+    if not ver.startswith(prefix):
+        return None
+    parts = ver[len(prefix):].split("_")
+    if len(parts) != 3:
+        return None
+    try:
+        rgb = tuple(max(0, min(255, int(x))) for x in parts)
+    except ValueError:
+        return None
+    return rgb
+
+
 def _sync_boot_manifest(build_mod) -> str:
     """若主 Mod 启动包已装但版本过期（缺少新光圈清单），同步刷新启动包补丁；未装主 Mod 返回提示状态。"""
     try:

@@ -89,6 +89,31 @@ do
             local cap = tonumber(cfg.cap) or 0
             if cap < 0 or cap > 16 then add("S:cap=" .. tostring(cap)) end
         end
+        -- 玩法页 / 自定义修正参数 / 房主定配装：未受普通房锁定时记入 #M，方便战绩列表按颜色区分
+        local gate = rawget(_G, "HellBoxRoomGate")
+        local blocked = type(gate) == "table" and type(gate.play_blocked) == "function" and gate.play_blocked() == true
+        if not blocked then
+            local play = rawget(_G, "HellBoxPlay")
+            if type(play) == "table" and type(play.hex_play) == "function" then
+                local ok_p, hp = pcall(play.hex_play)
+                if ok_p and hp == true then add("G:play") end
+            end
+            local cmod = rawget(_G, "CustomModifiersMod")
+            local ccards = (type(dl) == "table" and type(dl.cmod_cards) == "string" and dl.cmod_cards ~= "" and dl.cmod_cards)
+                or (type(cmod) == "table" and type(cmod.cards_str) == "string" and cmod.cards_str ~= "" and cmod.cards_str)
+                or nil
+            if ccards then
+                local cleaned = ccards:gsub("[|;\t\r\n]", " ")
+                add("G:cmod=" .. string.sub(cleaned, 1, 120))
+            elseif type(cmod) == "table" and (next(cmod.mech or {}) or next(cmod.world or {}) or next(cmod.mods or {})
+                    or next(cmod.bindings or {}) or next(cmod.rules or {})) then
+                add("G:cmod")
+            end
+            local hl = rawget(_G, "HellBoxHostLoadout")
+            if type(hl) == "table" and (hl.frozen ~= nil or hl.rule ~= nil) then
+                add("G:limit")
+            end
+        end
         return items
     end
 
@@ -252,7 +277,9 @@ do
         local seed = state and tonumber(state.mission_seed) or 0
         G.match = {
             seed = seed,
+            start_epoch = os.time(),
             last_t = -99,
+            last_snap_t = -99,
             host_peer = get_host_peer(state),
             recs = {},
             by_key = {},
@@ -278,6 +305,15 @@ do
                 name = cname,
                 slot = slot,
                 is_host = false,
+                is_me = false,
+                kills = 0,
+                deaths = 0,
+                teamkills = 0,
+                shots = 0,
+                hits = 0,
+                samples = 0,
+                has_stats = false,
+                was_dead = false,
                 primary_hist = {},
                 sidearm_hist = {},
                 support_hist = {},
@@ -328,14 +364,48 @@ do
                 local slot = (type(entry.player_index) == "number" and entry.player_index > 0) and entry.player_index
                     or go:get("index") or idx
                 local rec = get_or_make_rec(M, peer, name, slot)
+                local owned = type(go.owned) == "function" and go:owned() == true
                 if M.host_peer and peer and peer == M.host_peer then
                     rec.is_host = true
-                elseif not M.host_peer and state.is_server and type(go.owned) == "function" and go:owned() then
+                elseif not M.host_peer and state.is_server and owned then
                     rec.is_host = true
+                end
+                if owned then
+                    local gs = rawget(_G, "GameSettings")
+                    local main_pad = (type(gs) == "table" and type(gs.get_main_pad_number) == "function") and gs.get_main_pad_number() or nil
+                    if main_pad == nil or entry.pad_number == main_pad or not rec.is_me then
+                        rec.is_me = (main_pad == nil or entry.pad_number == main_pad)
+                    end
+                    local st = type(entry.stats) == "table" and entry.stats or nil
+                    if st then
+                        rec.kills = math.floor(tonumber(st.kills) or 0)
+                        rec.deaths = math.floor(tonumber(st.deaths) or 0)
+                        rec.teamkills = math.floor(tonumber(st.team_kills) or 0)
+                        rec.shots = math.floor(tonumber(st.shots) or 0)
+                        rec.hits = math.floor(tonumber(st.hits) or 0)
+                        local samp = tonumber(st.research_samples_picked_up)
+                        if samp == nil then samp = tonumber(go:get("research_samples")) end
+                        rec.samples = math.floor(samp or 0)
+                        rec.has_stats = true
+                    end
+                else
+                    local samp = tonumber(go:get("research_samples"))
+                    if samp ~= nil and samp > (rec.samples or 0) then
+                        rec.samples = math.floor(samp)
+                    end
                 end
                 local avatar = go:get("avatar_unit")
                 if avatar and U and type(U.alive) == "function" and U.alive(avatar) then
                     M.av_to_rec[avatar] = rec
+                    if not owned then
+                        local hst = comp_state(avatar, "health")
+                        local dead = type(hst) == "table" and hst.is_dead == true
+                        if dead and not rec.was_dead then
+                            rec.deaths = (rec.deaths or 0) + 1
+                            rec.has_stats = true
+                        end
+                        rec.was_dead = dead
+                    end
                     local inv = comp_state(avatar, "inventory")
                     if inv then
                         local pri = unit_short_path(inv.primary_weapon, state)
@@ -419,6 +489,143 @@ do
         if rec then
             rec.calls[sid] = (rec.calls[sid] or 0) + 1
         end
+    end
+
+    -- 2026-12-08：局内实时战绩快照（写到 hellbox/live-stats.txt，最多保留最近 16 局），
+    -- 供掉线 / 退房 / 闪退等未进入结算画面的战绩在桌面端补齐本机（及房主视角下队友）杀敌/死亡/误杀/样本数据。
+    local function flush_live_stats(state, force)
+        local M = G.match
+        if not M or (tonumber(M.seed) or 0) <= 0 or #(M.recs or {}) == 0 then return end
+        if not (io and io.open and os and os.getenv) then return end
+        local now_t = 0
+        local app = rawget(_G, "Application")
+        if app and type(app.time_since_launch) == "function" then
+            local ok_t, tv = pcall(app.time_since_launch)
+            if ok_t and type(tv) == "number" then now_t = tv end
+        else
+            now_t = os.clock()
+        end
+        if not force and (now_t - (M.last_snap_t or -99)) < 4.0 then return end
+        M.last_snap_t = now_t
+
+        local any_stat = false
+        for _, rec in ipairs(M.recs) do
+            if rec.has_stats then any_stat = true; break end
+        end
+        if not any_stat then return end
+
+        local elapsed = math.max(0, math.floor(tonumber(state and state.time_in_game) or 0))
+        local mm = state and state.mission_manager
+        local total_obj, done_obj = 0, 0
+        if type(mm) == "table" then
+            if type(mm.get_objective_count) == "function" then
+                local ok1, v1 = pcall(mm.get_objective_count, mm)
+                if ok1 and type(v1) == "number" then total_obj = math.floor(v1) end
+            end
+            if type(mm.get_objectives_complete_count) == "function" then
+                local ok2, v2 = pcall(mm.get_objectives_complete_count, mm)
+                if ok2 and type(v2) == "number" then done_obj = math.floor(v2) end
+            end
+        end
+
+        local snap_key = tostring(M.start_epoch or 0) .. "-" .. tostring(M.seed)
+        local parts = {
+            "LIVE1",
+            snap_key,
+            tostring(M.start_epoch or os.time()),
+            tostring(os.time()),
+            tostring(M.seed),
+            tostring(elapsed),
+            tostring(done_obj),
+            tostring(total_obj),
+        }
+        for _, rec in ipairs(M.recs) do
+            if rec.name and rec.name ~= "" then
+                parts[#parts + 1] = table.concat({
+                    clean_name(rec.name),
+                    tostring(math.floor(rec.kills or 0)),
+                    tostring(math.floor(rec.deaths or 0)),
+                    tostring(math.floor(rec.teamkills or 0)),
+                    tostring(math.floor(rec.shots or 0)),
+                    tostring(math.floor(rec.hits or 0)),
+                    tostring(math.floor(rec.samples or 0)),
+                    rec.is_me and "1" or "0",
+                    rec.has_stats and "1" or "0",
+                }, "\t")
+            end
+        end
+        local line = table.concat(parts, "|")
+        G.live_order = G.live_order or {}
+        G.live_map = G.live_map or {}
+        if not G.live_map[snap_key] then
+            G.live_order[#G.live_order + 1] = snap_key
+            while #G.live_order > 16 do
+                local old_k = table.remove(G.live_order, 1)
+                G.live_map[old_k] = nil
+            end
+        end
+        G.live_map[snap_key] = line
+
+        local data = os.getenv("APPDATA")
+        if not data then return end
+        local path = data .. "/Arrowhead/Helldivers/hellbox/live-stats.txt"
+        -- 首次写入前保留磁盘上之前会话的旧条目（最多 16 条）
+        if not G.live_loaded then
+            G.live_loaded = true
+            local rf = io.open(path, "r")
+            if rf then
+                local prev_order, prev_map = {}, {}
+                for ln in rf:lines() do
+                    local k = ln:match("^LIVE1|([^|]+)|")
+                    if k and k ~= snap_key and not prev_map[k] then
+                        prev_order[#prev_order + 1] = k
+                        prev_map[k] = ln
+                    end
+                end
+                rf:close()
+                for _, k in ipairs(G.live_order) do
+                    if not prev_map[k] then
+                        prev_order[#prev_order + 1] = k
+                    end
+                    prev_map[k] = G.live_map[k]
+                end
+                while #prev_order > 16 do
+                    local old_k = table.remove(prev_order, 1)
+                    prev_map[old_k] = nil
+                end
+                G.live_order, G.live_map = prev_order, prev_map
+            end
+        end
+        local out = {}
+        for _, k in ipairs(G.live_order) do
+            if G.live_map[k] then out[#out + 1] = G.live_map[k] end
+        end
+        local wf = io.open(path, "w")
+        if wf then
+            wf:write(table.concat(out, "\n"), "\n")
+            wf:close()
+        end
+    end
+
+    local function track_remote_kill(victim_unit, ctx, killer_info)
+        local M = G.match
+        if not M or type(ctx) ~= "table" or type(ctx.state) ~= "table" or type(killer_info) ~= "table" then return end
+        local st = ctx.state
+        if (tonumber(st.hitpoints_real) or 1) > (tonumber(st.constitution) or 0) then return end
+        local owner_u = killer_info.owner_unit
+        if not owner_u then return end
+        local ea = rawget(_G, "EntityAux")
+        if type(ea) ~= "table" or type(ea.has_component) ~= "function" or type(ea.owned) ~= "function" then return end
+        if not ea.has_component(owner_u, "character") then return end
+        if ea.owned(owner_u) then return end  -- 本机玩家直接读 entry.stats，不重复记
+        local rec = M.av_to_rec[owner_u]
+        if not rec then return end
+        if ea.has_component(victim_unit, "character") then
+            rec.teamkills = (rec.teamkills or 0) + 1
+        else
+            rec.kills = (rec.kills or 0) + 1
+        end
+        rec.has_stats = true
     end
 
     local function find_rec_for_end(M, peer, name, slot)
@@ -661,6 +868,8 @@ do
                         if M then M.last_t = t end
                         local ok, err = pcall(sample_game, self)
                         if not ok then log_err("sample: " .. tostring(err)) end
+                        local ok2, err2 = pcall(flush_live_stats, self, false)
+                        if not ok2 then log_err("live_stats: " .. tostring(err2)) end
                         if G.match then G.match.last_t = t end
                     end
                     return res
@@ -672,10 +881,22 @@ do
                 G.game_exit = function(self, ...)
                     local ok, err = pcall(sample_game, self)
                     if not ok then log_err("exit_sample: " .. tostring(err)) end
+                    local ok2, err2 = pcall(flush_live_stats, self, true)
+                    if not ok2 then log_err("exit_live_stats: " .. tostring(err2)) end
                     return orig_exit(self, ...)
                 end
                 sg.on_exit = G.game_exit
             end
+        end
+
+        local hc = rawget(_G, "HealthComponent")
+        if hc and type(hc.update_stats) == "function" and hc.update_stats ~= G.hc_stats then
+            local orig_us = hc.update_stats
+            G.hc_stats = function(self, victim_unit, ctx, killer_info, ...)
+                pcall(track_remote_kill, victim_unit, ctx, killer_info)
+                return orig_us(self, victim_unit, ctx, killer_info, ...)
+            end
+            hc.update_stats = G.hc_stats
         end
 
         local sc = rawget(_G, "StratagemComponent")
@@ -689,7 +910,7 @@ do
             sc.rpc_activate_stratagem = G.strat_rpc
         end
 
-        G.all_hooked = (G.update ~= nil and G.game_update ~= nil and G.strat_rpc ~= nil)
+        G.all_hooked = (G.update ~= nil and G.game_update ~= nil and G.strat_rpc ~= nil and G.hc_stats ~= nil)
     end
     pcall(hook)
     if not G.all_hooked and WorldManager and WorldManager.update then

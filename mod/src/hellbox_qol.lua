@@ -1142,6 +1142,69 @@ do
             end)
         end
 
+        -- 2026-12-08：右上角按 Tab 显示任务列表时，在第一条任务上方一层绘制开局至今计时器（MM:SS）。
+        -- 与原版 MissionManager.draw_objective_list 共享显示条件、淡入淡出透明度与右上角 UI 缩放锚点。
+        do
+            wrap("MissionManager", "draw_objective_list", function(original, self, hd_gui, dt, ...)
+                local res = original(self, hd_gui, dt, ...)
+                pcall(function()
+                    local a = rawget(_G, "HellBoxAlive")
+                    if type(a) == "table" and type(a.off) == "function" and a.off() then
+                        return
+                    end
+                    if type(self) ~= "table" or type(hd_gui) ~= "table" then return end
+                    if (self.objectives_done_info and #self.objectives_done_info > 0) or self.extraction_done then return end
+                    if not self.display_objectives or (tonumber(self.display_objectives_timer) or 0) <= 0 then return end
+                    local boot = rawget(_G, "Boot")
+                    local sm = type(boot) == "table" and boot.state_machine
+                    if type(sm) ~= "table" or sm.current_state_name ~= "game" then return end
+                    local st = sm.state
+                    local elapsed = type(st) == "table" and tonumber(st.time_in_game) or nil
+                    if not elapsed or elapsed < 0 then return end
+
+                    local tw = rawget(_G, "Tweener")
+                    local smooth = (type(tw) == "table" and type(tw.smootherstep_x3) == "function") and tw.smootherstep_x3 or function(x) return x end
+                    local t_rem = tonumber(self.display_objectives_timer) or 0
+                    local a0 = t_rem < 1 and smooth(math.max(0, t_rem)) or 1
+                    local hid = math.max(0, math.min(1, tonumber(self.objectives_list_hidden_amount) or 0))
+                    local alpha = a0 * smooth(1 - hid)
+                    if alpha <= 0.01 then return end
+
+                    local hs = rawget(_G, "HudSettings")
+                    local ol = type(hs) == "table" and type(hs.settings) == "table" and hs.settings.objective_list
+                    if type(ol) ~= "table" then return end
+                    local v3a = rawget(_G, "Vector3Aux")
+                    local v2a = rawget(_G, "Vector2Aux")
+                    if type(v3a) ~= "table" or type(v2a) ~= "table" then return end
+
+                    local margin = v3a.unbox(ol.margin)
+                    local name_pos = v2a.unbox(ol.objective_name_text.position)
+                    local spacing = tonumber(ol.spacing) or 32
+                    local ui_scale = tonumber(hd_gui.ui_scale_user) or 1
+                    local dr = hd_gui.design_resolution
+                    if type(dr) ~= "table" then return end
+
+                    local origin = Vector3(
+                        dr.width + 800 * (1 - ui_scale),
+                        dr.height + 800 * (1 - ui_scale),
+                        0
+                    ) + margin
+                    local total_sec = math.floor(elapsed)
+                    local mins = math.floor(total_sec / 60)
+                    local secs = total_sec % 60
+                    local label = string.format("TIME  %02d:%02d", mins, secs)
+
+                    hd_gui:set_ignore_position_scale(false)
+                    hd_gui:move(origin)
+                    hd_gui:set_current_font("body")
+                    hd_gui:text(label, Vector3(name_pos.x, name_pos.y + spacing, 1), Color(math.floor(255 * alpha), 240, 210, 140))
+                    hd_gui:set_ignore_position_scale(false)
+                    hd_gui:move(Vector3.zero())
+                end)
+                return res
+            end)
+        end
+
 
     end
 

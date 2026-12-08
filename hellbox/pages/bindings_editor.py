@@ -12,7 +12,7 @@ from PySide6.QtCore import Qt
 import ui
 from i18n import T, tr
 from pages import mod_registry as mr
-from pages.edit_util import small_button
+from pages.edit_util import parse_num_input, small_button
 
 VC = Qt.AlignmentFlag.AlignVCenter
 
@@ -232,9 +232,20 @@ class BindingsEditor:
                 v_val = ui.Var(cur)
                 if typ == "f100":
                     s_opts = [(v, f"{float(v):g}{suf}") for v in vals]
+                    fmt_b = lambda v, sf=suf: f"{float(v):g}{sf}"
                 else:
                     s_opts = [(v, f"{int(v)}{suf}") for v in vals]
-                sl = ui.StepSlider(None, s_opts, v_val, width=250, text_width=80)
+                    fmt_b = lambda v, sf=suf: f"{int(v)}{sf}"
+
+                def parse_bind(text, t=typ):
+                    fv = parse_num_input(text)
+                    if fv is None:
+                        return None
+                    if t == "f100":
+                        return round(max(0.0, min(15.0, fv)), 2)
+                    return max(0, min(3000, int(round(fv))))
+
+                sl = ui.StepSlider(None, s_opts, v_val, width=250, text_width=80, on_type=parse_bind, format_val=fmt_b)
                 sl.changed = True
 
                 def on_sl(v, i=idx, lbl=head_lbl):

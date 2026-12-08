@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QGridLayout
 
 import paths
 import ui
-from pages.edit_util import ParamList, PickGrid, small_button
+from pages.edit_util import ParamList, PickGrid, parse_num_input, small_button
 try:
     from i18n import T, tr
 except ImportError:
@@ -296,8 +296,21 @@ class SpawnEditor:
         self.seg_spread = ui.Segmented(None, SPREADS, self.v_spread, command=self._spread_changed, **seg)
         src.row("出生时散开", self.seg_spread, help="一捆怪刷出来时站得多开（三条来源和载具放兵都算，三个阵营一起）。原版挤在一起；小 / 中 / 大越来越开。")
         self.v_limit = ui.Var(self.limit)
-        self.sl_limit = ui.StepSlider(None, [(v, cap_label(v)) for v in CAP_VALUES], self.v_limit,
-                                      command=self._limit_changed, width=260, text_width=92, tail=True)
+        def _parse_limit(text):
+            s = str(text or "").strip().lower()
+            if s in ("破限", "unlimited", "inf", "∞"):
+                return -1
+            fv = parse_num_input(s)
+            if fv is None:
+                return None
+            iv = int(round(fv))
+            return -1 if iv < 0 else max(GLOBAL_CAP, min(300, iv))
+
+        self.sl_limit = ui.StepSlider(
+            None, [(v, cap_label(v)) for v in CAP_VALUES], self.v_limit,
+            command=self._limit_changed, width=260, text_width=92, tail=True,
+            on_type=_parse_limit, format_val=cap_label,
+        )
         src.row("场上上限", self.sl_limit, help="场上同时最多几只敌人（活的和没消失的尸体一起算）。16 是原版。最右边红格「破限」= 按每一波自动放开，最多 1000 只，几百只可能会卡。")
         self.src_hint = src.add(ui.text(src.body, "", muted=True, size=9), top=8)
 

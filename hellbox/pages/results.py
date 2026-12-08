@@ -39,6 +39,7 @@ FILE = FOLDER / "results.json"
 DELETED_FILE = FOLDER / "deleted_results.json"
 AI_NOTICE_OFF = FOLDER / "results-ai-notice-off.txt"
 FEED = Path(places.GAME_DATA) / "hellbox-results-feed.txt"
+LIVE_STATS_FILE = Path(places.GAME_DATA) / "hellbox" / "live-stats.txt"
 SHARE_FORMAT = "hellbox-match"
 SHARE_VERSION = 1
 LIST_RIGHT_PAD = 136
@@ -49,6 +50,12 @@ UPLOADED_ROW_STRIPE = "#cee8d7"
 SHARED_ROW_BG = "#dfe7f2"
 SHARED_ROW_STRIPE = "#d5dfed"
 SHARED_BAR = "#4b73a8"
+MULTI_ROW_BG = "#eae0f5"
+MULTI_ROW_STRIPE = "#dfd2ef"
+MULTI_BAR = "#7b5ea7"
+PLAY_ROW_BG = "#f6e6c4"
+PLAY_ROW_STRIPE = "#efdbb2"
+PLAY_BAR = "#b88424"
 DELETE_BAR_BG = "#f7d5cc"
 DELETE_SEL_BG = "#f8d8cf"
 DELETE_SEL_HOVER = "#f5c5b8"
@@ -73,6 +80,36 @@ def mission_kind(row):
 
 def is_custom(row):
     return row.get("mode") in (2, 3)
+
+
+def is_multi(row):
+    """是否为多人拓展对局（超过原版 4 人上限，或带 MP: 标记）。"""
+    if not isinstance(row, dict):
+        return False
+    try:
+        if int(row.get("players") or 0) > 4:
+            return True
+    except (TypeError, ValueError):
+        pass
+    plist = row.get("list")
+    if isinstance(plist, list) and len(plist) > 4:
+        return True
+    for m in (row.get("mods") or ()):
+        if isinstance(m, str) and m.startswith("MP:"):
+            return True
+    return False
+
+
+def is_gameplay(row):
+    """是否开启了玩法 / 自定义修正参数 / 自定义数据。"""
+    if not isinstance(row, dict):
+        return False
+    if is_custom(row):
+        return True
+    mods = row.get("mods")
+    if isinstance(mods, list) and any(isinstance(m, str) and m and not m.startswith("MP:") for m in mods):
+        return True
+    return False
 
 
 def is_shared(row, ident=None):
@@ -222,7 +259,152 @@ LOST_MIN_SEC = 30       # 不到 30 秒的不算一局（2026-11-28 那局开打
 LOST_PREFIX = "lost-"
 
 
-def lost_row(rec, now):
+def load_live_stats(path=None):
+    """读取 mod/src/hellbox_results.lua 写出的局内实时战绩快照（LIVE1|...）。"""
+    p = Path(path) if path is not None else LIVE_STATS_FILE
+    snaps = []
+    try:
+        lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return snaps
+    for line in lines:
+        if not line.startswith("LIVE1|"):
+            continue
+        parts = line.split("|")
+        if len(parts) < 8:
+            continue
+        try:
+            start_ep = int(parts[2])
+            last_ep = int(parts[3])
+            seed = int(parts[4])
+            elapsed = int(parts[5])
+            done_obj = int(parts[6])
+            total_obj = int(parts[7])
+        except ValueError:
+            continue
+        players = []
+        for cell in parts[8:]:
+            cols = cell.split("\t")
+            if len(cols) < 9:
+                continue
+            try:
+                players.append({
+                    "name": cols[0],
+                    "kills": int(cols[1]),
+                    "deaths": int(cols[2]),
+                    "teamkills": int(cols[3]),
+                    "shots": int(cols[4]),
+                    "hits": int(cols[5]),
+                    "samples": int(cols[6]),
+                    "me": int(cols[7]),
+                    "has_stats": bool(int(cols[8])),
+                })
+            except ValueError:
+                continue
+        if seed > 0 and players:
+            snaps.append({
+                "key": parts[1],
+                "start_epoch": start_ep,
+                "last_epoch": last_ep,
+                "seed": seed,
+                "seconds": elapsed,
+                "done": done_obj,
+                "total": total_obj,
+                "players": players,
+            })
+    return snaps
+
+
+def _match_live_snap(seed, epoch, live_snaps):
+    if not live_snaps or not seed:
+        return None
+    best = None
+    best_dist = 10**9
+    for s in live_snaps:
+        if s["seed"] != seed:
+            continue
+        lo, hi = s["start_epoch"] - 120, s["last_epoch"] + 240
+        if not (lo <= epoch <= hi):
+            continue
+        dist = abs(epoch - s["last_epoch"])
+        if dist < best_dist:
+            best = s
+            best_dist = dist
+    return best
+
+
+def _apply_live_snap(row, snap):
+    """把局内实时统计快照合并进未结算战绩行，返回是否有改动。"""
+    if not snap or not isinstance(row, dict):
+        return False
+    by_name = {}
+    by_lower = {}
+    for sp in snap["players"]:
+        if not sp.get("has_stats"):
+            continue
+        nm = sp["name"]
+        by_name[nm] = sp
+        by_lower[nm.lower()] = sp
+    if not by_name:
+        return False
+
+    changed = False
+    plist = row.get("list") or []
+    any_applied = False
+    for pl in plist:
+        nm = str(pl.get("name") or "")
+        sp = by_name.get(nm) or by_lower.get(nm.lower())
+        if sp is None and pl.get("me"):
+            sp = next((x for x in snap["players"] if x.get("me") and x.get("has_stats")), None)
+        if sp is None:
+            continue
+        any_applied = True
+        for k in ("kills", "deaths", "teamkills", "shots", "hits", "samples"):
+            if pl.get(k) != sp[k]:
+                pl[k] = sp[k]
+                changed = True
+        if sp.get("me") and not pl.get("me"):
+            pl["me"] = 1
+            changed = True
+        if pl.pop("lost", None) is not None:
+            changed = True
+    if not plist:
+        row["list"] = [
+            {
+                "name": sp["name"],
+                "kills": sp["kills"],
+                "deaths": sp["deaths"],
+                "teamkills": sp["teamkills"],
+                "shots": sp["shots"],
+                "hits": sp["hits"],
+                "samples": sp["samples"],
+                "extracted": 0,
+                "me": sp["me"],
+                **({} if sp.get("has_stats") else {"lost": 1}),
+            }
+            for sp in snap["players"]
+        ]
+        any_applied = True
+        changed = True
+    if not any_applied:
+        return False
+    if snap["total"] > 0 and (row.get("total", 0) != snap["total"] or row.get("done", 0) != snap["done"]):
+        row["done"] = snap["done"]
+        row["total"] = snap["total"]
+        changed = True
+    me_pl = next((p for p in row["list"] if p.get("me")), None)
+    if me_pl:
+        for k in ("kills", "deaths", "teamkills", "samples"):
+            if row.get(k) != me_pl[k]:
+                row[k] = me_pl[k]
+                changed = True
+    if not row.get("partial_stats"):
+        row["partial_stats"] = True
+        changed = True
+    return changed
+
+
+def lost_row(rec, now, live_snaps=None):
     """一个录像补成一行战绩；不该补的（太短、还在写、回放时自己一个人的客机录像）返回 None。"""
     if now - rec.mtime < LOST_SETTLE_SEC:
         return None
@@ -236,10 +418,14 @@ def lost_row(rec, now):
     players = [{"name": name or "?", "kills": 0, "deaths": 0, "teamkills": 0, "shots": 0, "hits": 0, "samples": 0,
                 "extracted": 0, "me": 1 if (peer and peer == rec.local_peer_id) else 0, "lost": 1}
                for _slot, peer, name in roster]
-    return {"epoch": int(rec.end_time), "seed": seed, "race": seed // 100 % 10 % 3,
-            "difficulty": max(1, min(15, seed % 100 % 20)), "mode": 0, "won": 0, "extracted": 0, "stars": 0,
-            "seconds": seconds, "done": 0, "total": 0, "kills": 0, "deaths": 0, "samples": 0, "teamkills": 0,
-            "players": len(players), "list": players, "lost": "cut" if rec.has_footer else "crash", "rec": rec.filename}
+    row = {"epoch": int(rec.end_time), "seed": seed, "race": seed // 100 % 10 % 3,
+           "difficulty": max(1, min(15, seed % 100 % 20)), "mode": 0, "won": 0, "extracted": 0, "stars": 0,
+           "seconds": seconds, "done": 0, "total": 0, "kills": 0, "deaths": 0, "samples": 0, "teamkills": 0,
+           "players": len(players), "list": players, "lost": "cut" if rec.has_footer else "crash", "rec": rec.filename}
+    snap = _match_live_snap(seed, row["epoch"], live_snaps)
+    if snap is not None:
+        _apply_live_snap(row, snap)
+    return row
 
 
 def rec_for(row, recs):
@@ -254,6 +440,7 @@ def add_lost(rows, recs, now=None):
     """rows（read() 的结果）里加上闪退 / 中断的局；断了够久的写进 results.json。返回新的 dict。"""
     now = time.time() if now is None else now
     deleted = load_deleted()
+    live_snaps = load_live_stats()
     real = {k: r for k, r in rows.items() if not r.get("lost") and k not in deleted["ids"]}
     used = set()
     for r in real.values():
@@ -265,10 +452,15 @@ def add_lost(rows, recs, now=None):
                 used.add(m.filename)
     out = dict(real)
     keep = {}
+    enriched = False
     for k, r in rows.items():  # 以前记下的：后来正常战绩配上了同一个录像、或已被用户删除就不要了
         if k in deleted["ids"] or (r.get("rec") and r.get("rec") in deleted["recs"]):
             continue
         if r.get("lost") and r.get("rec") not in used:
+            if not r.get("partial_stats") and live_snaps:
+                snap = _match_live_snap(int(r.get("seed") or 0), int(r.get("epoch") or 0), live_snaps)
+                if snap is not None and _apply_live_snap(r, snap):
+                    enriched = True
             out[k] = r
             keep[k] = r
     for rec in recs:
@@ -277,14 +469,14 @@ def add_lost(rows, recs, now=None):
             continue
         if rec.filename.lower().startswith("shared_"):
             continue
-        row = lost_row(rec, now)
+        row = lost_row(rec, now, live_snaps=live_snaps)
         if row is None:
             continue
         out[key] = row
         if now - rec.mtime >= LOST_KEEP_SEC:
             keep[key] = row
     old = {k for k, r in rows.items() if r.get("lost")}
-    if set(keep) != old:
+    if set(keep) != old or enriched:
         try:
             saved = json.loads(FILE.read_text(encoding="utf-8"))
         except (FileNotFoundError, ValueError):
@@ -815,6 +1007,18 @@ def mods_text(items):
                     add(T("{0}自己改", src))
         elif kind == "D" and e.startswith("wave="):
             add(T("从第 {0} 波开始", e[5:]))
+        elif kind == "G":
+            if e == "play":
+                add(tr("玩法模式"))
+            elif e == "limit":
+                add(tr("房主定配装"))
+            elif e.startswith("cmod="):
+                val = e[5:].strip()
+                add(T("玩法修正：{0}", val) if val else tr("玩法修正参数"))
+            elif e == "cmod":
+                add(tr("玩法修正参数"))
+        elif kind == "MP":
+            add(tr("多人拓展"))
     return [t.strip() for t in out]
 
 
@@ -1365,6 +1569,8 @@ class ResultRow(ui.Clickable):
         else:
             self.select_mode = "upload" if select_mode else None
         self.shared = is_shared(row, ident)
+        self.multi = is_multi(row)
+        self.gameplay = is_gameplay(row)
         self.uploadable = bool(uploadable)
         self.uploaded = bool(uploaded)
         self.selectable = (
@@ -1435,13 +1641,32 @@ class ResultRow(ui.Clickable):
     def _draw_uploaded_badge(cls, p, right_x, row_h):
         return cls._draw_badge(p, right_x, row_h, "已上传", ui.MINT)
 
+    def _category_palette(self):
+        """按战绩类型返回 (普通底色, 隔行底色, 左侧色条)；普通模式返回原默认底色。"""
+        if self.shared:
+            return SHARED_ROW_BG, SHARED_ROW_STRIPE, SHARED_BAR
+        if self.multi:
+            return MULTI_ROW_BG, MULTI_ROW_STRIPE, MULTI_BAR
+        if self.gameplay:
+            return PLAY_ROW_BG, PLAY_ROW_STRIPE, PLAY_BAR
+        return ui.CARD, ui.INSET, None
+
+    def _base_bg(self):
+        bg, stripe_bg, bar = self._category_palette()
+        if bar is not None:
+            return stripe_bg if self.stripe else bg
+        if self.uploaded:
+            return UPLOADED_ROW_STRIPE if self.stripe else UPLOADED_ROW_BG
+        return stripe_bg if self.stripe else bg
+
     def _draw_left_accent(self, p):
-        if self.shared and self.uploaded:
+        _bg, _stripe_bg, bar = self._category_palette()
+        if bar and self.uploaded:
             mid = self.height() // 2
-            p.fillRect(0, 0, 3, mid, ui.qc(SHARED_BAR))
+            p.fillRect(0, 0, 3, mid, ui.qc(bar))
             p.fillRect(0, mid, 3, self.height() - mid, ui.qc(ui.GOOD))
-        elif self.shared:
-            p.fillRect(0, 0, 3, self.height(), ui.qc(SHARED_BAR))
+        elif bar:
+            p.fillRect(0, 0, 3, self.height(), ui.qc(bar))
         elif self.uploaded:
             p.fillRect(0, 0, 3, self.height(), ui.qc(ui.GOOD))
 
@@ -1450,12 +1675,9 @@ class ResultRow(ui.Clickable):
             if self.select_mode == "delete":
                 if self.selected:
                     bg = DELETE_SEL_HOVER if self.hovered else DELETE_SEL_BG
-                elif self.shared:
-                    bg = ui.PLAIN_HOVER if self.hovered else (SHARED_ROW_STRIPE if self.stripe else SHARED_ROW_BG)
-                elif self.uploaded:
-                    bg = ui.MINT_HOVER if self.hovered else (UPLOADED_ROW_STRIPE if self.stripe else UPLOADED_ROW_BG)
                 else:
-                    bg = ui.PLAIN_HOVER if self.hovered else (ui.INSET if self.stripe else ui.CARD)
+                    hover_bg = ui.MINT_HOVER if (self.uploaded and not (self.shared or self.multi or self.gameplay)) else ui.PLAIN_HOVER
+                    bg = hover_bg if self.hovered else self._base_bg()
                 p.fillRect(self.rect(), ui.qc(bg))
                 if self.selected:
                     p.fillRect(0, 0, 3, self.height(), ui.qc(ui.BAD))
@@ -1485,29 +1707,23 @@ class ResultRow(ui.Clickable):
                     p.setFont(f_sz)
                     p.setPen(ui.qc(ui.INK if self.selected else ui.MUTED))
                     p.drawText(right_rect, align_r, lbl_sz)
-                    tw = ui._tw(f_sz, lbl_sz)
                 else:
                     f_no = ui.f_zh(8, True)
                     lbl_no = tr("无录像")
                     p.setFont(f_no)
                     p.setPen(ui.qc(ui.MUTED))
                     p.drawText(right_rect, align_r, lbl_no)
-                    tw = ui._tw(f_no, lbl_no)
-                if self.shared:
-                    self._draw_badge(p, self.width() - 12 - tw - 6, self.height(), "分享", ui.SKY)
                 return
 
             if self.select_mode == "upload":
                 if self.uploaded:
-                    bg = UPLOADED_ROW_STRIPE if self.stripe else UPLOADED_ROW_BG
+                    bg = self._base_bg()
                 elif not self.uploadable:
-                    bg = (SHARED_ROW_STRIPE if self.stripe else SHARED_ROW_BG) if self.shared else (ui.INSET if self.stripe else ui.CARD)
+                    bg = self._base_bg()
                 elif self.selected:
                     bg = ui.MINT_HOVER if self.hovered else ui.YELLOW_HOVER
-                elif self.shared:
-                    bg = ui.MINT_HOVER if self.hovered else (SHARED_ROW_STRIPE if self.stripe else SHARED_ROW_BG)
                 else:
-                    bg = ui.MINT_HOVER if self.hovered else (ui.INSET if self.stripe else ui.CARD)
+                    bg = ui.MINT_HOVER if self.hovered else self._base_bg()
                 p.fillRect(self.rect(), ui.qc(bg))
                 self._draw_left_accent(p)
                 p.fillRect(0, self.height() - 1, self.width(), 1, ui.qc(ui.DOT))
@@ -1542,42 +1758,29 @@ class ResultRow(ui.Clickable):
                 right_rect = self.rect().adjusted(0, 0, -12, 0)
                 align_r = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
                 if self.uploaded:
-                    left_x = self._draw_uploaded_badge(p, self.width() - 12, self.height())
-                    if self.shared:
-                        self._draw_badge(p, left_x - 4, self.height(), "分享", ui.SKY)
+                    self._draw_uploaded_badge(p, self.width() - 12, self.height())
                 elif not self.uploadable:
                     f_no = ui.f_zh(8, True)
                     lbl_no = tr("无录像")
                     p.setFont(f_no)
                     p.setPen(ui.qc(ui.MUTED))
                     p.drawText(right_rect, align_r, lbl_no)
-                    if self.shared:
-                        self._draw_badge(p, self.width() - 12 - ui._tw(f_no, lbl_no) - 6, self.height(), "分享", ui.SKY)
                 else:
                     f_sz = ui.f_mono(8, True)
                     lbl_sz = f"{max(0.1, self.raw_bytes / (1024 * 1024)):.1f} MB"
                     p.setFont(f_sz)
                     p.setPen(ui.qc(ui.MUTED))
                     p.drawText(right_rect, align_r, lbl_sz)
-                    if self.shared:
-                        self._draw_badge(p, self.width() - 12 - ui._tw(f_sz, lbl_sz) - 6, self.height(), "分享", ui.SKY)
                 return
 
-            if self.shared and not self.uploaded:
-                bg = ui.MINT_HOVER if self.hovered else (SHARED_ROW_STRIPE if self.stripe else SHARED_ROW_BG)
-            elif self.uploaded:
-                bg = ui.MINT_HOVER if self.hovered else (UPLOADED_ROW_STRIPE if self.stripe else UPLOADED_ROW_BG)
-            else:
-                bg = ui.MINT_HOVER if self.hovered else (ui.INSET if self.stripe else ui.CARD)
+            bg = ui.MINT_HOVER if self.hovered else self._base_bg()
             p.fillRect(self.rect(), ui.qc(bg))
             self._draw_left_accent(p)
             p.fillRect(0, self.height() - 1, self.width(), 1, ui.qc(ui.DOT))
             _paint_cols(p, self.rect(), self.texts, ui.f_zh(10, True), [w for _c, w in COLS], right_pad=LIST_RIGHT_PAD)
             badge_right = self.width() - 74
             if self.uploaded:
-                badge_right = self._draw_uploaded_badge(p, badge_right, self.height()) - 4
-            if self.shared:
-                self._draw_badge(p, badge_right, self.height(), "分享", ui.SKY)
+                self._draw_uploaded_badge(p, badge_right, self.height())
             if self.rec is not None:
                 tri_color = ui.GOOD
                 tx = self.width() - 66
@@ -1725,6 +1928,7 @@ class ResultsPage(Page):
         self._batch_uploading = False
         self._upload_cancel_flag = False
         self._upload_bridge = ui.Bridge()
+        self._list_scroll_pos = 0
 
         # ---- 列表
         self.list_card = ui.Card(self.view, "RESULTS", "最近的战斗", fill=ui.MINT, note="始终保留最近 100 局")
@@ -2874,6 +3078,8 @@ class ResultsPage(Page):
 
     # ------------------------------------------------------------ 战绩卡片
     def open_detail(self, ident, row):
+        if self.opened is None:
+            self._list_scroll_pos = self.view.verticalScrollBar().value()
         self._cancel_hover()
         self._detail_panel = None
         self._expanded_idx = None
@@ -2903,15 +3109,18 @@ class ResultsPage(Page):
         ui.clear_layout(self.stats_lay)
         stars = "★" * row["stars"] + "☆" * (3 - row["stars"]) if row["stars"] else "—"
         lost = bool(row.get("lost") or row.get("rec_only"))
+        has_partial = bool(row.get("partial_stats"))
         if row.get("rec_only"):
             fill = ui.SKY
         elif row.get("lost"):
             fill = ui.YELLOW
         else:
             fill = ui.MINT if row["won"] else ui.SALMON
+        obj_val = "—" if (lost and not (has_partial and row.get("total", 0) > 0)) else f"{row['done']}/{row['total']}"
+        kills_val = "—" if (lost and not has_partial) else str(sum(p["kills"] for p in row["list"]) or row["kills"])
         for title, value, f in (("结果", word, fill), ("星级", stars, ui.WHITE), ("用时", time_text(row["seconds"]), ui.WHITE),
-                                ("目标", "—" if lost else f"{row['done']}/{row['total']}", ui.WHITE),
-                                ("全队杀敌", "—" if lost else str(sum(p["kills"] for p in row["list"]) or row["kills"]), ui.WHITE)):
+                                ("目标", obj_val, ui.WHITE),
+                                ("全队杀敌", kills_val, ui.WHITE)):
             self.stats_lay.addWidget(Stat(title, value, f, ui.f_zh(13, True) if title == "结果" else None), 1)
         ui.clear_layout(self.players_lay)
         players = row["list"] or [{"name": tr("我"), "kills": row["kills"], "deaths": row["deaths"],
@@ -2946,6 +3155,8 @@ class ResultsPage(Page):
             self.players_lay.addWidget(prow)
         if row.get("rec_only"):
             note = tr("这是导入的他人回放录像：点击上方「回放」观看，点击玩家行可查看装备。")
+        elif row.get("lost") and row.get("partial_stats"):
+            note = tr("这局未正常结算，已从局内实时快照恢复本机（及房主视角下队友）的杀敌/死亡等统计；点击玩家行可查看装备。")
         elif row.get("lost") == "crash":
             note = tr("这局中途闪退，只留下了闪退前的录像：能回放、能看装备，杀敌这些数据没记下。")
         elif row.get("lost"):
@@ -2974,6 +3185,15 @@ class ResultsPage(Page):
         self._player_rows = []
         self.card_row.hide()
         self.list_row.show()
+        pos = int(getattr(self, "_list_scroll_pos", 0) or 0)
+
+        def _restore_scroll():
+            if self.opened is not None:
+                return
+            sb = self.view.verticalScrollBar()
+            sb.setValue(min(max(0, pos), sb.maximum()))
+
+        QTimer.singleShot(0, _restore_scroll)
 
 
 class PlayerRow(ui.Clickable):

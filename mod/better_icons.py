@@ -49,6 +49,10 @@ UI_BUNDLES = ("3be0bb8b566a8fe0", "21f858a58ab6cce7")
 TESLA_BUNDLE = "68e5a323f59aa64c"
 TESLA_IDLE_PART = 0x1D62A50107C7B03E
 TESLA_RING_PART = 0x7B3698D32D0419A2
+# 发射器 e1 (子材质 0x3e0023c7) 原版扩散环贴图自带青蓝色像素，敌人自定义光圈需复制一份去色灰度版供粒子着色
+TESLA_RING_BLUE_TEX = 0xF23254C5EC6F3F33
+ENEMY_RING_TEX_NAME = "effects/hb_enemy_ring_tex"
+ENEMY_RING_TEX_HASH = murmur64a(ENEMY_RING_TEX_NAME.encode("ascii"))
 # 电塔范围圈各档大小（相对原版 8 米）：更好的战略配备 ×1.25 → 10 米；阵地核心在此基础上再 ×1.25 / ×0.75。
 # 2026-12-04：以前只有 1x / 1.25x 两档，阵地核心放大后圈跟不上。游戏里按电塔当前射程挑最接近的一档。
 TESLA_RING_VARIANTS = (
@@ -67,7 +71,7 @@ ENEMY_RING_VARIANTS = (
 )
 TESLA_RING_NAMES = tuple(n for n, _s in TESLA_RING_VARIANTS)
 ENEMY_RING_NAMES = tuple(n for n, _s in ENEMY_RING_VARIANTS)
-TESLA_RING_VER = "v4_enemy_ring"
+TESLA_RING_VER = "v5_enemy_ring"
 
 
 def tesla_ring_ver(cfg=None) -> str:
@@ -206,7 +210,7 @@ def patch_package(blob: bytes, icon_names=ICON_NAMES) -> bytes:
 
 
 def patch_tesla_package(blob: bytes) -> bytes:
-    """往 68e5a323f59aa64c 的 .package 清单中按 (type, name) 升序登记电塔范围圈与敌人光环自定义颜色粒子及配套材质。"""
+    """往 68e5a323f59aa64c 的 .package 清单中按 (type, name) 升序登记电塔范围圈与敌人光环自定义颜色粒子、配套材质及去色贴图。"""
     items, tail = parse_package(blob)
     by_key = {(t, nm): ps for t, nm, ps in items}
     ref_part = by_key.get((PART_TYPE, TESLA_RING_PART))
@@ -217,6 +221,9 @@ def patch_tesla_package(blob: bytes) -> bytes:
         h = murmur64a(name.encode("ascii"))
         by_key[(PART_TYPE, h)] = ref_part
         by_key[(MAT_TYPE, h)] = ref_mat
+    ref_tex = by_key.get((TEX_TYPE, TESLA_RING_BLUE_TEX))
+    if ref_tex is not None:
+        by_key[(TEX_TYPE, ENEMY_RING_TEX_HASH)] = ref_tex
     ordered = sorted(by_key.items(), key=lambda kv: kv[0])
     out = [struct.pack("<I", len(ordered))]
     for (t, nm), ps in ordered:
@@ -1240,12 +1247,37 @@ def _read_bundle_entries_fast(bundle_path: str, want: set[tuple[int, int]]) -> d
     return found
 
 
+def _desaturate_bgra_dds(blob: bytes) -> bytes:
+    """将无压缩 BGRA8 DDS（含全部 mipmap）转为保留最大通道亮度的纯灰度贴图，供粒子按任意目标 RGB 着色。"""
+    if len(blob) < 128 or blob[:4] != b"DDS ":
+        return blob
+    hdr_sz, _flags, h, w, _pitch, _depth, mips = struct.unpack_from("<7I", blob, 4)
+    _pf_sz, _pf_flags, _fourcc, bpp, rm, gm, bm, am = struct.unpack_from("<II4s5I", blob, 76)
+    if hdr_sz != 124 or bpp != 32 or (rm, gm, bm, am) != (0x00FF0000, 0x0000FF00, 0x000000FF, 0xFF000000):
+        return blob
+    n_mips = max(1, mips)
+    total_px = sum(max(1, w >> m) * max(1, h >> m) for m in range(n_mips))
+    end = 128 + total_px * 4
+    if end > len(blob):
+        return blob
+    buf = bytearray(blob)
+    for off in range(128, end, 4):
+        b = buf[off]
+        g = buf[off + 1]
+        r = buf[off + 2]
+        v = r if r >= g and r >= b else (g if g >= b else b)
+        buf[off] = v
+        buf[off + 1] = v
+        buf[off + 2] = v
+    return bytes(buf)
+
+
 def _build_tesla_ring_entries(contents_dir: str):
-    """构造 68e5a323f59aa64c.patch_N 的 6 条轻量资源：
+    """构造 68e5a323f59aa64c.patch_N 的轻量资源：
       - 隐藏原版 1d62a50107c7b03e（保留塔身电弧发射器 0..2，仅隐藏硬编码 1x 地面圈发射器 3..4）
       - 隐藏原版 7b3698d32d0419a2（硬编码 1x 充能圈）
-      - 新增 effects/hb_tesla_ring_1x（原版 1x 蓝圈粒子 + 配套材质）
-      - 新增 effects/hb_tesla_ring_3x（3x 放大蓝圈粒子 + 同步放大包围球半径 + 配套材质）
+      - 新增 effects/hb_tesla_ring_*（原版电塔蓝圈各档粒子 + 配套材质）
+      - 新增 effects/hb_enemy_ring_*（敌人光环/冠军怪自定义颜色粒子 + 配套材质 + 去色扩散环贴图 effects/hb_enemy_ring_tex）
     """
     base_path = os.path.join(contents_dir, TESLA_BUNDLE)
     if not os.path.exists(base_path):
@@ -1254,17 +1286,20 @@ def _build_tesla_ring_entries(contents_dir: str):
         (PART_TYPE, TESLA_IDLE_PART),
         (PART_TYPE, TESLA_RING_PART),
         (MAT_TYPE, TESLA_RING_PART),
+        (TEX_TYPE, TESLA_RING_BLUE_TEX),
     }
     raw_ents = _read_bundle_entries_fast(base_path, want)
-    if len(raw_ents) != 3:
+    if len(raw_ents) != 4:
         return None
 
     idle_so, idle_vs = raw_ents[(PART_TYPE, TESLA_IDLE_PART)]
     ring_so, ring_vs = raw_ents[(PART_TYPE, TESLA_RING_PART)]
     mat_so, mat_vs = raw_ents[(MAT_TYPE, TESLA_RING_PART)]
+    tex_so, tex_vs = raw_ents[(TEX_TYPE, TESLA_RING_BLUE_TEX)]
     idle_lang, idle_blob, idle_ss = idle_vs[0]
     ring_lang, ring_blob, ring_ss = ring_vs[0]
     mat_lang, mat_blob, mat_ss = mat_vs[0]
+    tex_lang, tex_blob, tex_ss = tex_vs[0]
 
     # 1) 隐藏原版常驻特效里的 1x 地面蓝圈（发射器 3、4 初始尺寸 21.0 / 24.75..25.25 -> 0.0）
     idle_buf = bytearray(idle_blob)
@@ -1313,6 +1348,11 @@ def _build_tesla_ring_entries(contents_dir: str):
         out[(MAT_TYPE, h)] = (mat_so, [(mat_lang, mat_blob, mat_ss)])
 
     # 5) 敌人光环 / 冠军怪专用光圈（effects/hb_enemy_ring_*）：支持自定义颜色，保持原版柔和发光画风
+    #    - 始终打包去色灰度扩散环贴图 effects/hb_enemy_ring_tex（与 .package 清单一致）
+    #    - 启用自定义颜色时：
+    #        a) 将子材质 0x3e0023c7 贴图从原版青蓝 0xf23254c5ec6f3f33 切换为去色灰度贴图（不改 shader 浮点变量，避免破坏 Vector2+Float 参数）
+    #        b) 将两个发射器 (e0=108, e1=1208) 的全部颜色关键帧 (+864/+876/+888/+900/+912) 同步按目标 RGB 着色
+    out[(TEX_TYPE, ENEMY_RING_TEX_HASH)] = (tex_so, [(tex_lang, _desaturate_bgra_dds(tex_blob), tex_ss)])
     enemy_ring_1x = bytearray(ring_1x)
     enemy_mat = bytearray(mat_blob)
     try:
@@ -1322,18 +1362,15 @@ def _build_tesla_ring_entries(contents_dir: str):
         acfg = {"on": False}
     if acfg.get("on") and isinstance(acfg.get("color"), (list, tuple)) and len(acfg["color"]) >= 3:
         r, g, b = (max(0, min(255, int(x))) for x in acfg["color"][:3])
-        # 材质两处子材质发光色（原版 0.1, 0.1, 0.35）：按目标 RGB 保持同等发光强度
-        for mat_off in (116, 244):
-            if mat_off + 12 <= len(enemy_mat):
-                mr, mg, mb = struct.unpack_from("<3f", enemy_mat, mat_off)
-                if abs(mr - 0.1) < 0.08 and abs(mg - 0.1) < 0.08 and abs(mb - 0.35) < 0.1:
-                    struct.pack_into("<3f", enemy_mat, mat_off, (r / 255.0) * 0.35, (g / 255.0) * 0.35, (b / 255.0) * 0.35)
-        # 粒子发射器 e0 / e1 RGB（原版 235, 235, 235）：保留柔亮中心同时让边缘呈现纯正目标色
-        pr = 235.0 * (0.20 + 0.80 * (r / 255.0))
-        pg = 235.0 * (0.20 + 0.80 * (g / 255.0))
-        pb = 235.0 * (0.20 + 0.80 * (b / 255.0))
-        for base_off in (108 + 876, 1208 + 876):
-            struct.pack_into("<3f", enemy_ring_1x, base_off, pr, pg, pb)
+        old_tex_bytes = struct.pack("<Q", TESLA_RING_BLUE_TEX)
+        new_tex_bytes = struct.pack("<Q", ENEMY_RING_TEX_HASH)
+        tex_pos = enemy_mat.find(old_tex_bytes)
+        if tex_pos >= 0:
+            enemy_mat[tex_pos:tex_pos + 8] = new_tex_bytes
+        rf, gf, bf = r / 255.0, g / 255.0, b / 255.0
+        for eb in (108, 1208):
+            for rel, base_val in ((864, 217.0), (876, 235.0), (888, 255.0), (900, 2.0), (912, 2.0)):
+                struct.pack_into("<3f", enemy_ring_1x, eb + rel, base_val * rf, base_val * gf, base_val * bf)
     enemy_mat_bytes = bytes(enemy_mat)
     for name, scale in ENEMY_RING_VARIANTS:
         ring_scaled = bytearray(enemy_ring_1x)

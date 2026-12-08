@@ -2,11 +2,33 @@
 数据修改页几个编辑器共用的小工具：读 JSON、按路径取值、数值显示、不抢滚轮的下拉框。
 """
 import json
+import math
+import re
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QComboBox, QSizePolicy, QWidget
 
 import ui
+
+
+_NUM_RE = re.compile(r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)")
+
+
+def parse_num_input(text):
+    """从手动输入的字符串中提取数值（兼容 ×2.5 / 20秒 / 150% / -1 等格式）；无效返回 None。"""
+    if text is None:
+        return None
+    s = str(text).strip()
+    if not s:
+        return None
+    m = _NUM_RE.search(s)
+    if not m:
+        return None
+    try:
+        v = float(m.group(0))
+    except ValueError:
+        return None
+    return v if math.isfinite(v) else None
 
 
 def load_json(path, default):
@@ -153,40 +175,28 @@ class ValueSlider(ui.StepSlider):
         if self.choose and 0 <= i < len(self.items):
             self.choose(self.items[i][1])
 
-    # ---- 双击右边的字：直接打数
-    def mouseDoubleClickEvent(self, e):
-        if not self.enabled or self.typed is None or e.position().x() < self.bw:
+    def _can_type(self):
+        return self.typed is not None
+
+    def _initial_edit_text(self):
+        return self.current or ""
+
+    def _apply_typed(self, text):
+        if not text or text == (self.current or "") or self.typed is None:
             return
-        from PySide6.QtWidgets import QLineEdit
-        ed = QLineEdit(self)
-        ed.setFont(ui.f_zh(9))
-        ed.setText(self.current or "")
-        ed.setGeometry(self.bw + 6, 3, max(80, self.tw), self.height() - 6)
-        ed.setStyleSheet(f"QLineEdit{{background:{ui.WHITE};border:2px solid {ui.INK};color:{ui.INK};padding:0 3px;}}")
-        ed.selectAll()
-        ed.show()
-        ed.setFocus()
-        self._edit = ed
+        val = self.typed(text)
+        if val is None:
+            return
+        self.choose(val)
+        try:
+            self._place(self.key(val))
+        except (TypeError, ValueError):
+            pass
 
-        def done():
-            if self._edit is not ed:
-                return
-            self._edit = None
-            text = ed.text().strip()
-            ed.hide()
-            ed.deleteLater()
-            if not text or text == (self.current or ""):
-                return
-            val = self.typed(text)
-            if val is None:
-                return
-            self.choose(val)
-            try:
-                self._place(self.key(val))
-            except (TypeError, ValueError):
-                pass
-
-        ed.editingFinished.connect(done)
+    # ---- 单击 / 双击右边的字：直接打数
+    def mouseDoubleClickEvent(self, e):
+        if self.enabled and self._can_type() and self._value_hit(e.position().x()):
+            self._open_inline_edit()
 
 
 # ---------------------------------------------------------------- 编辑器新界面

@@ -797,27 +797,33 @@ do
 	local e3 = make_unit("enemy3", 1.2, -0.3, { health = { is_dead = false }, enemy = {} }, "characters/bug_warrior/bug_warrior")
 	local ally = make_unit("ally1", 1.1, 0.1, { health = { is_dead = false }, character = {} }, "characters/helldiver")
 
-	-- 4B) 太刀挥砍（不带强臂）：威力=300（<=首领 300 护甲，0 伤；<坦克 1000 护甲，0 伤）、命中全部 3 敌各 1 次、跳过队友、dmg_data 独立浅拷贝
+	-- 4B) 太刀挥砍（不带强臂）：威力=300（<=首领 300 护甲，0 伤；<坦克 1000 护甲，0 伤）、命中全部 3 敌+队友各 1 次（含友伤、绝不伤挥刀者本人）、dmg_data 独立浅拷贝
 	dmg_log = {}
 	zero_first = true
 	local st_saber = { wielder = p_unit, melee_info = saber_tbl.melee_info, extra_melee_power = 0, melee_hit = false }
 	mc_inst:overlap_callback(
 		{ w_saber, { state = st_saber, settings = saber_tbl } },
-		{ { unit = e1 }, { unit = e1 }, { unit = ally }, { unit = e2 }, { unit = e3 } }
+		{ { unit = p_unit }, { unit = e1 }, { unit = e1 }, { unit = ally }, { unit = ally }, { unit = e2 }, { unit = e3 } }
 	)
 	zero_first = false
-	check(#dmg_log == 3 and dmg_log[1].target == e1 and dmg_log[2].target == e2 and dmg_log[3].target == e3
-		and dmg_log[1].data ~= dmg_log[2].data and dmg_log[2].power == 300 and dmg_log[3].power == 300
+	check(#dmg_log == 4 and dmg_log[1].target == e1 and dmg_log[2].target == ally and dmg_log[3].target == e2 and dmg_log[4].target == e3
+		and dmg_log[1].data ~= dmg_log[2].data and dmg_log[2].power == 300 and dmg_log[3].power == 300 and dmg_log[4].power == 300
 		and not dmg_log[2].data.ignore_armor and not dmg_log[2].data.armorpiercing
-		and math.max(0, dmg_log[2].power - 300) == 0
+		and math.max(0, dmg_log[3].power - 300) == 0
 		and st_saber.melee_hit == true and rawget(mc_inst, "do_damage") == nil,
-		"4B: saber without Strong Arm has power=300 (0 dmg vs Warlord 300 armor), hits all 3 enemies once, skips ally")
+		"4B: saber without Strong Arm has power=300, hits all 3 enemies + ally once (friendly fire, skips wielder)")
 
-	-- 4C) 太刀仅扫到队友 -> 0 伤害且撤销假 melee_hit
+	-- 4C) 太刀仅扫到队友 -> 造成友伤且 melee_hit=true；仅扫到挥刀者本人 -> 0 伤
 	dmg_log = {}
 	st_saber.melee_hit = false
 	mc_inst:overlap_callback({ w_saber, { state = st_saber, settings = saber_tbl } }, { { unit = ally } })
-	check(#dmg_log == 0 and st_saber.melee_hit == false, "4C: ally-only saber sweep deals 0 dmg and keeps melee_hit=false")
+	check(#dmg_log == 1 and dmg_log[1].target == ally and st_saber.melee_hit == true,
+		"4C: ally-only saber sweep deals friendly-fire dmg and sets melee_hit=true")
+	dmg_log = {}
+	st_saber.melee_hit = false
+	mc_inst:overlap_callback({ w_saber, { state = st_saber, settings = saber_tbl } }, { { unit = p_unit } })
+	check(#dmg_log == 0 and st_saber.melee_hit == false,
+		"4C2: self-only saber sweep deals 0 dmg and keeps melee_hit=false")
 
 	-- 4D) 强臂天赋（perk_strong_arm）+ 太刀（模拟远端客机从端 character.extra_melee_power=0）：
 	--     仍命中全部 3 敌且威力=300+100=400（对首领 300 甲造 100 伤，对坦克 1000 甲仍为 0 伤），调用后还原从端 extra_melee_power=0
@@ -862,6 +868,77 @@ do
 		{ { unit = e1 }, { unit = e2 }, { unit = e3 } }
 	)
 	check(#dmg_log == 1, "4F: saber reverts to single-target when balance is off")
+
+	-- 4G) 副武器带军刀时，无刺刀主武器与战备支援武器均默认近战瞬切军刀，有刺刀武器保持刺刀不瞬切
+	_cmod_params.better_gear_balance = true
+	WorldManager:update(1 / 60)
+	local entered_melee_wep = nil
+	CharacterStateMelee = {
+		name = "CharacterStateMelee",
+		on_enter = function(unit, ctx)
+			entered_melee_wep = ctx.state.current_weapon
+		end,
+		on_exit = function() end,
+	}
+	InventoryComponent = InventoryComponent or {}
+	InventoryComponent.is_weapon_wieldable = function() return true end
+	BG._hook_smg_quick_saber()
+	check(CharacterStateMelee._hb_bg_smg_qsaber == true, "4G: installed quick-saber hook on CharacterStateMelee")
+
+	local w_rumbler = make_unit("rumbler1", 0, 0, {
+		melee = { melee_info = { power = 50, bayonet = false } },
+		equipment = {},
+	}, "equipment/wep_mortar_01")
+	local w_bayonet_rifle = make_unit("bayo_rifle", 0, 0, {
+		melee = { melee_info = { power = 150, bayonet = true } },
+		equipment = {},
+	}, "equipment/wep_assaultrifle_01")
+	local w_plain_sg = make_unit("sg_plain", 0, 0, {
+		melee = { melee_info = { power = 50 } },
+		equipment = {},
+	}, "equipment/wep_shotgun_01")
+	local w_saber_side = make_unit("saber_side", 0, 0, {
+		melee = { melee_info = saber_tbl.melee_info },
+		equipment = {},
+	}, "equipment/wep_saber_01")
+	w_saber_side._owned = true
+	EntityAux.has_interface = EntityAux.has_interface or function() return false end
+	EntityAux.queue_command_master = EntityAux.queue_command_master or function() end
+	EntityAux.queue_command_slave = EntityAux.queue_command_slave or function() end
+
+	local inv_q = {
+		primary_weapon = w_plain_sg,
+		support_weapon = w_rumbler,
+		sidearm_weapon = w_saber_side,
+		current_weapon = w_rumbler,
+		last_weapon = w_rumbler,
+	}
+	local q_char = make_unit("q_char", 0, 0, {
+		health = { is_dead = false, is_downed = false },
+		inventory = inv_q,
+		character = {},
+	}, "characters/helldiver")
+	q_char._owned = true
+	local q_ctx = { state = { current_weapon = w_rumbler } }
+
+	-- 持战备武器（雷鸣迫击炮，无刺刀）按近战 -> 瞬切军刀，退出自动切回雷鸣
+	entered_melee_wep = nil
+	CharacterStateMelee.on_enter(q_char, q_ctx, nil, nil, nil)
+	check(entered_melee_wep == w_saber_side and inv_q.current_weapon == w_saber_side,
+		"4G1: bayonetless support weapon (Rumbler) quick-switches to saber on melee")
+	CharacterStateMelee.on_exit(q_char, q_ctx, { name = "CharacterStateIdle" }, nil)
+	check(inv_q.current_weapon == w_rumbler and q_ctx.state.current_weapon == w_rumbler,
+		"4G2: exits melee and restores support weapon (Rumbler)")
+
+	-- 持有刺刀武器按近战 -> 保持刺刀不瞬切军刀
+	inv_q.primary_weapon = w_bayonet_rifle
+	inv_q.current_weapon = w_bayonet_rifle
+	q_ctx.state.current_weapon = w_bayonet_rifle
+	entered_melee_wep = nil
+	CharacterStateMelee.on_enter(q_char, q_ctx, nil, nil, nil)
+	check(entered_melee_wep == w_bayonet_rifle and inv_q.current_weapon == w_bayonet_rifle,
+		"4G3: weapon with bayonet keeps bayonet melee and does not swap to saber")
+	CharacterStateMelee.on_exit(q_char, q_ctx, { name = "CharacterStateIdle" }, nil)
 end
 
 -- ---------------------------------------------------------------------------

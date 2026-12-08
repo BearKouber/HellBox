@@ -183,4 +183,82 @@ if sf_f and cm_f then
 	assert(#bad_list == 0, "Unknown stratagem names in custom_modifiers.lua: " .. table.concat(bad_list, ", "))
 end
 
-print("PASS: custom_modifiers_check.lua (with SafeSpawn/SafeExplosion/VIP+Guards+Bindings/ECA-v3/StratCheck)")
+-- 9. 回归测试：2.5x 巨人潜兵在远端队友阵亡（CharacterComponent.rpc_animation_event("ragdoll_die")）时
+--    必须先复位为 1.0x 再触发布娃娃，并标记 ragdoll_units 阻止 1Hz 脉冲重新缩放尸体引发 PhysX 崩溃
+do
+	local update_unit_calls = 0
+	World = {
+		update_unit = function(w, u) update_unit_calls = update_unit_calls + 1 end,
+	}
+	WorldManager = {
+		get_world_proxy = function(_, name)
+			return { get_world = function() return {} end }
+		end,
+	}
+	Actor = {
+		is_kinematic = function(a) return a.kinematic == true end,
+	}
+	Unit.local_scale = function(u, node) return u._scale or { x = 1, y = 1, z = 1 } end
+	Unit.num_actors = function(u) return u._actors and #u._actors or 0 end
+	Unit.actor = function(u, idx) return u._actors and u._actors[idx + 1] or nil end
+
+	local rpc_called_with_scale = nil
+	CharacterComponent = {
+		update_masters = function() end,
+		command_master = function() end,
+		command_slave = function() end,
+		handle_actors = function() end,
+		update_slaves = function() end,
+		rpc_animation_event = function(self, sender, unit, ev)
+			rpc_called_with_scale = unit._scale and unit._scale.x or 1.0
+			-- 模拟布娃娃生成动态刚体
+			unit._actors = { { kinematic = false } }
+		end,
+	}
+	CharacterStateMachine = {
+		animation_event = function(unit, ev) end,
+	}
+	-- 触发挂钩安装
+	CustomModifiersMod._all_hooks_done = false
+	CustomModifiersMod._hook_acc = 2.0
+	CustomModifiersMod.apply_mods("p_scale_on=1;p_scale=2.5")
+	CustomModifiersMod.tick(0.016)
+
+	local remote_giant = { comp = "character", hs = { hitpoints = 250, max_hitpoints = 250, is_dead = false }, _scale = { x = 2.5, y = 2.5, z = 2.5 } }
+	CustomModifiersMod.scaled_units[remote_giant] = 2.5
+
+	local cc_inst = setmetatable({ world_proxy = { get_world = function() return {} end } }, { __index = CharacterComponent })
+	CharacterComponent.rpc_animation_event(cc_inst, "peer_remote", remote_giant, "ragdoll_die")
+
+	assert(rpc_called_with_scale ~= nil and math.abs(rpc_called_with_scale - 1.0) < 1e-4,
+		"remote ragdoll_die must reset scale to 1.0 BEFORE entering ragdoll, got " .. tostring(rpc_called_with_scale))
+	assert(CustomModifiersMod.scaled_units[remote_giant] == nil, "scaled_units should be cleared on remote ragdoll_die")
+	assert(CustomModifiersMod.ragdoll_units[remote_giant] == true, "ragdoll_units should be marked on remote ragdoll_die")
+	assert(update_unit_calls >= 1, "World.update_unit should flush 1.0x scale before ragdoll")
+
+	-- 即使后续 is_dead 尚未同步，reset 后绝不可被 1Hz 脉冲重新缩放回 2.5x
+	local st_ragdoll = {
+		is_server = true,
+		players = {
+			{
+				name = "QiQi",
+				player_go = {
+					exists = function() return true end,
+					has = function() return true end,
+					get = function(_, k) return k == "avatar_unit" and remote_giant or "QiQi" end,
+					owned = function() return false end,
+					owner = function() return "peer_remote" end,
+				},
+			},
+		},
+	}
+	Boot = { state_machine = { current_state_name = "game", state = st_ragdoll } }
+	CustomModifiersMod.pulse_acc = 1.0
+	CustomModifiersMod.tick(0.016)
+	assert(remote_giant._scale and math.abs(remote_giant._scale.x - 1.0) < 1e-4,
+		"ragdolled unit must NEVER be re-scaled back to 2.5x, got " .. tostring(remote_giant._scale and remote_giant._scale.x))
+	CustomModifiersMod.apply_mods("reset")
+	CustomModifiersMod.reset_session()
+end
+
+print("PASS: custom_modifiers_check.lua (with SafeSpawn/SafeExplosion/VIP+Guards+Bindings/ECA-v3/StratCheck/RemoteRagdollScale)")

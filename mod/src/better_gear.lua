@@ -633,7 +633,7 @@ do
 			end
 		end)
 
-		-- 11B) 太刀（equipment/wep_saber_01）：移除无视护甲/穿甲，基础伤害 250 -> 300，保留挥砍命中范围内所有敌方目标
+		-- 11B) 太刀（equipment/wep_saber_01）：移除无视护甲/穿甲，基础伤害 250 -> 300，挥砍命中范围内所有目标（含友伤）
 		--      - 不带「有力的臂膀」（威力 300）：砍不动首领（cyborg_hulk_assassinate，armor_min=300），但可一刀秒杀生化兵/武斗虫并砍动巨型者（200 甲）
 		--      - 携带「有力的臂膀」（威力 300+100=400）：可砍动首领（每刀 100 伤害）
 		--      - 无论带不带「有力的臂膀」：均无法打动坦克重甲（步兵战车/巨兽/坦克虫甲壳 armor_min=1000~2000）
@@ -2531,13 +2531,13 @@ do
 			return ok and type(s) == "table" and type(s.melee_info) == "table" and s.melee_info.bayonet == true
 		end
 
-		-- 副武器装备太刀时，任意无刺刀主武器枪械均可触发近战瞬切太刀挥砍
+		-- 副武器装备太刀时，任意无刺刀武器（含主武器与战备支援武器）均可触发近战瞬切太刀挥砍
 		local function can_quick_saber_from(wunit, inv)
 			if not wunit or not Unit.alive(wunit) or type(inv) ~= "table" then
 				return false
 			end
 
-			if inv.primary_weapon and wunit ~= inv.primary_weapon then
+			if wunit ~= inv.primary_weapon and wunit ~= inv.support_weapon then
 				return false
 			end
 
@@ -2630,9 +2630,24 @@ do
 				return
 			end
 
-			if ret.weapon and Unit.alive(ret.weapon) and is_saber_unit(inv.current_weapon) then
-				if instant_equip_weapon(unit, inv, ret.weapon) then
+			if ret.weapon and Unit.alive(ret.weapon) and is_saber_unit(inv.current_weapon)
+					and (ret.weapon == inv.primary_weapon or ret.weapon == inv.support_weapon) then
+				local wieldable = true
+				local ic = rawget(_G, "InventoryComponent")
+
+				if type(ic) == "table" and type(ic.is_weapon_wieldable) == "function" then
+					local ok_w, res_w = pcall(ic.is_weapon_wieldable, ret.weapon)
+
+					if ok_w and res_w == false then
+						wieldable = false
+					end
+				end
+
+				if wieldable and instant_equip_weapon(unit, inv, ret.weapon) then
 					cst.current_weapon = ret.weapon
+				elseif not wieldable and inv.primary_weapon and Unit.alive(inv.primary_weapon)
+						and instant_equip_weapon(unit, inv, inv.primary_weapon) then
+					cst.current_weapon = inv.primary_weapon
 				end
 			end
 		end
@@ -2861,11 +2876,10 @@ do
 
 	-- 10B) 太刀全目标横扫（equipment/wep_saber_01）：
 	--      原版 MeleeComponent.overlap_callback 在 hit_all=false 时只选单目标；
-	--      开启 hit_all 后原版未按 unit 去重、未排队友且所有命中共享同一张 dmg_data 表。
+	--      开启 hit_all 后原版未按 unit 去重且所有命中共享同一张 dmg_data 表。
 	--      本 Hook 仅在开启「更好的战备平衡」且武器为太刀时介入：
-	--      - 强制本次挥砍命中范围内全部敌方/可破坏目标（与强臂天赋/K06 均兼容）；
-	--      - 单次挥砍内按 hit_unit 严格去重，防止多碰撞体单位（如首领/重甲）重复吃多次伤害；
-	--      - 豁免友方潜兵角色，不误砍队友；仅扫到队友时撤销假 melee_hit；
+	--      - 强制本次挥砍命中范围内全部目标（含敌军、可破坏目标与队友友伤，与强臂天赋/K06 均兼容）；
+	--      - 单次挥砍内按 hit_unit 严格去重，防止多碰撞体单位（如首领/重甲）重复吃多次伤害，且绝不误伤挥刀者本人；
 	--      - 每次 do_damage 浅拷贝 dmg_data，避免首目标护盾/角度覆写连坐后续目标；
 	--      - 不干扰枪托、刺刀及敌军近战的原版行为。
 	local function is_saber_melee_unit(m_unit, m_ctx)
@@ -2950,7 +2964,7 @@ do
 
 			if type(orig_dd) == "function" then
 				rawset(self, "do_damage", function(dd_self, dmg_data, origin, hit_unit, hit_pos, ...)
-					if not hit_unit or seen_units[hit_unit] or is_friendly_character(hit_unit) then
+					if not hit_unit or hit_unit == wielder or seen_units[hit_unit] then
 						return
 					end
 

@@ -33,7 +33,7 @@ import logbook  # noqa: E402
 import netrec_index  # noqa: E402
 import ui  # noqa: E402
 
-VERSION = "V1.20.4"  # 2026-12-08 V1.20.4：更好的战备平衡全面调优与分槽原版军刀；修复灵魂互换客机不换位与静默协议多手柄槽位 Bug；战绩页区分他人分享标识、新增多选批量删除（含回放确认）与已上传标记；修正参数弹窗滚动与屏幕自适应。
+VERSION = "V1.20.5"  # 2026-12-08 V1.20.5：彻底修复联机体型缩放（Unit.is_a 空指针与远端缩放/布娃娃）闪退；修复敌人光圈换色无效（v5 灰度贴图与全关键帧着色）；战绩页保留返回滚动位置并按底色区分模式/分享/玩法/多人；指针与光圈新增已应用置灰检测；开发者数据页滑条支持点击手输数值；军刀开放友伤与全无刺刀武器近战默认军刀；Tab 任务计时与自动更新优化。
 VERSION_NOTE = ""
 POLL_MS = 2000
 GC_INTERVAL_MS = 30000
@@ -170,6 +170,7 @@ class App(QWidget):
             if hub_telemetry.should_prompt():
                 self.after(900, self._startup_notice)
             self.after(0, self._migrate_backup)
+            self.after(2200, self._startup_update_check)
         self._poll_game()
 
     def _migrate_backup(self):
@@ -211,6 +212,83 @@ class App(QWidget):
             except Exception as e:
                 logbook.warn("HellBox", f"startup notice no_remind save failed: {e!r}")
 
+    def _about_page(self):
+        return next((p for p in getattr(self, "pages", []) if getattr(p, "key", None) == "about"), None)
+
+    def set_header_update(self, info):
+        self._header_upd_info = info if (info and info.get("newer")) else None
+        if hasattr(self, "btn_update_head"):
+            if self._header_upd_info:
+                self.btn_update_head.set_text(T("更新 {0}", self._header_upd_info["version"]))
+                self.btn_update_head.setVisible(True)
+            else:
+                self.btn_update_head.setVisible(False)
+
+    def _head_update_click(self):
+        info = self._header_upd_info
+        if not info or not info.get("newer"):
+            return
+        about = self._about_page()
+        self.show_page("about")
+        if about is not None:
+            about.set_update_info(info)
+            about._update_install(info)
+
+    def _startup_update_check(self):
+        import updater
+        if "--check-ui" in sys.argv or not updater.auto_check_enabled():
+            return
+
+        def done(ok, res):
+            if not ok or not isinstance(res, dict) or not res.get("newer"):
+                return
+            self.set_header_update(res)
+            about = self._about_page()
+            if about is not None:
+                about.set_update_info(res)
+            app_dir = paths.EXE_DIR if paths.FROZEN else paths.ROOT
+            if updater.can_self_update(app_dir) is not None:
+                return
+            if res["version"] == updater.skipped_version():
+                return
+            self._prompt_startup_update(res)
+
+        self.bg(lambda: updater.check(VERSION), done)
+
+    def _prompt_startup_update(self, info):
+        import updater
+        if QApplication.activeModalWidget() is not None:
+            self.after(2000, lambda: self._prompt_startup_update(info))
+            return
+        if self.busy:
+            self.after(2000, lambda: self._prompt_startup_update(info))
+            return
+        ok, skip = ui.ask_with_check(
+            self,
+            T(
+                "发现新版本 {0}（当前 {1}），是否现在自动更新？\n\n"
+                "点击「立即更新」后将自动下载安装包、校验完成后替换新版并重新打开 HellBox，所有设置和战绩都会保留。",
+                info["version"],
+                VERSION,
+            ),
+            "立即更新",
+            "稍后再说",
+            "此版本不再提醒",
+            title="发现新版本",
+            kind="info",
+        )
+        if skip:
+            try:
+                updater.set_skipped_version(info["version"])
+            except OSError:
+                pass
+        if ok:
+            about = self._about_page()
+            self.show_page("about")
+            if about is not None:
+                about.set_update_info(info)
+                about._update_install(info, confirmed=True)
+
     # ------------------------------------------------------------ 顶栏
     def _build_header(self):
         head, hl = ui.hbox(margins=(20, 0, 18, 0))
@@ -224,6 +302,13 @@ class App(QWidget):
         self.dev_tag = ui.Tag(head, "DEV", fill=ui.SALMON, font=ui.f_pixel(8))
         ui.hover_help(self.dev_tag, "开发者模式", "开启：数据页可修改敌人和武器数据，新增「日志」")
         hl.addWidget(self.dev_tag, 0, VC)
+        hl.addSpacing(8)
+        self._header_upd_info = None
+        self.btn_update_head = ui.Button(head, "发现新版", self._head_update_click, kind="primary",
+                                         font=ui.f_zh(9, True), padx=9, pady=2, shadow=2)
+        ui.hover_help(self.btn_update_head, "发现新版本", "点击立即自动下载新版 HellBox，校验完成后自动替换并重新打开，所有设置与战绩都会保留。")
+        self.btn_update_head.setVisible(False)
+        hl.addWidget(self.btn_update_head, 0, VC)
         hl.addStretch(1)
         self.btn_vanilla_head = ui.Button(head, "恢复原版", self._restore_vanilla, kind="danger",
                                           font=ui.f_zh(9, True), padx=9, pady=2, shadow=2)

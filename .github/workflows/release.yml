@@ -118,6 +118,7 @@ jobs:
           (Get-Content publish/notes.md -Raw -Encoding utf8).Replace("@VERSION@", $version).Replace("@SHA256@", $sha).Replace("@RUN_URL@", $run) |
             Set-Content notes.md -Encoding utf8 -NoNewline
           "name=$name" >> $env:GITHUB_OUTPUT
+          "sha=$sha" >> $env:GITHUB_OUTPUT
 
       - uses: actions/upload-artifact@v4
         with:
@@ -143,3 +144,42 @@ jobs:
             gh release create $tag "$name.zip" --verify-tag --title $title --notes-file notes.md
           }
           if ($LASTEXITCODE -ne 0) { throw "gh release failed" }
+
+      - name: Sync to Cloudflare R2
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          R2_SYNC_SECRET: ${{ secrets.R2_SYNC_SECRET }}
+        run: |
+          if (-not $env:R2_SYNC_SECRET) {
+            Write-Host "R2_SYNC_SECRET not configured; skipping R2 sync"
+            exit 0
+          }
+          $tag = "${{ github.ref_name }}"
+          $version = "${{ steps.ver.outputs.version }}"
+          $name = "${{ steps.zip.outputs.name }}"
+          $zipPath = "$name.zip"
+          $sha = "${{ steps.zip.outputs.sha }}"
+          $size = (Get-Item $zipPath).Length
+          $notes = Get-Content notes.md -Raw -Encoding utf8
+          $headers = @{ Authorization = "Bearer $($env:R2_SYNC_SECRET)" }
+          $upHeaders = @{
+            Authorization = "Bearer $($env:R2_SYNC_SECRET)"
+            "Content-Type" = "application/zip"
+            "X-SHA256" = $sha
+            "X-Tag" = $tag
+          }
+          $upRes = Invoke-RestMethod -Method Put -Uri "https://hellbox-r2-sync.bearkouber007.workers.dev/upload/$name.zip" -Headers $upHeaders -InFile $zipPath -TimeoutSec 180
+          Write-Host "R2 upload OK: $($upRes | ConvertTo-Json -Compress)"
+          $meta = @{
+            tag_name = $tag
+            version = $version
+            asset_name = "$name.zip"
+            size = $size
+            sha256 = $sha
+            notes = $notes
+            page = "https://github.com/BearKouber/HellBox/releases/tag/$tag"
+            published_at = (Get-Date).ToUniversalTime().ToString("o")
+          } | ConvertTo-Json -Depth 4
+          $latRes = Invoke-RestMethod -Method Post -Uri "https://hellbox-r2-sync.bearkouber007.workers.dev/latest" -Headers $headers -ContentType "application/json; charset=utf-8" -Body ([Text.Encoding]::UTF8.GetBytes($meta)) -TimeoutSec 60
+          Write-Host "R2 latest.json OK: $($latRes.latest.download_url)"

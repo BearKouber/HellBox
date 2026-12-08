@@ -801,17 +801,30 @@ class StepSlider(Clickable):
 
     TAIL_GAP, TAIL_W = 14, 26
 
-    def __init__(self, parent, options, variable, command=None, width=200, text_width=None, fill=SALMON, tail=False):
+    def __init__(self, parent, options, variable, command=None, width=200, text_width=None, fill=SALMON, tail=False,
+                 on_type=None, edit_text=None, format_val=None):
         super().__init__(parent)
         self.var, self.command, self.fill, self.tail = variable, command, fill, bool(tail)
+        self.on_type = on_type
+        self.edit_text = edit_text
+        self.format_val = format_val
         self.options = []
         self.current, self.changed = None, False
         self.bw = width
         self._min_tw = text_width
         self.setFont(f_zh(9, True))
         self._drag_i = None
+        self._text_hover = False
+        self._edit = None
+        self.setMouseTracking(True)
         self.set_options(options)
         variable.trace(self.update)
+
+    def _can_type(self):
+        return self.on_type is not None
+
+    def _value_hit(self, x):
+        return x > self._end() + 4
 
     def set_options(self, options):
         self.options = [(v, _tr(t)) for v, t in options]
@@ -884,11 +897,19 @@ class StepSlider(Clickable):
                 fx = self.bw - b if on_tail else x
                 p.fillRect(b, y0 + b, max(0, fx - b), y1 - y0 - 2 * b, qc(BAD if on_tail else self.fill))
             p.fillRect(x - 5, 3, 10, 24, qc(INK if self.enabled else MUTED))
-            p.fillRect(x - 2, 7, 4, 16, qc(YELLOW if (self.hovered or self._drag_i is not None) and self.enabled else CARD))
+            p.fillRect(x - 2, 7, 4, 16, qc(YELLOW if (self.hovered and not self._text_hover or self._drag_i is not None) and self.enabled else CARD))
             p.setFont(self.font())
             label = self._label()
             tr_ = QRect(self._end() + 10, 0, self.tw, self.height())
-            if self.changed and self._drag_i is None:
+            box_w = min(self.width() - (tr_.left() - 4) - 1, max(_tw(self.font(), label) + 10, 44))
+            box_r = QRect(tr_.left() - 4, 4, max(10, box_w), self.height() - 8)
+            can_type = self._can_type() and self.enabled and self._drag_i is None
+            if can_type:
+                bg_c = WHITE if self._text_hover else (YELLOW_HOVER if self.changed else CARD)
+                bd_c = INK if self._text_hover else (INK if self.changed else DOT)
+                p.fillRect(box_r, qc(bd_c))
+                p.fillRect(box_r.adjusted(1, 1, -1, -1), qc(bg_c))
+            elif self.changed and self._drag_i is None:
                 p.fillRect(QRect(tr_.left() - 4, 5, _tw(self.font(), label) + 8, self.height() - 10), qc(YELLOW_HOVER))
             p.setPen(qc((BAD if on_tail else INK) if self.enabled else MUTED))
             p.drawText(tr_, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, label)
@@ -906,13 +927,117 @@ class StepSlider(Clickable):
             self._drag_i = i
             self.update()
 
+    def _initial_edit_text(self):
+        if callable(self.edit_text):
+            return str(self.edit_text())
+        if self.current:
+            return str(self.current)
+        v = self.var.get()
+        if isinstance(v, float):
+            return f"{v:g}"
+        if isinstance(v, int) and not isinstance(v, bool):
+            return str(v)
+        return self._label()
+
+    def _apply_typed(self, text):
+        if not callable(self.on_type):
+            return
+        val = self.on_type(text)
+        if val is None:
+            return
+        exists = any(v == val for v, _t in self.options)
+        if not exists and isinstance(val, (int, float)) and not isinstance(val, bool):
+            lbl = _tr(self.format_val(val)) if callable(self.format_val) else (f"{val:g}" if isinstance(val, float) else str(val))
+            opts = list(self.options)
+            tail_opt = opts.pop() if (self.tail and len(opts) > 1) else None
+            opts.append((val, lbl))
+            try:
+                opts.sort(key=lambda it: float(it[0]))
+            except (TypeError, ValueError):
+                pass
+            if tail_opt is not None:
+                opts.append(tail_opt)
+            self.options = opts
+            self._fit()
+        if val != self.var.get():
+            self.var.set(val)
+            if self.command:
+                self.command(val)
+        self.update()
+
+    def _open_inline_edit(self):
+        if not self.enabled or not self._can_type() or self._edit is not None:
+            return
+        from PySide6.QtCore import QEvent
+        from PySide6.QtWidgets import QLineEdit
+        init_txt = self._initial_edit_text()
+        ed = QLineEdit(self)
+        ed.setFont(f_zh(9))
+        ed.setText(init_txt)
+        ex = self._end() + 6
+        ed.setGeometry(ex, 3, max(72, self.width() - ex - 1), self.height() - 6)
+        ed.setStyleSheet(f"QLineEdit{{background:{WHITE};border:2px solid {INK};color:{INK};padding:0 3px;}}")
+        ed.selectAll()
+        ed.show()
+        ed.setFocus()
+        self._edit = ed
+        state = {"cancelled": False}
+
+        def finish():
+            if self._edit is not ed:
+                return
+            self._edit = None
+            cancelled = state["cancelled"]
+            text = ed.text().strip()
+            ed.hide()
+            ed.deleteLater()
+            if cancelled or not text:
+                return
+            self._apply_typed(text)
+
+        class _EscFilter(QObject):
+            def eventFilter(self, obj, ev):
+                if ev.type() == QEvent.Type.KeyPress and ev.key() == Qt.Key.Key_Escape:
+                    state["cancelled"] = True
+                    finish()
+                    return True
+                return False
+
+        flt = _EscFilter(ed)
+        ed.installEventFilter(flt)
+        ed.editingFinished.connect(finish)
+
+    def _update_cursor_for(self, x):
+        over_val = self._can_type() and self.enabled and self._value_hit(x)
+        if over_val != self._text_hover:
+            self._text_hover = over_val
+            self.update()
+        if not self.enabled:
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+        elif over_val:
+            self.setCursor(Qt.CursorShape.IBeamCursor)
+        else:
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def leaveEvent(self, e):
+        if self._text_hover:
+            self._text_hover = False
+        super().leaveEvent(e)
+
     def mousePressEvent(self, e):
-        if e.button() == Qt.MouseButton.LeftButton and self.enabled and e.position().x() <= self._end() + 4:
-            self._pick(e)
+        if e.button() != Qt.MouseButton.LeftButton or not self.enabled:
+            return
+        if self._value_hit(e.position().x()):
+            if self._can_type():
+                self._open_inline_edit()
+            return
+        self._pick(e)
 
     def mouseMoveEvent(self, e):
         if e.buttons() & Qt.MouseButton.LeftButton and self._drag_i is not None:
             self._pick(e)
+            return
+        self._update_cursor_for(e.position().x())
 
     def mouseReleaseEvent(self, e):
         if e.button() != Qt.MouseButton.LeftButton or self._drag_i is None:

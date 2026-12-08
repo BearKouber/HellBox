@@ -11,7 +11,7 @@ from PySide6.QtCore import Qt
 
 import ui
 from pages import custom_modifiers as cm
-from pages.edit_util import ParamList, small_button
+from pages.edit_util import ParamList, parse_num_input, small_button
 
 try:
     from i18n import T, tr
@@ -79,8 +79,16 @@ class WorldEditor:
             values = sorted(set(list(values) + [cur]))
         var = ui.Var(cur)
         opts = [(v, fmt_fn(v)) for v in values]
-        sl = ui.StepSlider(None, opts, var, width=250, text_width=88)
         default = cm.DEFAULT_WORLD[key]
+        is_float = isinstance(default, float) or any(isinstance(v, float) for v in values)
+
+        def parse_w(text, flt=is_float):
+            fv = parse_num_input(text)
+            if fv is None:
+                return None
+            return round(max(0.0, min(50.0, fv)), 2) if flt else max(0, min(10000, int(round(fv))))
+
+        sl = ui.StepSlider(None, opts, var, width=250, text_width=88, on_type=parse_w, format_val=fmt_fn)
         sl.changed = (abs(float(cur) - float(default)) > 1e-6) if isinstance(cur, float) else (cur != default)
 
         def on_ch(v):

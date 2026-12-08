@@ -85,7 +85,7 @@ class AboutPage(Page):
         self.btn_update = ui.Button(None, "检查更新", self._update_click, kind="accent", font=ui.f_zh(9, True),
                                     padx=9, pady=2, shadow=2)
         info.row("更新", self.btn_update, sub=self.upd_note,
-                 help="去 GitHub 看有没有新版。有新版时点「更新」：自动下载，HellBox 关掉换上新版再自己打开，设置都保留。")
+                 help="优先通过官网加速镜像检查与下载新版（失败自动回退 GitHub）。有新版时点「更新」：自动下载校验，HellBox 关掉换上新版再自己打开，设置都保留。")
         self.view.row(info)
         a.after(1500, self._update_result)
 
@@ -94,6 +94,9 @@ class AboutPage(Page):
         self.dev_row = s.row("开发者模式", ui.Toggle(None, self.dev_var, command=self._dev_flip),
                              help="开发者版专属：开启完整「数据（修正参数工坊）」与「日志」，可细改潜兵/怪物/出怪/武器/战备/战场机制/触发规则，并导出分享码给发行版玩家。")
         self.dev_row.setVisible(bool(getattr(a, "dev_build", False)))
+        self.auto_upd_var = ui.Var(updater.auto_check_enabled())
+        s.row("启动自动检查更新", ui.Toggle(None, self.auto_upd_var, command=self._auto_upd_flip),
+              help="默认开启：打开 HellBox 时自动在后台检查新版（优先官网镜像），发现新版弹出提醒，一键自动下载替换并重启。")
         self.where = ui.Label("", font=ui.f_mono(9), fg=ui.MUTED)
         self.btn_open = ui.Button(None, "打开文件夹", self._open_game, font=ui.f_zh(9, True), padx=9, pady=2, shadow=2)
         s.row("游戏位置", self.btn_open, sub=self.where, help="HellBox 自己找到的游戏文件夹。")
@@ -228,9 +231,27 @@ class AboutPage(Page):
             return
         self.app.say("已开启匿名玩法热度统计。" if on else "已关闭玩法热度统计，并清空本地待传队列。", "ok")
 
+    def _auto_upd_flip(self):
+        on = bool(self.auto_upd_var.get())
+        try:
+            updater.set_auto_check_enabled(on)
+        except OSError as e:
+            self.app.say(T("保存失败：{0}", e), "err")
+            self.auto_upd_var.set(updater.auto_check_enabled())
+            return
+        self.app.say("已开启启动自动检查更新。" if on else "已关闭启动自动检查更新（仍可在「关于」页手动检查）。", "ok")
+
     # ---------------------------------------------------------------- 检查更新（2026-11-26 用户要）
     def _app_dir(self):
         return paths.EXE_DIR if paths.FROZEN else paths.ROOT
+
+    def set_update_info(self, info):
+        self.upd_info = info
+        if info and info.get("newer"):
+            self.upd_note.config(text=T("有新版 {0}（现在 {1}）", info["version"], self.app.version), fg=ui.BAD)
+            self.btn_update.set_text(T("更新到 {0}", info["version"]))
+        elif info:
+            self.upd_note.config(text=T("已经是最新（最新是 {0}）", info["version"]), fg=ui.MUTED)
 
     def _update_click(self):
         if self.upd_busy:
@@ -253,18 +274,19 @@ class AboutPage(Page):
                 self.upd_note.config(text=str(res), fg=ui.BAD)
                 self.app.say(T("检查更新失败：{0}", res), "warn")
                 return
-            self.upd_info = res
+            self.set_update_info(res)
+            if hasattr(self.app, "set_header_update"):
+                self.app.set_header_update(res)
             if res["newer"]:
-                self.upd_note.config(text=T("有新版 {0}（现在 {1}）", res["version"], self.app.version), fg=ui.BAD)
-                self.btn_update.set_text(T("更新到 {0}", res["version"]))
                 self.app.say(T("有新版 {0}，点「更新到 {0}」就能更新。", res["version"]), "info")
             else:
-                self.upd_note.config(text=T("已经是最新（GitHub 最新是 {0}）", res["version"]), fg=ui.MUTED)
                 self.app.say("已经是最新版。", "ok")
 
         self.app.bg(lambda: updater.check(self.app.version), done)
 
-    def _update_install(self, info):
+    def _update_install(self, info, *, confirmed=False):
+        if self.upd_busy:
+            return
         app_dir = self._app_dir()
         why = updater.can_self_update(app_dir)
         if why:
@@ -273,8 +295,8 @@ class AboutPage(Page):
         if self.app.busy:
             self.app.say("正在修改游戏文件，请等它做完再更新。", "warn")
             return
-        if not self.app.ask(T("更新到 {0}？\n\n下载好以后 HellBox 会自己关掉，换上新版再打开，设置都保留。\n"
-                              "游戏开着也没关系，新版的游戏内功能等关掉游戏后自动装上。", info["version"])):
+        if not confirmed and not self.app.ask(T("更新到 {0}？\n\n下载好以后 HellBox 会自己关掉，换上新版再打开，设置都保留。\n"
+                                                "游戏开着也没关系，新版的游戏内功能等关掉游戏后自动装上。", info["version"])):
             return
         self.upd_busy = True
         self.btn_update.set_enabled(False)

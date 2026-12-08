@@ -11,7 +11,7 @@ import ui
 from i18n import T, tr
 from pages import mod_registry as mr
 from pages.control_cards_widget import ControlCardList
-from pages.edit_util import ParamList, small_button
+from pages.edit_util import ParamList, parse_num_input, small_button
 
 VC = Qt.AlignmentFlag.AlignVCenter
 
@@ -223,7 +223,20 @@ class FeatureCardList:
                             vals = sorted(set(vals + [cur]))
                         var = ui.Var(cur)
                         s_opts = [(v, mr.format_slider_option(meta, v)) for v in vals]
-                        sl = ui.StepSlider(None, s_opts, var, width=230, text_width=104)
+
+                        def parse_feat(text, t=typ):
+                            fv = parse_num_input(text)
+                            if fv is None:
+                                return None
+                            if t == "f100":
+                                return round(max(0.0, min(50.0, fv)), 2)
+                            return max(0, min(10000, int(round(fv))))
+
+                        sl = ui.StepSlider(
+                            None, s_opts, var, width=230, text_width=104,
+                            on_type=parse_feat,
+                            format_val=lambda v, m_spec=meta: mr.format_slider_option(m_spec, v),
+                        )
                         sl.changed = (abs(float(cur) - float(default)) > 1e-6) if typ == "f100" else (cur != default)
 
                         def on_sl(v, k=key, c=cid, lb=label, t=typ, d=default, m_spec=meta, s=sl):

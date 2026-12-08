@@ -6,6 +6,22 @@ do
 	local B = HellBoxBus or {}
 	HellBoxBus = B
 
+	-- 全局引擎护盾：helldivers.exe+0x12005e (Unit.is_a) 对已销毁/非存活 Unit 会直接解引用 NULL+0x28 引发 C++ 闪退（pcall 无法捕获）
+	pcall(function()
+		local U = rawget(_G, "Unit")
+		if type(U) == "table" and type(U.is_a) == "function" and type(U.alive) == "function" and not rawget(U, "_hb_safe_is_a") then
+			local orig_is_a = U.is_a
+			local u_alive = U.alive
+			U.is_a = function(u, name)
+				if not u or not u_alive(u) then
+					return false
+				end
+				return orig_is_a(u, name)
+			end
+			U._hb_safe_is_a = true
+		end
+	end)
+
 	B.version = 1
 	B._contribs = B._contribs or { speed = {}, damage = {}, hp = {} }
 	B._contrib_list = B._contrib_list or { speed = {}, damage = {}, hp = {} }

@@ -356,6 +356,25 @@ def status():
     return st
 
 
+def installed_cfg():
+    """返回当前实际已装进游戏的指针配置字典；未安装、已恢复原版或游戏文件变动时返回 None。"""
+    try:
+        stats = _game_stats()
+    except Exception:
+        return None
+    if stats is None:
+        return None
+    try:
+        with open(STATE_FILE, encoding="utf-8") as f:
+            rec = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if rec and rec.get("v") == STATE_VERSION and rec.get("files") == stats:
+        if rec.get("state") == "on" and isinstance(rec.get("cfg"), dict):
+            return dict(rec["cfg"])
+    return None
+
+
 def _slow_status():
     sts = {_bundle_status(b) for b in cp.BUNDLES}
     if "unknown" in sts:
