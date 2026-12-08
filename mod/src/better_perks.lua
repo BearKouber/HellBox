@@ -2,16 +2,16 @@
 -- 由 build.py 追加到 character_state_machine 末尾，位于 better_loadout_menu.lua 之后、better_gear.lua 之前。
 --
 -- 包含：
---   1. perk_lasersight        激光瞄准模块：保留激光线 + 激光瞄准单位绿色战备优先攻击 + 仅对直射武器生效（战备武器暴击伤害+75%，主/副武器暴击伤害+25%，射程+50%）；对三叉戟不生效
---   2. perk_heavy_armor       重型护甲：保留重甲护甲 + 移除移速惩罚 + 免疫击倒 + 受到伤害减免25%
+--   1. perk_lasersight        激光瞄准模块：保留激光线 + 激光瞄准单位绿色战备优先攻击 + 仅对直射武器生效（护甲结算后最终暴击伤害：战备武器+30%、主/副武器+10%，射程+50%）；对三叉戟不生效
+--   2. perk_heavy_armor       重型护甲：保留重甲护甲 + 冲刺移速仅减速8% + 免疫击倒 + 受到伤害减免20%
 --   3. perk_strong_arm        有力的臂膀：保留远投 + 近战伤害+50 + 受击判定增至2个目标（最多一次打两个）
 --   4. perk_precision_call_in 精准呼叫：呼叫时间降低50% + 有冷却的蓝色战备选1个局内给2个且各自独立计算冷却，但被复制战备的冷却时间延长至125%
 --   5. perk_reload_master     装填大师（新）：出生与自己呼叫的战备武器落地直接满备弹；背负补给包时可为所有机甲双臂武器（独立计费、优先补弹药比例最少的一臂，每臂消耗1格补给）及载具机枪/机炮/HAV主炮补弹
---   6. perk_driver_license    机动车驾驶证（新）：驾驶载具/机甲时，启动与停止加速度+100%，所有载具移动速度+50%
---   7. perk_mysterious        静默协议（新）：脱战8s进入烟雾级隐身；距敌军身体/车体碰撞边缘2米内持续3s才被发现；仅开枪/丢出战备球/扶人/受击/乘载具破隐（消音「忍者」改为5s内造成伤害超过3s破隐）；破隐前1.5s武器伤害+100%；HUD战备栏旁显示同款CD小贴图
---   8. perk_fortress_core     阵地核心（新）：所有防御塔类战略配备无限使用次数（冷却时间正常）；位于自己已部署绿色战备或进行中的守卫/升旗/保护火箭/保护有血量阵地任务目标（不含人质护送）30m内时，自身伤害/防御+25%、移速+10%，对应绿色防御塔伤害/防御/范围+25%（A/RX-34轨道炮炮台额外获得反重甲，非防御塔绿战备仅伤害+25%）；不在30m内则自身伤害/防御-25%、移速-10%，且距离自己30m外的己方防御塔伤害/防御/范围-25%
---   9. perk_scavenger         拾荒者（新）：初始个人全属性伤害70%，本局每拾取1个样本增加5%伤害（无上限）与1%移速（移速上限+15%），仅对选用该天赋者生效
---  10. perk_orbital_authority 轨道火力权限（新）：所有红色进攻战备伤害+25%
+--   6. perk_driver_license    机动车驾驶证（新）：驾驶载具/机甲时，启动与停止加速度+100%，所有载具移动速度+50%，且所驾驶载具/机甲受到伤害减免20%
+--   7. perk_mysterious        静默协议（新）：脱战8s进入烟雾级隐身，踏入烟雾手雷/烟雾弹幕生效烟雾区立即进入隐身（每团烟雾限触发1次）；距敌军身体/车体碰撞边缘2米内持续3s才被发现；仅开枪/丢出战备球/扶人/受击/乘载具破隐（消音「忍者」改为5s内造成伤害超过3s破隐）；破隐前1.5s武器伤害+100%；HUD战备栏旁显示同款CD小贴图
+--   8. perk_fortress_core     阵地核心（新）：所有有限次数的绿色防御战备使用次数×2（冷却时间正常）；位于自己已部署绿色战备或进行中的守卫/升旗/保护火箭/保护有血量阵地任务目标（不含人质护送）30m内时，自身伤害/防御/移速+5%，对应绿色防御塔伤害/防御/范围+25%（A/RX-34轨道炮炮台额外获得反重甲，非防御塔绿战备仅伤害+25%）；不在30m内则自身伤害/防御/移速-10%，30m外己方防御塔保持原本属性不削减
+--   9. perk_scavenger         拾荒者（新）：常规地图初始个人全属性伤害85%，每拾取1个样本增加3.5%伤害（无上限）与1%移速（移速上限+15%），并自动回复1格弹药与1颗手雷；无样本地图（报复打击/首领战/无样本自定义图）固定为110%伤害与+5%移速
+--  10. perk_orbital_authority 轨道火力权限（新）：所有红色进攻战备伤害+25%、爆炸半径+15%
 do
 	local BP = BetterPerks or {}
 
@@ -139,9 +139,10 @@ do
 	end
 
 	-- ----------------------------------------------------------------------
-	-- 1. 武器实例级参数修正（激光瞄准模块：仅直射武器，战备武器暴击+75%、主/副武器暴击+25%、射程+50%；装填大师：落地满备弹）
+	-- 1. 武器实例级参数修正（激光瞄准模块：仅直射武器，射程+50%，暴击增伤+10%/+30%改为护甲结算后乘算；装填大师：落地满备弹）
 	-- ----------------------------------------------------------------------
 	local patched_weapons = setmetatable({}, { __mode = "k" }) -- unit -> { base_settings, base_wi, perk_key, rm_full_done }
+	BP.support_weapon_units = BP.support_weapon_units or setmetatable({}, { __mode = "k" }) -- wunit -> bool
 
 	local function get_weapon_comp(state, wunit)
 		for _, cname in ipairs({ "firearm", "beamweapon", "flameweapon", "arcweapon" }) do
@@ -246,6 +247,8 @@ do
 			patched_weapons[wunit] = rec
 		end
 
+		BP.support_weapon_units[wunit] = (is_support == true)
+
 		local want_rm = do_rm_full == true and not rec.rm_full_done
 		local perk_key = tostring(perk_name or "") .. "|" .. (is_support and "sup" or "std")
 
@@ -254,17 +257,12 @@ do
 		end
 
 		-- 激光瞄准模块仅对直射武器（firearm / beamweapon）生效，抛物线/喷射/电弧类武器与三叉戟不生效
+		-- 暴击伤害加成（主/副+10%、战备+30%）统一在 HealthComponent 护甲减免结算后乘算，不修改面板 power_crit，严守护甲等级阈值
 		local is_trident = is_trident_unit(wunit)
 		local is_laser = (perk_name == "perk_lasersight") and is_direct_fire_comp(cname) and not is_trident
-		local crit_mult = is_support and 1.75 or 1.25
 		local wi = shallow_copy(rec.base_wi)
 
-		-- 激光瞄准模块：直射战备武器暴击伤害+75%（x1.75）、直射主/副武器暴击伤害+25%（x1.25）、射程+50%（x1.5）；三叉戟完全不生效
 		if is_laser then
-			if type(wi.power_crit) == "number" then
-				wi.power_crit = wi.power_crit * crit_mult
-			end
-
 			if type(wi.range) == "number" then
 				wi.range = wi.range * 1.5
 			end
@@ -509,21 +507,45 @@ do
 	end
 
 	-- ----------------------------------------------------------------------
-	-- 2. 重型护甲：移除减速 + 免疫击倒 + 受到伤害减免 50%
+	-- 2. 重型护甲：冲刺移速仅减速 8%（x0.92）+ 免疫击倒 + 受到伤害减免 20%
 	-- ----------------------------------------------------------------------
-	local function restore_heavy_armor_speed(unit)
+	local HEAVY_ARMOR_SPRINT_MULT = 0.92
+	BP.heavy_armor_units = BP.heavy_armor_units or setmetatable({}, { __mode = "k" })
+
+	local function apply_heavy_armor_speed(unit, mod_on)
 		if not unit or not Unit.alive(unit) then
 			return
 		end
 
 		pcall(function()
 			local settings = LuaSettingsManager:get_settings_by_unit(unit)
-			local max_sprint = type(settings) == "table" and settings.character_info and settings.character_info.move_speed_sprint_max
+			local ci = type(settings) == "table" and settings.character_info or nil
 
-			if type(max_sprint) == "number" and max_sprint > 0 then
-				EntityAux.queue_command_master(unit, "character", "move_speed_sprint_max", max_sprint)
+			if type(ci) ~= "table" then
+				return
+			end
+
+			if mod_on ~= false then
+				local max_sprint = tonumber(ci.move_speed_sprint_max)
+
+				if max_sprint and max_sprint > 0 then
+					EntityAux.queue_command_master(unit, "character", "move_speed_sprint_max", max_sprint * HEAVY_ARMOR_SPRINT_MULT)
+					BP.heavy_armor_units[unit] = true
+				end
+			else
+				local min_sprint = tonumber(ci.move_speed_sprint_min) or tonumber(ci.move_speed_sprint_max)
+
+				if min_sprint and min_sprint > 0 then
+					EntityAux.queue_command_master(unit, "character", "move_speed_sprint_max", min_sprint)
+				end
+
+				BP.heavy_armor_units[unit] = nil
 			end
 		end)
+	end
+
+	local function restore_heavy_armor_speed(unit)
+		apply_heavy_armor_speed(unit, true)
 	end
 
 	local function hook_heavy_armor_and_melee()
@@ -1949,8 +1971,14 @@ do
 				-- 引擎真实字段名：cst.current_seat_unit
 				local vunit = type(cst) == "table" and cst.current_seat_unit
 
-				-- 实时维护手持武器天赋增益（0.2s 节流，避免每帧重复扫描 3 个武器槽）
+				-- 实时维护手持武器天赋增益与重甲冲刺移速（0.2s 节流，避免每帧重复扫描 3 个武器槽）
 				if do_wep_mods then
+					if perk == "perk_heavy_armor" and not BP.heavy_armor_units[unit] then
+						apply_heavy_armor_speed(unit, true)
+					elseif perk ~= "perk_heavy_armor" and BP.heavy_armor_units[unit] then
+						apply_heavy_armor_speed(unit, false)
+					end
+
 					local inv = EntityAux.has_component(unit, "inventory") and EntityAux.state_master(unit, "inventory")
 
 					if type(inv) == "table" then
@@ -2666,6 +2694,70 @@ do
 		return type(rec) == "table" and (tonumber(rec.ambush_t) or 0) > 0
 	end
 
+	local function find_new_smoke_cloud_for_unit(state, ux, uy, used_smokes)
+		local em = type(state) == "table" and state.entity_manager
+		local sgrp = type(em) == "table" and em.component_name_to_contexts and em.component_name_to_contexts.spawn_area_effect
+
+		if type(sgrp) ~= "table" then
+			return nil
+		end
+
+		for _, side in ipairs({ "master", "slave" }) do
+			local tbl = sgrp[side]
+
+			if type(tbl) == "table" then
+				for su, ctx in pairs(tbl) do
+					if su and Unit.alive(su) and not (used_smokes and used_smokes[su]) then
+						local p = unit_path_of(su)
+
+						if p:find("smoke") ~= nil then
+							local st = type(ctx) == "table" and ctx.state or nil
+							local is_act = (type(st) ~= "table")
+								or (st.field_active == true)
+								or (((tonumber(st.time_until_activation) or 0) <= 0.15)
+									and ((tonumber(st.time_until_end) or 1) > 0))
+
+							if is_act then
+								local spos = nil
+								local okp, wpos = pcall(Unit.world_position, su, 0)
+
+								if okp and wpos and (wpos.x ~= 0 or wpos.y ~= 0 or wpos.z ~= 0) then
+									spos = wpos
+								elseif type(st) == "table" and type(st.position) == "table" and type(st.position.x) == "number" then
+									if Vector3Aux and type(Vector3Aux.unbox) == "function" then
+										local okb, upos = pcall(Vector3Aux.unbox, st.position)
+
+										if okb and upos then
+											spos = upos
+										end
+									else
+										spos = st.position
+									end
+								else
+									spos = okp and wpos or nil
+								end
+
+								if spos then
+									local rad = (type(st) == "table" and type(st.explosive_info) == "table" and tonumber(st.explosive_info.blast_radius))
+										or (type(ctx) == "table" and type(ctx.settings) == "table" and type(ctx.settings.explosive_info) == "table" and tonumber(ctx.settings.explosive_info.blast_radius))
+										or 6.0
+									local dx = spos.x - ux
+									local dy = spos.y - uy
+
+									if dx * dx + dy * dy <= rad * rad then
+										return su
+									end
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+
+		return nil
+	end
+
 	local function has_enemy_within_2m(state, ux, uy)
 		local em = type(state) == "table" and state.entity_manager
 		local egrp = type(em) == "table" and em.component_name_to_contexts and em.component_name_to_contexts.enemy
@@ -2978,16 +3070,48 @@ do
 						end
 					end
 
-					-- 4) 2 米内持续 3 秒才被发现：离开 2 米则重置发现计时
-					if okp and pos and has_enemy_within_2m(state, pos.x, pos.y) then
-						rec.near_enemy_t = (rec.near_enemy_t or 0) + dt
+					-- 3B) 烟雾联动：踏入生效中的烟雾区（烟雾手雷 / 雷鸣者烟雾弹幕）立即进入静默隐身（每团烟雾实体对同一潜兵仅触发 1 次秒进隐身，防站烟内无限连刷破隐双倍伤害）
+					local smoke_entered = false
 
-						if rec.near_enemy_t >= MYST_DETECT_TIME then
-							broken = true
-							flash_red = true
+					if not broken and okp and pos then
+						rec.used_smokes = rec.used_smokes or setmetatable({}, { __mode = "k" })
+
+						if not rec.stealthed then
+							local su = find_new_smoke_cloud_for_unit(state, pos.x, pos.y, rec.used_smokes)
+
+							if su then
+								rec.used_smokes[su] = true
+								rec.cd = 0
+								rec.stealthed = true
+								rec.near_enemy_t = 0
+								rec.exposed_flash = 0
+								rec.ninja_spans = {}
+								rec.ninja_dmg_t = 0
+								smoke_entered = true
+							end
 						end
-					else
-						rec.near_enemy_t = 0
+					end
+
+					-- 4) 2 米内持续 3 秒才被发现：离开 2 米则重置发现计时（新进烟雾当帧豁免并清零贴脸计时；已隐身时若贴脸即将破隐且脚下有未消耗新烟也可刷新一次）
+					if not smoke_entered then
+						if okp and pos and has_enemy_within_2m(state, pos.x, pos.y) then
+							rec.near_enemy_t = (rec.near_enemy_t or 0) + dt
+
+							if rec.near_enemy_t >= MYST_DETECT_TIME then
+								rec.used_smokes = rec.used_smokes or setmetatable({}, { __mode = "k" })
+								local rescue_su = (not broken) and find_new_smoke_cloud_for_unit(state, pos.x, pos.y, rec.used_smokes) or nil
+
+								if rescue_su then
+									rec.used_smokes[rescue_su] = true
+									rec.near_enemy_t = 0
+								else
+									broken = true
+									flash_red = true
+								end
+							end
+						else
+							rec.near_enemy_t = 0
+						end
 					end
 
 					if broken then
@@ -3021,7 +3145,7 @@ do
 				end
 
 				if is_own then
-					pub_entries[#pub_entries + 1] = tostring((ok_i and tonumber(s_idx)) or 0) .. ":" .. (rec.stealthed and "1" or "0")
+					pub_entries[#pub_entries + 1] = tostring(tonumber(s_idx) or 0) .. ":" .. (rec.stealthed and "1" or "0")
 				end
 			end
 		end
@@ -3562,13 +3686,13 @@ do
 							gui:rect(Vector3(px - 2, py - 2, pz), Vector2(icon_sz.x + 4, icon_sz.y + 4), border_col)
 							gui:rect(Vector3(px, py, pz + 0.5), icon_sz, bg_col)
 							gui:image("stratagem_turret", Vector3(px, py, pz + 1), icon_sz, img_col)
-							draw_centered_text(in_z and "+25" or "-25", "body", 9, txt_col)
+							draw_centered_text(in_z and "+5" or "-10", "body", 9, txt_col)
 						elseif pk == "perk_scavenger" then
 							local pct
 							if is_rep and type(rep_entry) == "table" and (tonumber(rep_entry.val_a) or 0) > 0 then
 								pct = math.floor(tonumber(rep_entry.val_a) + 0.5)
 							else
-								local mult = (type(BP.get_scavenger_mult) == "function") and BP.get_scavenger_mult(unit, gs) or 0.70
+								local mult = (type(BP.get_scavenger_mult) == "function") and BP.get_scavenger_mult(unit, gs) or 0.85
 								pct = math.floor(mult * 100 + 0.5)
 							end
 							local boosted = pct >= 100
@@ -3626,9 +3750,9 @@ do
 				pflags = pflags + 2
 			end
 		elseif pk == "perk_scavenger" then
-			local mult = (type(BP.get_scavenger_mult) == "function") and BP.get_scavenger_mult(unit, state) or 0.70
+			local mult = (type(BP.get_scavenger_mult) == "function") and BP.get_scavenger_mult(unit, state) or 0.85
 
-			val_a = math.max(0, math.min(60000, math.floor((tonumber(mult) or 0.70) * 100 + 0.5)))
+			val_a = math.max(0, math.min(60000, math.floor((tonumber(mult) or 0.85) * 100 + 0.5)))
 		end
 
 		return {
@@ -3700,17 +3824,36 @@ do
 			return type(def) == "table" and def or nil
 		end
 
-		local function is_fortress_turret_stratagem(entry)
-			local def = resolve_strat_def(entry)
+		local function is_fortress_green_finite_stratagem(entry)
+			local orig_li = type(entry) == "table" and entry._hb_fc_orig_li or nil
+			local def = (type(orig_li) == "table" and orig_li) or resolve_strat_def(entry)
 
-			return type(def) == "table" and type(def.name) == "string" and FORTRESS_TURRET_STRATAGEMS[def.name] == true
+			if type(def) ~= "table" or def.stratagem_type ~= "defensive" then
+				return false, nil
+			end
+
+			if def._hb_fc_2x == true then
+				local base_u = tonumber(def._hb_fc_base_uses) or (type(def.num_uses) == "number" and math.floor(def.num_uses * 0.5 + 0.5)) or nil
+
+				return (type(base_u) == "number" and base_u > 0), def, base_u
+			end
+
+			local base_u = tonumber(def.num_uses)
+
+			if type(base_u) ~= "number" or base_u <= 0 then
+				return false, nil
+			end
+
+			return true, def, base_u
 		end
 
-		local function make_fortress_inf_info(def)
+		local function make_fortress_2x_info(def, base_uses)
 			local copy = shallow_copy(def)
+			local doubled = math.max(1, math.floor(base_uses * 2 + 0.5))
 
-			copy.num_uses = nil
-			copy._hb_fc_inf = true
+			copy.num_uses = doubled
+			copy._hb_fc_2x = true
+			copy._hb_fc_base_uses = base_uses
 
 			return copy
 		end
@@ -3723,45 +3866,51 @@ do
 			end
 		end
 
-		local function patch_fortress_slots(slots, inv_comp, is_master)
+		local function patch_fortress_slots(slots, inv_comp, is_master, master_slots)
 			if type(slots) ~= "table" then
 				return false
 			end
 
 			local changed = false
 
-			for _, entry in ipairs(slots) do
-				if type(entry) == "table" and is_fortress_turret_stratagem(entry) then
-					local live_def = (type(entry._hb_fc_orig_li) == "table" and entry._hb_fc_orig_li)
-						or (type(entry.loadout_info) == "table" and entry.loadout_info._hb_fc_inf ~= true and entry.loadout_info)
-						or resolve_strat_def(entry)
+			for idx, entry in ipairs(slots) do
+				local ok_fc, live_def, base_uses = is_fortress_green_finite_stratagem(entry)
 
+				if type(entry) == "table" and ok_fc and type(live_def) == "table" and type(base_uses) == "number" then
 					if not entry._hb_fc_patched then
 						entry._hb_fc_patched = true
 
-						if type(entry.loadout_info) == "table" and entry.loadout_info._hb_fc_inf ~= true then
+						if type(entry.loadout_info) == "table" and entry.loadout_info._hb_fc_2x ~= true then
 							entry._hb_fc_orig_li = entry.loadout_info
+						else
+							entry._hb_fc_orig_li = live_def
 						end
 
-						if entry.uses_left ~= nil then
-							entry._hb_fc_orig_uses = entry.uses_left
-						elseif type(live_def) == "table" and type(live_def.num_uses) == "number" then
-							entry._hb_fc_orig_uses = live_def.num_uses
-						end
-					end
+						entry._hb_fc_orig_max = base_uses
+						entry._hb_fc_bonus = base_uses
 
-					if entry.uses_left ~= nil then
-						set_slot_uses(inv_comp, entry, is_master, nil)
+						if is_master then
+							local cur = tonumber(entry.uses_left) or base_uses
+
+							set_slot_uses(inv_comp, entry, true, cur + base_uses)
+							changed = true
+						elseif type(master_slots) == "table" and type(master_slots[idx]) == "table" and type(master_slots[idx].uses_left) == "number" then
+							set_slot_uses(inv_comp, entry, false, master_slots[idx].uses_left)
+							changed = true
+						end
+					elseif not is_master and type(master_slots) == "table" and type(master_slots[idx]) == "table"
+							and type(master_slots[idx].uses_left) == "number" and entry.uses_left ~= master_slots[idx].uses_left then
+						set_slot_uses(inv_comp, entry, false, master_slots[idx].uses_left)
 						changed = true
 					end
 
-					if type(live_def) == "table" then
-						if type(entry.loadout_info) ~= "table" or entry.loadout_info._hb_fc_inf ~= true then
-							entry.loadout_info = make_fortress_inf_info(live_def)
-							changed = true
-						elseif entry.loadout_info.cooldown_time ~= live_def.cooldown_time then
-							entry.loadout_info.cooldown_time = live_def.cooldown_time
-						end
+					local orig_ref = entry._hb_fc_orig_li or live_def
+
+					if type(entry.loadout_info) ~= "table" or entry.loadout_info._hb_fc_2x ~= true then
+						entry.loadout_info = make_fortress_2x_info(orig_ref, base_uses)
+						changed = true
+					elseif type(orig_ref) == "table" and entry.loadout_info.cooldown_time ~= orig_ref.cooldown_time then
+						entry.loadout_info.cooldown_time = orig_ref.cooldown_time
 					end
 				end
 			end
@@ -3769,18 +3918,18 @@ do
 			return changed
 		end
 
-		local function restore_fortress_slots(slots, inv_comp, is_master)
+		local function restore_fortress_slots(slots, inv_comp, is_master, master_slots)
 			if type(slots) ~= "table" then
 				return false
 			end
 
 			local changed = false
 
-			for _, entry in ipairs(slots) do
+			for idx, entry in ipairs(slots) do
 				if type(entry) == "table" and entry._hb_fc_patched then
-					if type(entry._hb_fc_orig_li) == "table" then
+					if type(entry._hb_fc_orig_li) == "table" and entry._hb_fc_orig_li._hb_fc_2x ~= true then
 						entry.loadout_info = entry._hb_fc_orig_li
-					elseif type(entry.loadout_info) == "table" and entry.loadout_info._hb_fc_inf == true then
+					elseif type(entry.loadout_info) == "table" and entry.loadout_info._hb_fc_2x == true then
 						local ls = rawget(_G, "LoadoutSettings")
 
 						if type(ls) == "table" and type(ls.get_upgraded_stratagem) == "function" and entry.id ~= nil then
@@ -3792,13 +3941,22 @@ do
 						end
 					end
 
-					if entry._hb_fc_orig_uses ~= nil and entry.uses_left == nil then
-						set_slot_uses(inv_comp, entry, is_master, entry._hb_fc_orig_uses)
+					local orig_max = tonumber(entry._hb_fc_orig_max)
+					local bonus = tonumber(entry._hb_fc_bonus) or orig_max or 0
+
+					if is_master and orig_max and type(entry.uses_left) == "number" then
+						local restored = math.max(0, math.min(orig_max, entry.uses_left - bonus))
+
+						set_slot_uses(inv_comp, entry, true, restored)
+					elseif not is_master and type(master_slots) == "table" and type(master_slots[idx]) == "table"
+							and type(master_slots[idx].uses_left) == "number" then
+						set_slot_uses(inv_comp, entry, false, master_slots[idx].uses_left)
 					end
 
 					entry._hb_fc_patched = nil
 					entry._hb_fc_orig_li = nil
-					entry._hb_fc_orig_uses = nil
+					entry._hb_fc_orig_max = nil
+					entry._hb_fc_bonus = nil
 					changed = true
 				end
 			end
@@ -3821,17 +3979,18 @@ do
 				or (EntityAux.owned and EntityAux.owned(unit))
 			local m_inv = has_master and EntityAux.state_master(unit, "inventory") or nil
 			local s_inv = EntityAux.state(unit, "inventory")
+			local m_slots = type(m_inv) == "table" and m_inv.stratagems or nil
 			local changed = false
 
-			if type(m_inv) == "table" and type(m_inv.stratagems) == "table" then
-				if patch_fortress_slots(m_inv.stratagems, inv_comp, true) then
+			if type(m_slots) == "table" then
+				if patch_fortress_slots(m_slots, inv_comp, true, nil) then
 					m_inv.dirty = true
 					changed = true
 				end
 			end
 
 			if type(s_inv) == "table" and s_inv ~= m_inv and type(s_inv.stratagems) == "table" then
-				if patch_fortress_slots(s_inv.stratagems, inv_comp, false) then
+				if patch_fortress_slots(s_inv.stratagems, inv_comp, false, m_slots) then
 					changed = true
 				end
 			end
@@ -3862,17 +4021,18 @@ do
 				or (EntityAux.owned and EntityAux.owned(unit))
 			local m_inv = has_master and EntityAux.state_master(unit, "inventory") or nil
 			local s_inv = EntityAux.state(unit, "inventory")
+			local m_slots = type(m_inv) == "table" and m_inv.stratagems or nil
 			local changed = false
 
-			if type(m_inv) == "table" and type(m_inv.stratagems) == "table" then
-				if restore_fortress_slots(m_inv.stratagems, inv_comp, true) then
+			if type(m_slots) == "table" then
+				if restore_fortress_slots(m_slots, inv_comp, true, nil) then
 					m_inv.dirty = true
 					changed = true
 				end
 			end
 
 			if type(s_inv) == "table" and s_inv ~= m_inv and type(s_inv.stratagems) == "table" then
-				if restore_fortress_slots(s_inv.stratagems, inv_comp, false) then
+				if restore_fortress_slots(s_inv.stratagems, inv_comp, false, m_slots) then
 					changed = true
 				end
 			end
@@ -4531,12 +4691,225 @@ do
 			return math.max(0, math.floor(best))
 		end
 
+		BP.picked_sample_units = BP.picked_sample_units or setmetatable({}, { __mode = "k" })
+
+		function BP.is_no_sample_map(state)
+			local st = state or game_state()
+
+			if type(st) ~= "table" then
+				return false
+			end
+
+			if (tonumber(BP.match_samples) or 0) > 0 then
+				return false
+			end
+
+			if type(st.players) == "table" then
+				for _, p in pairs(st.players) do
+					local go = type(p) == "table" and p.player_go
+
+					if go then
+						local ok_s, smp = pcall(function()
+							return go:exists() and go:has("research_samples") and go:get("research_samples") or 0
+						end)
+
+						if ok_s and type(smp) == "number" and smp > 0 then
+							return false
+						end
+					end
+				end
+			end
+
+			local gl = st.generated_level
+			local mtype = type(gl) == "table" and gl.mission_type_name or nil
+
+			if not mtype then
+				local ds = rawget(_G, "DifficultySettings")
+				local seed = st.mission_seed or (type(gl) == "table" and gl.seed) or nil
+
+				if type(ds) == "table" and type(ds.get_mission_type) == "function" and seed ~= nil then
+					local ok_m, mt = pcall(ds.get_mission_type, seed)
+
+					if ok_m and type(mt) == "string" then
+						mtype = mt
+					end
+				end
+			end
+
+			if type(mtype) == "string" and mtype ~= "" and mtype ~= "mission" then
+				return true
+			end
+
+			if type(st.num_research_samples) == "number" and st.num_research_samples <= 0 then
+				return true
+			end
+
+			if st._hb_no_samples == true then
+				return true
+			end
+
+			if type(st.get_num_spawned_research_samples) == "function" then
+				local ok_n, n = pcall(st.get_num_spawned_research_samples, st)
+
+				if ok_n and type(n) == "number" and n <= 0 then
+					return true
+				end
+			end
+
+			return false
+		end
+
 		function BP.get_scavenger_mult(owner_unit, state)
-			return 0.70 + 0.05 * BP.get_scavenger_samples(owner_unit, state)
+			if BP.is_no_sample_map(state) then
+				return 1.10
+			end
+
+			return 0.85 + 0.035 * BP.get_scavenger_samples(owner_unit, state)
 		end
 
 		function BP.get_scavenger_speed_mult(owner_unit, state)
+			if BP.is_no_sample_map(state) then
+				return 1.05
+			end
+
 			return math.min(1.15, 1.0 + 0.01 * BP.get_scavenger_samples(owner_unit, state))
+		end
+
+		function BP.grant_scavenger_sample_resupply(state)
+			local st = state or game_state()
+
+			if type(st) ~= "table" or type(st.players) ~= "table" then
+				return
+			end
+
+			local bg = rawget(_G, "BetterGear")
+			local gcap = (type(bg) == "table" and type(bg._desired_grenade_cap) == "function" and bg._desired_grenade_cap(true))
+				or tonumber(rawget(_G, "_hb_grenade_cap"))
+				or 3
+
+			for _, p in pairs(st.players) do
+				local unit = BP._owned_avatar(type(p) == "table" and p.player_go or nil)
+
+				if unit and Unit.alive(unit) and get_perk(unit, st) == "perk_scavenger"
+						and EntityAux.has_component(unit, "inventory") then
+					local inv = (EntityAux.has_component_master and EntityAux.has_component_master(unit, "inventory") and EntityAux.state_master(unit, "inventory"))
+						or EntityAux.state_master(unit, "inventory")
+						or EntityAux.state(unit, "inventory")
+
+					if type(inv) == "table" then
+						for _, wslot in ipairs({ "primary_weapon", "sidearm_weapon", "support_weapon" }) do
+							local wu = inv[wslot]
+
+							if wu and Unit.alive(wu) then
+								if EntityAux.has_interface and EntityAux.has_interface(wu, "weapon")
+										and EntityAux.queue_command_master_interface then
+									pcall(EntityAux.queue_command_master_interface, wu, "weapon", "ammo_pickup", unit)
+								else
+									local cname = select(1, get_weapon_comp(st, wu))
+
+									if cname and EntityAux.queue_command_master then
+										pcall(EntityAux.queue_command_master, wu, cname, "ammo_pickup", unit)
+									end
+								end
+							end
+						end
+
+						local bpu = inv.backpack
+
+						if bpu and Unit.alive(bpu) then
+							local bpath = unit_path_of(bpu)
+
+							if bpath:find("wep_rpg_backpack") or bpath:find("wep_missile_launcher_backpack") then
+								if EntityAux.has_interface and EntityAux.has_interface(bpu, "backpack")
+										and EntityAux.queue_command_master_interface then
+									pcall(EntityAux.queue_command_master_interface, bpu, "backpack", "ammo_pickup", unit)
+								elseif EntityAux.queue_command_master then
+									pcall(EntityAux.queue_command_master, bpu, "ammo_backpack", "ammo_pickup", unit)
+								end
+							end
+						end
+
+						local cur_g = tonumber(inv.num_grenades) or tonumber(inv.grenades) or 0
+						local next_g = math.min(gcap, cur_g + 1)
+
+						if next_g > cur_g then
+							if EntityAux.queue_command_master then
+								pcall(EntityAux.queue_command_master, unit, "inventory", "set_grenades", next_g)
+							else
+								inv.num_grenades = next_g
+							end
+						end
+					end
+				end
+			end
+		end
+
+		local function resolve_lasersight_crit_mult(owner, atk, target_unit, data, resolved_green, gs)
+			if BP._in_explosion or not atk or not Unit.alive(atk) then
+				return 1.0
+			end
+
+			if data.damage_type == "melee" or type(data.surface_effect_info) ~= "table" then
+				return 1.0
+			end
+
+			if not is_player_weapon_damage(atk, data, resolved_green) or is_trident_unit(atk) then
+				return 1.0
+			end
+
+			local is_df = EntityAux.has_component(atk, "firearm") or EntityAux.has_component(atk, "beamweapon")
+
+			if not is_df then
+				local cname = select(1, get_weapon_comp(gs, atk))
+				is_df = is_direct_fire_comp(cname)
+			end
+
+			if not is_df then
+				return 1.0
+			end
+
+			local crit_ang = (type(WeaponUtility) == "table" and tonumber(WeaponUtility.CRITICAL_ANGLE)) or (math.pi * 0.125)
+			local ang = tonumber(data.angle_incidence)
+
+			if not ang or ang >= crit_ang then
+				return 1.0
+			end
+
+			if target_unit and Unit.alive(target_unit) and EntityAux.has_component(target_unit, "shield") then
+				local sh = EntityAux.state(target_unit, "shield")
+
+				if type(sh) == "table" and (tonumber(sh.shieldpoints) or 0) > 0 then
+					return 1.0
+				end
+			end
+
+			local is_sup = nil
+
+			if EntityAux.has_component(owner, "inventory") then
+				local inv = (EntityAux.has_component_master and EntityAux.has_component_master(owner, "inventory") and EntityAux.state_master(owner, "inventory"))
+					or EntityAux.state(owner, "inventory")
+
+				if type(inv) == "table" then
+					if inv.support_weapon == atk then
+						is_sup = true
+					elseif inv.primary_weapon == atk or inv.sidearm_weapon == atk then
+						is_sup = false
+					end
+				end
+			end
+
+			if is_sup == nil then
+				if BP.support_weapon_units[atk] ~= nil then
+					is_sup = BP.support_weapon_units[atk] == true
+				else
+					local ok_s, s = pcall(function()
+						return LuaSettingsManager:get_settings_by_unit(atk)
+					end)
+					is_sup = (ok_s and type(s) == "table" and s.pickup_info ~= nil) or false
+				end
+			end
+
+			return is_sup and 1.30 or 1.10
 		end
 
 		-- 防御端倍率（<1 为减伤，>1 为增伤）
@@ -4551,21 +4924,30 @@ do
 				local pk = get_perk(unit, gs)
 
 				if pk == "perk_heavy_armor" then
-					return 0.75
+					return 0.80
 				elseif pk == "perk_fortress_core" then
 					local fp = BP.fortress_player[unit]
 
-					return (type(fp) == "table" and fp.in_zone) and 0.75 or 1.25
+					return (type(fp) == "table" and fp.in_zone) and 0.95 or 1.10
 				end
 
 				return 1.0
+			end
+
+			if EntityAux.has_component(unit, "vehicle") then
+				local sst = EntityAux.has_component(unit, "seat") and EntityAux.state(unit, "seat")
+				local driver = type(sst) == "table" and type(sst.seated_units) == "table" and sst.seated_units[1] or nil
+
+				if driver and Unit.alive(driver) and get_perk(driver, gs) == "perk_driver_license" then
+					return 0.80
+				end
 			end
 
 			local ginfo = BP.green_units[unit]
 
 			if type(ginfo) == "table" and ginfo.is_turret and ginfo.owner and Unit.alive(ginfo.owner) then
 				if get_perk(ginfo.owner, gs) == "perk_fortress_core" then
-					return ginfo.in_range and 0.75 or 1.25
+					return ginfo.in_range and 0.75 or 1.0
 				end
 			end
 
@@ -4609,30 +4991,37 @@ do
 			local mult = 1.0
 			local pk = get_perk(owner, gs)
 
+			-- 0) 激光瞄准模块：直射武器（非三叉戟）暴击命中时，护甲减免结算后主/副武器 +10%（×1.10）、支援战备武器 +30%（×1.30）
+			if pk == "perk_lasersight" and owner ~= target_unit then
+				local lm = resolve_lasersight_crit_mult(owner, atk, target_unit, data, resolved_green, gs)
+
+				if lm ~= 1.0 then
+					mult = mult * lm
+				end
+			end
+
 			-- 1) 静默协议：破隐前 1.5s 武器伤害 +100%（×2，仅潜兵手持武器生效）
 			if owner ~= target_unit and BP.is_mysterious_ambush(owner) and is_player_weapon_damage(atk, data, resolved_green) then
 				mult = mult * 2.0
 			end
 
 			-- 2) 阵地核心：
-			--    - 己方防御塔：30m 内 +25%（×1.25），30m 外 -25%（×0.75）
+			--    - 己方防御塔：30m 内 +25%（×1.25），30m 外保持原本 100%（×1.0）
 			--    - 己方非防御塔绿战备（如地雷/反步兵屏障）：30m 内 +25%（×1.25），30m 外不变
-			--    - 自身攻击（非绿战备来源）：在自己绿色战备 30m 内 +25%（×1.25），不在范围 -25%（×0.75）
+			--    - 自身攻击（非绿战备来源）：在自己绿色战备或阵地目标 30m 内 +5%（×1.05），不在范围 -10%（×0.90）
 			if pk == "perk_fortress_core" then
 				if resolved_green and resolved_green.owner == owner then
-					if resolved_green.is_turret then
-						mult = mult * (resolved_green.in_range and 1.25 or 0.75)
-					elseif resolved_green.in_range then
+					if resolved_green.in_range then
 						mult = mult * 1.25
 					end
 				elseif owner ~= target_unit then
 					local fp = BP.fortress_player[owner]
 
-					mult = mult * ((type(fp) == "table" and fp.in_zone) and 1.25 or 0.75)
+					mult = mult * ((type(fp) == "table" and fp.in_zone) and 1.05 or 0.90)
 				end
 			end
 
-			-- 3) 拾荒者：初始个人全属性伤害 70%，每捡 1 个样本 +5%（仅对选该天赋者生效）
+			-- 3) 拾荒者：常规地图初始 85% + 每样本 3.5%；无样本图固定 115%（仅对选该天赋者生效）
 			if pk == "perk_scavenger" and owner ~= target_unit then
 				mult = mult * BP.get_scavenger_mult(owner, gs)
 			end
@@ -4646,16 +5035,28 @@ do
 		end
 
 		function BP.hook_new_perks()
-			-- A) 样本计数兜底 Hook
+			-- A) 样本拾取计数 + 拾荒者自动回 1 格弹药与 1 颗手雷 Hook
 			local sg = rawget(_G, "StateGame")
 
 			if type(sg) == "table" and type(sg.on_research_sample_picked_up) == "function" and not rawget(sg, "_hb_bp_samples") then
 				local orig_smp = sg.on_research_sample_picked_up
 
 				sg.on_research_sample_picked_up = function(self, sample_unit, ...)
+					local dup = sample_unit ~= nil and BP.picked_sample_units[sample_unit] == true
+
+					if sample_unit ~= nil then
+						BP.picked_sample_units[sample_unit] = true
+					end
+
 					local res = { orig_smp(self, sample_unit, ...) }
 
-					BP.match_samples = (tonumber(BP.match_samples) or 0) + 1
+					if not dup then
+						BP.match_samples = (tonumber(BP.match_samples) or 0) + 1
+
+						if active() then
+							pcall(BP.grant_scavenger_sample_resupply, self)
+						end
+					end
 
 					return unpack(res)
 				end
@@ -4898,20 +5299,61 @@ do
 				end
 			end
 
-			-- F) ExplosionManager.do_explosion 兜底：若某些炮弹 Flow 未填 attacker_unit 而仅填 src_unit，自动补全 attacker_unit 便于 HealthComponent 识别红/绿战备
+			-- F) ExplosionManager.do_explosion：
+			--    1. 若某些炮弹 Flow 未填 attacker_unit 而仅填 src_unit，自动补全 attacker_unit 便于 HealthComponent 识别红/绿战备；
+			--    2. 轨道火力权限（perk_orbital_authority）：红色进攻战备爆炸内圈（center_radius）与外圈（blast_radius）半径同步 +15%；
+			--    3. 标记 BP._in_explosion 防止爆炸的 angle_incidence=0 误触激光瞄准直射暴击加成。
 			local em = rawget(_G, "ExplosionManager")
 
 			if type(em) == "table" and type(em.do_explosion) == "function" and not rawget(em, "_hb_bp_expl") then
 				local orig_ex = em.do_explosion
 
 				em.do_explosion = function(self, src_unit, pos_box, expl_info, attacker_unit, owner_unit, col_filter, ...)
-					if active() and attacker_unit == nil and src_unit and Unit.alive(src_unit) then
-						if BP.green_units[src_unit] or BP.turret_proj_owner_turret[src_unit] or is_red_stratagem_unit(src_unit) then
-							attacker_unit = src_unit
+					if active() then
+						if attacker_unit == nil and src_unit and Unit.alive(src_unit) then
+							if BP.green_units[src_unit] or BP.turret_proj_owner_turret[src_unit] or is_red_stratagem_unit(src_unit) then
+								attacker_unit = src_unit
+							end
+						end
+
+						local red_u = (attacker_unit and Unit.alive(attacker_unit) and is_red_stratagem_unit(attacker_unit) and attacker_unit)
+							or (src_unit and Unit.alive(src_unit) and is_red_stratagem_unit(src_unit) and src_unit)
+							or nil
+
+						if red_u and type(expl_info) == "table" then
+							local red_own = (owner_unit and Unit.alive(owner_unit) and owner_unit)
+								or (type(BP.red_units[red_u]) ~= "boolean" and BP.red_units[red_u] and Unit.alive(BP.red_units[red_u]) and BP.red_units[red_u])
+								or nil
+
+							if red_own and get_perk(red_own, game_state()) == "perk_orbital_authority" then
+								local copied = shallow_copy(expl_info)
+
+								if type(copied.blast_radius) == "number" and copied.blast_radius > 0 then
+									copied.blast_radius = copied.blast_radius * 1.15
+								end
+
+								if type(copied.center_radius) == "number" and copied.center_radius > 0 then
+									copied.center_radius = copied.center_radius * 1.15
+								end
+
+								expl_info = copied
+							end
 						end
 					end
 
-					return orig_ex(self, src_unit, pos_box, expl_info, attacker_unit, owner_unit, col_filter, ...)
+					local prev_in_ex = BP._in_explosion
+
+					BP._in_explosion = true
+
+					local res = { pcall(orig_ex, self, src_unit, pos_box, expl_info, attacker_unit, owner_unit, col_filter, ...) }
+
+					BP._in_explosion = prev_in_ex
+
+					if not res[1] then
+						error(res[2])
+					end
+
+					return unpack(res, 2, table.maxn(res))
 				end
 				em._hb_bp_expl = true
 			end
@@ -5479,7 +5921,7 @@ do
 						local opk = own and player_perk[own] or nil
 
 						if opk == "perk_fortress_core" then
-							apply_turret_range_mult(state, gunit, in_r and 1.25 or 0.75)
+							apply_turret_range_mult(state, gunit, in_r and 1.25 or 1.0)
 						elseif BP.turret_range_saved[gunit] then
 							apply_turret_range_mult(state, gunit, 1.0)
 						end
@@ -5569,7 +6011,7 @@ do
 						local mst = EntityAux.state_master(unit, "mover")
 
 						if type(mst) == "table" then
-							mst.velocity_scale = in_z and 1.10 or 0.90
+							mst.velocity_scale = in_z and 1.05 or 0.90
 							BP.mover_scale_saved[unit] = true
 						end
 					end
@@ -5644,8 +6086,12 @@ do
 		clear_table(BP.turret_child_to_parent)
 		clear_table(BP.mover_scale_saved)
 		clear_table(BP.recent_uav_owners)
+		clear_table(BP.support_weapon_units)
+		clear_table(BP.heavy_armor_units)
+		clear_table(BP.picked_sample_units)
 		BP._last_fc_sync_str = nil
 		BP.match_samples = 0
+		BP._in_explosion = nil
 		BP._dmg_mult_target = nil
 		BP._dmg_mult_val = nil
 		BP._ninja_hit_target = nil
@@ -5792,6 +6238,12 @@ do
 				clear_table(laser_marked)
 				if st and type(BP.restore_fortress_runtime) == "function" then
 					BP.restore_fortress_runtime(st)
+				end
+				for hu in pairs(BP.heavy_armor_units) do
+					if hu and Unit.alive(hu) then
+						apply_heavy_armor_speed(hu, false)
+					end
+					BP.heavy_armor_units[hu] = nil
 				end
 				restore_driver_boosts(st)
 				restore_patched_weapons(st)

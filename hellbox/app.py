@@ -33,7 +33,7 @@ import logbook  # noqa: E402
 import netrec_index  # noqa: E402
 import ui  # noqa: E402
 
-VERSION = "V1.20.3"  # 2026-12-07 V1.20.3：战绩页支持原地多选/全选并附言备注一键压缩直传回放；修复 WorldManager.update 双重包装导致定时事件翻倍触发；修复缩小体型枪械俯射打地、翻滚重建碰撞体导致除狗外敌军失明、敌军手雷/抛射物误继承房主缩放、放大体型死亡 ragdoll_die PhysX 严重卡顿/卡死、位置互换撕裂披风及缩放披风 1Hz 漏显。
+VERSION = "V1.20.4"  # 2026-12-08 V1.20.4：更好的战备平衡全面调优与分槽原版军刀；修复灵魂互换客机不换位与静默协议多手柄槽位 Bug；战绩页区分他人分享标识、新增多选批量删除（含回放确认）与已上传标记；修正参数弹窗滚动与屏幕自适应。
 VERSION_NOTE = ""
 POLL_MS = 2000
 GC_INTERVAL_MS = 30000

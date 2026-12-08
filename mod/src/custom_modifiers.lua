@@ -1893,6 +1893,7 @@ do
 		G.lava_tick_acc = 0
 		G.swap_acc = 0
 		G.swap_poll_acc = 0
+		G.swap_seq = 0
 		G.last_swap_seq = nil
 		G.last_swap_gid = nil
 		G.swap_host_cleared = false
@@ -2907,17 +2908,18 @@ do
 
 		local pw = nil
 		local PW = rawget(_G, "PhysicsWorld")
+		local ray_fn = type(PW) == "table" and (type(PW.immediate_raycast) == "function" and PW.immediate_raycast or (type(PW.raycast) == "function" and PW.raycast)) or nil
 		if type(state) == "table" and type(state.world_proxy) == "table"
 			and type(state.world_proxy.get_physics_world) == "function"
-			and type(PW) == "table" and type(PW.raycast) == "function" then
+			and ray_fn then
 			local ok_pw, res_pw = pcall(state.world_proxy.get_physics_world, state.world_proxy)
 			if ok_pw then pw = res_pw end
 		end
 
 		local function fits_with_ground(cand, check_ground)
-			if check_ground and pw then
+			if check_ground and pw and ray_fn then
 				local ok_r, hit, hit_pos = pcall(
-					PW.raycast, pw,
+					ray_fn, pw,
 					V3(cand.x, cand.y, cand.z + 1.8),
 					V3(0, 0, -1), 4.5,
 					"closest", "types", "statics", "collision_filter", "spawn_check"
@@ -2945,7 +2947,7 @@ do
 			{ 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 },
 			{ 0.707, 0.707 }, { -0.707, 0.707 }, { 0.707, -0.707 }, { -0.707, -0.707 },
 		}
-		for _, r in ipairs({ 0.65, 1.25 }) do
+		for _, r in ipairs({ 0.65, 1.25, 1.85 }) do
 			for _, d in ipairs(dirs) do
 				local cand = V3(target_pos.x + d[1] * r, target_pos.y + d[2] * r, target_pos.z + 0.12)
 				local p = fits_with_ground(cand, true)
@@ -3000,10 +3002,23 @@ do
 		end)
 	end
 
+	local function swap_norm_peer(p)
+		if p == nil then return "" end
+		return (tostring(p):gsub("[|:,]", ""))
+	end
+
 	local function swap_parse_msg(raw)
 		if type(raw) ~= "string" then return nil end
 		local seq_s, seed_s, gid_s, t1_s, t2_s
 		if raw:sub(1, 5) == "HBS2|" then
+			-- 开局清零哨兵：HBS2|0|<seed>|<gid>（非空字符串，避免 SteamLobby.data 对 "" 返回 nil 导致客机基准未归零）
+			local r_seed, r_gid = raw:match("^HBS2|0|(%-?%d+)|([^|]*)$")
+			if r_seed then
+				local seed = tonumber(r_seed)
+				if seed then
+					return { seq = 0, seed = seed, gid = r_gid or "", reset = true }
+				end
+			end
 			seq_s, seed_s, gid_s, t1_s, t2_s = raw:match("^HBS2|(%d+)|(%-?%d+)|([^|]*)|([^|]+)|([^|]+)$")
 		elseif raw:sub(1, 5) == "HBS1|" then
 			seq_s, seed_s, t1_s, t2_s = raw:match("^HBS1|(%d+)|(%-?%d+)|([^|]+)|([^|]+)$")
@@ -3027,9 +3042,13 @@ do
 
 	local function swap_clear_lobby_once(state)
 		if G.swap_host_cleared or type(state) ~= "table" or state.is_server ~= true then return end
+		local seed = swap_mission_seed(state)
+		if seed == 0 then return end
 		local raw_lobby, api = swap_lobby_io()
 		if raw_lobby and type(api.set_data) == "function" then
-			pcall(api.set_data, raw_lobby, "hb_swap", "")
+			local gid = swap_session_gid(state)
+			pcall(api.set_data, raw_lobby, "hb_swap", string.format("HBS2|0|%d|%s", seed, gid))
+			G.swap_seq = 0
 			G.swap_host_cleared = true
 		end
 	end
@@ -3038,30 +3057,45 @@ do
 		if type(state) ~= "table" or state.is_server == true or is_off() or is_replaying() then return end
 		local cur_seed = swap_mission_seed(state)
 		if cur_seed == 0 then return end
-		local cur_gid = swap_session_gid(state)
 		local raw_lobby, api = swap_lobby_io()
 		if not raw_lobby or type(api.data) ~= "function" then return end
 		local ok_d, raw = pcall(api.data, raw_lobby, "hb_swap")
-		if not ok_d or type(raw) ~= "string" then return end
-		if raw == "" then
-			-- 确认大厅当前无残留换位指令后，才将本局基准置 0（防进局前未读到 seed 时提前置 0 吃进旧残留）
+		if not ok_d then return end
+		-- SteamLobby.data 对未设置或已清空键会返回 nil 或 ""，两种情况均确认当前无残留并归零基准 seq
+		if raw == nil or raw == "" then
 			if G.last_swap_seq == nil then
 				G.last_swap_seq = 0
-				G.last_swap_gid = cur_gid
 			end
 			return
 		end
+		if type(raw) ~= "string" then return end
 		local msg = swap_parse_msg(raw)
 		if not msg then return end
-		if msg.seed ~= cur_seed then return end
-		if msg.gid ~= "" and cur_gid ~= "" and msg.gid ~= cur_gid then return end
-
-		if G.last_swap_gid ~= nil and cur_gid ~= "" and msg.gid ~= "" and G.last_swap_gid ~= msg.gid then
-			G.last_swap_seq = nil
+		if msg.seed ~= cur_seed then
+			-- 跨图旧残留：确认本图尚未触发换位，允许本图后续 seq=1 正常执行
+			if G.last_swap_seq == nil then
+				G.last_swap_seq = 0
+			end
+			return
 		end
-		G.last_swap_gid = (msg.gid ~= "" and msg.gid) or cur_gid
 
-		-- 首次轮询即见到非空消息（中途热加入或房主未清掉的跨局残留）：仅记录基准 seq，绝不立刻触发瞬移！
+		-- 收到房主本局开局哨兵（seq=0）：刷新本局 gid 并归零基准 seq
+		if msg.reset or msg.seq == 0 then
+			G.last_swap_seq = 0
+			if msg.gid ~= "" then G.last_swap_gid = msg.gid end
+			return
+		end
+
+		-- 以房主消息自带的 msg.gid 识别换局，不再因客机漏收 rpc_on_host_info 导致 state.game_id 不同步而拒收整局换位
+		if G.last_swap_gid ~= nil and msg.gid ~= "" and G.last_swap_gid ~= msg.gid then
+			G.last_swap_gid = msg.gid
+			G.last_swap_seq = (msg.seq == 1) and 0 or msg.seq
+			if G.last_swap_seq >= msg.seq then return end
+		elseif msg.gid ~= "" then
+			G.last_swap_gid = msg.gid
+		end
+
+		-- 首次轮询即见到非空换位消息（中途热加入）：仅记录基准 seq，绝不立刻补触发旧换位
 		if G.last_swap_seq == nil then
 			G.last_swap_seq = msg.seq
 			return
@@ -3072,6 +3106,11 @@ do
 
 		local V3 = rawget(_G, "Vector3")
 		if not V3 then return end
+		local net = rawget(_G, "Network")
+		local ok_lp, local_peer_raw = pcall(function()
+			return type(net) == "table" and type(net.peer_id) == "function" and net.peer_id() or nil
+		end)
+		local local_peer = ok_lp and swap_norm_peer(local_peer_raw) or ""
 		local entries = player_entries(state)
 		local my_entries = {}
 		for _, e in ipairs(entries) do
@@ -3079,18 +3118,23 @@ do
 				my_entries[#my_entries + 1] = e
 			end
 		end
-		if #my_entries == 0 then return end
+		if #my_entries == 0 then
+			log(string.format("[swap_remote] seq=%d skipped: no eligible local avatar", msg.seq))
+			return
+		end
 		for _, tgt in ipairs({ msg.t1, msg.t2 }) do
 			local hit = nil
 			for _, e in ipairs(my_entries) do
-				local ep = e.owner ~= nil and tostring(e.owner) or ""
+				local ep = swap_norm_peer(e.owner)
+				if ep == "" then ep = local_peer end
 				if tgt.peer ~= "" and ep ~= "" and ep == tgt.peer and e.idx == tgt.idx then
 					hit = e; break
 				end
 			end
 			if not hit then
 				for _, e in ipairs(my_entries) do
-					local ep = e.owner ~= nil and tostring(e.owner) or ""
+					local ep = swap_norm_peer(e.owner)
+					if ep == "" then ep = local_peer end
 					if (tgt.peer ~= "" and ep ~= "" and ep == tgt.peer and #my_entries == 1)
 						or (tgt.peer == "" and e.idx == tgt.idx) then
 						hit = e; break
@@ -3098,7 +3142,10 @@ do
 				end
 			end
 			if hit then
-				swap_teleport_unit(hit.unit, V3(tgt.x, tgt.y, tgt.z), state, hit.idx)
+				local ok_tp = swap_teleport_unit(hit.unit, V3(tgt.x, tgt.y, tgt.z), state, hit.idx)
+				if not ok_tp then
+					log(string.format("[swap_remote] seq=%d teleport failed idx=%d dst=(%.2f,%.2f,%.2f)", msg.seq, hit.idx or 0, tgt.x, tgt.y, tgt.z))
+				end
 			end
 		end
 	end
@@ -3126,19 +3173,23 @@ do
 		if not e1.owned or not e2.owned then
 			local raw_lobby, api = swap_lobby_io()
 			if raw_lobby and type(api.set_data) == "function" then
+				local cur_seed = swap_mission_seed(state)
+				local cur_gid = swap_session_gid(state)
 				local cur_seq = tonumber(G.swap_seq) or 0
 				if type(api.data) == "function" then
 					local ok_d, prev = pcall(api.data, raw_lobby, "hb_swap")
 					local pm = ok_d and swap_parse_msg(prev) or nil
-					if pm and pm.seq > cur_seq then cur_seq = pm.seq end
+					if pm and pm.seed == cur_seed and (pm.gid == "" or cur_gid == "" or pm.gid == cur_gid) and pm.seq > cur_seq then
+						cur_seq = pm.seq
+					end
 				end
 				cur_seq = cur_seq + 1
 				G.swap_seq = cur_seq
-				local peer1 = e1.owner ~= nil and tostring(e1.owner):gsub("[|:,]", "") or ""
-				local peer2 = e2.owner ~= nil and tostring(e2.owner):gsub("[|:,]", "") or ""
+				local peer1 = swap_norm_peer(e1.owner)
+				local peer2 = swap_norm_peer(e2.owner)
 				local payload = string.format(
 					"HBS2|%d|%d|%s|%s:%d:%.2f,%.2f,%.2f|%s:%d:%.2f,%.2f,%.2f",
-					cur_seq, swap_mission_seed(state), swap_session_gid(state),
+					cur_seq, cur_seed, cur_gid,
 					peer1, tonumber(e1.idx) or 1, p2.x, p2.y, p2.z,
 					peer2, tonumber(e2.idx) or 2, p1.x, p1.y, p1.z
 				)
@@ -3978,20 +4029,12 @@ do
 				swap_two_players(state)
 			end
 		elseif state.is_server ~= true then
-			local need_swap_poll = swap_sec > 0
-			if not need_swap_poll then
-				for _, rl in ipairs(G.rules or {}) do
-					if type(rl) == "table" and rl.action == "swap_pos" then
-						need_swap_poll = true; break
-					end
-				end
-			end
-			if need_swap_poll then
-				G.swap_poll_acc = (G.swap_poll_acc or 0) + dt
-				if G.swap_poll_acc >= 0.1 then
-					G.swap_poll_acc = 0
-					swap_poll_remote(state)
-				end
+			-- 客机不再依赖桌面端 data-live.txt 同步完成 soul_swap_sec > 0 才开启轮询：
+			-- 只要在 HellBox 房对局内（前文已过 is_off() 门禁），固定每 0.1s 检查一次大厅 hb_swap（本地内存读表几乎零开销）
+			G.swap_poll_acc = (G.swap_poll_acc or 0) + dt
+			if G.swap_poll_acc >= 0.1 then
+				G.swap_poll_acc = 0
+				swap_poll_remote(state)
 			end
 		end
 

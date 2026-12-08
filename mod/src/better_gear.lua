@@ -487,39 +487,45 @@ do
 			save_and_set(t, "weapon_info.power_crit", 120)
 		end)
 
-		-- 2) SG-8 制裁者：弹丸数量 10 -> 16 颗/发
+		-- 2) SG-8 制裁者：保持原版 10 颗 × 80 伤害（800 裸伤），仅新增小穿甲（armorpiercing，护甲 -15）
 		for_unit_tables("equipment/wep_shotgun_02", function(t)
-			save_and_set(t, "weapon_info.shots_per_round", 16)
+			save_and_set(t, "weapon_info.attributes.armorpiercing", true)
 		end)
 
-		-- 3) SMG-45 防卫者：射程 13->18m，伤害 60/70 -> 80/90，射速 500->550，高机动快换弹（1.2s / 0.7s，换弹移速 1.5x）
+		-- 2B) SG-8S 双重自由：保持原版 30° 散布、85 伤害、13m 射程与 1.0x 换弹移速不变，仅优化换弹时间 1.5s -> 1.3s
+		for_unit_tables("equipment/wep_shotgun_03", function(t)
+			save_and_set(t, "weapon_info.reload_duration", 1.3)
+			save_and_set(t, "weapon_info.reload_duration_fast", 1.3)
+		end)
+
+		-- 3) SMG-45 防卫者：射程 13->15m，伤害 60/70 -> 80/90，射速 500->550，高机动快换弹（1.2s / 0.7s，换弹移速 1.5x）
 		for_unit_tables("equipment/wep_submachinegun_01", function(t)
 			save_and_set(t, "weapon_info.power", 80)
 			save_and_set(t, "weapon_info.power_crit", 90)
 			save_and_set(t, "weapon_info.firerate", 550)
-			save_and_set(t, "weapon_info.range", 18)
+			save_and_set(t, "weapon_info.range", 15)
 			save_and_set(t, "weapon_info.reload_duration", 1.2)
 			save_and_set(t, "weapon_info.reload_duration_fast", 0.7)
 			save_and_set(t, "weapon_info.move_speed_reload", 1.5)
 		end)
 
-		-- 3B) MP-98 骑士：射程 13->18m，伤害 60/70 -> 70/85，备弹 6/12 -> 8/16，高机动快换弹（1.2s / 0.7s，换弹移速 1.5x）
+		-- 3B) MP-98 骑士：射程 13->15m，伤害 60/70 -> 70/85，备弹 6/12 -> 8/16，高机动快换弹（1.2s / 0.7s，换弹移速 1.5x）
 		for_unit_tables("equipment/wep_submachinegun_02", function(t)
 			save_and_set(t, "weapon_info.power", 70)
 			save_and_set(t, "weapon_info.power_crit", 85)
 			save_and_set(t, "weapon_info.magazines", 8)
 			save_and_set(t, "weapon_info.magazines_max", 16)
-			save_and_set(t, "weapon_info.range", 18)
+			save_and_set(t, "weapon_info.range", 15)
 			save_and_set(t, "weapon_info.reload_duration", 1.2)
 			save_and_set(t, "weapon_info.reload_duration_fast", 0.7)
 			save_and_set(t, "weapon_info.move_speed_reload", 1.5)
 		end)
 
-		-- 4) SMG-34 忍者：射程 13->20m，伤害 70/80 -> 80/95，穿甲升级位保留穿甲同时获得穿透（unstoppable），高机动快换弹
+		-- 4) SMG-34 忍者：射程 13->16m，伤害 70/80 -> 80/95，穿甲升级位保留穿甲同时获得穿透（unstoppable），高机动快换弹
 		for_unit_tables("equipment/wep_submachinegun_03", function(t)
 			save_and_set(t, "weapon_info.power", 80)
 			save_and_set(t, "weapon_info.power_crit", 95)
-			save_and_set(t, "weapon_info.range", 20)
+			save_and_set(t, "weapon_info.range", 16)
 			save_and_set(t, "weapon_info.reload_duration", 1.2)
 			save_and_set(t, "weapon_info.reload_duration_fast", 0.7)
 			save_and_set(t, "weapon_info.move_speed_reload", 1.5)
@@ -588,10 +594,10 @@ do
 			save_and_set(t, "weapon_info.hit_status_effects", nse)
 		end)
 
-		-- 8) LHO-63 野营者：325 -> 425 基础伤害（+100），450 -> 650 暴击伤害（+200）
+		-- 8) LHO-63 野营者：基础伤害 325，暴击伤害提升至 900（450 -> 900）
 		for_unit_tables("equipment/wep_marksmanrifle_01", function(t)
-			add_val(t, "weapon_info.power", 100)
-			add_val(t, "weapon_info.power_crit", 200)
+			save_and_set(t, "weapon_info.power", 325)
+			save_and_set(t, "weapon_info.power_crit", 900)
 		end)
 
 		-- 9) CR-9 抑制者：75->175 / 暴击 100->200 / 穿甲直击有效（对齐焦土）/ 爆伤 150->250 / 快速换弹 2.5->1.5
@@ -774,10 +780,10 @@ do
 			end
 		end)
 
-		-- 31) 外层空间轨道激光炮攻击：外围和内部伤害都 x10，无视护甲（稳定摧毁防空炮/光能信标），并解锁锁定生化战车与虫族重甲巨兽
+		-- 31) 外层空间轨道激光炮攻击：外围和内部伤害都 x5，无视护甲（稳定摧毁防空炮/光能信标），并解锁锁定生化战车与虫族重甲巨兽
 		for_unit_tables("gameobjects/orbital_strike", function(t)
-			mul_val(t, "explosive_info.center_power", 10.0)
-			mul_val(t, "explosive_info.blast_power", 10.0)
+			mul_val(t, "explosive_info.center_power", 5.0)
+			mul_val(t, "explosive_info.blast_power", 5.0)
 			save_and_set(t, "explosive_info.ignore_armor", true)
 			save_and_set(t, "homing_info.untargetable_units", {})
 		end)

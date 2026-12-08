@@ -187,10 +187,6 @@ do
 			kv_perk = nil
 		end
 
-		if not bal_on and kv_sidearm == "weapon_saber" then
-			kv_sidearm = nil
-		end
-
 		local rule = text:match("^HBLO1") and kv.on == "1"
 			and from_parts(kv_perk, kv.primary, kv.s5, kv.s6, kv.s7, kv.s8, kv_sidearm, kv_grenade) or nil
 

@@ -451,31 +451,31 @@ do
 			name = "perk_driver_license",
 			icon = "perk_driver_license_01",
 			zh = "机动车驾驶证",
-			desc = "驾驶载具与机甲时，启动与停止加速度+100%，所有载具移动速度+50%。",
+			desc = "驾驶载具与机甲时，启动与停止加速度+100%，所有载具移动速度+50%，且所驾驶的载具/机甲受到伤害减免20%。",
 		},
 		{
 			name = "perk_mysterious",
 			icon = "perk_mysterious_01",
 			zh = "静默协议",
-			desc = "脱战8秒后进入烟雾级隐身；距敌军身体/车体碰撞边缘2米内持续3秒才会被发现，仅开枪/丢出战备球/扶人/乘载具/受击破隐（消音「忍者」5秒内造成伤害超过3秒破隐）；破隐前1.5秒武器伤害+100%。",
+			desc = "脱战8秒后进入烟雾级隐身，进入烟雾弹/烟雾弹幕区域立即进入隐身（每团烟雾限1次）；距敌军碰撞边缘2米内持续3秒才被发现，仅开枪/丢出战备球/扶人/乘载具/受击破隐（消音「忍者」5秒内造伤超3秒破隐）；破隐前1.5秒武器伤害+100%。",
 		},
 		{
 			name = "perk_fortress_core",
 			icon = "perk_fortress_core_01",
 			zh = "阵地核心",
-			desc = "所有防御塔类战备不限使用次数（冷却时间正常）；位于自己已部署绿色战备或进行中的守卫/升旗/保护火箭/保护有血量阵地目标（不含人质护送）30米内时，自身伤害/防御+25%、移速+10%，对应防御塔伤害/防御/范围+25%（轨道炮炮台额外可反重甲，非防御塔绿战备仅伤害+25%）；不在范围内则自身伤害/防御-25%、移速-10%，且30米外己方防御塔对应属性-25%。",
+			desc = "所有有限次数的绿色防御战备使用次数×2（冷却正常）；位于自己已部署绿色战备或进行中的守卫/升旗/保护火箭/保护有血量阵地目标（不含人质护送）30米内时，自身攻/防/移速+5%，对应防御塔伤害/防御/范围+25%（轨道炮炮台额外反重甲，非防御塔绿战备伤害+25%）；不在范围内则自身攻/防/移速-10%，30米外己方防御塔保持原本属性不削减。",
 		},
 		{
 			name = "perk_scavenger",
 			icon = "perk_scavenger_01",
 			zh = "拾荒者",
-			desc = "初始个人全属性伤害为70%，本局每拾取1个样本增加5%伤害（无上限）与1%移速（移速上限+15%），仅对选用该天赋者生效。",
+			desc = "常规地图初始个人全属性伤害85%，每拾取1个样本+3.5%伤害（无上限）与+1%移速（上限+15%），并自动回1格弹药与1颗手雷；无样本地图（报复打击/首领战/无样本自定义任务图）固定110%伤害与+5%移速。",
 		},
 		{
 			name = "perk_orbital_authority",
 			icon = "perk_orbital_authority_01",
 			zh = "轨道火力权限",
-			desc = "所有红色进攻战备伤害全部增加25%。",
+			desc = "所有红色进攻战备伤害+25%，爆炸半径+15%。",
 		},
 	}
 
@@ -487,8 +487,8 @@ do
 
 	-- 增强后的 4 个原版天赋在「更好的战略配备」开启时的说明文本
 	BL.ENHANCED_PERK_DESC = {
-		perk_lasersight = "激光瞄准线；激光瞄准单位绿色战备优先攻击；仅直射武器生效：战备武器暴击+75%、主/副武器暴击+25%、射程+50%（对三叉戟不生效）。",
-		perk_heavy_armor = "重型护甲防护；移除移速惩罚，免疫击倒效果，受到伤害减免25%。",
+		perk_lasersight = "激光瞄准线；激光瞄准单位绿色战备优先攻击；仅直射武器生效（对三叉戟不生效）：射程+50%，暴击时先结算护甲减免再对实际伤害增伤（主/副武器+10%、支援战备武器+30%，不改变穿甲破防阈值）。",
+		perk_heavy_armor = "重型护甲防护；冲刺移速仅减速8%，免疫击倒效果，受到伤害减免20%。",
 		perk_strong_arm = "远投强化；近战伤害+50，受击判定增至2个目标（最多一次打两个）。",
 		perk_precision_call_in = "呼叫时间降低50%；有冷却的蓝色战备选1个局内给2个且独立算冷却，但被复制战备的冷却时间延长至125%。",
 	}
@@ -533,6 +533,7 @@ do
 			unit_path = "equipment/wep_saber_01",
 			req_perk = nil,
 			desc = "试炼场礼仪军刀，高伤近战副武器，挥砍可命中范围内所有敌方目标（配合有力的臂膀可破首领护甲）。",
+			desc_vanilla = "试炼场礼仪军刀（原版属性），近战副武器。",
 		},
 	}
 
@@ -541,14 +542,11 @@ do
 
 	for _, s in ipairs(BL.SIDEARMS) do
 		BL.SIDEARM_MAP[s.id] = s
-
-		if s.id ~= "weapon_saber" then
-			BL.SPLIT_SIDEARMS[#BL.SPLIT_SIDEARMS + 1] = s
-		end
+		BL.SPLIT_SIDEARMS[#BL.SPLIT_SIDEARMS + 1] = s
 	end
 
-	local function visible_sidearms(bal_on)
-		return bal_on and BL.SIDEARMS or BL.SPLIT_SIDEARMS
+	local function visible_sidearms(_bal_on)
+		return BL.SIDEARMS
 	end
 
 	BL.GRENADES = {
@@ -848,6 +846,13 @@ do
 					return cmap[cbase].desc ~= "" and cmap[cbase].desc or cmap[cbase].zh
 				end
 
+				if not bal_on and key == "hb_bl_desc_weapon_saber" then
+					local sdef = BL.SIDEARM_MAP.weapon_saber
+					if sdef and sdef.desc_vanilla then
+						return sdef.desc_vanilla
+					end
+				end
+
 				if LOC_TEXT[key] and (bal_on or (key ~= "weapon_saber" and key ~= "weapon_saber_d")) then
 					return LOC_TEXT[key]
 				end
@@ -1036,7 +1041,7 @@ do
 			st.custom_perk = nil
 		end
 
-		if not bal_on then
+		if not split_on and not bal_on then
 			if st.sidearm == "weapon_saber" then
 				st.sidearm = "weapon_pistol"
 			end
@@ -1058,7 +1063,7 @@ do
 		-- 应用房主定配装锁定（副武器 / 手雷 / 新天赋）
 		local lock_s = host_rule_val("sidearm")
 
-		if lock_s and lock_s ~= "?" and BL.SIDEARM_MAP[lock_s] and (bal_on or lock_s ~= "weapon_saber") then
+		if lock_s and lock_s ~= "?" and BL.SIDEARM_MAP[lock_s] and (split_on or bal_on or lock_s ~= "weapon_saber") then
 			st.shown_sidearm = lock_s
 		else
 			st.shown_sidearm = st.sidearm
@@ -1321,7 +1326,7 @@ do
 		local final_perk = eff_lock_p or eff_custom or eff_pname or SAFE_VANILLA_PERK
 		local eff_sidearm = st.shown_sidearm or st.sidearm or "weapon_pistol"
 
-		if not bal_on and eff_sidearm == "weapon_saber" then
+		if not split_on and not bal_on and eff_sidearm == "weapon_saber" then
 			eff_sidearm = "weapon_pistol"
 		end
 
@@ -2862,13 +2867,14 @@ do
 		local grenade = (lock_g and lock_g ~= "?" and lock_g) or d_gren or sel.grenade or "grenade_frag"
 
 		local bal_active = BL.is_balance_game() or BL.is_balance_live()
+		local split_active = BL.is_split_game() or BL.is_split_live()
 		local _, cmap = BL.get_custom_perks()
 
 		if type(perk) == "string" and BL.is_any_extra_perk(perk) and not BL.get_active_extra_perk_def(perk, bal_active, cmap) then
 			perk = nil
 		end
 
-		if not bal_active and sidearm == "weapon_saber" then
+		if not split_active and not bal_active and sidearm == "weapon_saber" then
 			sidearm = "weapon_pistol"
 		end
 
@@ -3157,7 +3163,7 @@ do
 					if split_on then
 						local sdef = BL.SIDEARM_MAP[sidearm]
 
-						if sdef and sdef.id ~= "weapon_pistol" and (bal_on or sdef.id ~= "weapon_saber") then
+						if sdef and sdef.id ~= "weapon_pistol" then
 							-- 尊重用户选择：如果「军刀」独立修正参数同时开着，不要覆盖玩家自选的副武器
 							cst.hellbox_saber = true
 							EntityAux.queue_command_master(unit, "inventory", "set_weapon", {

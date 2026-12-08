@@ -427,7 +427,7 @@ check(BL.get_unit_perk(u_host, mock_state) == "perk_fortress_core", "u_host reso
 check(BL.get_unit_perk(u_p2, mock_state) == "perk_mysterious", "u_p2 resolves perk_mysterious in replay")
 check(BL.get_unit_perk(u_p3, mock_state) == "perk_scavenger", "u_p3 resolves perk_scavenger in replay")
 
--- 验证回放 HUD 战备冷却栏旁 32x32 天赋小贴图（状态 1：阵地核心 +25，静默协议隐身中，拾荒者 115%）
+-- 验证回放 HUD 战备冷却栏旁 32x32 天赋小贴图（状态 1：阵地核心 +5，静默协议隐身中，拾荒者 115%）
 local hud_inst = { hd_gui = mock_gui, entity_manager = mock_state.entity_manager }
 local function draw_perk_hud_for(u)
 	drawn_texts = {}
@@ -437,7 +437,7 @@ local function draw_perk_hud_for(u)
 end
 
 local t1, img1 = draw_perk_hud_for(u_host)
-check(t1[1] == "+25" and img1[1] == "stratagem_turret", "t=500ms fortress core HUD shows +25")
+check(t1[1] == "+5" and img1[1] == "stratagem_turret", "t=500ms fortress core HUD shows +5")
 local t2, img2 = draw_perk_hud_for(u_p2)
 check(#t2 == 0 and img2[1] == "stratagem_artillery_smoke", "t=500ms mysterious HUD shows stealthed icon (no countdown)")
 local t3, img3 = draw_perk_hud_for(u_p3)
@@ -461,7 +461,7 @@ R.hb_state = last_cb_state
 check(type(R.hb_state) == "table" and #R.hb_state.hud == 3 and R.hb_state.blackout == true, "pump_until(13000) received HB_STATE #2")
 
 local t1b = draw_perk_hud_for(u_host)
-check(t1b[1] == "-25", "t=13000ms fortress core HUD switches to -25")
+check(t1b[1] == "-10", "t=13000ms fortress core HUD switches to -10")
 local t2b = draw_perk_hud_for(u_p2)
 check(t2b[1] == "7", "t=13000ms mysterious HUD switches to countdown 7s")
 local t3b = draw_perk_hud_for(u_p3)
@@ -472,7 +472,7 @@ player:seek(200)
 R.hb_state = last_cb_state
 check(type(R.hb_state) == "table" and #R.hb_state.hud == 2 and R.hb_state.blackout == false, "seek(200) restores HB_STATE #1")
 local t1_back = draw_perk_hud_for(u_host)
-check(t1_back[1] == "+25", "seek(200) restores fortress core +25 immediately")
+check(t1_back[1] == "+5", "seek(200) restores fortress core +5 immediately")
 
 -- 验证向前 Seek（从 200ms 拖到 13500ms）-> 精确跳到 HB_STATE #2！
 player:seek(13500)

@@ -29,7 +29,7 @@ TAPS = 10
 TAP_GAP = 1.5
 
 AUTHOR = "07"
-HOME_URL = "https://www.nexusmods.com/helldivers/mods/63"
+HOME_URL = "https://github.com/BearKouber/HellBox/releases"
 SOURCE_URL = "https://github.com/BearKouber/HellBox"
 THANKS = [
     ("部分排版", "91"),

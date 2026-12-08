@@ -266,12 +266,13 @@ check(LocalizationManager:string("perk_lasersight_d") == "VANILLA_LASERSIGHT"
 	and LocalizationManager:string("perk_heavy_armor_d") == "VANILLA_HEAVY_ARMOR",
 	"2B: ENHANCED_PERK_DESC not applied when balance off")
 check(LocalizationManager:string("weapon_saber") == "VANILLA_SABER", "2B: weapon_saber loc not hijacked when only split on")
-check(#BL.SPLIT_SIDEARMS == 4, "2B: SPLIT_SIDEARMS has 4 vanilla pistols (no saber)")
+check(#BL.SPLIT_SIDEARMS == 5, "2B: SPLIT_SIDEARMS has 5 sidearms (4 pistols + vanilla saber)")
 local has_saber_in_split = false
 for _, s in ipairs(BL.SPLIT_SIDEARMS) do
 	if s.id == "weapon_saber" then has_saber_in_split = true end
 end
-check(not has_saber_in_split, "2B: weapon_saber excluded from SPLIT_SIDEARMS")
+check(has_saber_in_split, "2B: weapon_saber available in SPLIT_SIDEARMS with vanilla stats")
+check(LocalizationManager:string("hb_bl_desc_weapon_saber"):find("原版", 1, true) ~= nil, "2B: weapon_saber shows vanilla desc when balance off")
 
 -- 验证 MenuScreenLoadout 天赋过滤四象限
 local function make_mock_loadout_screen()
@@ -440,20 +441,36 @@ local function run_fc_case(groups, pos_x, pos_y, components)
 	return fp and fp.in_zone == true, p_mover.velocity_scale
 end
 
--- 3A) 空场无绿战备、无阵地目标 -> 范围外：in_zone=false, velocity_scale=0.90 (-10%)
+-- 3A) 空场无绿战备、无阵地目标 -> 范围外：in_zone=false, velocity_scale=0.90 (-10%), 自身攻/防 -10%
 local in_z, vel = run_fc_case({}, 0, 0)
 check(in_z == false and approx(vel, 0.90), "3A: outside zone -> in_zone=false, speed=0.90 (-10%), got " .. tostring(in_z) .. "/" .. tostring(vel))
-check(approx(BP.get_incoming_defense_mult(p_unit), 1.25), "3A: outside zone incoming defense mult = 1.25")
+check(approx(BP.get_incoming_defense_mult(p_unit), 1.10), "3A: outside zone incoming defense mult = 1.10")
+local dummy_enemy = make_unit("fc_dummy_e", 5, 0, { health = { is_dead = false }, enemy = {} })
+check(approx(BP.compute_outgoing_damage_mult(dummy_enemy, { owner_unit = p_unit }), 0.90), "3A: outside zone outgoing damage mult = 0.90")
 
--- 3B) 己方绿色炮台 20m 内 -> 范围内：in_zone=true, velocity_scale=1.10 (+10%)
+-- 3A2) 己方绿色炮台在 30m 外（40m）：玩家不在圈内，但 30m 外防御塔保持原本 100% 伤害与防御（不削减！）
+local far_turret_u = make_unit("turret_far", 40, 0, { turret = { owner_unit = p_unit, deployed = true } }, "gameobjects/gameobject_hellpod_minigun_turret")
+in_z, vel = run_fc_case({
+	turret = { master = { [far_turret_u] = { state = { owner_unit = p_unit, deployed = true } } } },
+}, 0, 0)
+check(in_z == false and approx(vel, 0.90), "3A2: turret at 40m -> player outside zone")
+check(approx(BP.get_incoming_defense_mult(far_turret_u), 1.0), "3A2: turret outside 30m keeps 1.0 incoming defense (not nerfed)")
+check(approx(BP.compute_outgoing_damage_mult(dummy_enemy, { attacker_unit = far_turret_u, owner_unit = p_unit }), 1.0),
+	"3A2: turret outside 30m keeps 1.0 outgoing damage (not nerfed)")
+
+-- 3B) 己方绿色炮台 20m 内 -> 范围内：in_zone=true, velocity_scale=1.05 (+5%), 自身攻/防 +5%, 防御塔攻/防 +25%
 local turret_u = make_unit("turret1", 20, 0, { turret = { owner_unit = p_unit, deployed = true } }, "equipment/stratagem_turret_01")
 in_z, vel = run_fc_case({
 	turret = { master = { [turret_u] = { state = { owner_unit = p_unit, deployed = true } } } },
 }, 0, 0)
-check(in_z == true and approx(vel, 1.10), "3B: within 20m of own turret -> in_zone=true, speed=1.10 (+10%), got " .. tostring(in_z) .. "/" .. tostring(vel))
-check(approx(BP.get_incoming_defense_mult(p_unit), 0.75), "3B: inside zone incoming defense mult = 0.75")
+check(in_z == true and approx(vel, 1.05), "3B: within 20m of own turret -> in_zone=true, speed=1.05 (+5%), got " .. tostring(in_z) .. "/" .. tostring(vel))
+check(approx(BP.get_incoming_defense_mult(p_unit), 0.95), "3B: inside zone incoming defense mult = 0.95")
+check(approx(BP.compute_outgoing_damage_mult(dummy_enemy, { owner_unit = p_unit }), 1.05), "3B: inside zone outgoing damage mult = 1.05")
+check(approx(BP.get_incoming_defense_mult(turret_u), 0.75)
+	and approx(BP.compute_outgoing_damage_mult(dummy_enemy, { attacker_unit = turret_u, owner_unit = p_unit }), 1.25),
+	"3B: turret within 30m still gets +25% damage & 25% DR")
 
--- 3C) 保护火箭 / 防御目标（objective_defend_object, mission_state="pending", activated=true, 25m 内）-> 触发 +10%
+-- 3C) 保护火箭 / 防御目标（objective_defend_object, mission_state="pending", activated=true, 25m 内）-> 触发 +5%
 local rocket_u = make_unit("rocket1", 25, 0, { health = { is_dead = false } })
 local ramp_u = make_unit("ramp1", 25, 0, {})
 in_z, vel = run_fc_case({
@@ -465,7 +482,7 @@ in_z, vel = run_fc_case({
 		},
 	},
 }, 0, 0)
-check(in_z == true and approx(vel, 1.10), "3C: active objective_defend_object (protect rocket) within 25m triggers (+10%)")
+check(in_z == true and approx(vel, 1.05), "3C: active objective_defend_object (protect rocket) within 25m triggers (+5%)")
 
 -- 3C2) 超过 30m（35m）的保护火箭 -> 不触发 (-10%)
 in_z, vel = run_fc_case({
@@ -491,7 +508,7 @@ in_z, vel = run_fc_case({
 }, 22, 0)
 check(in_z == false and approx(vel, 0.90), "3C3: completed objective_defend_object does NOT trigger")
 
--- 3D) 升旗（objective_hold_object）：主机 percent_done > 0 -> 触发 +10%
+-- 3D) 升旗（objective_hold_object）：主机 percent_done > 0 -> 触发 +5%
 local flag_u = make_unit("flag1", 10, 0, {})
 in_z, vel = run_fc_case({
 	objective_hold_object = {
@@ -502,9 +519,9 @@ in_z, vel = run_fc_case({
 		},
 	},
 }, 0, 0)
-check(in_z == true and approx(vel, 1.10), "3D: active objective_hold_object (flag raising, host) triggers (+10%)")
+check(in_z == true and approx(vel, 1.05), "3D: active objective_hold_object (flag raising, host) triggers (+5%)")
 
--- 3D2) 升旗客机端刚进圈（percent_done=0, num_characters_in_radius=0, 玩家在 hold_radius=12 内）-> 触发 +10%
+-- 3D2) 升旗客机端刚进圈（percent_done=0, num_characters_in_radius=0, 玩家在 hold_radius=12 内）-> 触发 +5%
 in_z, vel = run_fc_case({
 	objective_hold_object = {
 		slave = {
@@ -514,7 +531,7 @@ in_z, vel = run_fc_case({
 		},
 	},
 }, 4, 0)
-check(in_z == true and approx(vel, 1.10), "3D2: objective_hold_object slave inside hold_radius triggers (+10%)")
+check(in_z == true and approx(vel, 1.05), "3D2: objective_hold_object slave inside hold_radius triggers (+5%)")
 
 -- 3D3) 未开始的升旗（percent_done=0, 玩家在 hold_radius 外 25m）-> 不触发
 in_z, vel = run_fc_case({
@@ -528,7 +545,7 @@ in_z, vel = run_fc_case({
 }, -15, 0)
 check(in_z == false and approx(vel, 0.90), "3D3: unstarted objective_hold_object outside hold_radius does NOT trigger")
 
--- 3E) 守卫点 / 报复防守（objective_fortify_object）：主机 capture_time_left <= 0 -> 触发 +10%
+-- 3E) 守卫点 / 报复防守（objective_fortify_object）：主机 capture_time_left <= 0 -> 触发 +5%
 local fort_u = make_unit("fort1", 15, 0, {})
 in_z, vel = run_fc_case({
 	objective_fortify_object = {
@@ -539,9 +556,9 @@ in_z, vel = run_fc_case({
 		},
 	},
 }, 0, 0)
-check(in_z == true and approx(vel, 1.10), "3E: objective_fortify_object master running triggers (+10%)")
+check(in_z == true and approx(vel, 1.05), "3E: objective_fortify_object master running triggers (+5%)")
 
--- 3E2) 守卫点客机端（slave 无 mission_state，current_wave=1）-> 触发 +10%
+-- 3E2) 守卫点客机端（slave 无 mission_state，current_wave=1）-> 触发 +5%
 in_z, vel = run_fc_case({
 	objective_fortify_object = {
 		slave = {
@@ -551,7 +568,7 @@ in_z, vel = run_fc_case({
 		},
 	},
 }, 0, 0, { objective_fortify_object = { objective = { state = "pending" } } })
-check(in_z == true and approx(vel, 1.10), "3E2: objective_fortify_object slave active wave triggers (+10%)")
+check(in_z == true and approx(vel, 1.05), "3E2: objective_fortify_object slave active wave triggers (+5%)")
 
 -- 3E3) 守卫点客机端已完成（comp.objective.state == "complete"）-> 不触发
 in_z, vel = run_fc_case({
@@ -565,7 +582,7 @@ in_z, vel = run_fc_case({
 }, 10, 0, { objective_fortify_object = { objective = { state = "complete" } } })
 check(in_z == false and approx(vel, 0.90), "3E3: completed objective_fortify_object slave does NOT trigger")
 
--- 3F) 保护有血量目标：objective_interact_object 带 defend_units（抽油/地质勘探）-> 触发 +10%
+-- 3F) 保护有血量目标：objective_interact_object 带 defend_units（抽油/地质勘探）-> 触发 +5%
 local drill_u = make_unit("drill1", 12, 0, { health = { is_dead = false } })
 local console_u = make_unit("console1", 10, 0, {})
 in_z, vel = run_fc_case({
@@ -577,9 +594,9 @@ in_z, vel = run_fc_case({
 		},
 	},
 }, 0, 0)
-check(in_z == true and approx(vel, 1.10), "3F: objective_interact_object with active defend_units (oil/geo) triggers (+10%)")
+check(in_z == true and approx(vel, 1.05), "3F: objective_interact_object with active defend_units (oil/geo) triggers (+5%)")
 
--- 3F2) 保护有血量目标：objective_interact_object 本体带 health 且已启动倒计时 -> 触发 +10%
+-- 3F2) 保护有血量目标：objective_interact_object 本体带 health 且已启动倒计时 -> 触发 +5%
 local silo_u = make_unit("silo1", 18, 0, { health = { is_dead = false } })
 in_z, vel = run_fc_case({
 	objective_interact_object = {
@@ -590,7 +607,7 @@ in_z, vel = run_fc_case({
 		},
 	},
 }, 0, 0)
-check(in_z == true and approx(vel, 1.10), "3F2: active countdown objective_interact_object with self health triggers (+10%)")
+check(in_z == true and approx(vel, 1.05), "3F2: active countdown objective_interact_object with self health triggers (+5%)")
 
 -- 3F3) 未启动的 objective_interact_object（无 defend_units、无交互、无倒计时）-> 不触发
 in_z, vel = run_fc_case({
@@ -604,7 +621,7 @@ in_z, vel = run_fc_case({
 }, 15, 0)
 check(in_z == false and approx(vel, 0.90), "3F3: unactivated objective_interact_object does NOT trigger")
 
--- 3G) 护送装甲列车（objective_convoy，原版启用时 enabled==false 且本体带 health）-> 触发 +10%
+-- 3G) 护送装甲列车（objective_convoy，原版启用时 enabled==false 且本体带 health）-> 触发 +5%
 local train_u = make_unit("train1", 20, 0, { health = { is_dead = false } })
 in_z, vel = run_fc_case({
 	objective_convoy = {
@@ -615,9 +632,9 @@ in_z, vel = run_fc_case({
 		},
 	},
 }, 0, 0)
-check(in_z == true and approx(vel, 1.10), "3G: active objective_convoy (armored train) triggers (+10%)")
+check(in_z == true and approx(vel, 1.05), "3G: active objective_convoy (armored train) triggers (+5%)")
 
--- 3H) 进行中的撤离信标（extract_beacon, activated=true）-> 触发 +10%
+-- 3H) 进行中的撤离信标（extract_beacon, activated=true）-> 触发 +5%
 local beacon_u = make_unit("beacon1", 10, 0, {})
 in_z, vel = run_fc_case({
 	extract_beacon = {
@@ -628,7 +645,7 @@ in_z, vel = run_fc_case({
 		},
 	},
 }, 0, 0)
-check(in_z == true and approx(vel, 1.10), "3H: active extract_beacon triggers (+10%)")
+check(in_z == true and approx(vel, 1.05), "3H: active extract_beacon triggers (+5%)")
 
 -- 3I) 人质/幸存者护送（objective_escort，2m 内）-> 严禁触发！！
 local hostage_u = make_unit("hostage1", 2, 0, { health = { is_dead = false } })
@@ -675,7 +692,7 @@ in_z, vel = run_fc_case({
 		},
 	},
 }, 0, 0)
-check(approx(vel, 1.10), "3L setup: velocity_scale=1.10 before disabling balance")
+check(approx(vel, 1.05), "3L setup: velocity_scale=1.05 before disabling balance")
 _cmod_params.better_gear_balance = false
 WorldManager:update(1 / 60)
 check(approx(p_mover.velocity_scale, 1.0), "3L: disabling better_gear_balance auto-resets velocity_scale to 1.0, got " .. tostring(p_mover.velocity_scale))
@@ -952,48 +969,52 @@ do
 	BP._fortress_acc = 1.0
 	WorldManager:update(1 / 60)
 
-	-- 5A) 阵地核心玩家全部 5 种防御塔：master + slave 均 uses_left=nil 且 loadout_info.num_uses=nil，冷却保持原版 180/120
-	for i = 1, 5 do
+	-- 5A) 阵地核心玩家全部有限次数的绿色防御战备（5种防御塔 3->6，地雷/铁丝网 5->10）：master + slave 均 ×2 次数，冷却保持原版
+	for i = 1, 7 do
 		local ms = fc_m_inv.stratagems[i]
 		local ss = fc_s_inv.stratagems[i]
-		check(ms.uses_left == nil and ms.loadout_info.num_uses == nil,
-			"5A master: fortress core turret slot " .. i .. " (" .. STRATS[i].name .. ") has unlimited uses")
-		check(ss.uses_left == nil and ss.loadout_info.num_uses == nil,
-			"5A slave: fortress core turret slot " .. i .. " HUD shows unlimited uses")
+		local want_u = STRATS[i].num_uses * 2
+		check(ms.uses_left == want_u and ms.loadout_info.num_uses == want_u,
+			"5A master: fortress core green slot " .. i .. " (" .. STRATS[i].name .. ") doubled uses to " .. tostring(want_u))
+		check(ss.uses_left == want_u and ss.loadout_info.num_uses == want_u,
+			"5A slave: fortress core green slot " .. i .. " HUD shows doubled uses " .. tostring(want_u))
 		check(ms.loadout_info.cooldown_time == STRATS[i].cooldown_time,
-			"5A cd: turret slot " .. i .. " keeps vanilla cooldown_time=" .. tostring(STRATS[i].cooldown_time))
+			"5A cd: green slot " .. i .. " keeps vanilla cooldown_time=" .. tostring(STRATS[i].cooldown_time))
 	end
-	check(hud_rebuilds >= 1, "5A: HUD gui objects refreshed after clearing turret uses_left")
+	check(hud_rebuilds >= 1, "5A: HUD gui objects refreshed after doubling green stratagem uses")
 
-	-- 5B) 非防御塔绿战备（地雷/铁丝网）与红/蓝战备不被误改为无限次数
-	check(fc_m_inv.stratagems[6].uses_left == 5 and fc_m_inv.stratagems[7].uses_left == 5 and fc_m_inv.stratagems[9].uses_left == 1,
-		"5B: non-turret stratagems (mines, barricade, mech) keep their original uses_left")
+	-- 5B) 红/蓝战备（如机甲 1 次、空袭 nil）不被误改次数
+	check(fc_m_inv.stratagems[8].uses_left == nil and fc_m_inv.stratagems[9].uses_left == 1,
+		"5B: red/blue stratagems (airstrike, mech) keep their original uses_left")
 
 	-- 5C) 同局未装备阵地核心的队友 & 全局 LoadoutSettings.stratagems 绝不被污染
-	check(other_inv.stratagems[1].uses_left == 3 and other_inv.stratagems[2].uses_left == 3,
-		"5C: non-fortress teammate turrets still have 3 uses")
-	check(STRATS[1].num_uses == 3 and STRATS[4].num_uses == 3 and STRATS[5].num_uses == 3,
+	check(other_inv.stratagems[1].uses_left == 3 and other_inv.stratagems[2].uses_left == 3 and other_inv.stratagems[3].uses_left == 5,
+		"5C: non-fortress teammate green stratagems still have vanilla 3/3/5 uses")
+	check(STRATS[1].num_uses == 3 and STRATS[4].num_uses == 3 and STRATS[5].num_uses == 3 and STRATS[6].num_uses == 5,
 		"5C: global LoadoutSettings.stratagems tables untouched")
 
-	-- 5D) 阵地核心玩家扔出防御塔后：uses_left 保持 nil（不消耗次数），cooldown_timer 精确为原版正常 CD（180s / 120s）
+	-- 5D) 阵地核心玩家扔出防御塔后：uses_left 从 6 扣减为 5（且后续 tick 不会无限回满），cooldown_timer 精确为原版正常 CD（180s / 120s）
 	InventoryComponent:command_master(fc_u, { state = fc_m_inv }, "throw_stratagem", 1)
 	InventoryComponent:command_master(fc_u, { state = fc_m_inv }, "throw_stratagem", 2)
-	check(fc_m_inv.stratagems[1].uses_left == nil and fc_m_inv.stratagems[1].cooldown_timer == 180,
-		"5D: throwing minigun turret consumes 0 uses and starts normal 180s cooldown, got cd=" .. tostring(fc_m_inv.stratagems[1].cooldown_timer))
-	check(fc_m_inv.stratagems[2].uses_left == nil and fc_m_inv.stratagems[2].cooldown_timer == 120,
-		"5D: throwing Mk3 railcannon turret consumes 0 uses and starts normal 120s cooldown, got cd=" .. tostring(fc_m_inv.stratagems[2].cooldown_timer))
+	BP._fortress_acc = 1.0
+	WorldManager:update(1 / 60)
+	check(fc_m_inv.stratagems[1].uses_left == 5 and fc_s_inv.stratagems[1].uses_left == 5 and fc_m_inv.stratagems[1].cooldown_timer == 180,
+		"5D: throwing minigun turret decrements 6->5 (synced to slave, not refilled on tick) and starts 180s cd, got uses=" .. tostring(fc_m_inv.stratagems[1].uses_left))
+	check(fc_m_inv.stratagems[2].uses_left == 5 and fc_m_inv.stratagems[2].cooldown_timer == 120,
+		"5D: throwing Mk3 railcannon turret decrements 6->5 and starts normal 120s cooldown, got cd=" .. tostring(fc_m_inv.stratagems[2].cooldown_timer))
 
 	-- 5D2) 非阵地核心队友扔出炮台：正常扣减次数 3 -> 2
 	InventoryComponent:command_master(other_u, { state = other_inv }, "throw_stratagem", 1)
 	check(other_inv.stratagems[1].uses_left == 2 and other_inv.stratagems[1].cooldown_timer == 180,
 		"5D2: non-fortress teammate throwing turret decrements uses 3->2 and starts 180s cd")
 
-	-- 5E) 关闭「更好的战备平衡」后自动还原原版 uses_left 与 loadout_info
+	-- 5E) 关闭「更好的战备平衡」后自动还原原版 uses_left（已用过 1 次的 5->2，未用过的 6->3 / 10->5）与 loadout_info
 	_cmod_params.better_gear_balance = false
 	WorldManager:update(1 / 60)
-	check(fc_m_inv.stratagems[1].uses_left == 3 and fc_m_inv.stratagems[1].loadout_info == STRATS[1]
-		and fc_s_inv.stratagems[1].uses_left == 3 and fc_s_inv.stratagems[1].loadout_info == STRATS[1],
-		"5E: disabling balance restores turret uses_left=3 and vanilla loadout_info on master & slave")
+	check(fc_m_inv.stratagems[1].uses_left == 2 and fc_m_inv.stratagems[1].loadout_info == STRATS[1]
+		and fc_s_inv.stratagems[1].uses_left == 2 and fc_s_inv.stratagems[1].loadout_info == STRATS[1]
+		and fc_m_inv.stratagems[3].uses_left == 3 and fc_m_inv.stratagems[6].uses_left == 5,
+		"5E: disabling balance restores green uses_left (5->2 used, 6->3 & 10->5 unused) and vanilla loadout_info on master & slave")
 
 	EntityAux.state = prev_state_fn
 	EntityAux.state_master = prev_state_master_fn
@@ -1155,6 +1176,256 @@ do
 		"6F: disabling better_enemy_balance restores 100% vanilla enemy stats & speed")
 	pm_y:update_host(1 / 60)
 	check(pm_y.max_num_patrol_units == 9, "6F: disabling better_enemy_balance restores vanilla max_num_patrol_units")
+end
+
+-- ---------------------------------------------------------------------------
+-- 7. 测试新一轮平衡改动（霰弹枪 / 冲锋枪射程 / 轨道激光 x5 / 激光瞄准护甲后暴击 / 重甲 / 驾驶证减伤 / 拾荒者无样本图与补给 / 轨道火力权限半径 / 静默协议进烟秒隐身）
+-- ---------------------------------------------------------------------------
+do
+	local sg02 = {
+		unit_path = "equipment/wep_shotgun_02",
+		weapon_info = { shots_per_round = 10, power = 80, power_crit = 80, attributes = { armorpiercing = false } },
+	}
+	local sg03 = {
+		unit_path = "equipment/wep_shotgun_03",
+		weapon_info = { shots_per_round = 16, power = 85, power_crit = 85, spread = 30, range = 13, reload_duration = 1.5, reload_duration_fast = 1.5, move_speed_reload = 1 },
+	}
+	local smg1 = { unit_path = "equipment/wep_submachinegun_01", weapon_info = { power = 60, power_crit = 70, firerate = 500, range = 13, reload_duration = 2.0, reload_duration_fast = 1.0, move_speed_reload = 1 } }
+	local smg2 = { unit_path = "equipment/wep_submachinegun_02", weapon_info = { power = 60, power_crit = 70, magazines = 6, magazines_max = 12, range = 13, reload_duration = 2.0, reload_duration_fast = 1.0, move_speed_reload = 1 } }
+	local smg3 = { unit_path = "equipment/wep_submachinegun_03", weapon_info = { power = 70, power_crit = 80, range = 13, reload_duration = 2.0, reload_duration_fast = 1.0, move_speed_reload = 1, attributes = { armorpiercing = true } } }
+	local camper = { unit_path = "equipment/wep_marksmanrifle_01", weapon_info = { power = 200, power_crit = 300, range = 30 } }
+	local orb = { unit_path = "gameobjects/orbital_strike", explosive_info = { center_power = 400, blast_power = 200 }, homing_info = { untargetable_units = { "tank" } } }
+	local hd_char = { unit_path = "characters/helldiver", character_info = { move_speed_sprint_max = 7, move_speed_sprint_min = 5 } }
+
+	for k, v in pairs({
+		["equipment/wep_shotgun_02"] = sg02,
+		["equipment/wep_shotgun_03"] = sg03,
+		["equipment/wep_submachinegun_01"] = smg1,
+		["equipment/wep_submachinegun_02"] = smg2,
+		["equipment/wep_submachinegun_03"] = smg3,
+		["equipment/wep_marksmanrifle_01"] = camper,
+		["gameobjects/orbital_strike"] = orb,
+		["characters/helldiver"] = hd_char,
+	}) do
+		_unit_settings[k] = v
+		LuaSettingsManager.settings_by_name[k] = v
+	end
+
+	-- 模拟 ExplosionManager / StateGame / PerkSettings.perk_heavy_armor
+	local last_expl_info = nil
+	ExplosionManager = {
+		do_explosion = function(_, _, _, expl_info)
+			last_expl_info = expl_info
+		end,
+	}
+	StateGame = {
+		on_research_sample_picked_up = function() end,
+	}
+	local queued_cmds = {}
+	EntityAux.queue_command_master = function(u, comp, cmd, val)
+		queued_cmds[#queued_cmds + 1] = { u = u, comp = comp, cmd = cmd, val = val }
+	end
+	EntityAux.queue_command_master_interface = function(u, iface, cmd, val)
+		queued_cmds[#queued_cmds + 1] = { u = u, iface = iface, cmd = cmd, val = val }
+	end
+	EntityAux.has_interface = function(u, iface)
+		return type(u) == "table" and u._ifaces and u._ifaces[iface] == true
+	end
+	PerkSettings = {
+		perk_heavy_armor = {
+			setup_master = function(u)
+				EntityAux.queue_command_master(u, "character", "move_speed_sprint_max", 5)
+			end,
+		},
+	}
+
+	-- 重新启用 better_gear_balance 并挂载新 hooks
+	_cmod_params.better_gear_balance = true
+	BG._hook_acc = 2.0
+	BP._hook_acc = 2.0
+	WorldManager:update(1 / 60)
+
+	-- 7A) 武器与轨道激光表数值 + 关闭还原
+	check(sg02.weapon_info.shots_per_round == 10 and sg02.weapon_info.power == 80
+		and sg02.weapon_info.power_crit == 80 and sg02.weapon_info.attributes.armorpiercing == true,
+		"7A: Punisher keeps vanilla 10x80 (800 raw) + armorpiercing")
+	check(sg03.weapon_info.spread == 30 and sg03.weapon_info.power == 85 and sg03.weapon_info.range == 13
+		and approx(sg03.weapon_info.reload_duration, 1.3) and approx(sg03.weapon_info.reload_duration_fast, 1.3)
+		and approx(sg03.weapon_info.move_speed_reload, 1.0),
+		"7A: Double Freedom keeps 30 spread / 85 power / 13m range / 1.0 move_speed_reload, reload=1.3s")
+	check(smg1.weapon_info.range == 15 and smg2.weapon_info.range == 15 and smg3.weapon_info.range == 16,
+		"7A: SMG ranges tuned to 15/15/16m")
+	check(camper.weapon_info.power == 325 and camper.weapon_info.power_crit == 900,
+		"7A: Camper tuned to 325 base / 900 crit")
+	check(orb.explosive_info.center_power == 2000 and orb.explosive_info.blast_power == 1000 and orb.explosive_info.ignore_armor == true,
+		"7A: Orbital Laser scaled x5 (400->2000 / 200->1000)")
+
+	-- 7B) 激光瞄准模块：不改面板 power_crit（严守 1000 坦克重甲墙），护甲后乘算主/副 +10%、支援 +30%
+	local w_pri = make_unit("ls_pri", 0, 0, { equipment = {}, firearm = {} }, "equipment/wep_assaultrifle_01")
+	w_pri._ifaces = { weapon = true }
+	local w_sup = make_unit("ls_sup", 0, 0, { equipment = {}, firearm = {} }, "equipment/wep_20mm_cannon")
+	w_sup._ifaces = { weapon = true }
+	local w_tri = make_unit("ls_tri", 0, 0, { equipment = {}, beamweapon = {} }, "equipment/wep_lasershotgun_01")
+	local ls_inv = { primary_weapon = w_pri, support_weapon = w_sup, num_grenades = 1 }
+	local ls_u = make_unit("ls_p", 0, 0, { character = {}, health = { is_dead = false, hitpoints = 100 }, inventory = ls_inv }, "characters/helldiver")
+	ls_u._owned = true
+	local pri_wi = { power = 100, power_crit = 120, range = 20 }
+	local sup_wi = { power = 600, power_crit = 720, range = 30 }
+	_cur_game_state.entity_manager.component_name_to_contexts.firearm = {
+		master = {
+			[w_pri] = { state = { weapon_info = pri_wi }, settings = { weapon_info = pri_wi } },
+			[w_sup] = { state = { weapon_info = sup_wi }, settings = { weapon_info = sup_wi } },
+		},
+	}
+	_cur_game_state.players = {
+		{ player_go = {
+			exists = function() return true end,
+			owned = function() return true end,
+			has = function(_, k) return k == "avatar_unit" or k == "index" or k == "research_samples" end,
+			get = function(_, k)
+				if k == "avatar_unit" then return ls_u end
+				if k == "research_samples" then return 0 end
+				return 0
+			end,
+		} },
+	}
+	BL.get_unit_perk = function(u)
+		if u == ls_u then return "perk_lasersight" end
+		return nil
+	end
+	for _ = 1, 15 do WorldManager:update(1 / 60) end
+	local mod_sup_wi = _cur_game_state.entity_manager.component_name_to_contexts.firearm.master[w_sup].state.weapon_info
+	check(mod_sup_wi.power_crit == 720 and approx(mod_sup_wi.range, 45),
+		"7B: Laser Sight keeps AC-22 panel power_crit=720 (<1000 Tank wall) while boosting range 30->45")
+	local tgt_e = make_unit("ls_tgt", 5, 0, { health = { is_dead = false }, enemy = {} })
+	check(approx(BP.compute_outgoing_damage_mult(tgt_e, {
+		owner_unit = ls_u, attacker_unit = w_pri, angle_incidence = 0.1, surface_effect_info = {},
+	}), 1.10), "7B: Laser Sight primary weapon crit post-armor mult = 1.10 (+10%)")
+	check(approx(BP.compute_outgoing_damage_mult(tgt_e, {
+		owner_unit = ls_u, attacker_unit = w_sup, angle_incidence = 0.1, surface_effect_info = {},
+	}), 1.30), "7B: Laser Sight support weapon crit post-armor mult = 1.30 (+30%)")
+	check(approx(BP.compute_outgoing_damage_mult(tgt_e, {
+		owner_unit = ls_u, attacker_unit = w_sup, angle_incidence = 0.8, surface_effect_info = {},
+	}), 1.0), "7B: Laser Sight non-crit hit stays 1.0")
+	check(approx(BP.compute_outgoing_damage_mult(tgt_e, {
+		owner_unit = ls_u, attacker_unit = w_sup, angle_incidence = 0, -- 无 surface_effect_info 的爆炸不触发暴击加成
+	}), 1.0), "7B: Explosion damage does NOT trigger Laser Sight crit bonus")
+	check(approx(BP.compute_outgoing_damage_mult(tgt_e, {
+		owner_unit = ls_u, attacker_unit = w_tri, angle_incidence = 0.1, surface_effect_info = {},
+	}), 1.0), "7B: Trident excluded from Laser Sight crit bonus")
+
+	-- 7C) 重型护甲（冲刺 -8% = 6.44，减伤 20% = 0.80）与机动车驾驶证（驾驶载具减伤 20% = 0.80）
+	BL.get_unit_perk = function(u)
+		if u == ls_u then return "perk_heavy_armor" end
+		return nil
+	end
+	queued_cmds = {}
+	PerkSettings.perk_heavy_armor.setup_master(ls_u)
+	local last_sprint = nil
+	for _, c in ipairs(queued_cmds) do
+		if c.cmd == "move_speed_sprint_max" then last_sprint = c.val end
+	end
+	check(approx(last_sprint, 7 * 0.92) and approx(BP.get_incoming_defense_mult(ls_u), 0.80),
+		"7C: Heavy Armor sets sprint speed=6.44 (-8%) and incoming defense mult=0.80 (-20%)")
+
+	local veh_u = make_unit("veh1", 0, 0, { vehicle = {}, seat = { seated_units = { [1] = ls_u } } }, "gameobjects/gameobject_mechsuit_01")
+	check(approx(BP.get_incoming_defense_mult(veh_u), 1.0), "7C: Vehicle driven by non-driver-license player has 1.0 defense mult")
+	BL.get_unit_perk = function(u)
+		if u == ls_u then return "perk_driver_license" end
+		return nil
+	end
+	check(approx(BP.get_incoming_defense_mult(veh_u), 0.80), "7C: Vehicle driven by perk_driver_license player gets 0.80 (-20% DR)")
+
+	-- 7D) 拾荒者：常规图 85% + 3.5%/样本 + 拾取样本回弹药与手雷；无样本图（报复打击/Boss战）固定 115% 伤害 + 5% 移速
+	BL.get_unit_perk = function(u)
+		if u == ls_u then return "perk_scavenger" end
+		return nil
+	end
+	BP.match_samples = 0
+	_cur_game_state.generated_level = { seed = 12, mission_type_name = "mission" }
+	check(approx(BP.get_scavenger_mult(ls_u, _cur_game_state), 0.85)
+		and approx(BP.get_scavenger_speed_mult(ls_u, _cur_game_state), 1.0),
+		"7D: Scavenger starts at 85% damage & 1.0x speed on normal mission")
+	queued_cmds = {}
+	local smp1 = make_unit("sample_1", 1, 1, {})
+	StateGame.on_research_sample_picked_up(_cur_game_state, smp1)
+	local ammo_pickups, gren_set = 0, nil
+	for _, c in ipairs(queued_cmds) do
+		if c.cmd == "ammo_pickup" then ammo_pickups = ammo_pickups + 1 end
+		if c.cmd == "set_grenades" then gren_set = c.val end
+	end
+	check(BP.match_samples == 1 and approx(BP.get_scavenger_mult(ls_u, _cur_game_state), 0.885)
+		and ammo_pickups == 2 and gren_set == 2,
+		"7D: Picking up 1 sample raises damage to 88.5%, refills 2 equipped weapons & +1 grenade (1->2)")
+	BP.match_samples = 20
+	check(approx(BP.get_scavenger_mult(ls_u, _cur_game_state), 1.55)
+		and approx(BP.get_scavenger_speed_mult(ls_u, _cur_game_state), 1.15),
+		"7D: 20 samples -> 155% damage & capped +15% speed")
+	BP.match_samples = 0
+	_cur_game_state.generated_level = { seed = 999, mission_type_name = "genocide" }
+	check(approx(BP.get_scavenger_mult(ls_u, _cur_game_state), 1.10)
+		and approx(BP.get_scavenger_speed_mult(ls_u, _cur_game_state), 1.05),
+		"7D: 0-sample Retaliatory Strike (genocide) grants fixed 110% damage & +5% speed")
+	_cur_game_state.generated_level = { seed = 12, mission_type_name = "mission" }
+	_cur_game_state.is_server = false
+	_cur_game_state.get_num_spawned_research_samples = function() return 0 end
+	check(approx(BP.get_scavenger_mult(ls_u, _cur_game_state), 1.10),
+		"7D: 0-sample custom mission map also grants 110% damage for guests/hosts")
+	_cur_game_state.get_num_spawned_research_samples = nil
+	_cur_game_state.is_server = true
+
+	-- 7E) 轨道火力权限：红战备伤害 +25% 且爆炸内外圈半径 +15%（不污染原表）
+	BL.get_unit_perk = function(u)
+		if u == ls_u then return "perk_orbital_authority" end
+		return nil
+	end
+	local dive_u = make_unit("dive_bomb_1", 3, 0, {}, "gameobjects/dive_bomb")
+	BP.red_units[dive_u] = ls_u
+	local orig_expl = { center_radius = 2.0, blast_radius = 6.0, center_power = 2000, blast_power = 750 }
+	ExplosionManager:do_explosion(dive_u, Vector3(3, 0, 0), orig_expl, dive_u, ls_u)
+	check(last_expl_info ~= orig_expl and approx(last_expl_info.center_radius, 2.3) and approx(last_expl_info.blast_radius, 6.9)
+		and orig_expl.center_radius == 2.0 and orig_expl.blast_radius == 6.0,
+		"7E: Orbital Authority scales red stratagem center_radius & blast_radius by +15% without mutating original table")
+	check(approx(BP.compute_outgoing_damage_mult(tgt_e, { owner_unit = ls_u, attacker_unit = dive_u }), 1.25),
+		"7E: Orbital Authority keeps +25% red stratagem damage")
+
+	-- 7F) 静默协议：进入烟雾弹/烟雾弹幕生效区域立即进入静默隐身，且同一团烟雾破隐后不会无限连刷
+	BL.get_unit_perk = function(u)
+		if u == ls_u then return "perk_mysterious" end
+		return nil
+	end
+	ls_u._pos = Vector3(0, 0, 0)
+	_cur_game_state.entity_manager.component_name_to_contexts.spawn_area_effect = { master = {} }
+	WorldManager:update(1 / 60)
+	check(BP.is_unit_mysterious_stealthed(ls_u) == false, "7F: starts unstealthed with 8s cooldown")
+	local smoke1 = make_unit("smoke_cloud_1", 2, 0, {}, "gameobjects/gameobject_smoke_area")
+	_cur_game_state.entity_manager.component_name_to_contexts.spawn_area_effect.master[smoke1] = {
+		state = { field_active = true, time_until_activation = 0, time_until_end = 10, explosive_info = { blast_radius = 6 } },
+	}
+	WorldManager:update(1 / 60)
+	check(BP.is_unit_mysterious_stealthed(ls_u) == true, "7F: stepping into active smoke cloud immediately enters stealth")
+	BP.break_mysterious(ls_u, false, true)
+	check(BP.is_unit_mysterious_stealthed(ls_u) == false and BP.is_mysterious_ambush(ls_u) == true,
+		"7F: breaking stealth inside smoke grants 1.5s x2 ambush window")
+	WorldManager:update(1 / 60)
+	check(BP.is_unit_mysterious_stealthed(ls_u) == false,
+		"7F: staying in the SAME already-consumed smoke cloud does NOT infinitely re-enter stealth")
+	local smoke2 = make_unit("smoke_cloud_2", 1, 0, {}, "gameobjects/gameobject_smoke_area")
+	_cur_game_state.entity_manager.component_name_to_contexts.spawn_area_effect.master[smoke2] = {
+		state = { field_active = true, time_until_activation = 0, time_until_end = 10, explosive_info = { blast_radius = 6 } },
+	}
+	WorldManager:update(1 / 60)
+	check(BP.is_unit_mysterious_stealthed(ls_u) == true,
+		"7F: throwing a NEW smoke cloud immediately triggers stealth again")
+
+	-- 7G) 关闭「更好的战备平衡」：所有新改表项 100% 还原原版
+	_cmod_params.better_gear_balance = false
+	WorldManager:update(1 / 60)
+	check(sg02.weapon_info.power == 80 and sg02.weapon_info.power_crit == 80 and sg02.weapon_info.attributes.armorpiercing == false
+		and sg03.weapon_info.reload_duration == 1.5 and sg03.weapon_info.move_speed_reload == 1
+		and smg1.weapon_info.range == 13 and smg2.weapon_info.range == 13 and smg3.weapon_info.range == 13
+		and orb.explosive_info.center_power == 400 and orb.explosive_info.blast_power == 200,
+		"7G: disabling better_gear_balance restores 100% vanilla shotguns, SMGs, and Orbital Laser")
 end
 
 print(string.format("BETTER_GEAR_SPLIT_CHECK: PASS=%d FAIL=%d", pass, fail))

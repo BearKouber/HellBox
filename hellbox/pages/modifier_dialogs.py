@@ -3,7 +3,7 @@
 - ExportModifierDialog：开发者版在「数据」页一键把当前启用项打包成「超短码（H1...）」或「纯数字码（81...）」
 - ImportModifierDialog：发行版/玩法页或开发者版粘贴代码，自动校验 CRC16 并翻译成人话说明书后再导入
 """
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, QRect, Qt
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QDialog, QFrame, QGridLayout, QPlainTextEdit, QScrollArea, QVBoxLayout, QWidget
 
@@ -21,6 +21,13 @@ except ImportError:
 
 VC = Qt.AlignmentFlag.AlignVCenter
 
+_SCROLLBAR_CSS = (
+    f"QScrollBar:vertical{{background:{ui.INSET};width:8px;margin:2px;border:none;}}"
+    f"QScrollBar::handle:vertical{{background:{ui.INK};min-height:28px;border:none;}}"
+    "QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{height:0px;border:none;background:none;}"
+    "QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical{background:none;}"
+)
+
 
 def _code_box(readonly=False, height=84):
     ed = QPlainTextEdit()
@@ -29,9 +36,40 @@ def _code_box(readonly=False, height=84):
     ed.setFixedHeight(ui.px(height))
     ed.setStyleSheet(
         f"QPlainTextEdit {{ background: {ui.WHITE}; color: {ui.INK}; "
-        f"border: 2px solid {ui.INK}; padding: 6px; }}"
+        f"border: 2px solid {ui.INK}; padding: 6px; }}" + _SCROLLBAR_CSS
     )
     return ed
+
+
+class _DetailScrollText(QPlainTextEdit):
+    """带黑边凹槽（或无边框内嵌）与复古滚动条的只读多行详情框，长文本自动出滚动条且支持选中复制。"""
+
+    def __init__(self, text="", *, fg=ui.INK, height=168, framed=True):
+        super().__init__()
+        self.setReadOnly(True)
+        self.setFont(ui.f_zh(9))
+        self.setFixedHeight(ui.px(height))
+        self._framed = bool(framed)
+        self._fg = None
+        self._raw = None
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.config(text=text, fg=fg)
+
+    def config(self, text=None, fg=None):
+        if fg is not None and fg != self._fg:
+            self._fg = fg
+            border_css = f"border: 2px solid {ui.INK}; padding: 6px 8px;" if self._framed else "border: none; padding: 0px 4px 0px 0px;"
+            self.setStyleSheet(
+                f"QPlainTextEdit {{ background: {ui.PANEL}; color: {fg}; {border_css} "
+                f"selection-background-color: {ui.MINT}; selection-color: {ui.INK}; }}"
+                + _SCROLLBAR_CSS
+            )
+        if text is not None:
+            shown = tr(text)
+            if shown != self._raw:
+                self._raw = shown
+                self.setPlainText(shown)
+                self.verticalScrollBar().setValue(0)
 
 
 class _BaseDialog(QDialog):
@@ -40,6 +78,7 @@ class _BaseDialog(QDialog):
         self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setModal(True)
+        self._drag_offset = None
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         self.box = ui.Box(self, fill=ui.CARD, border=2, shadow=6, pad=(18, 14, 18, 14))
@@ -47,21 +86,76 @@ class _BaseDialog(QDialog):
         self.box.setMaximumWidth(ui.px(640))
         outer.addWidget(self.box)
 
-        head, hl = ui.hbox(spacing=10)
+        self._head, hl = ui.hbox(spacing=10)
         hl.addWidget(ui.Label(title, font=ui.f_zh(12, True)), 0, VC)
         hl.addStretch(1)
-        hl.addWidget(ui.Button(None, "×", self.reject, font=ui.f_zh(10, True), padx=8, pady=1, shadow=2), 0, VC)
-        self.box.lay.addWidget(head)
+        self._btn_close_x = ui.Button(None, "×", self.reject, font=ui.f_zh(10, True), padx=8, pady=1, shadow=2)
+        hl.addWidget(self._btn_close_x, 0, VC)
+        self.box.lay.addWidget(self._head)
         self.box.lay.addSpacing(10)
+
+    def _avail_geometry(self) -> QRect:
+        par = self.parentWidget()
+        scr = None
+        if par is not None:
+            win = par.window()
+            scr = QGuiApplication.screenAt(win.mapToGlobal(win.rect().center()))
+        if scr is None:
+            scr = self.screen() or QGuiApplication.primaryScreen()
+        return scr.availableGeometry() if scr is not None else QRect(0, 0, 1280, 720)
+
+    def _fit_to_screen(self, *, recenter=False):
+        avail = self._avail_geometry()
+        max_h = max(360, avail.height() - 16)
+        self.setMaximumHeight(max_h)
+        self.box.setMaximumHeight(max_h)
+        self.adjustSize()
+        w, h = self.width(), self.height()
+        if recenter:
+            par = self.parentWidget()
+            if par is not None:
+                win = par.window()
+                c = win.mapToGlobal(win.rect().center())
+                x, y = c.x() - w // 2, c.y() - h // 2
+            else:
+                c = avail.center()
+                x, y = c.x() - w // 2, c.y() - h // 2
+        else:
+            x, y = self.x(), self.y()
+        x = max(avail.left() + 8, min(x, avail.right() - w - 7))
+        y = max(avail.top() + 8, min(y, avail.bottom() - h - 7))
+        self.move(x, y)
 
     def showEvent(self, e):
         super().showEvent(e)
-        self.adjustSize()
-        par = self.parentWidget()
-        if par is not None:
-            win = par.window()
-            c = win.mapToGlobal(win.rect().center())
-            self.move(c.x() - self.width() // 2, c.y() - self.height() // 2)
+        self._fit_to_screen(recenter=True)
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton and e.position().y() <= 46:
+            close_pos = self._btn_close_x.mapFrom(self, e.position().toPoint())
+            if not self._btn_close_x.rect().contains(close_pos):
+                self._drag_offset = e.globalPosition().toPoint() - self.frameGeometry().topLeft()
+                e.accept()
+                return
+        super().mousePressEvent(e)
+
+    def mouseMoveEvent(self, e):
+        if self._drag_offset is not None and (e.buttons() & Qt.MouseButton.LeftButton):
+            avail = self._avail_geometry()
+            target = e.globalPosition().toPoint() - self._drag_offset
+            x = max(avail.left() - self.width() + 80, min(target.x(), avail.right() - 80))
+            y = max(avail.top(), min(target.y(), avail.bottom() - 44))
+            self.move(x, y)
+            e.accept()
+            return
+        super().mouseMoveEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton and self._drag_offset is not None:
+            self._drag_offset = None
+            e.accept()
+            return
+        super().mouseReleaseEvent(e)
 
 
 class ExportModifierDialog(_BaseDialog):
@@ -86,12 +180,11 @@ class ExportModifierDialog(_BaseDialog):
         ))
         self.box.lay.addSpacing(8)
 
-        sum_box = ui.Box(None, fill=ui.PANEL, border=2, shadow=2, pad=(10, 8, 10, 8))
         lines = cm.describe_modifier(self.payload)
-        sum_box.lay.addWidget(ui.Label("\n".join("· " + x for x in lines[:8]), font=ui.f_zh(9), wrap=True))
-        if len(lines) > 8:
-            sum_box.lay.addWidget(ui.Label(T("… 共 {0} 项改动", len(lines)), font=ui.f_zh(8), fg=ui.MUTED))
-        self.box.lay.addWidget(sum_box)
+        avail_h = self._avail_geometry().height()
+        sum_h = max(76, min(124, avail_h - 440))
+        sum_ed = _DetailScrollText("\n".join("· " + x for x in lines), fg=ui.INK, height=sum_h, framed=True)
+        self.box.lay.addWidget(sum_ed)
         self.box.lay.addSpacing(10)
 
         # 名称 / 简介 / 配色
@@ -209,11 +302,16 @@ class ImportModifierDialog(_BaseDialog):
         if mode == "play":
             self.box.lay.addSpacing(8)
 
-        # 人话说明书预览盒
-        self.preview_box = ui.Box(None, fill=ui.PANEL, border=2, shadow=2, pad=(10, 8, 10, 8))
-        self.preview_lab = ui.Label("粘贴有效分享码后，这里会显示完整改动明细与联机范围。", font=ui.f_zh(9), fg=ui.MUTED, wrap=True)
-        self.preview_box.lay.addWidget(self.preview_lab)
-        self.box.lay.addWidget(self.preview_box)
+        # 人话说明书预览盒（带限高滚动条，适配高 DPI / 小分辨率笔记本屏幕）
+        avail_h = self._avail_geometry().height()
+        prev_h = max(108, min(184, avail_h - 375))
+        self.preview_lab = _DetailScrollText(
+            "粘贴有效分享码后，这里会显示完整改动明细与联机范围。",
+            fg=ui.MUTED,
+            height=prev_h,
+            framed=True,
+        )
+        self.box.lay.addWidget(self.preview_lab)
         self.box.lay.addSpacing(12)
 
         ok_text = "导入分享码" if mode == "play" else "载入到数据块"
@@ -262,7 +360,9 @@ class ImportModifierDialog(_BaseDialog):
         if self.mode == "play":
             self.v_name.set(tr((meta.get("name") or "").strip()) or cm.auto_name(payload))
         lines = cm.describe_modifier(payload)
-        self.preview_lab.config(text="\n".join("· " + x for x in lines[:10]), fg=ui.INK)
+        self.preview_lab.config(text="\n".join("· " + x for x in lines), fg=ui.INK)
+        if self.isVisible():
+            self._fit_to_screen(recenter=False)
 
     def _confirm(self):
         if not self.parsed:
@@ -308,13 +408,15 @@ class RandomGameplayDialog(_BaseDialog):
         self.box.lay.addWidget(ui.line(ui.Label("官方预设", font=ui.f_zh(9, True), fg=ui.MUTED), 8, dd_off))
         self.box.lay.addSpacing(10)
 
-        # 结果预览卡
+        # 结果预览卡（中间明细区可滚动，防止大乱炖词条过多撑出屏幕）
+        avail_h = self._avail_geometry().height()
+        det_h = max(104, min(176, avail_h - 365))
         self.res_box = ui.Box(None, fill=ui.PANEL, border=2, shadow=3, pad=(12, 10, 12, 10))
         self.title_lab = ui.Label("", font=ui.f_zh(12, True), fg=ui.INK)
         self.scope_tag = ui.Tag(None, "", fill=ui.MINT, font=ui.f_zh(8, True))
         self.res_box.lay.addWidget(ui.line(self.title_lab, "<>", self.scope_tag))
         self.res_box.lay.addSpacing(6)
-        self.detail_lab = ui.Label("", font=ui.f_zh(9), fg=ui.INK, wrap=True)
+        self.detail_lab = _DetailScrollText("", fg=ui.INK, height=det_h, framed=False)
         self.res_box.lay.addWidget(self.detail_lab)
         self.res_box.lay.addSpacing(8)
         self.code_lab = ui.Label("", font=ui.f_mono(9, True), fg=ui.MUTED, wrap=True)
@@ -345,7 +447,9 @@ class RandomGameplayDialog(_BaseDialog):
         else:
             self.scope_tag.set_text("客机也要装", ui.SKY)
         lines = cm.describe_modifier(payload)
-        self.detail_lab.config(text="\n".join("· " + x for x in lines[:9]))
+        self.detail_lab.config(text="\n".join("· " + x for x in lines))
+        if self.isVisible():
+            self._fit_to_screen(recenter=False)
         d_code = cm.encode_code(payload, meta, fmt="digits", include_meta=False)
         if preset_code:
             self.code_lab.config(text=T("预设分享码：{0}（仅 {1} 位）", preset_code, len(preset_code)))
@@ -445,13 +549,15 @@ class HostModifierDetailDialog(_BaseDialog):
         self.box.lay.addSpacing(8)
 
         # 可滚动分组参数清单
+        avail_h = self._avail_geometry().height()
+        sec_max_h = max(180, min(440, avail_h - 230))
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.setMinimumHeight(ui.px(180))
-        scroll.setMaximumHeight(ui.px(440))
-        scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        scroll.setMinimumHeight(ui.px(min(180, sec_max_h)))
+        scroll.setMaximumHeight(ui.px(sec_max_h))
+        scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }" + _SCROLLBAR_CSS)
 
         content = QWidget()
         content.setStyleSheet("background: transparent;")
@@ -594,12 +700,14 @@ class DropStratPickerDialog(_BaseDialog):
         self.box.lay.addWidget(ui.line(*btns, "<>", self.count_lab))
         self.box.lay.addSpacing(8)
 
+        avail_h = self._avail_geometry().height()
+        pick_max_h = max(180, min(440, avail_h - 220))
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setMinimumHeight(ui.px(320))
-        scroll.setMaximumHeight(ui.px(440))
-        scroll.setStyleSheet(f"QScrollArea {{ background: {ui.PANEL}; border: 2px solid {ui.INK}; }}")
+        scroll.setMinimumHeight(ui.px(min(260, pick_max_h)))
+        scroll.setMaximumHeight(ui.px(pick_max_h))
+        scroll.setStyleSheet(f"QScrollArea {{ background: {ui.PANEL}; border: 2px solid {ui.INK}; }}" + _SCROLLBAR_CSS)
 
         content = QWidget()
         ui.filled(content, ui.PANEL)
