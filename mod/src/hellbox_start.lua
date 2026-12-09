@@ -263,6 +263,120 @@ do
 		return false
 	end
 
+	local function is_hellbox_selected_map(sg)
+		if type(sg) ~= "table" then
+			return false
+		end
+
+		local seed = sg.mission_seed
+
+		if sg.planet_name == "Autohost" then
+			return true
+		end
+
+		if seed ~= nil then
+			if (type(G.map) == "table" and G.map.seed == seed)
+					or (type(G.map_used) == "table" and G.map_used.seed == seed)
+					or G.played_seed == seed
+					or G.started_seed == seed then
+				return true
+			end
+		end
+
+		local sm = rawget(_G, "SaveManager")
+
+		if type(sm) == "table" and type(sm.get) == "function" then
+			local ok_t, tr = pcall(sm.get, sm, "selected_trial")
+
+			if ok_t and type(tr) == "table" and tr.hellbox == "map" and (seed == nil or tr.seed == seed) then
+				return true
+			end
+		end
+
+		return false
+	end
+
+	-- 2026-12-10：HellBox 选图（单人直进 Autohost / 联机 selected_trial 无 current_planet）进普通大图时，
+	-- 原版流程会把 num_research_samples 设为 0（Lua 中 0 为真值，导致 StateGame.setup_world 跳过按难度兜底计算）。
+	-- 在 StateGame.setup_world 执行前把选图带进来的 0 还原成原版按难度计算的样本数，使大图正常刷样本并兼容 E191 样本倍率。
+	function G.restore_map_samples(sg, difficulty)
+		if type(sg) ~= "table" or not sg.is_server then
+			return false
+		end
+
+		if sg.provinggrounds_seed and sg.provinggrounds_seed ~= 0 then
+			return false
+		end
+
+		local np = rawget(_G, "HellBoxNetPlayState")
+
+		if type(np) == "table" and np.active == true then
+			return false
+		end
+
+		if type(sg.num_research_samples) == "number" and sg.num_research_samples > 0 then
+			return false
+		end
+
+		if not is_hellbox_selected_map(sg) then
+			return false
+		end
+
+		local ds = rawget(_G, "DifficultySettings")
+		local gs = rawget(_G, "GameSettings")
+
+		if type(ds) ~= "table" or type(ds.get_mission_type) ~= "function"
+				or type(gs) ~= "table" or type(gs.get_num_research_samples_for_planet) ~= "function" then
+			return false
+		end
+
+		local ok_mt, mtype = pcall(ds.get_mission_type, sg.mission_seed)
+
+		if not (ok_mt and mtype == "mission") then
+			return false
+		end
+
+		local diff = tonumber(difficulty)
+
+		if (not diff or diff <= 0) and type(ds.get_mission_difficulty) == "function" and sg.mission_seed ~= nil then
+			local ok_d, d = pcall(ds.get_mission_difficulty, sg.mission_seed)
+
+			if ok_d and tonumber(d) and tonumber(d) > 0 then
+				diff = tonumber(d)
+			end
+		end
+
+		diff = diff or 1
+
+		local ok_n, cnt = pcall(gs.get_num_research_samples_for_planet, diff, 1)
+
+		if ok_n and type(cnt) == "number" and cnt > 0 then
+			sg.num_research_samples = cnt
+			sg._hb_map_samples_restored = cnt
+
+			return true
+		end
+
+		return false
+	end
+
+	local function hook_map_samples()
+		local sg = rawget(_G, "StateGame")
+
+		if type(sg) ~= "table" or type(sg.setup_world) ~= "function" or rawget(sg, "_hb_start_samples_hooked") then
+			return
+		end
+
+		local orig_sw = sg.setup_world
+
+		sg.setup_world = function(self, difficulty, ...)
+			pcall(G.restore_map_samples, self, difficulty)
+
+			return orig_sw(self, difficulty, ...)
+		end
+		sg._hb_start_samples_hooked = true
+	end
+
 	local function hook_custom_objectives()
 		local gl = rawget(_G, "GeneratedLevel")
 
@@ -731,6 +845,8 @@ do
 
 		set_custom_obj(seed, req.objectives)
 
+		G.started_seed = seed
+
 		local ok, err = pcall(function()
 			SaveManager:set("dropzone_position", nil)
 			sm:change_state("transition", {
@@ -776,6 +892,7 @@ do
 				next_check = now + (in_game and 2.0 or 0.5)
 
 				pcall(hook_custom_objectives)
+				pcall(hook_map_samples)
 
 				if not in_game or G.pending ~= nil then
 					local ok, err = pcall(serve)

@@ -627,6 +627,57 @@ do
 		return multi_on() or G.role == "none"
 	end
 
+	CMOD.RACE_PKGS = {
+		bugs = "resource_packages/race_bugs",
+		cyborgs = "resource_packages/race_cyborgs",
+		illuminates = "resource_packages/race_illuminates"
+	}
+
+	CMOD.MIX_RACE_SETS = {
+		all = { "bugs", "cyborgs", "illuminates" },
+		bugs = { "bugs" },
+		cyborgs = { "cyborgs" },
+		illuminates = { "illuminates" },
+		bugs_cyborgs = { "bugs", "cyborgs" },
+		bugs_illuminates = { "bugs", "illuminates" },
+		cyborgs_illuminates = { "cyborgs", "illuminates" }
+	}
+
+	function CMOD.resolve_mix_races(home_race, opt)
+		local list = CMOD.MIX_RACE_SETS[tostring(opt or "all")] or CMOD.MIX_RACE_SETS.all
+		local out = {}
+
+		for i = 1, #list do
+			local r = list[i]
+
+			if r ~= home_race and CMOD.RACE_PKGS[r] then
+				out[#out + 1] = r
+			end
+		end
+
+		return out
+	end
+
+	function CMOD.needs_mix_races()
+		local cm = rawget(_G, "CustomModifiersMod")
+
+		if type(cm) ~= "table" or type(cm.param_on) ~= "function" then
+			return nil
+		end
+
+		if not cm.param_on("mix_race_on") then
+			return nil
+		end
+
+		local opt = type(cm.param) == "function" and tostring(cm.param("mix_races", "all")) or "all"
+
+		if not CMOD.MIX_RACE_SETS[opt] then
+			opt = "all"
+		end
+
+		return opt
+	end
+
 	function CMOD.resolve_boss_race(gl, race_opt)
 		if race_opt == "bugs" or race_opt == "cyborgs" or race_opt == "illuminates" then
 			return race_opt
@@ -639,6 +690,67 @@ do
 		end
 
 		return type(gl) == "table" and gl.enemy or nil
+	end
+
+	-- 解析本局需要加载的 Boss 阵营列表（支持单 Boss、planet_only 仅本星、all_mix 三族全混、以及开三族混编时默认按混编阵营随机轮换）
+	function CMOD.resolve_boss_races(gl, race_opt, mix_opt)
+		local home = type(gl) == "table" and gl.enemy or nil
+
+		if race_opt == "all_mix" then
+			return { "bugs", "cyborgs", "illuminates" }
+		end
+
+		if race_opt == "bugs" or race_opt == "cyborgs" or race_opt == "illuminates" then
+			return { race_opt }
+		end
+
+		if race_opt == "random" then
+			local r = CMOD.resolve_boss_race(gl, "random")
+
+			return r and { r } or {}
+		end
+
+		if race_opt == "planet_only" then
+			if home == "bugs" or home == "cyborgs" or home == "illuminates" then
+				return { home }
+			end
+
+			return {}
+		end
+
+		local want_mix = (race_opt == "mix")
+			or ((race_opt == nil or race_opt == "" or race_opt == "match")
+				and type(mix_opt) == "string" and CMOD.MIX_RACE_SETS[mix_opt] ~= nil)
+
+		if want_mix then
+			local list = CMOD.MIX_RACE_SETS[tostring(mix_opt or "all")] or CMOD.MIX_RACE_SETS.all
+			local seen = {}
+			local out = {}
+
+			if home == "bugs" or home == "cyborgs" or home == "illuminates" then
+				seen[home] = true
+				out[#out + 1] = home
+			end
+
+			for i = 1, #list do
+				local r = list[i]
+
+				if not seen[r] then
+					seen[r] = true
+					out[#out + 1] = r
+				end
+			end
+
+			if #out > 0 then
+				return out
+			end
+		end
+
+		if home == "bugs" or home == "cyborgs" or home == "illuminates" then
+			return { home }
+		end
+
+		return {}
 	end
 
 	function CMOD.needs_boss_pkg()
@@ -681,6 +793,7 @@ do
 			boss_min_diff = base.boss_min_diff,
 			boss_race = base.boss_race,
 			boss_on_demand = base.boss_on_demand,
+			mix_races = base.mix_races,
 			_cmod_overlaid = true
 		}
 
@@ -707,6 +820,12 @@ do
 				end
 			end
 
+			local mix_opt = CMOD.needs_mix_races()
+
+			if mix_opt and CMOD.boss_host_ok() then
+				s.mix_races = mix_opt
+			end
+
 			local need_boss, on_demand = CMOD.needs_boss_pkg()
 
 			if need_boss and CMOD.boss_host_ok() then
@@ -718,15 +837,22 @@ do
 
 				if type(bp) == "table" then
 					s.boss_min_diff = bp.min_diff
-					s.boss_race = bp.race
+					if (bp.race == nil or bp.race == "" or bp.race == "match") and mix_opt then
+						s.boss_race = "mix"
+					else
+						s.boss_race = bp.race
+					end
 					s.boss_on_demand = false
 				elseif on_demand and not already_boss then
 					s.boss_min_diff = 1
 					s.boss_on_demand = true
+					if mix_opt then
+						s.boss_race = "mix"
+					end
 				end
 			end
 
-			if next(s.events) ~= nil or s.env ~= "" or s.cond ~= "" then
+			if next(s.events) ~= nil or s.env ~= "" or s.cond ~= "" or (type(s.mix_races) == "string" and s.mix_races ~= "") then
 				s.custom = true
 			end
 		end
@@ -790,6 +916,7 @@ do
 			boss_min_diff = src.boss_min_diff,
 			boss_race = src.boss_race,
 			boss_on_demand = src.boss_on_demand,
+			mix_races = src.mix_races,
 			lights = src.lights, -- 批次 0d：客机定下的这一关带着房主的鬼城灯（换我当房主时照它广播）
 			gl = gl
 		}
@@ -901,12 +1028,22 @@ do
 			lights = lights
 		}
 
-		if type(p[7]) == "string" and p[7] ~= "" then
-			local md, br = p[7]:match("^b=(%d+):([%w_]*)$")
+		for i = 7, #p do
+			local seg = p[i]
 
-			if md then
-				out.boss_min_diff = tonumber(md)
-				out.boss_race = (br == "bugs" or br == "cyborgs" or br == "illuminates" or br == "random") and br or "match"
+			if type(seg) == "string" and seg ~= "" then
+				local md, br = seg:match("^b=(%d+):([%w_]*)$")
+
+				if md then
+					out.boss_min_diff = tonumber(md)
+					out.boss_race = (br == "bugs" or br == "cyborgs" or br == "illuminates" or br == "random" or br == "all_mix" or br == "mix" or br == "planet_only") and br or "match"
+				else
+					local mr = seg:match("^mr=([%w_]+)$")
+
+					if mr and CMOD.MIX_RACE_SETS[mr] then
+						out.mix_races = mr
+					end
+				end
 			end
 		end
 
@@ -995,6 +1132,10 @@ do
 			end
 		end
 
+		if multi_on() and type(c.mix_races) == "string" and CMOD.MIX_RACE_SETS[c.mix_races] then
+			fields[#fields + 1] = "mr=" .. c.mix_races
+		end
+
 		return table.concat(fields, "|")
 	end
 
@@ -1013,12 +1154,16 @@ do
 
 		if not lobby or not ok_host then
 			G.inherit_on, G.inherit_play = false, nil
+			G.host_mix_races = nil
+			G.host_boss_on, G.host_boss_race, G.host_boss_min_diff = false, nil, nil
 			G.role, G.eff, G.host_state, G.host_raw, G.host_cmod_cards, G.host_cmod_code, G.host_vip_idx, G.host_jugg_idx, G.host_name, G.published, G.published_cmod_cards, G.published_cmod_code, G.published_vip_idx, G.published_jugg_idx = "none", nil, nil, nil, "", "", nil, nil, "", nil, nil, nil, nil, nil
 
 			return
 		end
 
 		if is_host then
+			G.host_mix_races = nil
+			G.host_boss_on, G.host_boss_race, G.host_boss_min_diff = false, nil, nil
 			G.role, G.eff, G.host_state, G.host_raw, G.host_cmod_hash, G.host_cmod_cards, G.host_cmod_code, G.host_vip_idx, G.host_jugg_idx, G.host_name = "host", nil, nil, nil, "", "", "", nil, nil, ""
 
 			-- 批次 0d：这一局中途换我当房主 → 沿用留着的老房主玩法；不是（回飞船 / 本来就是房主）→ 清掉
@@ -1163,14 +1308,24 @@ do
 			G.eff = NOTHING
 			G.frozen = nil
 			G.inherit_play = nil
-		elseif G.cfg.follow ~= false and parsed then
-			G.eff = parsed
-			G.inherit_play = parsed -- 批次 0d：留一份，换我当房主时这一局照它走
+			G.host_mix_races = nil
+			G.host_boss_on, G.host_boss_race, G.host_boss_min_diff = false, nil, nil
 		else
-			G.eff = NOTHING
-			-- 读不到房主的串（换房主那一下）时留着上一份；客机自己选了不跟随时不留
-			if G.cfg.follow == false then
-				G.inherit_play = nil
+			-- 客机无论是否勾选「跟随玩法」，只要房主开启了三族混编或 Boss 入侵，都必须预加载对应资源包防缺包闪退
+			G.host_mix_races = (type(parsed) == "table" and type(parsed.mix_races) == "string" and CMOD.MIX_RACE_SETS[parsed.mix_races]) and parsed.mix_races or nil
+			G.host_boss_on = type(parsed) == "table" and parsed.custom == true and type(parsed.events) == "table" and parsed.events.boss_invasion == true
+			G.host_boss_race = type(parsed) == "table" and parsed.boss_race or nil
+			G.host_boss_min_diff = type(parsed) == "table" and parsed.boss_min_diff or nil
+
+			if G.cfg.follow ~= false and parsed then
+				G.eff = parsed
+				G.inherit_play = parsed -- 批次 0d：留一份，换我当房主时这一局照它走
+			else
+				G.eff = NOTHING
+				-- 读不到房主的串（换房主那一下）时留着上一份；客机自己选了不跟随时不留
+				if G.cfg.follow == false then
+					G.inherit_play = nil
+				end
 			end
 		end
 	end
@@ -1533,9 +1688,141 @@ do
 			enemy_type = "illuminate_boss", label = "GREAT EYE" }
 	}
 	local BOSS_TYPES = { bug_boss = true, cyborg_boss = true, illuminate_boss = true }
+	local BOSS_TYPE_TO_RACE = { bug_boss = "bugs", cyborg_boss = "cyborgs", illuminate_boss = "illuminates" }
+
+	local function replay_boss_pkg(gl)
+		if type(gl) ~= "table" then
+			return nil
+		end
+
+		local mtype = gl.mission_type_name
+
+		if mtype == "boss" or mtype == "tutorial" then
+			return nil
+		end
+
+		local need = false
+		local race_opt = nil
+		local mix_opt = nil
+		local dict_races = {}
+		local cm = rawget(_G, "CustomModifiersMod")
+		local np = rawget(_G, "HellBoxNetPlayState")
+
+		-- 1) 录像头中的自定义修正参数（boss_on / boss_rush / garrison=boss / vip=boss / ECA spawn_boss）
+		if type(cm) == "table" then
+			if type(cm.replay_param_on) == "function" then
+				if cm.replay_param_on("boss_on") or cm.replay_param_on("boss_rush") then
+					need = true
+				end
+
+				if cm.replay_param_on("mix_race_on") and type(cm.replay_param) == "function" then
+					mix_opt = tostring(cm.replay_param("mix_races", "all"))
+				end
+
+				if not need and type(cm.replay_param) == "function" then
+					if tostring(cm.replay_param("garrison_mode", "off")) ~= "off"
+						and tostring(cm.replay_param("garrison_style", "mixed")) == "boss" then
+						need = true
+					elseif cm.replay_param_on("vip_mode")
+						and tostring(cm.replay_param("vip_on_death", "wipe")) == "boss" then
+						need = true
+					end
+				end
+			end
+
+			if type(cm.replay_param) == "function" then
+				local ro = cm.replay_param("boss_race", nil)
+
+				if type(ro) == "string" and ro ~= "" then
+					race_opt = ro
+				end
+			end
+		end
+
+		if type(np) == "table" then
+			local rc = np.replay_cmod
+
+			if not need and type(rc) == "table" and type(rc.rules) == "table" then
+				for i = 1, #rc.rules do
+					local r = rc.rules[i]
+
+					if type(r) == "table" and r.action == "spawn_boss" then
+						need = true
+						break
+					end
+				end
+			end
+
+			-- 2) 录像 Footer 字符串字典兜底：兼容旧玩法页 Boss 入侵、未记开关录像、以及三族 Boss 混出录像
+			local nrec = type(np.player) == "table" and np.player.nrec or nil
+			local dict = type(nrec) == "table" and nrec.dict or nil
+
+			if type(dict) == "table" then
+				for i = 1, #dict do
+					local s = dict[i]
+
+					if s == "entity_enemy_health_navmesh_mover_status__int20" or s == "rpc_on_boss_activated" then
+						need = true
+					elseif s == "characters/bug_boss/bug_boss" then
+						need = true
+						dict_races.bugs = true
+					elseif s == "characters/cyborg_boss/cyborg_boss" then
+						need = true
+						dict_races.cyborgs = true
+					elseif s == "characters/illuminate_boss/illuminate_boss" then
+						need = true
+						dict_races.illuminates = true
+					end
+				end
+			end
+		end
+
+		if not need then
+			return nil
+		end
+
+		local races = CMOD.resolve_boss_races(gl, race_opt, mix_opt)
+		local seen = {}
+		local entries = {}
+
+		for i = 1, #races do
+			local r = races[i]
+			local info = BOSS_INFO[r]
+
+			if info and info.pkg ~= gl.enemy_package_name and not seen[info.pkg] then
+				seen[info.pkg] = true
+				entries[#entries + 1] = { race = r, pkg = info.pkg }
+			end
+		end
+
+		for _, r in ipairs(CMOD.RACES) do
+			if dict_races[r] then
+				local info = BOSS_INFO[r]
+
+				if info and info.pkg ~= gl.enemy_package_name and not seen[info.pkg] then
+					seen[info.pkg] = true
+					entries[#entries + 1] = { race = r, pkg = info.pkg }
+				end
+			end
+		end
+
+		if #entries == 0 then
+			return nil
+		end
+
+		return entries[1].pkg, entries[1].race, true, true, entries
+	end
 
 	local function boss_invasion_pkg(gl)
-		if G.off or is_replaying() or type(gl) ~= "table" then
+		if type(gl) ~= "table" then
+			return nil
+		end
+
+		if is_replaying() then
+			return replay_boss_pkg(gl)
+		end
+
+		if G.off then
 			return nil
 		end
 
@@ -1546,7 +1833,8 @@ do
 			need_cmod, on_demand = CMOD.needs_boss_pkg()
 		end
 
-		local want = (c.custom == true and type(c.events) == "table" and c.events.boss_invasion == true) or need_cmod
+		local guest_boss = (G.role == "guest" and G.host_boss_on == true)
+		local want = (c.custom == true and type(c.events) == "table" and c.events.boss_invasion == true) or need_cmod or guest_boss
 
 		if not want then
 			return nil
@@ -1564,7 +1852,9 @@ do
 		end
 
 		local diff = tonumber(gl.difficulty) or 0
-		local min_diff = tonumber(c.boss_min_diff) or BOSS_MIN_DIFF
+		local min_diff = (G.role == "guest" and tonumber(G.host_boss_min_diff)) or tonumber(c.boss_min_diff) or BOSS_MIN_DIFF
+		local race_opt = (G.role == "guest" and G.host_boss_race) or c.boss_race or nil
+		local mix_opt = (G.role == "guest" and G.host_mix_races) or c.mix_races or nil
 
 		if G.role ~= "guest" then
 			local cm = rawget(_G, "CustomModifiersMod")
@@ -1575,20 +1865,39 @@ do
 			elseif on_demand and not (G.cfg.custom == true and type(G.cfg.events) == "table" and G.cfg.events.boss_invasion == true) then
 				min_diff = 1
 			end
+
+			if type(bp) == "table" and type(bp.race) == "string" and bp.race ~= "" then
+				race_opt = bp.race
+			end
+
+			if not mix_opt then
+				mix_opt = CMOD.needs_mix_races()
+			end
 		end
 
 		if diff < min_diff then
 			return nil
 		end
 
-		local race = CMOD.resolve_boss_race(gl, c.boss_race)
-		local info = BOSS_INFO[race]
+		local races = CMOD.resolve_boss_races(gl, race_opt, mix_opt)
+		local seen = {}
+		local entries = {}
 
-		if not info or info.pkg == gl.enemy_package_name then
+		for i = 1, #races do
+			local r = races[i]
+			local info = BOSS_INFO[r]
+
+			if info and info.pkg ~= gl.enemy_package_name and not seen[info.pkg] then
+				seen[info.pkg] = true
+				entries[#entries + 1] = { race = r, pkg = info.pkg }
+			end
+		end
+
+		if #entries == 0 then
 			return nil
 		end
 
-		return info.pkg, race, (c.boss_on_demand == true)
+		return entries[1].pkg, entries[1].race, (c.boss_on_demand == true), false, entries
 	end
 
 	local function unload_boss_pkg(gl)
@@ -1596,24 +1905,241 @@ do
 			return
 		end
 
+		local pkgs = rawget(gl, "_hb_boss_pkgs")
 		local pkg = rawget(gl, "_hb_boss_pkg")
 
-		if not pkg then
+		if not pkg and (type(pkgs) ~= "table" or #pkgs == 0) then
 			return
 		end
 
 		rawset(gl, "_hb_boss_pkg", nil)
+		rawset(gl, "_hb_boss_pkgs", nil)
 		rawset(gl, "_hb_boss_race", nil)
 		rawset(gl, "_hb_boss_invasion", nil)
 		rawset(gl, "_hb_boss_ondemand", nil)
 
 		local pm = rawget(_G, "Boot") and Boot.package_manager
+		local seen = {}
 
-		if type(pm) == "table" and type(pm.unload_package) == "function" then
-			pcall(pm.unload_package, pm, pkg)
+		if type(pkgs) == "table" and #pkgs > 0 then
+			for i = 1, #pkgs do
+				local it = pkgs[i]
+				local p = type(it) == "table" and it.pkg or nil
+
+				if p and not seen[p] then
+					seen[p] = true
+					if type(pm) == "table" and type(pm.unload_package) == "function" then
+						pcall(pm.unload_package, pm, p)
+					end
+					log("boss_invasion: unload " .. tostring(p))
+				end
+			end
+		elseif pkg then
+			if type(pm) == "table" and type(pm.unload_package) == "function" then
+				pcall(pm.unload_package, pm, pkg)
+			end
+			log("boss_invasion: unload " .. tostring(pkg))
+		end
+	end
+
+	-- 三族怪物混编跨阵营资源包（单人/多人拓展房主/客机/回放统一预加载与卸载）
+	function CMOD.replay_mix_pkgs(gl)
+		if type(gl) ~= "table" then
+			return nil
 		end
 
-		log("boss_invasion: unload " .. tostring(pkg))
+		local mtype = gl.mission_type_name
+
+		if mtype == "boss" or mtype == "tutorial" then
+			return nil
+		end
+
+		local home = gl.enemy
+		local seen = {}
+		local out = {}
+		local cm = rawget(_G, "CustomModifiersMod")
+
+		if type(cm) == "table" and type(cm.replay_param_on) == "function" and cm.replay_param_on("mix_race_on") then
+			local opt = type(cm.replay_param) == "function" and tostring(cm.replay_param("mix_races", "all")) or "all"
+			local extra = CMOD.resolve_mix_races(home, opt)
+
+			for i = 1, #extra do
+				local r = extra[i]
+				local pkg = CMOD.RACE_PKGS[r]
+
+				if pkg and pkg ~= gl.enemy_package_name and not seen[pkg] then
+					seen[pkg] = true
+					out[#out + 1] = { race = r, pkg = pkg }
+				end
+			end
+		end
+
+		-- 回放 Footer 字典兜底：扫描非本族普通怪物单位路径，防录像头缺失 cmod 时缺包闪退
+		local np = rawget(_G, "HellBoxNetPlayState")
+		local nrec = type(np) == "table" and type(np.player) == "table" and np.player.nrec or nil
+		local dict = type(nrec) == "table" and nrec.dict or nil
+
+		if type(dict) == "table" then
+			for i = 1, #dict do
+				local s = dict[i]
+
+				if type(s) == "string" and s:sub(1, 11) == "characters/" and not s:find("_boss", 1, true) then
+					local r = nil
+
+					if s:sub(1, 15) == "characters/bug_" then
+						r = "bugs"
+					elseif s:sub(1, 18) == "characters/cyborg_" then
+						r = "cyborgs"
+					elseif s:sub(1, 22) == "characters/illuminate_" then
+						r = "illuminates"
+					end
+
+					if r and r ~= home then
+						local pkg = CMOD.RACE_PKGS[r]
+
+						if pkg and pkg ~= gl.enemy_package_name and not seen[pkg] then
+							seen[pkg] = true
+							out[#out + 1] = { race = r, pkg = pkg }
+						end
+					end
+				end
+			end
+		end
+
+		return #out > 0 and out or nil
+	end
+
+	function CMOD.mix_race_pkgs(gl)
+		if type(gl) ~= "table" then
+			return nil, false
+		end
+
+		if is_replaying() then
+			return CMOD.replay_mix_pkgs(gl), true
+		end
+
+		if G.off then
+			return nil, false
+		end
+
+		local mtype = gl.mission_type_name
+
+		if mtype == "boss" or mtype == "tutorial" then
+			return nil, false
+		end
+
+		local opt = nil
+
+		if G.role == "guest" then
+			opt = G.host_mix_races
+			if not opt then
+				local c = live()
+
+				if type(c) == "table" and type(c.mix_races) == "string" and CMOD.MIX_RACE_SETS[c.mix_races] then
+					opt = c.mix_races
+				end
+			end
+		else
+			if not CMOD.boss_host_ok() then
+				return nil, false
+			end
+
+			opt = CMOD.needs_mix_races()
+			if not opt then
+				local c = live()
+
+				if type(c) == "table" and type(c.mix_races) == "string" and CMOD.MIX_RACE_SETS[c.mix_races] then
+					opt = c.mix_races
+				end
+			end
+		end
+
+		if not opt then
+			return nil, false
+		end
+
+		local extra = CMOD.resolve_mix_races(gl.enemy, opt)
+		local out = {}
+
+		for i = 1, #extra do
+			local r = extra[i]
+			local pkg = CMOD.RACE_PKGS[r]
+
+			if pkg and pkg ~= gl.enemy_package_name then
+				out[#out + 1] = { race = r, pkg = pkg }
+			end
+		end
+
+		return (#out > 0 and out or nil), false
+	end
+
+	function CMOD.unload_mix_pkgs(gl)
+		if type(gl) ~= "table" then
+			return
+		end
+
+		local pkgs = rawget(gl, "_hb_mix_pkgs")
+
+		if type(pkgs) ~= "table" or #pkgs == 0 then
+			return
+		end
+
+		rawset(gl, "_hb_mix_pkgs", nil)
+		rawset(gl, "_hb_mix_races", nil)
+
+		local pm = rawget(_G, "Boot") and Boot.package_manager
+
+		for i = 1, #pkgs do
+			local it = pkgs[i]
+			local pkg = type(it) == "table" and it.pkg or nil
+
+			if pkg then
+				if type(pm) == "table" and type(pm.unload_package) == "function" then
+					pcall(pm.unload_package, pm, pkg)
+				end
+
+				log("mix_race: unload " .. tostring(pkg))
+			end
+		end
+	end
+
+	function G.mix_host_ok()
+		return CMOD.boss_host_ok()
+	end
+
+	function G.online_mix_races(gl)
+		if type(gl) ~= "table" then
+			return nil
+		end
+
+		local pkgs = rawget(gl, "_hb_mix_pkgs")
+
+		if type(pkgs) ~= "table" or #pkgs == 0 then
+			return nil
+		end
+
+		local pm = rawget(_G, "Boot") and Boot.package_manager
+		local out = {}
+
+		for i = 1, #pkgs do
+			local it = pkgs[i]
+
+			if type(it) == "table" and it.race and it.pkg then
+				local online = true
+
+				if type(pm) == "table" and type(pm.is_package_online) == "function" then
+					local ok, yes = pcall(pm.is_package_online, pm, it.pkg)
+
+					online = ok and yes == true
+				end
+
+				if online then
+					out[#out + 1] = it.race
+				end
+			end
+		end
+
+		return #out > 0 and out or nil
 	end
 
 	local function wrap_boss_level(cls)
@@ -1630,16 +2156,64 @@ do
 				pcall(function()
 					pcall(G.refresh_role)
 
-					local pkg, brace, on_demand = boss_invasion_pkg(self)
+					local pkg, brace, on_demand, replay_only, bentries = boss_invasion_pkg(self)
 					local pm = rawget(_G, "Boot") and Boot.package_manager
+					local boss_seen = {}
 
-					if pkg and type(pm) == "table" and type(pm.load_package) == "function" then
-						pm:load_package(pkg, sync)
-						rawset(self, "_hb_boss_pkg", pkg)
-						rawset(self, "_hb_boss_race", brace)
-						rawset(self, "_hb_boss_invasion", true)
-						rawset(self, "_hb_boss_ondemand", on_demand and true or nil)
-						log(string.format("boss_invasion: load %s (race=%s, N%s, %s)", pkg, tostring(brace), tostring(self.difficulty), tostring(G.role or "?")))
+					if type(pm) == "table" and type(pm.load_package) == "function" then
+						local blist = (type(bentries) == "table" and #bentries > 0) and bentries or (pkg and { { race = brace, pkg = pkg } } or nil)
+
+						if type(blist) == "table" and #blist > 0 then
+							local loaded_boss = {}
+
+							for i = 1, #blist do
+								local it = blist[i]
+
+								if type(it) == "table" and it.pkg and it.pkg ~= self.enemy_package_name and not boss_seen[it.pkg] then
+									boss_seen[it.pkg] = true
+									pm:load_package(it.pkg, sync)
+									loaded_boss[#loaded_boss + 1] = { race = it.race, pkg = it.pkg }
+									log(string.format("boss_invasion: load %s (race=%s, N%s, %s)", it.pkg, tostring(it.race), tostring(self.difficulty), replay_only and "replay" or tostring(G.role or "?")))
+								end
+							end
+
+							if #loaded_boss > 0 then
+								rawset(self, "_hb_boss_pkgs", loaded_boss)
+								rawset(self, "_hb_boss_pkg", loaded_boss[1].pkg)
+								rawset(self, "_hb_boss_race", loaded_boss[1].race)
+								if not replay_only then
+									rawset(self, "_hb_boss_invasion", true)
+									rawset(self, "_hb_boss_ondemand", on_demand and true or nil)
+								end
+							end
+						end
+					end
+
+					local mpkgs, mreplay = CMOD.mix_race_pkgs(self)
+
+					if type(mpkgs) == "table" and #mpkgs > 0 and type(pm) == "table" and type(pm.load_package) == "function" then
+						local loaded_list = {}
+						local race_map = {}
+
+						if type(self.enemy) == "string" then
+							race_map[self.enemy] = true
+						end
+
+						for i = 1, #mpkgs do
+							local it = mpkgs[i]
+
+							if type(it) == "table" and it.pkg and it.pkg ~= self.enemy_package_name and not boss_seen[it.pkg] then
+								pm:load_package(it.pkg, sync)
+								loaded_list[#loaded_list + 1] = it
+								race_map[it.race] = true
+								log(string.format("mix_race: load %s (race=%s, home=%s, N%s, %s)", it.pkg, tostring(it.race), tostring(self.enemy), tostring(self.difficulty), mreplay and "replay" or tostring(G.role or "?")))
+							end
+						end
+
+						if #loaded_list > 0 then
+							rawset(self, "_hb_mix_pkgs", loaded_list)
+							rawset(self, "_hb_mix_races", race_map)
+						end
 					end
 				end)
 
@@ -1657,13 +2231,37 @@ do
 					return false
 				end
 
-				local pkg = rawget(self, "_hb_boss_pkg")
+				local pm = rawget(_G, "Boot") and Boot.package_manager
+				local has_online = type(pm) == "table" and type(pm.is_package_online) == "function"
+				local bpkgs = rawget(self, "_hb_boss_pkgs")
 
-				if pkg then
-					local pm = rawget(_G, "Boot") and Boot.package_manager
+				if type(bpkgs) == "table" and #bpkgs > 0 then
+					if has_online then
+						for i = 1, #bpkgs do
+							local it = bpkgs[i]
 
-					if type(pm) == "table" and type(pm.is_package_online) == "function" then
-						return pm:is_package_online(pkg)
+							if type(it) == "table" and it.pkg and not pm:is_package_online(it.pkg) then
+								return false
+							end
+						end
+					end
+				else
+					local pkg = rawget(self, "_hb_boss_pkg")
+
+					if pkg and has_online and not pm:is_package_online(pkg) then
+						return false
+					end
+				end
+
+				local mpkgs = rawget(self, "_hb_mix_pkgs")
+
+				if type(mpkgs) == "table" and has_online then
+					for i = 1, #mpkgs do
+						local it = mpkgs[i]
+
+						if type(it) == "table" and it.pkg and not pm:is_package_online(it.pkg) then
+							return false
+						end
 					end
 				end
 
@@ -1676,16 +2274,51 @@ do
 		if type(orig_size) == "function" then
 			cls.get_package_size_in_bytes = function(self, ...)
 				local total = orig_size(self, ...)
-				local pkg = rawget(self, "_hb_boss_pkg")
 
-				if pkg and type(total) == "number" then
+				if type(total) == "number" then
 					local pm = rawget(_G, "Boot") and Boot.package_manager
 
 					if type(pm) == "table" and type(pm.get_size_in_bytes) == "function" then
-						local ok, extra = pcall(pm.get_size_in_bytes, pm, pkg)
+						local bpkgs = rawget(self, "_hb_boss_pkgs")
 
-						if ok and type(extra) == "number" then
-							total = total + extra
+						if type(bpkgs) == "table" and #bpkgs > 0 then
+							for i = 1, #bpkgs do
+								local it = bpkgs[i]
+
+								if type(it) == "table" and it.pkg then
+									local ok, extra = pcall(pm.get_size_in_bytes, pm, it.pkg)
+
+									if ok and type(extra) == "number" then
+										total = total + extra
+									end
+								end
+							end
+						else
+							local pkg = rawget(self, "_hb_boss_pkg")
+
+							if pkg then
+								local ok, extra = pcall(pm.get_size_in_bytes, pm, pkg)
+
+								if ok and type(extra) == "number" then
+									total = total + extra
+								end
+							end
+						end
+
+						local mpkgs = rawget(self, "_hb_mix_pkgs")
+
+						if type(mpkgs) == "table" then
+							for i = 1, #mpkgs do
+								local it = mpkgs[i]
+
+								if type(it) == "table" and it.pkg then
+									local ok, extra = pcall(pm.get_size_in_bytes, pm, it.pkg)
+
+									if ok and type(extra) == "number" then
+										total = total + extra
+									end
+								end
+							end
 						end
 					end
 				end
@@ -1699,16 +2332,51 @@ do
 		if type(orig_loaded) == "function" then
 			cls.get_package_loaded_bytes = function(self, ...)
 				local total = orig_loaded(self, ...)
-				local pkg = rawget(self, "_hb_boss_pkg")
 
-				if pkg and type(total) == "number" then
+				if type(total) == "number" then
 					local pm = rawget(_G, "Boot") and Boot.package_manager
 
 					if type(pm) == "table" and type(pm.get_loaded_bytes) == "function" then
-						local ok, extra = pcall(pm.get_loaded_bytes, pm, pkg)
+						local bpkgs = rawget(self, "_hb_boss_pkgs")
 
-						if ok and type(extra) == "number" then
-							total = total + extra
+						if type(bpkgs) == "table" and #bpkgs > 0 then
+							for i = 1, #bpkgs do
+								local it = bpkgs[i]
+
+								if type(it) == "table" and it.pkg then
+									local ok, extra = pcall(pm.get_loaded_bytes, pm, it.pkg)
+
+									if ok and type(extra) == "number" then
+										total = total + extra
+									end
+								end
+							end
+						else
+							local pkg = rawget(self, "_hb_boss_pkg")
+
+							if pkg then
+								local ok, extra = pcall(pm.get_loaded_bytes, pm, pkg)
+
+								if ok and type(extra) == "number" then
+									total = total + extra
+								end
+							end
+						end
+
+						local mpkgs = rawget(self, "_hb_mix_pkgs")
+
+						if type(mpkgs) == "table" then
+							for i = 1, #mpkgs do
+								local it = mpkgs[i]
+
+								if type(it) == "table" and it.pkg then
+									local ok, extra = pcall(pm.get_loaded_bytes, pm, it.pkg)
+
+									if ok and type(extra) == "number" then
+										total = total + extra
+									end
+								end
+							end
 						end
 					end
 				end
@@ -1722,6 +2390,7 @@ do
 		if type(orig_rel) == "function" then
 			cls.release_enemy_package = function(self, ...)
 				pcall(unload_boss_pkg, self)
+				pcall(CMOD.unload_mix_pkgs, self)
 
 				return orig_rel(self, ...)
 			end
@@ -1732,6 +2401,7 @@ do
 		if type(orig_unload) == "function" then
 			cls.unload_resources = function(self, ...)
 				pcall(unload_boss_pkg, self)
+				pcall(CMOD.unload_mix_pkgs, self)
 
 				return orig_unload(self, ...)
 			end
@@ -1842,8 +2512,101 @@ do
 		return nil
 	end
 
+	function CMOD.pick_next_boss(bs)
+		if type(bs) ~= "table" then
+			return nil, nil
+		end
+
+		local entries = bs.boss_entries
+
+		if type(entries) ~= "table" or #entries <= 1 then
+			return bs.enemy, bs.pkg
+		end
+
+		local pm = rawget(_G, "Boot") and Boot.package_manager
+		local has_online = type(pm) == "table" and type(pm.is_package_online) == "function"
+		local online = {}
+
+		for i = 1, #entries do
+			local it = entries[i]
+
+			if type(it) == "table" and it.race and BOSS_INFO[it.race] then
+				local ok_on = true
+
+				if has_online and it.pkg then
+					local ok, yes = pcall(pm.is_package_online, pm, it.pkg)
+
+					ok_on = ok and yes == true
+				end
+
+				if ok_on then
+					online[#online + 1] = it
+				end
+			end
+		end
+
+		if #online == 0 then
+			return nil, nil
+		end
+
+		if #online == 1 then
+			bs.last_boss_race = online[1].race
+			return online[1].race, online[1].pkg
+		end
+
+		local bag = bs.boss_bag
+
+		if type(bag) ~= "table" then
+			bag = {}
+			bs.boss_bag = bag
+		end
+
+		-- 从洗牌袋里优先抽取仍在线的条目；袋空时按 Fisher-Yates 重洗，并避免与上一只 Boss 连续撞车
+		while #bag > 0 do
+			local pick = table.remove(bag)
+
+			if type(pick) == "table" and pick.race and BOSS_INFO[pick.race] then
+				local ok_on = true
+
+				if has_online and pick.pkg then
+					local ok, yes = pcall(pm.is_package_online, pm, pick.pkg)
+
+					ok_on = ok and yes == true
+				end
+
+				if ok_on then
+					bs.last_boss_race = pick.race
+					return pick.race, pick.pkg
+				end
+			end
+		end
+
+		for i = 1, #online do
+			bag[i] = online[i]
+		end
+
+		for i = #bag, 2, -1 do
+			local j = math.random(i)
+
+			bag[i], bag[j] = bag[j], bag[i]
+		end
+
+		-- table.remove 从末尾弹出；若末尾恰好和上一只同阵营，把它换到开头确保无缝轮换
+		if bs.last_boss_race and #bag > 1 and bag[#bag].race == bs.last_boss_race then
+			bag[1], bag[#bag] = bag[#bag], bag[1]
+		end
+
+		local pick = table.remove(bag)
+
+		bs.last_boss_race = pick.race
+		return pick.race, pick.pkg
+	end
+
+	G.pick_next_boss = CMOD.pick_next_boss
+
 	local function spawn_invaded_boss(state, bs)
-		local info = BOSS_INFO[bs.enemy]
+		local spawn_race, spawn_pkg = CMOD.pick_next_boss(bs)
+		local info = spawn_race and BOSS_INFO[spawn_race] or nil
 
 		if not info or not state.entity_spawner or type(state.entity_spawner.spawn_entity) ~= "function" then
 			return false
@@ -1851,8 +2614,8 @@ do
 
 		local pm = rawget(_G, "Boot") and Boot.package_manager
 
-		if type(pm) == "table" and type(pm.is_package_online) == "function" and bs.pkg then
-			local ok_on, online = pcall(pm.is_package_online, pm, bs.pkg)
+		if type(pm) == "table" and type(pm.is_package_online) == "function" and spawn_pkg then
+			local ok_on, online = pcall(pm.is_package_online, pm, spawn_pkg)
 
 			if not (ok_on and online) then
 				return false
@@ -1879,7 +2642,7 @@ do
 		local rot = (Vector3.length(dir_v) > 0.01) and Quaternion.look(Vector3.normalize(dir_v), Vector3.up())
 			or Quaternion.identity()
 		local bset = rawget(_G, "BossSettings")
-		local binfo = type(bset) == "table" and type(bset.boss_spawn_info) == "table" and bset.boss_spawn_info[bs.enemy]
+		local binfo = type(bset) == "table" and type(bset.boss_spawn_info) == "table" and bset.boss_spawn_info[spawn_race]
 		local unit_path = (type(binfo) == "table" and binfo.unit_path) or info.unit
 
 		-- 不调用 encounter_manager:add_migrated_enemy：普通高难关常满怪，原版 add_migrated_enemy 超上限时会直接秒杀新怪
@@ -1916,7 +2679,7 @@ do
 		end
 
 		bs.spawned = bs.spawned + 1
-		log(string.format("boss_invasion: spawned #%d %s (%s) hp_mult=%.2f at kills=%d", bs.spawned, bs.enemy, unit_path, hp_mult, bs.kills))
+		log(string.format("boss_invasion: spawned #%d %s (%s) hp_mult=%.2f at kills=%d", bs.spawned, tostring(spawn_race), unit_path, hp_mult, bs.kills))
 
 		return true
 	end
@@ -2130,6 +2893,47 @@ do
 		end
 	end
 
+	local function localized_boss_name(race, seed, home_race, home_name)
+		if race and race == home_race and type(home_name) == "string" and home_name ~= "" then
+			return home_name
+		end
+
+		local bset = rawget(_G, "BossSettings")
+		local lm = rawget(_G, "LocalizationManager")
+
+		if race and type(bset) == "table" and type(lm) == "table" and type(lm.string) == "function" then
+			local prefs = type(bset.boss_prefix_names) == "table" and bset.boss_prefix_names[race]
+			local suffs = type(bset.boss_suffix_names) == "table" and bset.boss_suffix_names[race]
+
+			if type(prefs) == "table" and #prefs > 0 and type(suffs) == "table" and #suffs > 0 then
+				local salt = (race == "bugs" and 101) or (race == "cyborgs" and 202) or 303
+				local s = math.abs(math.floor(tonumber(seed) or 1))
+				local pk = prefs[((s + salt) % #prefs) + 1]
+				local sk = suffs[((math.floor(s / 7) + salt) % #suffs) + 1]
+				local ok_p, pref = pcall(lm.string, lm, pk)
+				local ok_s, suff = pcall(lm.string, lm, sk)
+
+				if ok_p and ok_s and type(pref) == "string" and type(suff) == "string" and pref ~= "" and suff ~= "" and pref ~= pk and suff ~= sk then
+					if type(lm.string_format) == "function" then
+						local ok_f, fmt = pcall(lm.string_format, lm, "boss_name_format", "#BOSS_PREFIX", pref, "#BOSS_SUFFIX", suff)
+
+						if ok_f and type(fmt) == "string" and fmt ~= "" and fmt ~= "boss_name_format" then
+							return fmt
+						end
+					end
+
+					return pref .. " " .. suff
+				end
+			end
+		end
+
+		local info = race and BOSS_INFO[race]
+
+		return (info and info.label) or "BOSS"
+	end
+
+	G.localized_boss_name = localized_boss_name
+
 	local function boss_draw_hud(state, bs, hd_gui, dt)
 		if G.off or not state or not state.entity_manager or not state.hud then
 			return
@@ -2161,7 +2965,16 @@ do
 		end
 
 		local info = BOSS_INFO[bs.enemy]
-		local base_name = bs.boss_name or (info and info.label) or "BOSS"
+		local base_name = (bs.boss_names and bs.boss_names[bs.enemy]) or bs.boss_name or (info and info.label) or "BOSS"
+		local type_counts = {}
+
+		for i = 1, #bosses do
+			local et = bosses[i].et
+
+			type_counts[et] = (type_counts[et] or 0) + 1
+		end
+
+		local type_seen = {}
 		local scale_user = hd_gui.ui_scale_user or 1
 		local w = hd_gui.design_resolution and hd_gui.design_resolution.width or 1280
 		local h = hd_gui.design_resolution and hd_gui.design_resolution.height or 720
@@ -2182,7 +2995,14 @@ do
 
 			local y = (h - 60 - (i - 1) * 44) / scale_user
 			local pos = Vector2(w * 0.5, y)
-			local label = #bosses > 1 and string.format("%s #%d", base_name, i) or base_name
+			local r = BOSS_TYPE_TO_RACE[item.et]
+			local item_name = (r and bs.boss_names and bs.boss_names[r])
+				or (r and localized_boss_name(r, bs.gl and bs.gl.seed, bs.gl and bs.gl.enemy, bs.boss_name))
+				or base_name
+
+			type_seen[item.et] = (type_seen[item.et] or 0) + 1
+
+			local label = (type_counts[item.et] or 0) > 1 and string.format("%s #%d", item_name, type_seen[item.et]) or item_name
 
 			if i == max_bars and #bosses > max_bars then
 				label = string.format("%s (+%d)", label, #bosses - max_bars)
@@ -2328,7 +3148,7 @@ do
 	local function boss_update(state, dt)
 		local gl = type(state) == "table" and state.generated_level or nil
 
-		if G.off or type(gl) ~= "table" or not rawget(gl, "_hb_boss_invasion") then
+		if G.off or is_replaying() or type(gl) ~= "table" or not rawget(gl, "_hb_boss_invasion") then
 			if G.boss then
 				boss_reset()
 			end
@@ -2357,11 +3177,21 @@ do
 			local kill_step = (type(bp) == "table" and type(bp.kills) == "number" and bp.kills >= 10) and bp.kills or BOSS_KILL_STEP
 			local brace = rawget(gl, "_hb_boss_race") or gl.enemy
 
+			local boss_names = {
+				bugs = localized_boss_name("bugs", gl.seed, gl.enemy, bname),
+				cyborgs = localized_boss_name("cyborgs", gl.seed, gl.enemy, bname),
+				illuminates = localized_boss_name("illuminates", gl.seed, gl.enemy, bname)
+			}
+
 			bs = {
 				gl = gl,
 				enemy = brace,
 				pkg = rawget(gl, "_hb_boss_pkg"),
-				boss_name = bname,
+				boss_entries = rawget(gl, "_hb_boss_pkgs"),
+				boss_bag = {},
+				last_boss_race = nil,
+				boss_name = boss_names[brace] or bname,
+				boss_names = boss_names,
 				kills = 0,
 				next_kill = kill_step,
 				kill_step = kill_step,
@@ -3015,6 +3845,10 @@ do
 				return
 			end
 
+			if not weapon or (type(Unit) == "table" and type(Unit.alive) == "function" and not Unit.alive(weapon)) then
+				return
+			end
+
 			local cfg = lsm:get_settings_by_unit(weapon)
 
 			if type(cfg) ~= "table" or cfg.pickup_info then
@@ -3610,7 +4444,17 @@ do
 	end
 
 	local function tick()
-		pcall(read_cfg)
+		-- 2026-12-10 性能：tick 每 0.5 秒一次，play.txt 改为每秒读一次（隔一次 tick 读），且错峰：
+		-- 这一帧 IO 名额被别的模块占了就下一次 tick 再读（HellBoxFrame.io_claim，hellbox_alive.lua）
+		G.cfg_tick = (G.cfg_tick or 0) + 1
+		if G.cfg_tick == 1 or G.cfg_tick % 2 == 1 then
+			local F = rawget(_G, "HellBoxFrame")
+			if G.cfg_tick == 1 or not (type(F) == "table" and type(F.io_claim) == "function") or F.io_claim() then
+				pcall(read_cfg)
+			else
+				G.cfg_tick = G.cfg_tick - 1 -- 没拿到名额：下一次 tick 仍算「该读」
+			end
+		end
 		pcall(install)
 
 		-- 2026-11-25：HellBox 开没开着（hellbox_alive.lua）；2026-12-04（批次 0b）：房主房里有普通玩家时同样按原版暂停

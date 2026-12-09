@@ -7,10 +7,10 @@
 --   3. perk_strong_arm        有力的臂膀：保留远投 + 近战伤害+50 + 受击判定增至2个目标（最多一次打两个）
 --   4. perk_precision_call_in 精准呼叫：呼叫时间降低50% + 有冷却的蓝色战备选1个局内给2个且各自独立计算冷却，但被复制战备的冷却时间延长至125%
 --   5. perk_reload_master     装填大师（新）：出生与自己呼叫的战备武器落地直接满备弹；背负补给包时可为所有机甲双臂武器（独立计费、优先补弹药比例最少的一臂，每臂消耗1格补给）及载具机枪/机炮/HAV主炮补弹
---   6. perk_driver_license    机动车驾驶证（新）：驾驶载具/机甲时，启动与停止加速度+100%，所有载具移动速度+50%，且所驾驶载具/机甲受到伤害减免20%
+--   6. perk_driver_license    机动车驾驶证（新）：所有载具/机甲战备使用次数×2（如1辆→2辆；原版0冷却载具同步补加防连拍冷却：机甲/装甲车180s、摩托车90s）；驾驶载具/机甲时，启动与停止加速度+100%，所有载具移动速度+50%，且所驾驶载具/机甲受到伤害减免20%
 --   7. perk_mysterious        静默协议（新）：脱战8s进入烟雾级隐身，踏入烟雾手雷/烟雾弹幕生效烟雾区立即进入隐身（每团烟雾限触发1次）；距敌军身体/车体碰撞边缘2米内持续3s才被发现；仅开枪/丢出战备球/扶人/受击/乘载具破隐（消音「忍者」改为5s内造成伤害超过3s破隐）；破隐前1.5s武器伤害+100%；HUD战备栏旁显示同款CD小贴图
 --   8. perk_fortress_core     阵地核心（新）：所有有限次数的绿色防御战备使用次数×2（冷却时间正常）；位于自己已部署绿色战备或进行中的守卫/升旗/保护火箭/保护有血量阵地任务目标（不含人质护送）30m内时，自身伤害/防御/移速+5%，对应绿色防御塔伤害/防御/范围+25%（A/RX-34轨道炮炮台额外获得反重甲，非防御塔绿战备仅伤害+25%）；不在30m内则自身伤害/防御/移速-10%，30m外己方防御塔保持原本属性不削减
---   9. perk_scavenger         拾荒者（新）：常规地图初始个人全属性伤害85%，每拾取1个样本增加3.5%伤害（无上限）与1%移速（移速上限+15%），并自动回复1格弹药与1颗手雷；无样本地图（报复打击/首领战/无样本自定义图）固定为110%伤害与+5%移速
+--   9. perk_scavenger         拾荒者（新）：常规地图初始全属性（伤害/血量/防御/战备冷却效率/移速）85%起手，每拾取1个样本+3%伤害/血量/防御/冷却效率与+1.5%移速（全部无上限，并自动回复1格弹药与1颗手雷）；无样本地图（报复打击/首领战/无样本自定义图）固定全属性110%与105%移速
 --  10. perk_orbital_authority 轨道火力权限（新）：所有红色进攻战备伤害+25%、爆炸半径+15%
 do
 	local BP = BetterPerks or {}
@@ -449,7 +449,11 @@ do
 			end
 		end
 
-		-- 若有有效激光标记目标，让射程内的我方绿色炮台优先锁定
+		-- 若有有效激光标记目标，让射程内的我方绿色炮台优先锁定（没有标记时不建表，直接返回）
+		if next(laser_marked) == nil then
+			return
+		end
+
 		local targets = {}
 
 		for _, rec in pairs(laser_marked) do
@@ -1061,6 +1065,11 @@ do
 							duplicate_blue_cd_stratagems(unit, gs, self)
 						elseif pk == "perk_fortress_core" and type(BP.apply_fortress_unlimited_turrets) == "function" then
 							BP.apply_fortress_unlimited_turrets(unit, gs, self)
+						elseif pk == "perk_driver_license" and type(BP.apply_driver_vehicle_2x) == "function" then
+							BP.apply_driver_vehicle_2x(unit, gs, self)
+						elseif pk == "perk_scavenger" and type(BP.apply_scavenger_cd) == "function" then
+							BP.scav_active_units[unit] = true
+							BP.apply_scavenger_cd(unit, gs)
 						end
 					end)
 				end
@@ -1072,13 +1081,17 @@ do
 
 		-- 4C) 兜底校验 throw_stratagem：
 		--     - 精准呼叫：确保受复制的蓝战备实际写入 125% 冷却并同步客机
-		--     - 阵地核心：确保防御塔类战备不限使用次数且保持正常冷却时间
+		--     - 阵地核心：确保有限绿战备使用次数×2 且保持正常冷却时间
+		--     - 机动车驾驶证：确保载具/机甲战备使用次数×2
+		--     - 拾荒者：确保扔球前已套用当前样本数对应的战备冷却倍率
 		if type(ic) == "table" and type(ic.command_master) == "function" and not rawget(ic, "_hb_bp_prec_cd") then
 			local orig_cm = ic.command_master
 
 			ic.command_master = function(self, unit, ctx, command_name, data, ...)
 				local pre_zero = nil
+				local pre_dl_uses = nil
 				local is_fortress_throw = false
+				local is_driver_throw = false
 				local inv = type(ctx) == "table" and ctx.state
 
 				if active() and command_name == "throw_stratagem" and not self.infinite_ammo
@@ -1101,6 +1114,25 @@ do
 						if type(BP.apply_fortress_unlimited_turrets) == "function" then
 							pcall(BP.apply_fortress_unlimited_turrets, unit, gs, self)
 						end
+					elseif pk == "perk_driver_license" then
+						is_driver_throw = true
+
+						if type(BP.apply_driver_vehicle_2x) == "function" then
+							pcall(BP.apply_driver_vehicle_2x, unit, gs, self)
+						end
+
+						pre_dl_uses = {}
+
+						for i, entry in ipairs(inv.stratagems) do
+							if type(entry) == "table" and entry.id == data and type(entry.loadout_info) == "table"
+									and entry.loadout_info._hb_dl_2x == true then
+								pre_dl_uses[i] = tonumber(entry.uses_left) or 0
+							end
+						end
+					elseif pk == "perk_scavenger" then
+						if type(BP.apply_scavenger_cd) == "function" then
+							pcall(BP.apply_scavenger_cd, unit, gs)
+						end
 					end
 				end
 
@@ -1108,6 +1140,45 @@ do
 
 				if is_fortress_throw and type(BP.apply_fortress_unlimited_turrets) == "function" then
 					pcall(BP.apply_fortress_unlimited_turrets, unit, game_state(), self)
+				elseif is_driver_throw then
+					if type(BP.apply_driver_vehicle_2x) == "function" then
+						pcall(BP.apply_driver_vehicle_2x, unit, game_state(), self)
+					end
+
+					-- 机动车驾驶证载具防连拍冷却：原版载具 LoadoutSettings.cooldown_time=0，
+					-- 扔出第 1 辆后还有剩余次数且原版未写入冷却时，按槽位补加冷却（机甲/装甲车 180s、摩托 90s）× 全局冷却倍率并同步客机
+					if pre_dl_uses and type(inv) == "table" and type(inv.stratagems) == "table" then
+						pcall(function()
+							local mult_global = tonumber(inv.stratagem_cooldown_multiplier) or 1
+							local s_inv = EntityAux.state(unit, "inventory")
+							local s_slots = (type(s_inv) == "table" and s_inv ~= inv) and s_inv.stratagems or nil
+
+							for i, prev_u in pairs(pre_dl_uses) do
+								local entry = inv.stratagems[i]
+
+								if type(entry) == "table" then
+									local cur_u = tonumber(entry.uses_left) or 0
+									local cur_cd = tonumber(entry.cooldown_timer) or 0
+									local slot_cd = type(entry.loadout_info) == "table" and tonumber(entry.loadout_info.cooldown_time) or 0
+
+									if cur_u < prev_u and cur_u > 0 and cur_cd <= 0.05 and slot_cd > 0 then
+										local want_cd = slot_cd * mult_global
+
+										self:set_protected(entry, "cooldown_timer", want_cd)
+										entry.last_sync = want_cd
+
+										if type(s_slots) == "table" and type(s_slots[i]) == "table" then
+											s_slots[i].cooldown_timer = want_cd
+										end
+
+										if type(self.trigger_rpc_event_to_others) == "function" then
+											pcall(self.trigger_rpc_event_to_others, self, "rpc_stratagem_info", unit, i, entry.id, entry.upgrade_value or 0, want_cd)
+										end
+									end
+								end
+							end
+						end)
+					end
 				end
 
 				if pre_zero and type(inv) == "table" and type(inv.stratagems) == "table" then
@@ -2162,7 +2233,7 @@ do
 			pcall(EntityAux.queue_command_master, unit, "character", "strong_arm_melee_upgrade", 100)
 		end
 
-		-- 精准呼叫：保底复制有 CD 蓝战备；阵地核心：保底解锁防御塔无限次数（CD 保持正常）
+		-- 精准呼叫：保底复制有 CD 蓝战备；阵地核心：保底有限绿战备次数×2；驾驶证：保底载具次数×2；拾荒者：保底激活血量与CD倍率
 		if perk_name == "perk_precision_call_in" then
 			local em = type(state) == "table" and state.entity_manager
 			local inv_comp = em and em.components and em.components.inventory
@@ -2173,6 +2244,19 @@ do
 			local inv_comp = em and em.components and em.components.inventory
 
 			BP.apply_fortress_unlimited_turrets(unit, state, inv_comp)
+		elseif perk_name == "perk_driver_license" and type(BP.apply_driver_vehicle_2x) == "function" then
+			local em = type(state) == "table" and state.entity_manager
+			local inv_comp = em and em.components and em.components.inventory
+
+			BP.apply_driver_vehicle_2x(unit, state, inv_comp)
+		elseif perk_name == "perk_scavenger" then
+			if type(BP.scav_active_units) == "table" then
+				BP.scav_active_units[unit] = true
+			end
+
+			if type(BP.apply_scavenger_cd) == "function" then
+				BP.apply_scavenger_cd(unit, state)
+			end
 		end
 
 		-- 装填大师：出生主/副武器直接满备弹；激光瞄准：立刻套用武器加成
@@ -2502,6 +2586,10 @@ do
 
 	function BP.sync_mysterious_targeting(state, enabled)
 		hook_mysterious_targeting()
+		-- 2026-12-10 性能：每帧都调；没人带「我很神秘」也没有待还原的记录时直接返回（不再每帧建 publish 闭包、跑空 pairs）
+		if next(BP.mysterious_targets) == nil and (not enabled or next(BP.mysterious) == nil) then
+			return
+		end
 		local manager = type(state) == "table" and state.entity_manager
 		local controller = manager and manager.components and manager.components.enemy_target
 		local component = rawget(_G, "EnemyTargetComponent")
@@ -3780,11 +3868,27 @@ do
 		}
 		BP.FORTRESS_TURRET_STRATAGEMS = FORTRESS_TURRET_STRATAGEMS
 
+		-- 机动车驾驶证翻倍次数的全部 7 种载具与机甲战备（原版均为 num_uses = 1, cooldown_time = 0）
+		-- 翻倍后为 2 辆；同时为原版 0 冷却载具补加防连拍冷却（机甲/装甲车 180s 对标绿色主力炮台，轻型摩托 90s 对标无人机/无限蓝战备）
+		local DRIVER_VEHICLE_STRATAGEMS = {
+			stratagem_exosuit = 180,        -- EXO-44 践踏者机甲
+			stratagem_exosuit_2 = 180,      -- EXO-48 黑曜石机甲
+			stratagem_exosuit_3 = 180,      -- EXO-51 伐木工机甲
+			stratagem_bike = 90,            -- MC-109 铁锤摩托车
+			stratagem_tankdestroyer = 180,  -- TD-110 堡垒坦克歼击车
+			stratagem_apc = 180,            -- M5 装甲运兵车
+			stratagem_apc_cannon = 180,     -- M5-32 浩劫装甲车
+		}
+		BP.DRIVER_VEHICLE_STRATAGEMS = DRIVER_VEHICLE_STRATAGEMS
+
 		BP.green_units = BP.green_units or {} -- green_unit -> { owner = unit, owner_go = go, is_turret = bool, is_strat_mine = bool, in_range = bool }
 		BP.red_units = BP.red_units or {} -- red_unit -> owner_unit (or true)
 		BP.weapon_proj_units = BP.weapon_proj_units or {} -- handheld launcher projectile unit -> true
 		BP.fortress_player = BP.fortress_player or {} -- player_unit -> { in_zone = bool }
-		BP.fortress_inf_units = BP.fortress_inf_units or {} -- player_unit -> true（已为该潜兵套用阵地核心防御塔无限次数）
+		BP.fortress_inf_units = BP.fortress_inf_units or {} -- player_unit -> true（已为该潜兵套用阵地核心有限绿战备次数×2）
+		BP.driver_2x_units = BP.driver_2x_units or {} -- player_unit -> true（已为该潜兵套用机动车驾驶证载具次数×2）
+		BP.scav_cd_units = BP.scav_cd_units or {} -- player_unit -> true（已为该潜兵套用拾荒者战备冷却倍率）
+		BP.scav_active_units = BP.scav_active_units or {} -- player_unit -> true（当前装备拾荒者的存活潜兵，供 HellBoxBus 血量总线 O(1) 判定）
 		BP.turret_range_saved = BP.turret_range_saved or {} -- turret_unit -> { kind, base_check_r, base_wep_r, base_tesla_r, last_mult, inst_ti, inst_wi }
 		BP.turret_proj_owner_turret = BP.turret_proj_owner_turret or {} -- proj_unit -> turret_unit
 		BP.turret_child_to_parent = BP.turret_child_to_parent or {} -- child_weapon_unit -> turret_unit
@@ -4038,6 +4142,219 @@ do
 			end
 
 			BP.fortress_inf_units[unit] = nil
+
+			if changed and type(st) == "table" and type(st.hud) == "table" and type(st.hud.destroy_all_gui_objects) == "function" then
+				pcall(st.hud.destroy_all_gui_objects, st.hud)
+			end
+
+			return changed
+		end
+
+		-- 机动车驾驶证：将全部 7 种载具/机甲战备的使用次数翻倍（如 1 辆 -> 2 辆），主从双端与 HUD 同步，关闭时无损还原
+		local function is_driver_vehicle_finite_stratagem(entry)
+			local orig_li = type(entry) == "table" and entry._hb_dl_orig_li or nil
+			local def = (type(orig_li) == "table" and orig_li) or resolve_strat_def(entry)
+
+			if type(def) ~= "table" or not DRIVER_VEHICLE_STRATAGEMS[def.name] then
+				return false, nil
+			end
+
+			if def._hb_dl_2x == true then
+				local base_u = tonumber(def._hb_dl_base_uses) or (type(def.num_uses) == "number" and math.floor(def.num_uses * 0.5 + 0.5)) or nil
+
+				return (type(base_u) == "number" and base_u > 0), def, base_u
+			end
+
+			local base_u = tonumber(def.num_uses)
+
+			if type(base_u) ~= "number" or base_u <= 0 then
+				return false, nil
+			end
+
+			return true, def, base_u
+		end
+
+		local function patch_driver_vehicle_slots(slots, inv_comp, is_master, master_slots)
+			if type(slots) ~= "table" then
+				return false
+			end
+
+			local changed = false
+
+			for idx, entry in ipairs(slots) do
+				local ok_dl, live_def, base_uses = is_driver_vehicle_finite_stratagem(entry)
+
+				if type(entry) == "table" and ok_dl and type(live_def) == "table" and type(base_uses) == "number" then
+					if not entry._hb_dl_patched then
+						entry._hb_dl_patched = true
+
+						if type(entry.loadout_info) == "table" and entry.loadout_info._hb_dl_2x ~= true then
+							entry._hb_dl_orig_li = entry.loadout_info
+						else
+							entry._hb_dl_orig_li = live_def
+						end
+
+						entry._hb_dl_orig_max = base_uses
+						entry._hb_dl_bonus = base_uses
+
+						if is_master then
+							local cur = tonumber(entry.uses_left) or base_uses
+
+							set_slot_uses(inv_comp, entry, true, cur + base_uses)
+							changed = true
+						elseif type(master_slots) == "table" and type(master_slots[idx]) == "table" and type(master_slots[idx].uses_left) == "number" then
+							set_slot_uses(inv_comp, entry, false, master_slots[idx].uses_left)
+							changed = true
+						end
+					elseif not is_master and type(master_slots) == "table" and type(master_slots[idx]) == "table"
+							and type(master_slots[idx].uses_left) == "number" and entry.uses_left ~= master_slots[idx].uses_left then
+						set_slot_uses(inv_comp, entry, false, master_slots[idx].uses_left)
+						changed = true
+					end
+
+					local orig_ref = entry._hb_dl_orig_li or live_def
+
+					if type(entry.loadout_info) ~= "table" or entry.loadout_info._hb_dl_2x ~= true then
+						local copy = shallow_copy(orig_ref)
+
+						copy.num_uses = math.max(1, math.floor(base_uses * 2 + 0.5))
+						local dl_cd = DRIVER_VEHICLE_STRATAGEMS[live_def.name]
+
+						if type(dl_cd) == "number" and dl_cd > 0 and (tonumber(copy.cooldown_time) or 0) <= 0 then
+							copy.cooldown_time = dl_cd
+						end
+
+						copy._hb_dl_2x = true
+						copy._hb_dl_base_uses = base_uses
+						entry.loadout_info = copy
+						changed = true
+					end
+				end
+			end
+
+			return changed
+		end
+
+		local function restore_driver_vehicle_slots(slots, inv_comp, is_master, master_slots)
+			if type(slots) ~= "table" then
+				return false
+			end
+
+			local changed = false
+
+			for idx, entry in ipairs(slots) do
+				if type(entry) == "table" and entry._hb_dl_patched then
+					if type(entry._hb_dl_orig_li) == "table" and entry._hb_dl_orig_li._hb_dl_2x ~= true then
+						entry.loadout_info = entry._hb_dl_orig_li
+					elseif type(entry.loadout_info) == "table" and entry.loadout_info._hb_dl_2x == true then
+						local ls = rawget(_G, "LoadoutSettings")
+
+						if type(ls) == "table" and type(ls.get_upgraded_stratagem) == "function" and entry.id ~= nil then
+							local ok_u, upg = pcall(ls.get_upgraded_stratagem, entry.id, entry.upgrade_value or 0)
+
+							if ok_u and type(upg) == "table" then
+								entry.loadout_info = upg
+							end
+						end
+					end
+
+					local orig_max = tonumber(entry._hb_dl_orig_max)
+					local bonus = tonumber(entry._hb_dl_bonus) or orig_max or 0
+
+					if is_master and orig_max and type(entry.uses_left) == "number" then
+						local restored = math.max(0, math.min(orig_max, entry.uses_left - bonus))
+
+						set_slot_uses(inv_comp, entry, true, restored)
+					elseif not is_master and type(master_slots) == "table" and type(master_slots[idx]) == "table"
+							and type(master_slots[idx].uses_left) == "number" then
+						set_slot_uses(inv_comp, entry, false, master_slots[idx].uses_left)
+					end
+
+					entry._hb_dl_patched = nil
+					entry._hb_dl_orig_li = nil
+					entry._hb_dl_orig_max = nil
+					entry._hb_dl_bonus = nil
+					changed = true
+				end
+			end
+
+			return changed
+		end
+
+		function BP.apply_driver_vehicle_2x(unit, state, inv_comp)
+			if not active() or not unit or not Unit.alive(unit) or not EntityAux.has_component(unit, "inventory") then
+				return false
+			end
+
+			local st = state or game_state()
+
+			if not inv_comp and type(st) == "table" and type(st.entity_manager) == "table" and type(st.entity_manager.components) == "table" then
+				inv_comp = st.entity_manager.components.inventory
+			end
+
+			local has_master = (EntityAux.has_component_master and EntityAux.has_component_master(unit, "inventory"))
+				or (EntityAux.owned and EntityAux.owned(unit))
+			local m_inv = has_master and EntityAux.state_master(unit, "inventory") or nil
+			local s_inv = EntityAux.state(unit, "inventory")
+			local m_slots = type(m_inv) == "table" and m_inv.stratagems or nil
+			local changed = false
+
+			if type(m_slots) == "table" then
+				if patch_driver_vehicle_slots(m_slots, inv_comp, true, nil) then
+					m_inv.dirty = true
+					changed = true
+				end
+			end
+
+			if type(s_inv) == "table" and s_inv ~= m_inv and type(s_inv.stratagems) == "table" then
+				if patch_driver_vehicle_slots(s_inv.stratagems, inv_comp, false, m_slots) then
+					changed = true
+				end
+			end
+
+			BP.driver_2x_units[unit] = true
+
+			if changed and type(st) == "table" and type(st.hud) == "table" and type(st.hud.destroy_all_gui_objects) == "function" then
+				pcall(st.hud.destroy_all_gui_objects, st.hud)
+			end
+
+			return changed
+		end
+
+		function BP.restore_driver_vehicle_2x(unit, state, inv_comp)
+			if not unit or not Unit.alive(unit) or not EntityAux.has_component(unit, "inventory") then
+				BP.driver_2x_units[unit] = nil
+
+				return false
+			end
+
+			local st = state or game_state()
+
+			if not inv_comp and type(st) == "table" and type(st.entity_manager) == "table" and type(st.entity_manager.components) == "table" then
+				inv_comp = st.entity_manager.components.inventory
+			end
+
+			local has_master = (EntityAux.has_component_master and EntityAux.has_component_master(unit, "inventory"))
+				or (EntityAux.owned and EntityAux.owned(unit))
+			local m_inv = has_master and EntityAux.state_master(unit, "inventory") or nil
+			local s_inv = EntityAux.state(unit, "inventory")
+			local m_slots = type(m_inv) == "table" and m_inv.stratagems or nil
+			local changed = false
+
+			if type(m_slots) == "table" then
+				if restore_driver_vehicle_slots(m_slots, inv_comp, true, nil) then
+					m_inv.dirty = true
+					changed = true
+				end
+			end
+
+			if type(s_inv) == "table" and s_inv ~= m_inv and type(s_inv.stratagems) == "table" then
+				if restore_driver_vehicle_slots(s_inv.stratagems, inv_comp, false, m_slots) then
+					changed = true
+				end
+			end
+
+			BP.driver_2x_units[unit] = nil
 
 			if changed and type(st) == "table" and type(st.hud) == "table" and type(st.hud.destroy_all_gui_objects) == "function" then
 				pcall(st.hud.destroy_all_gui_objects, st.hud)
@@ -4740,20 +5057,24 @@ do
 				return true
 			end
 
+			if type(st.get_num_spawned_research_samples) == "function" then
+				local ok_n, n = pcall(st.get_num_spawned_research_samples, st)
+
+				if ok_n and type(n) == "number" then
+					if n > 0 then
+						return false
+					end
+
+					return true
+				end
+			end
+
 			if type(st.num_research_samples) == "number" and st.num_research_samples <= 0 then
 				return true
 			end
 
 			if st._hb_no_samples == true then
 				return true
-			end
-
-			if type(st.get_num_spawned_research_samples) == "function" then
-				local ok_n, n = pcall(st.get_num_spawned_research_samples, st)
-
-				if ok_n and type(n) == "number" and n <= 0 then
-					return true
-				end
 			end
 
 			return false
@@ -4764,7 +5085,23 @@ do
 				return 1.10
 			end
 
-			return 0.85 + 0.035 * BP.get_scavenger_samples(owner_unit, state)
+			return 0.85 + 0.03 * BP.get_scavenger_samples(owner_unit, state)
+		end
+
+		function BP.get_scavenger_hp_mult(owner_unit, state)
+			return BP.get_scavenger_mult(owner_unit, state)
+		end
+
+		function BP.get_scavenger_defense_mult(owner_unit, state)
+			local m = BP.get_scavenger_mult(owner_unit, state)
+
+			return 1.0 / math.max(0.1, m)
+		end
+
+		function BP.get_scavenger_cd_mult(owner_unit, state)
+			local m = BP.get_scavenger_mult(owner_unit, state)
+
+			return 1.0 / math.max(0.1, m)
 		end
 
 		function BP.get_scavenger_speed_mult(owner_unit, state)
@@ -4772,7 +5109,64 @@ do
 				return 1.05
 			end
 
-			return math.min(1.15, 1.0 + 0.01 * BP.get_scavenger_samples(owner_unit, state))
+			return 0.85 + 0.015 * BP.get_scavenger_samples(owner_unit, state)
+		end
+
+		function BP.apply_scavenger_cd(unit, state)
+			if not active() or not unit or not Unit.alive(unit) or not EntityAux.has_component(unit, "inventory") then
+				return false
+			end
+
+			local has_master = (EntityAux.has_component_master and EntityAux.has_component_master(unit, "inventory"))
+				or (EntityAux.owned and EntityAux.owned(unit))
+
+			if not has_master then
+				return false
+			end
+
+			local inv = EntityAux.state_master(unit, "inventory")
+
+			if type(inv) ~= "table" then
+				return false
+			end
+
+			if inv._hb_bp_scav_cd_orig == nil then
+				inv._hb_bp_scav_cd_orig = tonumber(inv.stratagem_cooldown_multiplier) or 1.0
+			end
+
+			local want = inv._hb_bp_scav_cd_orig * BP.get_scavenger_cd_mult(unit, state)
+
+			if math.abs((tonumber(inv.stratagem_cooldown_multiplier) or 1.0) - want) > 1e-4 then
+				inv.stratagem_cooldown_multiplier = want
+			end
+
+			BP.scav_cd_units[unit] = true
+
+			return true
+		end
+
+		function BP.restore_scavenger_cd(unit, state)
+			if not unit or not Unit.alive(unit) or not EntityAux.has_component(unit, "inventory") then
+				BP.scav_cd_units[unit] = nil
+
+				return false
+			end
+
+			local has_master = (EntityAux.has_component_master and EntityAux.has_component_master(unit, "inventory"))
+				or (EntityAux.owned and EntityAux.owned(unit))
+
+			if has_master then
+				local inv = EntityAux.state_master(unit, "inventory")
+
+				if type(inv) == "table" and inv._hb_bp_scav_cd_orig ~= nil then
+					inv.stratagem_cooldown_multiplier = inv._hb_bp_scav_cd_orig
+					inv._hb_bp_scav_cd_orig = nil
+				end
+			end
+
+			BP.scav_cd_units[unit] = nil
+
+			return true
 		end
 
 		function BP.grant_scavenger_sample_resupply(state)
@@ -4839,6 +5233,9 @@ do
 								inv.num_grenades = next_g
 							end
 						end
+
+						-- 拾取样本后立即同步最新战备冷却倍率（无需等下一次 0.1s 周期）
+						pcall(BP.apply_scavenger_cd, unit, st)
 					end
 				end
 			end
@@ -4929,6 +5326,8 @@ do
 					local fp = BP.fortress_player[unit]
 
 					return (type(fp) == "table" and fp.in_zone) and 0.95 or 1.10
+				elseif pk == "perk_scavenger" then
+					return BP.get_scavenger_defense_mult(unit, gs)
 				end
 
 				return 1.0
@@ -5035,6 +5434,24 @@ do
 		end
 
 		function BP.hook_new_perks()
+			-- 0) 拾荒者血量总线贡献（走 HellBoxBus "hp"；无人带拾荒者时 active_fn 返回 false 零开销早退）
+			if not BP._scav_hp_bus_done then
+				local bus = rawget(_G, "HellBoxBus")
+
+				if type(bus) == "table" and type(bus.add) == "function" then
+					bus.add("hp", "hb_bp_scavenger", function(state, unit)
+						if not unit or not BP.scav_active_units[unit] then
+							return 1.0
+						end
+
+						return BP.get_scavenger_hp_mult(unit, state)
+					end, function()
+						return active() and next(BP.scav_active_units) ~= nil
+					end)
+					BP._scav_hp_bus_done = true
+				end
+			end
+
 			-- A) 样本拾取计数 + 拾荒者自动回 1 格弹药与 1 颗手雷 Hook
 			local sg = rawget(_G, "StateGame")
 
@@ -5739,6 +6156,25 @@ do
 				end
 			end
 
+			if next(BP.driver_2x_units) then
+				local inv_comp = type(state) == "table" and type(state.entity_manager) == "table"
+					and type(state.entity_manager.components) == "table" and state.entity_manager.components.inventory or nil
+
+				for u in pairs(BP.driver_2x_units) do
+					pcall(BP.restore_driver_vehicle_2x, u, state, inv_comp)
+				end
+			end
+
+			if next(BP.scav_cd_units) then
+				for u in pairs(BP.scav_cd_units) do
+					pcall(BP.restore_scavenger_cd, u, state)
+				end
+			end
+
+			for u in pairs(BP.scav_active_units) do
+				BP.scav_active_units[u] = nil
+			end
+
 			for u in pairs(BP.fortress_player) do
 				BP.fortress_player[u] = nil
 			end
@@ -5979,8 +6415,10 @@ do
 				end
 			end
 
-			-- 3) 更新每位潜兵的阵地核心状态（本机同步 Steam member_data hb_fc，队友端优先读取权威同步值防止小蜜蜂等显示错位）& 本机移速缩放 & 防御塔无限次数
+			-- 3) 更新每位潜兵的阵地核心 / 机动车驾驶证 / 拾荒者实时状态
 			local seen_fp = {}
+			local seen_dl = {}
+			local seen_scav = {}
 			local local_fc_entries = {}
 			local inv_comp = type(em) == "table" and type(em.components) == "table" and em.components.inventory or nil
 
@@ -6015,13 +6453,35 @@ do
 							BP.mover_scale_saved[unit] = true
 						end
 					end
-				elseif pk == "perk_scavenger" then
-					if player_owned[unit] and EntityAux.has_component(unit, "mover") then
-						local mst = EntityAux.state_master(unit, "mover")
+				elseif pk == "perk_driver_license" then
+					pcall(BP.apply_driver_vehicle_2x, unit, state, inv_comp)
+					seen_dl[unit] = true
 
-						if type(mst) == "table" then
-							mst.velocity_scale = BP.get_scavenger_speed_mult(unit, state)
-							BP.mover_scale_saved[unit] = true
+					if BP.mover_scale_saved[unit] then
+						if player_owned[unit] and EntityAux.has_component(unit, "mover") then
+							local mst = EntityAux.state_master(unit, "mover")
+
+							if type(mst) == "table" then
+								mst.velocity_scale = 1.0
+							end
+						end
+
+						BP.mover_scale_saved[unit] = nil
+					end
+				elseif pk == "perk_scavenger" then
+					BP.scav_active_units[unit] = true
+					seen_scav[unit] = true
+
+					if player_owned[unit] then
+						pcall(BP.apply_scavenger_cd, unit, state)
+
+						if EntityAux.has_component(unit, "mover") then
+							local mst = EntityAux.state_master(unit, "mover")
+
+							if type(mst) == "table" then
+								mst.velocity_scale = BP.get_scavenger_speed_mult(unit, state)
+								BP.mover_scale_saved[unit] = true
+							end
 						end
 					end
 				elseif BP.mover_scale_saved[unit] then
@@ -6049,6 +6509,24 @@ do
 			for u in pairs(BP.fortress_inf_units) do
 				if not seen_fp[u] then
 					pcall(BP.restore_fortress_unlimited_turrets, u, state, inv_comp)
+				end
+			end
+
+			for u in pairs(BP.driver_2x_units) do
+				if not seen_dl[u] then
+					pcall(BP.restore_driver_vehicle_2x, u, state, inv_comp)
+				end
+			end
+
+			for u in pairs(BP.scav_cd_units) do
+				if not seen_scav[u] then
+					pcall(BP.restore_scavenger_cd, u, state)
+				end
+			end
+
+			for u in pairs(BP.scav_active_units) do
+				if not seen_scav[u] then
+					BP.scav_active_units[u] = nil
 				end
 			end
 		end
@@ -6081,6 +6559,9 @@ do
 		clear_table(BP.weapon_proj_units)
 		clear_table(BP.fortress_player)
 		clear_table(BP.fortress_inf_units)
+		clear_table(BP.driver_2x_units)
+		clear_table(BP.scav_cd_units)
+		clear_table(BP.scav_active_units)
 		clear_table(BP.turret_range_saved)
 		clear_table(BP.turret_proj_owner_turret)
 		clear_table(BP.turret_child_to_parent)

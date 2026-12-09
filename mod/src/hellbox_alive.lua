@@ -140,11 +140,78 @@ do
 		return G.round_key ~= nil and G.round_on == true
 	end
 
-	function G.on()
-		local t = clock()
+	-- 2026-12-10 性能：全局帧号 HellBoxFrame.n（WorldManager:update 每帧 +1，原版每帧只调一次）。
+	-- HD1 win32 是 jit.off() 纯解释器：on() 被 is_off / hop 配置 / 画字等高频路径每帧问上百次，
+	-- 同一帧里直接返回上一次的结果，不再每次调 Application.time_since_launch()。
+	-- 帧号是 0（没装上 / 离线测试）时照旧每次现算。别的脚本（custom_modifiers.is_off、name_font）也用这个帧号做每帧缓存。
+	local F = rawget(_G, "HellBoxFrame")
 
-		if G.alive == nil or G.result == nil or not G.checked or t - G.checked >= CHECK_EVERY or t < G.checked then
+	if type(F) ~= "table" then
+		F = { n = 0 }
+		rawset(_G, "HellBoxFrame", F)
+	end
+
+	G.frame = F
+
+	-- 主线程定时读写盘错峰：每帧最多一个模块拿到「IO 名额」，拿不到的这一帧先不读（计时不前进，下一帧再试），
+	-- 避免 hop / options / play / alive / data-live / perf / names 各自的 1 秒计时碰巧落在同一帧叠成尖刺。
+	-- 帧号为 0（没装上 / 离线测试）时永远给名额。
+	if type(F.io_claim) ~= "function" then
+		function F.io_claim()
+			local n = F.n
+
+			if n > 0 and F.io_n == n then
+				return false
+			end
+
+			F.io_n = n
+
+			return true
+		end
+	end
+
+	local function install_frame_tick()
+		local wm = rawget(_G, "WorldManager")
+
+		if type(wm) ~= "table" or type(wm.update) ~= "function" or rawget(wm, "_hb_frame_tick") then
+			return
+		end
+
+		local orig = wm.update
+
+		wm.update = function(self, dt, a1, a2)
+			F.n = F.n + 1
+
+			return orig(self, dt, a1, a2)
+		end
+		wm._hb_frame_tick = true
+	end
+
+	pcall(install_frame_tick)
+
+	function G.on()
+		local fn = F.n
+
+		if fn > 0 and G.frame_n == fn and G.result ~= nil then
+			return G.result == true
+		end
+
+		G.frame_n = fn
+
+		local t = clock()
+		local due = G.alive == nil or G.result == nil or not G.checked or t - G.checked >= CHECK_EVERY or t < G.checked
+
+		-- 已经有结果时，这一帧别的模块占了 IO 名额就先用上次的结果，下一帧再读
+		if due and G.alive ~= nil and G.result ~= nil and not F.io_claim() then
+			due = false
+		end
+
+		if due then
 			G.checked = t
+
+			if fn == 0 then
+				pcall(install_frame_tick) -- 加载时 WorldManager 还没有：每秒补装一次
+			end
 
 			local ok, yes = pcall(fresh)
 			local live = ok and yes == true

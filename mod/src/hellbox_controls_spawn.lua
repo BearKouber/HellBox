@@ -378,7 +378,17 @@ do
 			pool = { a = nil, p = nil },
 			onscreen = false,
 		}
-		if type(state) ~= "table" or state.is_server ~= true or state.is_training == true or type(state.generated_level) ~= "table" then
+		if type(state) ~= "table" or state.is_server ~= true or type(state.generated_level) ~= "table" then
+			return layer
+		end
+		if state.is_training == true then
+			-- 仅在 HellBox 选图（非真训练营）且启用三族混编巡逻时，放行三族巡逻同屏上限自动抬升
+			local cb = C._spawn_layer_contribs["hb_mix_patrol_cap"]
+			if type(cb) == "function" and C._mix_mission_type and C._mix_mission_type(state) ~= nil then
+				pcall(cb, layer, state)
+			end
+			local cap_t = tonumber(layer.cap)
+			layer.cap = (C.is_finite(cap_t) and cap_t > 16) and math.min(48, math.floor(cap_t)) or 0
 			return layer
 		end
 		for i = 1, #C._spawn_layer_order do
@@ -431,24 +441,37 @@ do
 	C.spawn_pacing_extra = function(state)
 		state = state or C.current_game_state()
 		local pi, pm, wi = 1.0, 1.0, 1.0
-		if type(state) == "table" and state.is_server == true and state.is_training ~= true and type(state.generated_level) == "table" then
-			for i = 1, #C._pacing_order do
-				local id = C._pacing_order[i]
-				local cb = C._pacing_contribs[id]
-				if type(cb) == "function" then
+		if type(state) == "table" and state.is_server == true and type(state.generated_level) == "table" then
+			if state.is_training == true then
+				local cb = C._pacing_contribs["hb_mix_patrol_pacing"]
+				if type(cb) == "function" and C._mix_mission_type and C._mix_mission_type(state) ~= nil then
 					local ok, a, b, c = pcall(cb, state)
-					if not ok then
-						C.log_limited("spawn_pacing:" .. tostring(id), a)
-					elseif type(a) == "table" then
-						local v1, v2, v3 = tonumber(a.patrol_interval), tonumber(a.patrol_max), tonumber(a.wave_interval)
-						if C.is_finite(v1) and v1 > 0 then pi = pi * v1 end
-						if C.is_finite(v2) and v2 > 0 then pm = pm * v2 end
-						if C.is_finite(v3) and v3 > 0 then wi = wi * v3 end
-					else
+					if ok then
 						local v1, v2, v3 = tonumber(a), tonumber(b), tonumber(c)
 						if C.is_finite(v1) and v1 > 0 then pi = pi * v1 end
 						if C.is_finite(v2) and v2 > 0 then pm = pm * v2 end
 						if C.is_finite(v3) and v3 > 0 then wi = wi * v3 end
+					end
+				end
+			else
+				for i = 1, #C._pacing_order do
+					local id = C._pacing_order[i]
+					local cb = C._pacing_contribs[id]
+					if type(cb) == "function" then
+						local ok, a, b, c = pcall(cb, state)
+						if not ok then
+							C.log_limited("spawn_pacing:" .. tostring(id), a)
+						elseif type(a) == "table" then
+							local v1, v2, v3 = tonumber(a.patrol_interval), tonumber(a.patrol_max), tonumber(a.wave_interval)
+							if C.is_finite(v1) and v1 > 0 then pi = pi * v1 end
+							if C.is_finite(v2) and v2 > 0 then pm = pm * v2 end
+							if C.is_finite(v3) and v3 > 0 then wi = wi * v3 end
+						else
+							local v1, v2, v3 = tonumber(a), tonumber(b), tonumber(c)
+							if C.is_finite(v1) and v1 > 0 then pi = pi * v1 end
+							if C.is_finite(v2) and v2 > 0 then pm = pm * v2 end
+							if C.is_finite(v3) and v3 > 0 then wi = wi * v3 end
+						end
 					end
 				end
 			end
@@ -530,9 +553,32 @@ do
 				layer.mult = (layer.mult or 1.0) * 0.5
 			end
 		else
-			local rtab = C.K19_POOL_PRESETS[race]
-			local raw_list = type(rtab) == "table" and rtab[mode] or nil
-			a_list = C._filter_pool_list(raw_list)
+			local ctx = C._mix_context and C._mix_context(state) or nil
+			if ctx and ctx.alarm then
+				local merged = {}
+				local seen_p = {}
+				for ri = 1, #ctx.races do
+					local rr = ctx.races[ri]
+					if (ctx.weights[ri] or 0) > 0 then
+						local rtab = C.K19_POOL_PRESETS[rr]
+						local raw_list = type(rtab) == "table" and rtab[mode] or nil
+						if type(raw_list) == "table" then
+							for j = 1, #raw_list do
+								local it = raw_list[j]
+								if type(it) == "table" and it.path and not seen_p[it.path] and C._spawn_can_get_unit(it.path) then
+									seen_p[it.path] = true
+									merged[#merged + 1] = { path = it.path, n = math.max(1, math.floor(tonumber(it.n) or 1)) }
+								end
+							end
+						end
+					end
+				end
+				a_list = #merged > 0 and merged or nil
+			else
+				local rtab = C.K19_POOL_PRESETS[race]
+				local raw_list = type(rtab) == "table" and rtab[mode] or nil
+				a_list = C._filter_pool_list(raw_list)
+			end
 			if not a_list then
 				return
 			end
@@ -544,13 +590,29 @@ do
 		local scope = tostring(C.p("k19_pool_scope", "alarm"))
 		if scope == "all" then
 			local p_list = {}
-			local scout = C.K19_POOL_SCOUT[race]
-			if scout and C._spawn_can_get_unit(scout) then
-				-- 第一项固定放本族侦察兵（权重 1）：spread() 按顺序分，只数 >= 1 的巡逻队必含 1 只会拉警报的侦察兵
-				p_list[#p_list + 1] = { path = scout, n = 1 }
+			local seen_s = {}
+			local ctx_p = C._mix_context and C._mix_context(state) or nil
+			if ctx_p and ctx_p.patrol then
+				for ri = 1, #ctx_p.races do
+					local rr = ctx_p.races[ri]
+					if (ctx_p.weights[ri] or 0) > 0 then
+						local sc = C.K19_POOL_SCOUT[rr]
+						if sc and not seen_s[sc] and C._spawn_can_get_unit(sc) then
+							seen_s[sc] = true
+							p_list[#p_list + 1] = { path = sc, n = 1 }
+						end
+					end
+				end
+			else
+				local scout = C.K19_POOL_SCOUT[race]
+				if scout and C._spawn_can_get_unit(scout) then
+					-- 第一项固定放本族侦察兵（权重 1）：spread() 按顺序分，只数 >= 1 的巡逻队必含 1 只会拉警报的侦察兵
+					seen_s[scout] = true
+					p_list[#p_list + 1] = { path = scout, n = 1 }
+				end
 			end
 			for i = 1, #a_list do
-				if a_list[i].path ~= scout then
+				if not seen_s[a_list[i].path] then
 					p_list[#p_list + 1] = { path = a_list[i].path, n = a_list[i].n }
 				end
 			end
@@ -1304,19 +1366,27 @@ do
 		local orig_um = og_cls.update_masters
 		og_cls.update_masters = function(self, entities, dt, ...)
 			local state = C.current_game_state()
-			if type(state) ~= "table" or state.is_server ~= true or C.mission_type(state) ~= "genocide" or type(entities) ~= "table" then
+			if type(state) ~= "table" or state.is_server ~= true or type(entities) ~= "table" then
 				return orig_um(self, entities, dt, ...)
 			end
 
-			local gen_skip = math.floor(C.num("k19_gen_skip", 0, 0, 3) + 0.5)
-			local gen_gap = C.num("k19_gen_gap", 5.0, 1.0, 5.0)
-			local gen_wait = math.floor(C.num("k19_gen_wait", 15, 3, 15) + 0.5)
+			local is_reg_gen = (C.mission_type(state) == "genocide")
+			local mix_mt = C._mix_mission_type and C._mix_mission_type(state) or nil
+			local is_mix_gen = (mix_mt == "genocide" or mix_mt == "provinggrounds_genocide_map")
+			if not is_reg_gen and not is_mix_gen then
+				return orig_um(self, entities, dt, ...)
+			end
+
+			local gen_skip = is_reg_gen and math.floor(C.num("k19_gen_skip", 0, 0, 3) + 0.5) or 0
+			local gen_gap = is_reg_gen and C.num("k19_gen_gap", 5.0, 1.0, 5.0) or 5.0
+			local gen_wait = is_reg_gen and math.floor(C.num("k19_gen_wait", 15, 3, 15) + 0.5) or 15
 			local strong_on = C._strong_active_for(state)
+			local mix_ctx = is_mix_gen and C._mix_context and C._mix_context(state) or nil
 
 			pcall(function()
 				for _, inst in pairs(entities) do
 					local st = type(inst) == "table" and inst.state or nil
-					if type(st) == "table" and not C._k19_gen_seen[st] then
+					if is_reg_gen and type(st) == "table" and not C._k19_gen_seen[st] then
 						C._k19_gen_seen[st] = true
 						if type(st.initial_wait_time) == "number" and st.initial_wait_time > gen_wait then
 							st.initial_wait_time = gen_wait
@@ -1325,6 +1395,9 @@ do
 							st.current_wave = gen_skip
 							st.dirty = true
 						end
+					end
+					if mix_ctx and mix_ctx.genocide and not strong_on and type(inst) == "table" then
+						C._mix_apply_genocide(inst, state, mix_ctx)
 					end
 				end
 			end)
@@ -1352,14 +1425,782 @@ do
 		return true
 	end
 
+	-- ============================================================ 三族怪物混编（multi_race_mix：巡逻 / 警报 / 报复关跨阵营混编）
+	-- 安全边界：仅当 GeneratedLevel 已预加载并上线对应 race_* 资源包（HellBoxPlay.online_mix_races）且为房主时生效，
+	--          单人直接生效，联机仅在多人拓展房生效，绝不向未预加载资源包的客户端刷外族单位。
+	C.MIX_RACE_ZH = { bugs = "虫族", cyborgs = "生化人", illuminates = "光能者" }
+	C._mix_one_patrol = { nil }
+	C._mix_gen_restore = nil
+
+	C._mix_in_range = function(entry, diff)
+		local dr = type(entry) == "table" and entry.difficulty_range or nil
+		return type(dr) == "table" and (tonumber(dr.min) or 0) <= diff and diff <= (tonumber(dr.max) or 99)
+	end
+
+	C._mix_group_ok = function(group_name, group_table)
+		if type(group_name) ~= "string" or type(group_table) ~= "table" then
+			return false
+		end
+		local g = group_table[group_name]
+		if type(g) ~= "table" or type(g.units) ~= "table" or #g.units == 0 then
+			return false
+		end
+		for i = 1, #g.units do
+			local u = g.units[i]
+			local up = type(u) == "table" and (u.unit_path or u.unit) or nil
+			if type(up) == "string" and up ~= "" and not C._spawn_can_get_unit(up) then
+				return false
+			end
+		end
+		return true
+	end
+
+	C._mix_wave_ok = function(wave, egs)
+		if type(wave) ~= "table" or type(wave.events) ~= "table" or #wave.events == 0 then
+			return false
+		end
+		for i = 1, #wave.events do
+			local ev = wave.events[i]
+			if type(ev) == "table" and type(ev.groups) == "table" then
+				for j = 1, #ev.groups do
+					local ref = ev.groups[j]
+					local gn = type(ref) == "table" and ref.group or nil
+					if gn and not C._mix_group_ok(gn, egs) then
+						return false
+					end
+				end
+			end
+		end
+		return true
+	end
+
+	-- 区分真正的「新兵训练营」与 HellBox 选图启动（Autohost 选图会带 is_training=true 但敌军为 bugs/cyborgs/illuminates）
+	C._mix_mission_type = function(state, fallback_gl)
+		local gl = (type(state) == "table" and type(state.generated_level) == "table" and state.generated_level) or fallback_gl
+		if type(gl) ~= "table" then
+			return nil
+		end
+		if gl.mission_type_name == "tutorial" or gl.enemy == "tutorial_droids" then
+			return nil
+		end
+		if not C.MIX_RACE_ZH[gl.enemy] then
+			return nil
+		end
+		local ds = rawget(_G, "DifficultySettings")
+		if type(ds) == "table" and type(ds.get_mission_type) == "function" and type(gl.seed) == "number" then
+			local ok, mt = pcall(ds.get_mission_type, gl.seed)
+			if ok and type(mt) == "string" and mt ~= "" then
+				return mt
+			end
+		end
+		if type(gl.mission_type_name) == "string" and gl.mission_type_name ~= "" then
+			return gl.mission_type_name
+		end
+		return nil
+	end
+
+	C._mix_context = function(state, fallback_gl)
+		if type(state) == "table" and state.is_server == false then
+			return nil
+		end
+		if not C.on("mix_race_on", false) then
+			return nil
+		end
+		local gl = (type(state) == "table" and type(state.generated_level) == "table" and state.generated_level) or fallback_gl
+		if type(gl) ~= "table" or not C.MIX_RACE_ZH[gl.enemy] or gl.mission_type_name == "tutorial" or gl.mission_type_name == "boss" then
+			return nil
+		end
+		local hp = rawget(_G, "HellBoxPlay")
+		if type(hp) ~= "table" or type(hp.online_mix_races) ~= "function" then
+			return nil
+		end
+		local foreign = hp.online_mix_races(gl)
+		if type(foreign) ~= "table" or #foreign == 0 then
+			return nil
+		end
+		local home = gl.enemy
+		local ratio = tostring(C.p("mix_ratio", "equal"))
+		local races = { home }
+		local weights = {}
+		local nf = #foreign
+		if ratio == "home_heavy" then
+			weights[1] = 60.0
+			for i = 1, nf do
+				races[i + 1] = foreign[i]
+				weights[i + 1] = 40.0 / nf
+			end
+		elseif ratio == "foreign_heavy" then
+			weights[1] = 25.0
+			for i = 1, nf do
+				races[i + 1] = foreign[i]
+				weights[i + 1] = 75.0 / nf
+			end
+		elseif ratio == "foreign_only" then
+			weights[1] = 0.0
+			for i = 1, nf do
+				races[i + 1] = foreign[i]
+				weights[i + 1] = 100.0 / nf
+			end
+		else
+			weights[1] = 1.0
+			for i = 1, nf do
+				races[i + 1] = foreign[i]
+				weights[i + 1] = 1.0
+			end
+		end
+		local total_w = 0.0
+		for i = 1, #weights do
+			total_w = total_w + (weights[i] or 0)
+		end
+		if total_w <= 0 then
+			return nil
+		end
+		return {
+			home = home,
+			foreign = foreign,
+			races = races,
+			weights = weights,
+			total_w = total_w,
+			ratio = ratio,
+			patrol = C.p("mix_patrol_on", true) ~= false,
+			alarm = C.p("mix_alarm_on", true) ~= false,
+			genocide = C.p("mix_genocide_on", true) ~= false,
+			wave_style = tostring(C.p("mix_wave_style", "per_wave")),
+			sig = tostring(home) .. "|" .. table.concat(foreign, ","),
+		}
+	end
+
+	C._mix_pick_race = function(ctx)
+		local r = C._spawn_rand() * ctx.total_w
+		local acc = 0.0
+		local last_pos = ctx.home
+		for i = 1, #ctx.races do
+			local w = ctx.weights[i] or 0
+			if w > 0 then
+				last_pos = ctx.races[i]
+				acc = acc + w
+				if r <= acc then
+					return ctx.races[i]
+				end
+			end
+		end
+		return last_pos
+	end
+
+	C._mix_rand_item = function(list)
+		local n = type(list) == "table" and #list or 0
+		if n <= 0 then return nil end
+		local idx = math.floor(C._spawn_rand() * n) + 1
+		if idx < 1 then idx = 1 elseif idx > n then idx = n end
+		return list[idx]
+	end
+
+	C._mix_ensure_patrol_pools = function(pm, ctx)
+		local diff = tonumber(pm.mission_difficulty) or 1
+		local sig = tostring(diff) .. "|" .. ctx.sig
+		if pm._hb_mix_patrol_sig == sig and type(pm._hb_mix_patrol_pools) == "table" then
+			return pm._hb_mix_patrol_pools
+		end
+		local ps = rawget(_G, "PatrolSettings")
+		local egs = rawget(_G, "EnemyGroupSettings")
+		if type(ps) ~= "table" or type(egs) ~= "table" then
+			return nil
+		end
+		local pools = {}
+		local merged_apg = {}
+		local seen_ent = {}
+		for ri = 1, #ctx.races do
+			local r = ctx.races[ri]
+			local src = ps[r]
+			if type(src) == "table" then
+				local matched = {}
+				local fallback = {}
+				for i = 1, #src do
+					local ent = src[i]
+					if type(ent) == "table" and C._mix_group_ok(ent.group_info, egs) then
+						fallback[#fallback + 1] = ent
+						if C._mix_in_range(ent, diff) then
+							matched[#matched + 1] = ent
+						end
+					end
+				end
+				local chosen = #matched > 0 and matched or fallback
+				if #chosen > 0 then
+					pools[r] = chosen
+					for i = 1, #chosen do
+						local ent = chosen[i]
+						if not seen_ent[ent] then
+							seen_ent[ent] = true
+							merged_apg[#merged_apg + 1] = ent
+						end
+					end
+				end
+			end
+		end
+		pm._hb_mix_patrol_pools = pools
+		pm._hb_mix_patrol_sig = sig
+		if #merged_apg > 0 then
+			pm._hb_mix_patrol_merged = merged_apg
+		end
+		return pools
+	end
+
+	C._mix_pick_patrol_entry = function(pm, pools, pick_r, home)
+		local list = pools[pick_r] or pools[home]
+		if type(list) ~= "table" or #list == 0 then
+			return nil
+		end
+		local spawned_map = type(pm) == "table" and type(pm.num_spawned_groups_per_type) == "table" and pm.num_spawned_groups_per_type or nil
+		if spawned_map and #list > 1 then
+			local avail = {}
+			for i = 1, #list do
+				local e = list[i]
+				local ms = type(e) == "table" and tonumber(e.max_spawned) or nil
+				if not ms or (tonumber(spawned_map[e.group_info]) or 0) < ms then
+					avail[#avail + 1] = e
+				end
+			end
+			if #avail > 0 then
+				return C._mix_rand_item(avail)
+			end
+		end
+		return C._mix_rand_item(list)
+	end
+
+	C._mix_active_race_count = function(ctx)
+		if type(ctx) ~= "table" or type(ctx.races) ~= "table" or type(ctx.weights) ~= "table" then
+			return 0
+		end
+		local n = 0
+		for i = 1, #ctx.races do
+			if (tonumber(ctx.weights[i]) or 0) > 0 then
+				n = n + 1
+			end
+		end
+		return n
+	end
+
+	-- 三族混编巡逻上限默认自动优化：原版 max_num_patrol_units（虫9/生化8/光能6）为全阵营共享，
+	-- 开启巡逻混编时按生效阵营数自动抬升（三族 ×1.6，双族 ×1.35），同时通过 spawn_layer / pacing 抬升全局怪上限与巡逻槽位，
+	-- 确保三族巡逻队能稳定同屏而不被本族或 16 怪上限挤占；用户手动调大上限/比例仍可自由叠乘。
+	C._mix_sync_patrol_cap = function(pm, ctx)
+		if type(pm) ~= "table" or type(pm.max_num_patrol_units) ~= "number" then
+			return
+		end
+		if pm._hb_mix_orig_patrol_cap == nil then
+			pm._hb_mix_orig_patrol_cap = pm._hb_eb_orig_patrol_cap or pm.max_num_patrol_units
+		end
+		local n_act = (ctx and ctx.patrol) and C._mix_active_race_count(ctx) or 0
+		if n_act >= 2 then
+			local mult = (n_act >= 3) and 1.6 or 1.35
+			local want = math.ceil(pm._hb_mix_orig_patrol_cap * mult)
+			pm._hb_mix_patrol_cap = want
+			if pm.max_num_patrol_units < want then
+				pm.max_num_patrol_units = want
+			end
+		elseif pm._hb_mix_patrol_cap ~= nil then
+			pm._hb_mix_patrol_cap = nil
+			pm.max_num_patrol_units = pm._hb_mix_orig_patrol_cap
+		end
+	end
+
+	C.add_spawn_layer_contrib("hb_mix_patrol_cap", function(layer, state)
+		local mt = C._mix_mission_type(state)
+		if mt ~= "mission" and mt ~= "provinggrounds" then
+			return
+		end
+		local ctx = C._mix_context(state)
+		if not ctx or not ctx.patrol then
+			return
+		end
+		local n_act = C._mix_active_race_count(ctx)
+		if n_act >= 2 then
+			local want = (n_act >= 3) and 28 or 24
+			layer.cap = math.max(layer.cap or 0, want)
+		end
+	end)
+
+	C.add_pacing_contrib("hb_mix_patrol_pacing", function(state)
+		local mt = C._mix_mission_type(state)
+		if mt ~= "mission" and mt ~= "provinggrounds" then
+			return 1.0, 1.0, 1.0
+		end
+		local ctx = C._mix_context(state)
+		if not ctx or not ctx.patrol then
+			return 1.0, 1.0, 1.0
+		end
+		local n_act = C._mix_active_race_count(ctx)
+		if n_act >= 3 then
+			return 1.0, 1.35, 1.0
+		elseif n_act == 2 then
+			return 1.0, 1.2, 1.0
+		end
+		return 1.0, 1.0, 1.0
+	end)
+
+	C._wrap_pm_mix = function(pm_cls)
+		if type(pm_cls) ~= "table" then
+			return false
+		end
+		if type(pm_cls.init_host) == "function" and not rawget(pm_cls, "_hb_ctl_spawn_pm_mix_ih") then
+			local orig_ih = pm_cls.init_host
+			pm_cls.init_host = function(self, ...)
+				if type(self) == "table" then
+					self._hb_mix_patrol_pools = nil
+					self._hb_mix_patrol_sig = nil
+					self._hb_mix_patrol_merged = nil
+					self._hb_mix_orig_patrol_cap = nil
+					self._hb_mix_patrol_cap = nil
+				end
+				local r1, r2, r3 = orig_ih(self, ...)
+				if type(self) == "table" then
+					local st = C.current_game_state()
+					local mt = C._mix_mission_type(st, self.level)
+					local ctx = (mt == "mission" or mt == "provinggrounds") and C._mix_context(st, self.level) or nil
+					C._mix_sync_patrol_cap(self, ctx)
+				end
+				return r1, r2, r3
+			end
+			pm_cls._hb_ctl_spawn_pm_mix_ih = true
+		end
+		if type(pm_cls.add_patrol) == "function" and not rawget(pm_cls, "_hb_ctl_spawn_pm_mix_ap") then
+			local orig_ap = pm_cls.add_patrol
+			pm_cls.add_patrol = function(self, a1, a2, a3, forced_group_info, ...)
+				if forced_group_info ~= nil or type(self) ~= "table" then
+					return orig_ap(self, a1, a2, a3, forced_group_info, ...)
+				end
+				local state = C.current_game_state()
+				local fallback_gl = self.level
+				local mt = C._mix_mission_type(state, fallback_gl)
+				if mt ~= "mission" and mt ~= "provinggrounds" then
+					return orig_ap(self, a1, a2, a3, forced_group_info, ...)
+				end
+				local ctx = C._mix_context(state, fallback_gl)
+				C._mix_sync_patrol_cap(self, ctx)
+				if not ctx or not ctx.patrol then
+					return orig_ap(self, a1, a2, a3, forced_group_info, ...)
+				end
+				local pools = C._mix_ensure_patrol_pools(self, ctx)
+				if type(pools) ~= "table" then
+					return orig_ap(self, a1, a2, a3, forced_group_info, ...)
+				end
+				local pick_r = C._mix_pick_race(ctx)
+				local ent = C._mix_pick_patrol_entry(self, pools, pick_r, ctx.home)
+				if not ent then
+					return orig_ap(self, a1, a2, a3, forced_group_info, ...)
+				end
+				if not C._mix_logged_patrol and pick_r ~= ctx.home then
+					C._mix_logged_patrol = true
+					C.log(string.format("mix_race: first foreign patrol (%s -> %s, group=%s)", tostring(ctx.home), tostring(pick_r), tostring(ent.group_info)), "INFO")
+				end
+				local saved_apg = self.applicable_patrol_groups
+				local one = C._mix_one_patrol
+				one[1] = ent
+				self.applicable_patrol_groups = one
+				local prev_n = type(self.patrols) == "table" and #self.patrols or 0
+				local ok, r1, r2, r3 = pcall(orig_ap, self, a1, a2, a3, forced_group_info, ...)
+				one[1] = nil
+				self.applicable_patrol_groups = saved_apg
+				if not ok then
+					error(r1, 0)
+				end
+				if type(self.patrols) == "table" and #self.patrols > prev_n then
+					local added_p = self.patrols[#self.patrols]
+					if type(added_p) == "table" then
+						added_p._hb_mix_rolled = true
+					end
+				end
+				return r1, r2, r3
+			end
+			pm_cls._hb_ctl_spawn_pm_mix_ap = true
+			C.log("装上了：PatrolManager.add_patrol (mix_race)", "INFO")
+		end
+		-- 关键：开局 add_initial_patrols 可能在挂钩前就用原版阵营填满了全部初始巡逻槽位，
+		-- 在 spawn_patrol 实际刷怪上屏前为未重抽的巡逻槽位按三族权重改写 patrol_settings，确保落地第一支巡逻队即刻三族混编
+		if type(pm_cls.spawn_patrol) == "function" and not rawget(pm_cls, "_hb_ctl_spawn_pm_mix_sp") then
+			local orig_sp = pm_cls.spawn_patrol
+			pm_cls.spawn_patrol = function(self, patrol, ...)
+				if type(self) == "table" and type(patrol) == "table" and not patrol._hb_mix_rolled then
+					local state = C.current_game_state()
+					local fallback_gl = self.level
+					local mt = C._mix_mission_type(state, fallback_gl)
+					if mt == "mission" or mt == "provinggrounds" then
+						local ctx = C._mix_context(state, fallback_gl)
+						C._mix_sync_patrol_cap(self, ctx)
+						if ctx and ctx.patrol then
+							local pools = C._mix_ensure_patrol_pools(self, ctx)
+							if type(pools) == "table" then
+								local pick_r = C._mix_pick_race(ctx)
+								local ent = C._mix_pick_patrol_entry(self, pools, pick_r, ctx.home)
+								if ent then
+									patrol.patrol_settings = ent
+									patrol._hb_mix_rolled = true
+									-- 同步重置原版 add_patrol 依赖 patrol_settings 初始化的全部目标巡逻字段：
+									-- PatrolManager.update_host 在 patrol_objectives=true 且 change_target_timer > 0 时会直接
+									-- Vector3Aux.unbox(target_objective_position)；因此切阵营时必须统一清掉旧航点/目标并把
+									-- change_target_timer 归 0（或清 nil），确保下一帧安全重选目标、绝不传 nil 给 unbox。
+									patrol.objective_waypoints = nil
+									patrol.current_objective_waypoint = nil
+									patrol.target_objective_position = nil
+									patrol.target_objective_radius = nil
+									if ent.patrol_objectives then
+										patrol.change_target_timer = 0
+									else
+										patrol.change_target_timer = nil
+									end
+									local egs = rawget(_G, "EnemyGroupSettings")
+									local ginfo = type(egs) == "table" and ent.group_info and egs[ent.group_info] or nil
+									if type(ginfo) == "table" and type(ginfo.units) == "table" then
+										local total_amt = 0
+										for ui = 1, #ginfo.units do
+											local u = ginfo.units[ui]
+											total_amt = total_amt + (tonumber(type(u) == "table" and u.amount) or 0)
+										end
+										if total_amt > 0 then
+											patrol.amount = total_amt
+										end
+									end
+									if not C._mix_logged_patrol and pick_r ~= ctx.home then
+										C._mix_logged_patrol = true
+										C.log(string.format("mix_race: first foreign patrol (%s -> %s, group=%s, spawn_patrol)", tostring(ctx.home), tostring(pick_r), tostring(ent.group_info)), "INFO")
+									end
+								end
+							end
+						end
+					end
+				end
+				return orig_sp(self, patrol, ...)
+			end
+			pm_cls._hb_ctl_spawn_pm_mix_sp = true
+			C.log("装上了：PatrolManager.spawn_patrol (mix_race)", "INFO")
+		end
+		if type(pm_cls.despawn_patrol) == "function" and not rawget(pm_cls, "_hb_ctl_spawn_pm_mix_dp") then
+			local orig_dp = pm_cls.despawn_patrol
+			pm_cls.despawn_patrol = function(self, patrol, ...)
+				local r1, r2, r3 = orig_dp(self, patrol, ...)
+				if type(patrol) == "table" then
+					patrol._hb_mix_rolled = nil
+				end
+				return r1, r2, r3
+			end
+			pm_cls._hb_ctl_spawn_pm_mix_dp = true
+		end
+		return true
+	end
+
+	C._mix_sort_cost = function(a, b)
+		return (tonumber(type(a) == "table" and a.cost) or 0) < (tonumber(type(b) == "table" and b.cost) or 0)
+	end
+
+	C._mix_collect_groups = function(waves)
+		local out = {}
+		for i = 1, #waves do
+			local w = waves[i]
+			if type(w) == "table" and type(w.events) == "table" then
+				for j = 1, #w.events do
+					local ev = w.events[j]
+					if type(ev) == "table" and type(ev.groups) == "table" then
+						for k = 1, #ev.groups do
+							local ref = ev.groups[k]
+							if type(ref) == "table" and type(ref.group) == "string" then
+								out[#out + 1] = ref
+							end
+						end
+					end
+				end
+			end
+		end
+		return out
+	end
+
+	C._mix_ensure_em_pools = function(em, ctx)
+		local diff = tonumber(em.mission_difficulty) or 1
+		local sig = tostring(diff) .. "|" .. ctx.sig
+		if em._hb_mix_em_sig == sig and type(em._hb_mix_em_pools) == "table" then
+			return em._hb_mix_em_pools
+		end
+		local es = rawget(_G, "EncounterSettings")
+		local egs = rawget(_G, "EnemyGroupSettings")
+		if type(es) ~= "table" or type(egs) ~= "table" then
+			return nil
+		end
+		local pools = {}
+		for ri = 1, #ctx.races do
+			local r = ctx.races[ri]
+			local src = es[r]
+			if type(src) == "table" then
+				local sel = {}
+				local fallback = {}
+				for i = 1, #src do
+					local w = src[i]
+					if C._mix_wave_ok(w, egs) then
+						fallback[#fallback + 1] = w
+						if C._mix_in_range(w, diff) then
+							sel[#sel + 1] = w
+						end
+					end
+				end
+				if #sel == 0 then
+					sel = fallback
+				end
+				if #sel > 0 then
+					table.sort(sel, C._mix_sort_cost)
+					local easy, med, hard = {}, {}, {}
+					local n = #sel
+					for i = 1, n do
+						local w = sel[i]
+						C._ensure_wave_size(em, w)
+						if i <= n / 3 then
+							easy[#easy + 1] = w
+						elseif i <= (n / 3) * 2 then
+							med[#med + 1] = w
+						else
+							hard[#hard + 1] = w
+						end
+					end
+					if #easy == 0 then easy = sel end
+					if #med == 0 then med = sel end
+					if #hard == 0 then hard = sel end
+					pools[r] = {
+						easy = easy,
+						medium = med,
+						hard = hard,
+						all = sel,
+						groups = {
+							easy = C._mix_collect_groups(easy),
+							medium = C._mix_collect_groups(med),
+							hard = C._mix_collect_groups(hard),
+							all = C._mix_collect_groups(sel),
+						},
+					}
+				end
+			end
+		end
+		local tier_map = {}
+		for _, w in ipairs(type(em.waves_easy) == "table" and em.waves_easy or {}) do tier_map[w] = "easy" end
+		for _, w in ipairs(type(em.waves_medium) == "table" and em.waves_medium or {}) do tier_map[w] = "medium" end
+		for _, w in ipairs(type(em.waves_hard) == "table" and em.waves_hard or {}) do tier_map[w] = "hard" end
+		em._hb_mix_wave_tier = tier_map
+		em._hb_mix_em_pools = pools
+		em._hb_mix_em_sig = sig
+		return pools
+	end
+
+	C._mix_build_in_wave = function(em, orig_w, tier, pools, ctx)
+		if type(orig_w) ~= "table" or type(orig_w.events) ~= "table" then
+			return orig_w
+		end
+		local mw = {}
+		for k, v in pairs(orig_w) do
+			if k ~= "events" then
+				mw[k] = v
+			end
+		end
+		local new_events = {}
+		for i = 1, #orig_w.events do
+			local ev = orig_w.events[i]
+			if type(ev) == "table" then
+				local nev = {}
+				for k, v in pairs(ev) do
+					if k ~= "groups" then
+						nev[k] = v
+					end
+				end
+				local ng = {}
+				if type(ev.groups) == "table" then
+					for j = 1, #ev.groups do
+						local gref = ev.groups[j]
+						local r = C._mix_pick_race(ctx)
+						if r == ctx.home then
+							ng[#ng + 1] = gref
+						else
+							local rp = pools[r]
+							local glist = rp and rp.groups and (rp.groups[tier] and #rp.groups[tier] > 0 and rp.groups[tier] or rp.groups.all) or nil
+							local fg = C._mix_rand_item(glist)
+							ng[#ng + 1] = fg or gref
+						end
+					end
+				end
+				nev.groups = ng
+				new_events[#new_events + 1] = nev
+			end
+		end
+		mw.events = new_events
+		C._ensure_wave_size(em, mw)
+		return mw
+	end
+
+	C._wrap_em_mix = function(em_cls)
+		if type(em_cls) ~= "table" then
+			return false
+		end
+		if type(em_cls.init_host) == "function" and not rawget(em_cls, "_hb_ctl_spawn_em_mix_ih") then
+			local orig_ih = em_cls.init_host
+			em_cls.init_host = function(self, ...)
+				if type(self) == "table" then
+					self._hb_mix_em_pools = nil
+					self._hb_mix_em_sig = nil
+					self._hb_mix_wave_tier = nil
+				end
+				return orig_ih(self, ...)
+			end
+			em_cls._hb_ctl_spawn_em_mix_ih = true
+		end
+		if type(em_cls.build_encounter) == "function" and not rawget(em_cls, "_hb_ctl_spawn_em_mix_be") then
+			local orig_be = em_cls.build_encounter
+			em_cls.build_encounter = function(self, remaining_cost, ...)
+				local waves = orig_be(self, remaining_cost, ...)
+				if type(waves) ~= "table" or #waves == 0 or type(self) ~= "table" then
+					return waves
+				end
+				local state = C.current_game_state()
+				local fallback_gl = self.level
+				local mt = C._mix_mission_type(state, fallback_gl)
+				if mt ~= "mission" and mt ~= "provinggrounds" then
+					return waves
+				end
+				local ctx = C._mix_context(state, fallback_gl)
+				if not ctx or not ctx.alarm then
+					return waves
+				end
+				local pools = C._mix_ensure_em_pools(self, ctx)
+				if type(pools) ~= "table" then
+					return waves
+				end
+				local tmap = self._hb_mix_wave_tier or {}
+				if ctx.wave_style == "in_wave" then
+					for i = 1, #waves do
+						local w = waves[i]
+						local tier = tmap[w] or "medium"
+						waves[i] = C._mix_build_in_wave(self, w, tier, pools, ctx)
+					end
+				else
+					for i = 1, #waves do
+						local w = waves[i]
+						local tier = tmap[w] or "medium"
+						local r = C._mix_pick_race(ctx)
+						if r ~= ctx.home then
+							local rp = pools[r]
+							local wlist = rp and (rp[tier] and #rp[tier] > 0 and rp[tier] or rp.all) or nil
+							local fw = C._mix_rand_item(wlist)
+							if fw then
+								waves[i] = fw
+								C._ensure_wave_size(self, fw)
+							end
+						end
+					end
+				end
+				if not C._mix_logged_alarm then
+					C._mix_logged_alarm = true
+					C.log(string.format("mix_race: first mixed alarm (home=%s, style=%s, waves=%d)", tostring(ctx.home), tostring(ctx.wave_style), #waves), "INFO")
+				end
+				return waves
+			end
+			em_cls._hb_ctl_spawn_em_mix_be = true
+			C.log("装上了：EncounterManager.build_encounter (mix_race)", "INFO")
+		end
+		return true
+	end
+
+	C._mix_restore_genocide = function()
+		local rec = C._mix_gen_restore
+		if type(rec) == "table" and type(rec.map) == "table" and rec.key ~= nil and rec.orig ~= nil then
+			rec.map[rec.key] = rec.orig
+		end
+		C._mix_gen_restore = nil
+	end
+
+	C._mix_apply_genocide = function(inst, state, ctx)
+		local s = type(inst) == "table" and inst.settings or nil
+		local oi = type(s) == "table" and s.objective_info or nil
+		local gmap = type(oi) == "table" and oi.groups or nil
+		if type(gmap) ~= "table" then
+			return false
+		end
+		local home = ctx.home
+		local gl = state.generated_level
+		local diff = tonumber(type(gl) == "table" and gl.difficulty) or 1
+		local sig = tostring(diff) .. "|" .. ctx.sig .. "|" .. tostring(ctx.ratio)
+		if type(C._mix_gen_restore) == "table" and C._mix_gen_restore.map == gmap and C._mix_gen_restore.key == home and C._mix_gen_restore.sig == sig then
+			return true
+		end
+		-- 恢复旧表（若此前替换过）再以原始原生列表为基准构建加权混编列表
+		local orig_home = gmap[home]
+		if type(C._mix_gen_restore) == "table" and C._mix_gen_restore.map == gmap and C._mix_gen_restore.key == home then
+			orig_home = C._mix_gen_restore.orig
+		elseif type(C._mix_gen_restore) == "table" then
+			C._mix_restore_genocide()
+		end
+		if type(orig_home) ~= "table" then
+			return false
+		end
+		local ggs = rawget(_G, "GenocideGroupSettings")
+		local per_race = {}
+		for ri = 1, #ctx.races do
+			local r = ctx.races[ri]
+			local w = ctx.weights[ri] or 0
+			if w > 0 then
+				local src = (r == home) and orig_home or gmap[r]
+				if type(src) == "table" then
+					local valid = {}
+					for i = 1, #src do
+						local ent = src[i]
+						if type(ent) == "table" and C._mix_in_range(ent, diff) then
+							local ok_ent = true
+							if type(ggs) == "table" and type(ent.groups) == "table" then
+								for j = 1, #ent.groups do
+									local gn = ent.groups[j]
+									if type(gn) == "string" and not C._mix_group_ok(gn, ggs) then
+										ok_ent = false
+										break
+									end
+								end
+							end
+							if ok_ent then
+								valid[#valid + 1] = ent
+							end
+						end
+					end
+					if #valid > 0 then
+						per_race[ri] = valid
+					end
+				end
+			end
+		end
+		-- 按目标权重与各族有效条数归一化重复次数，确保三族/双族抽取比例准确
+		local merged = {}
+		for ri = 1, #ctx.races do
+			local list = per_race[ri]
+			local w = ctx.weights[ri] or 0
+			if list and #list > 0 and w > 0 then
+				local share = w / ctx.total_w
+				local rep = math.max(1, math.min(12, math.floor((share * 60.0) / #list + 0.5)))
+				for _ = 1, rep do
+					for i = 1, #list do
+						merged[#merged + 1] = list[i]
+					end
+				end
+			end
+		end
+		if #merged == 0 then
+			return false
+		end
+		C._mix_gen_restore = { map = gmap, key = home, orig = orig_home, sig = sig }
+		gmap[home] = merged
+		C.log(string.format("mix_race: armed genocide wave pool (home=%s, N%d, entries=%d, ratio=%s)", tostring(home), diff, #merged, tostring(ctx.ratio)), "INFO")
+		return true
+	end
+
 	-- ============================================================ 生命周期与幂等补装
 	C.install_spawn_hooks = function()
 		C._register_k19_enemy_layer()
 		C._wrap_em_add_events(rawget(_G, "EncounterManager"))
 		C._wrap_em_start_encounter(rawget(_G, "EncounterManager"))
+		C._wrap_em_mix(rawget(_G, "EncounterManager"))
 		C._wrap_sm_onscreen(rawget(_G, "SpawnManager"))
 		C._wrap_pm_onscreen(rawget(_G, "PatrolManager"))
 		C._wrap_pm_add_initial_patrols(rawget(_G, "PatrolManager"))
+		C._wrap_pm_mix(rawget(_G, "PatrolManager"))
 		C._wrap_eu_check_alert(rawget(_G, "EnemyUtility"))
 		C._wrap_genocide_update(rawget(_G, "ObjectiveGenocideComponent"))
 	end
@@ -1374,6 +2215,9 @@ do
 		C._k19_patrol_woke_extract = false
 		C._k19_force_wave_period = nil
 		C._k19_gen_seen = setmetatable({}, { __mode = "k" })
+		C._mix_logged_patrol = false
+		C._mix_logged_alarm = false
+		C._mix_restore_genocide()
 		if type(bus.cancel) == "function" then
 			pcall(bus.cancel, "k19_force_wave")
 		end
@@ -1398,6 +2242,11 @@ do
 			C._spawn_layer_acc = C._spawn_layer_acc - 0.5
 			if C._spawn_layer_acc >= 0.5 then C._spawn_layer_acc = 0 end
 			pcall(C.sync_spawn_layer, state)
+			if type(state) == "table" and state.is_server == true and type(state.patrol_manager) == "table" then
+				local mt = C._mix_mission_type(state)
+				local ctx = (mt == "mission" or mt == "provinggrounds") and C._mix_context(state) or nil
+				pcall(C._mix_sync_patrol_cap, state.patrol_manager, ctx)
+			end
 		end
 	end
 

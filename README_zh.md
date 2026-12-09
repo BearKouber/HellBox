@@ -2,7 +2,7 @@
 
 [English](README.md) | [中文](README_zh.md)
 
-HellBox 作者：**07**。**当前版本：V1.20.6。**
+HellBox 作者：**07**。**当前版本：V1.20.7。**
 
 **HELLDIVERS™ 1**（Steam / Windows）的免费开源（MIT）MOD 工具箱：200+ 项玩法修正参数、网页工坊与分享码、13 人联机与分屏、原版引擎对局回放、自由选图、QoL 修复，都在一个窗口里一键开关。**绝不覆盖游戏原文件**，关掉顶部「核心」开关即恢复原版。
 
@@ -12,7 +12,7 @@ HellBox 作者：**07**。**当前版本：V1.20.6。**
 > - 在线自定义参数工坊：https://hellbox.auroraascent.cyou/workshop
 > - 社区玩法排行榜：https://hellbox.auroraascent.cyou/leaderboard
 >
-> **成品下载：** [GitHub Releases](https://github.com/BearKouber/HellBox/releases/latest) ｜ [Nexus Mods](https://www.nexusmods.com/helldivers/mods/63)（本仓库为源码）
+> **成品下载：** [官网发布页](https://hellbox.auroraascent.cyou) ｜ [GitHub Releases](https://github.com/BearKouber/HellBox/releases/latest) ｜ [Nexus Mods](https://www.nexusmods.com/helldivers/mods/63)（本仓库为源码）
 
 ## 核心功能
 
@@ -32,7 +32,7 @@ HellBox 作者：**07**。**当前版本：V1.20.6。**
 
 ## 安装 / 卸载
 
-1. 从 [GitHub Releases](https://github.com/BearKouber/HellBox/releases/latest) 下载最新 ZIP，解压到可写入的普通文件夹（**不要放进 `Program Files`**）。
+1. 从 [官网发布页](https://hellbox.auroraascent.cyou) 或 [GitHub Releases](https://github.com/BearKouber/HellBox/releases/latest) 下载最新 ZIP，解压到可写入的普通文件夹（**不要放进 `Program Files`**）。
 2. **先关闭游戏**，运行 `HellBox.exe`，打开窗口顶栏右上角的 **「核心」** 总开关。
 3. 进入游戏游玩时请**保持 `HellBox.exe` 在后台开着**（关掉窗口后所有玩法与修正参数会在约 1 秒内自动退回原版）。
 4. **卸载 / 恢复原版：** 关闭游戏 → 关闭顶栏「核心」开关 → 删除 HellBox 文件夹即可。

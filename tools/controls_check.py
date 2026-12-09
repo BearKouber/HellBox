@@ -764,8 +764,8 @@ def test_legacy_fields_and_cards():
     for removed_card in ("obj_garrison", "mission_pacing"):
         check(removed_card not in mr.CARD_BY_ID, f"{removed_card} removed from FEATURE_CARDS")
     check("boss_invasion_pro" in mr.CARD_BY_ID, "boss_invasion_pro preserved in FEATURE_CARDS")
-    check([c["id"] for c in mr.CARDS_BY_CAT["spawn"]] == ["boss_invasion_pro"],
-          f"spawn category keeps only boss_invasion_pro legacy card: {[c['id'] for c in mr.CARDS_BY_CAT['spawn']]}")
+    check([c["id"] for c in mr.CARDS_BY_CAT["spawn"]] == ["boss_invasion_pro", "multi_race_mix"],
+          f"spawn category keeps boss_invasion_pro + multi_race_mix cards: {[c['id'] for c in mr.CARDS_BY_CAT['spawn']]}")
     check([c["id"] for c in mr.CONTROLS_BY_CAT["spawn"]] == ["K19", "K20", "K21", "K22"],
           f"spawn category controls are K19/K20/K21/K22: {[c['id'] for c in mr.CONTROLS_BY_CAT['spawn']]}")
 

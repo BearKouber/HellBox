@@ -247,8 +247,8 @@ do
 				key = G.rev[tbl]
 			end
 
-			-- 兜底：按单位类型比（firearm_component.lua:206 同样用 Unit.is_a 比路径）
-			if not key and unit and rawget(_G, "Unit") and Unit.is_a then
+			-- 兜底：按单位类型比（firearm_component.lua:206 同样用 Unit.is_a 比路径；先检 Unit.alive 防 C++ 空指针）
+			if not key and unit and rawget(_G, "Unit") and Unit.is_a and (type(Unit.alive) ~= "function" or Unit.alive(unit)) then
 				for _, k in ipairs(ALL_KEYS) do
 					local ok, yes = pcall(Unit.is_a, unit, full_path(k))
 

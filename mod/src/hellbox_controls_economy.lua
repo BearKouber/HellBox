@@ -681,16 +681,20 @@ do
 			if rawget(sg, "_hb_ctl_k28_sg") then return true end
 			local hooked = false
 
-			-- E191a 样本刷新量（setup_world 生成前放大 num_research_samples）
+			-- E191a 样本刷新量（setup_world 生成前先还原选图大图样本数，再放大 num_research_samples）
 			if type(sg.setup_world) == "function" then
 				local orig_sw = sg.setup_world
-				sg.setup_world = function(self, ...)
+				sg.setup_world = function(self, difficulty, ...)
 					pcall(function()
+						local hs = rawget(_G, "HellBoxStart")
+						if type(hs) == "table" and type(hs.restore_map_samples) == "function" then
+							hs.restore_map_samples(self, difficulty)
+						end
 						if type(self) == "table" and type(self.num_research_samples) == "number" and self.num_research_samples > 0 then
 							self.num_research_samples = C.k28_calc_sample_spawn(self.num_research_samples)
 						end
 					end)
-					return orig_sw(self, ...)
+					return orig_sw(self, difficulty, ...)
 				end
 				hooked = true
 			end

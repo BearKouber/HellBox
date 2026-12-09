@@ -178,7 +178,7 @@ jobs:
             size = $size
             sha256 = $sha
             notes = $notes
-            page = "https://github.com/BearKouber/HellBox/releases/tag/$tag"
+            page = "https://hellbox.auroraascent.cyou"
             published_at = (Get-Date).ToUniversalTime().ToString("o")
           } | ConvertTo-Json -Depth 4
           $latRes = Invoke-RestMethod -Method Post -Uri "https://hellbox-r2-sync.bearkouber007.workers.dev/latest" -Headers $headers -ContentType "application/json; charset=utf-8" -Body ([Text.Encoding]::UTF8.GetBytes($meta)) -TimeoutSec 60

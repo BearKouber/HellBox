@@ -76,7 +76,7 @@ ENEMY_RING_NAMES = tuple(n for n, _s in ENEMY_RING_VARIANTS)
 GRENADE_SMOKE_SRC_PART = 0xFEF263DDB1C8A8A3
 GRENADE_SMOKE_CLOUD_NAME = "effects/hb_grenade_smoke_cloud"
 GRENADE_SMOKE_CLOUD_HASH = murmur64a(GRENADE_SMOKE_CLOUD_NAME.encode("ascii"))
-TESLA_RING_VER = "v6_enemy_ring_smoke3s"
+TESLA_RING_VER = "v8_enemy_ring_smoke21_30"
 
 
 def tesla_ring_ver(cfg=None) -> str:
@@ -1404,8 +1404,9 @@ def _build_tesla_ring_entries(contents_dir: str):
         out[(MAT_TYPE, h)] = (mat_so, [(mat_lang, enemy_mat_bytes, mat_ss)])
 
     # 6) 手持烟雾雷 3 秒持续浓烟粒子（effects/hb_grenade_smoke_cloud）：
-    #    克隆原版 gameobject_smoke_area 14s 粒子（0xfef263ddb1c8a8a3），将总时长 14s->3.6s、
-    #    E0/E2 浓烟主云团寿命 11.5~12.5s->2.9~3.3s、E1 散烟寿命 2~4s->1.4~2.2s，保留原版平滑淡入淡出曲线。
+    #    克隆原版 gameobject_smoke_area 14s 粒子（0xfef263ddb1c8a8a3），原版 E0/E2 主云团透明度曲线在寿命 82%~86% 处开始淡出，
+    #    将总时长 14s->3.1s、E0/E2 浓烟主云团寿命 11.5~12.5s->2.55~2.95s、E1 散烟寿命 2~4s->0.55~0.90s：
+    #    0.1~2.1s 保持 100% 原版浓烟，2.1s 停发散烟并开始自然淡出，至 3.0s 烟雾效力结束时恰好完全消散。
     smoke_part_ent = raw_ents.get((PART_TYPE, GRENADE_SMOKE_SRC_PART))
     smoke_mat_ent = raw_ents.get((MAT_TYPE, GRENADE_SMOKE_SRC_PART))
     if smoke_part_ent and smoke_mat_ent:
@@ -1416,13 +1417,13 @@ def _build_tesla_ring_entries(contents_dir: str):
         smoke_3s = bytearray(sp_blob)
         smoke_ok = True
         for off, expect, new_val in (
-            (4, 14.0, 3.6),
-            (300, 11.5, 2.9),
-            (304, 12.5, 3.3),
-            (1480, 2.0, 1.4),
-            (1484, 4.0, 2.2),
-            (2896, 11.5, 2.9),
-            (2900, 12.5, 3.3),
+            (4, 14.0, 3.1),
+            (300, 11.5, 2.55),
+            (304, 12.5, 2.95),
+            (1480, 2.0, 0.55),
+            (1484, 4.0, 0.90),
+            (2896, 11.5, 2.55),
+            (2900, 12.5, 2.95),
         ):
             if off + 4 > len(smoke_3s):
                 smoke_ok = False

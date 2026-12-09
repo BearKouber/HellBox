@@ -2,7 +2,7 @@
 
 [English](README.md) | [中文](README_zh.md)
 
-HellBox is created by **07**. **Current version: V1.20.6.**
+HellBox is created by **07**. **Current version: V1.20.7.**
 
 A free, open-source (MIT) MOD toolbox for **HELLDIVERS™ 1** (Steam / Windows): 200+ gameplay modifier elements, online workshop & share codes, 13-player co-op & split screen, native-engine match replays, mission select, and QoL fixes — all controlled from one window. **Never overwrites original game files**; turn off the **Core** switch at the top to return to vanilla anytime.
 
@@ -12,7 +12,7 @@ A free, open-source (MIT) MOD toolbox for **HELLDIVERS™ 1** (Steam / Windows):
 > - Online Modifier Workshop: https://hellbox.auroraascent.cyou/workshop
 > - Community Mode Leaderboard: https://hellbox.auroraascent.cyou/leaderboard
 >
-> **Downloads:** [GitHub Releases](https://github.com/BearKouber/HellBox/releases/latest) | [Nexus Mods](https://www.nexusmods.com/helldivers/mods/63) (this repository holds the source code)
+> **Downloads:** [Official Website](https://hellbox.auroraascent.cyou) | [GitHub Releases](https://github.com/BearKouber/HellBox/releases/latest) | [Nexus Mods](https://www.nexusmods.com/helldivers/mods/63) (this repository holds the source code)
 
 ## Features
 
@@ -32,7 +32,7 @@ A free, open-source (MIT) MOD toolbox for **HELLDIVERS™ 1** (Steam / Windows):
 
 ## Install and remove
 
-1. Download the latest ZIP from [GitHub Releases](https://github.com/BearKouber/HellBox/releases/latest) and extract it to a writable folder (**not** inside *Program Files*).
+1. Download the latest ZIP from the [Official Website](https://hellbox.auroraascent.cyou) or [GitHub Releases](https://github.com/BearKouber/HellBox/releases/latest) and extract it to a writable folder (**not** inside *Program Files*).
 2. **Close the game**, run `HellBox.exe`, and turn on the **Core** toggle in the top-right bar.
 3. **Keep `HellBox.exe` running** while playing with modifiers/modes (closing HellBox reverts active modifiers and gameplay modes to vanilla within ~1 second).
 4. **Uninstall / Restore vanilla:** Close the game → turn **Core** off → delete the HellBox folder.

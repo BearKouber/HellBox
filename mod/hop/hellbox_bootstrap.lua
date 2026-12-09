@@ -8,16 +8,33 @@
 --   - 2026-11-21 HD1-038（用户定）：来自 QoL Mod 的功能全部删掉（QoL 作者希望各自独立、能一起装；想用就装正版 QoL，HellBox 能和它共存）。
 --     只留半糖自己的：建构连续装填、长文字不截断（2026-11-26 名字深色底删了；2026-11-22 用户：军械库显示真实数值、显示身上的状态也是 QoL 的，删了）。
 --   - 没有 BridgeCore：host 是这里的一个小替身（claim 永远成功），每帧的驱动挂在 WorldManager.update 上。
+--   - 2026-12-10 性能：config 以前是空代理表，每读一个键都走 __index 再问一次 HellBoxAlive.off()（画字、状态机每帧上百次）。
+--     现在是普通表快照：hop.txt 内容或 HellBox 开关状态变了才原地重建（同一张表，别的脚本缓存的引用照样有效）；
+--     关着时所有已知键都是 "0"，未知键走 __index（关着 "0"、开着 nil），和以前读出来的值完全一样。
 do
 	local live = {}
-	local defaults = hop_defaults or {}
+	local defaults = type(hop_defaults) == "table" and hop_defaults or {}
+	local cfg_off = false
 	local config = setmetatable({}, {__index = function(_, key)
-		local a = rawget(_G, "HellBoxAlive")
-		if type(a) == "table" and type(a.off) == "function" and a.off() then return "0" end
-		local value = live[key]
-		if value == nil then value = defaults[key] end
-		return value
+		if cfg_off then return "0" end
+		return nil
 	end})
+	local cfg_live, cfg_built = nil, false
+
+	local function alive_off()
+		local a = rawget(_G, "HellBoxAlive")
+		return type(a) == "table" and type(a.off) == "function" and a.off() == true
+	end
+
+	-- 快照重建：只在 live 表换了或开关翻转时做，平时一次比较就返回
+	local function refresh_config()
+		local off = alive_off()
+		if cfg_built and off == cfg_off and cfg_live == live then return end
+		cfg_built, cfg_off, cfg_live = true, off, live
+		for k in pairs(config) do config[k] = nil end
+		for k, v in pairs(defaults) do config[k] = off and "0" or v end
+		for k, v in pairs(live) do config[k] = off and "0" or v end
+	end
 
 	local function on(key) return config[key] == "1" end
 
@@ -122,9 +139,10 @@ do
 				and type(CharacterStateMachine.update) == "function" then
 			local native = CharacterStateMachine.update
 			local wrapped = constitution_factory(env)(native)
-			CharacterStateMachine.update = function(...)
-				if on("bolt_reload") then return wrapped(...) end
-				return native(...)
+			-- 原版 CharacterStateMachine.update(unit, ctx, dt, component) 定 4 参（每个潜兵每帧一次）
+			CharacterStateMachine.update = function(unit, ctx, dt, component)
+				if config.bolt_reload == "1" then return wrapped(unit, ctx, dt, component) end
+				return native(unit, ctx, dt, component)
 			end
 			weapons_installed = true
 		end
@@ -132,22 +150,30 @@ do
 	end
 
 	pcall(read_live)
+	pcall(refresh_config)
 	pcall(install)
+	marker.refresh_config = refresh_config
 	if WorldManager and WorldManager.update then
 		local original = WorldManager.update
 		local next_read, next_install = 0, 0
-		WorldManager.update = function(self, ...)
+		-- 每帧一次：WorldManager:update(dt) 原版只传 dt（定参，多留两个占位）
+		WorldManager.update = function(self, dt, a1, a2)
 			local now = Application and Application.time_since_launch and Application.time_since_launch() or os.clock()
 			if now >= next_read then
-				next_read = now + 1
-				pcall(read_live)
+				-- 读盘错峰：这一帧 IO 名额被别的模块占了就下一帧再读（hellbox_alive.lua 的 HellBoxFrame.io_claim）
+				local F = rawget(_G, "HellBoxFrame")
+				if not (type(F) == "table" and type(F.io_claim) == "function") or F.io_claim() then
+					next_read = now + 1
+					pcall(read_live)
+				end
 			end
+			pcall(refresh_config)
 			if now >= next_install then
 				next_install = now + 0.25
 				local ok, problem = pcall(install)
 				if not ok then log("install", problem) end
 			end
-			return original(self, ...)
+			return original(self, dt, a1, a2)
 		end
 	end
 end

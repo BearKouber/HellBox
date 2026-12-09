@@ -6,43 +6,10 @@ do
 	local B = HellBoxBus or {}
 	HellBoxBus = B
 
-	-- 全局引擎护盾：Stingray C++ 的 Unit.is_a / Unit.get_data / Unit.has_data 对已销毁/非存活 Unit 会直接解引用 NULL 引发 C++ 闪退（pcall 无法捕获）
-	pcall(function()
-		local U = rawget(_G, "Unit")
-		if type(U) == "table" and type(U.alive) == "function" then
-			local u_alive = U.alive
-			if type(U.is_a) == "function" and not rawget(U, "_hb_safe_is_a") then
-				local orig_is_a = U.is_a
-				U.is_a = function(u, name)
-					if not u or not u_alive(u) then
-						return false
-					end
-					return orig_is_a(u, name)
-				end
-				U._hb_safe_is_a = true
-			end
-			if type(U.get_data) == "function" and not rawget(U, "_hb_safe_get_data") then
-				local orig_get_data = U.get_data
-				U.get_data = function(u, ...)
-					if not u or not u_alive(u) then
-						return nil
-					end
-					return orig_get_data(u, ...)
-				end
-				U._hb_safe_get_data = true
-			end
-			if type(U.has_data) == "function" and not rawget(U, "_hb_safe_has_data") then
-				local orig_has_data = U.has_data
-				U.has_data = function(u, ...)
-					if not u or not u_alive(u) then
-						return false
-					end
-					return orig_has_data(u, ...)
-				end
-				U._hb_safe_has_data = true
-			end
-		end
-	end)
+	-- 性能红线（见 docs/performance_guidelines.md）：
+	-- 严禁全局覆写引擎高频 C API（Unit.get_data / Unit.has_data / Unit.is_a 等）！
+	-- LuaJIT 2.0 中带变参 `...` 的 Lua 包装函数属于 JIT NYI，会导致全引擎热循环 trace abort 并退回解释执行（大怪潮下直接腰斩 FPS）。
+	-- 防死 Unit 崩溃必须严格在各模块自身调用点前置 `Unit.alive(u)` 守卫，绝不污染全局 `Unit` 表。
 
 	B.version = 1
 	B._contribs = B._contribs or { speed = {}, damage = {}, hp = {} }
@@ -987,9 +954,10 @@ do
 		if type(cls) ~= "table" or type(cls[method]) ~= "function" then return false end
 		if rawget(cls, mark) then return true end
 		local orig = cls[method]
-		cls[method] = function(self, unit, ctx, cmd, data, ...)
+		-- 原版 Health/ShieldComponent.command_master / filter_slave_command / command_slave 都是定 5 参（多留一个占位）
+		cls[method] = function(self, unit, ctx, cmd, data, a6)
 			if cmd ~= "do_damage" or type(data) ~= "table" or not need_dmg_stack() then
-				return orig(self, unit, ctx, cmd, data, ...)
+				return orig(self, unit, ctx, cmd, data, a6)
 			end
 			local stack = B._dmg_stack
 			local depth = #stack + 1
@@ -1003,7 +971,7 @@ do
 			slot.comp = comp_name
 			slot.state = current_game_state()
 			stack[depth] = slot
-			return finish_dmg_entry(stack, depth, slot, pcall(orig, self, unit, ctx, cmd, data, ...))
+			return finish_dmg_entry(stack, depth, slot, pcall(orig, self, unit, ctx, cmd, data, a6))
 		end
 		cls[mark] = true
 		bus_log("装上了：" .. label, "INFO")
@@ -1043,7 +1011,8 @@ do
 		if type(cc) == "table" then
 			if type(cc.update_masters) == "function" and not rawget(cc, "_hb_bus_speed") then
 				local orig_um = cc.update_masters
-				cc.update_masters = function(self, entities, dt, ...)
+				-- 原版 CharacterComponent.update_masters(self, entities, dt) 定 3 参（多留一个占位）
+				cc.update_masters = function(self, entities, dt, a1)
 					if type(entities) == "table" and type(self.queue_command_master) == "function"
 						and self.queue_command_master ~= bus_speed_qcm and any_contrib_active("speed") then
 						local prev_orig = active_qcm_orig
@@ -1052,16 +1021,17 @@ do
 						active_qcm_orig = self.queue_command_master
 						active_qcm_st = current_game_state()
 						self.queue_command_master = bus_speed_qcm
-						return finish_speed_um(self, own_qcm, prev_orig, prev_st, pcall(orig_um, self, entities, dt, ...))
+						return finish_speed_um(self, own_qcm, prev_orig, prev_st, pcall(orig_um, self, entities, dt, a1))
 					end
-					return orig_um(self, entities, dt, ...)
+					return orig_um(self, entities, dt, a1)
 				end
 				cc._hb_bus_speed = true
 				bus_log("装上了：CharacterComponent.update_masters (speed)", "INFO")
 			end
 			if type(cc.handle_animation_updates) == "function" and not rawget(cc, "_hb_bus_anim") then
 				local orig_anim = cc.handle_animation_updates
-				cc.handle_animation_updates = function(self, unit, ctx, dt, ...)
+				-- 原版 CharacterComponent.handle_animation_updates(self, unit, ctx, dt) 定 4 参（每个潜兵每帧一次）
+				cc.handle_animation_updates = function(self, unit, ctx, dt, a5)
 					local ms = type(ctx) == "table" and type(ctx.state) == "table" and ctx.state.mover_state or nil
 					if type(ms) == "table" and type(ms.move_speed) == "number" then
 						local ci = type(ctx.settings) == "table" and ctx.settings.character_info or nil
@@ -1078,10 +1048,10 @@ do
 						if ms.move_speed > sprint_max then
 							local orig_spd = ms.move_speed
 							ms.move_speed = sprint_max
-							return finish_anim_pcall(ms, orig_spd, pcall(orig_anim, self, unit, ctx, dt, ...))
+							return finish_anim_pcall(ms, orig_spd, pcall(orig_anim, self, unit, ctx, dt, a5))
 						end
 					end
-					return orig_anim(self, unit, ctx, dt, ...)
+					return orig_anim(self, unit, ctx, dt, a5)
 				end
 				cc._hb_bus_anim = true
 				bus_log("装上了：CharacterComponent.handle_animation_updates (anim_clamp)", "INFO")
@@ -1096,8 +1066,9 @@ do
 			wrap_dmg_entry(hc, "command_slave", "_hb_bus_hc_cs", "health", "HealthComponent.command_slave")
 			if type(hc.calculate_damage) == "function" and not rawget(hc, "_hb_bus_calc") then
 				local orig_calc = hc.calculate_damage
-				hc.calculate_damage = function(unit, ...)
-					local dmg, hit_zone, is_lethal = orig_calc(unit, ...)
+				-- 原版 HealthComponent.calculate_damage 定 9 参（health_component.lua:49）
+				hc.calculate_damage = function(unit, a2, a3, a4, a5, a6, a7, a8, a9)
+					local dmg, hit_zone, is_lethal = orig_calc(unit, a2, a3, a4, a5, a6, a7, a8, a9)
 					local stack = B._dmg_stack
 					local top = stack[#stack]
 					if top and top.comp == "health" and top.victim == unit and type(dmg) == "number" and dmg > 0 then
@@ -1126,8 +1097,9 @@ do
 			wrap_dmg_entry(sc, "filter_slave_command", "_hb_bus_sc_fsc", "shield", "ShieldComponent.filter_slave_command")
 			if type(sc.calculate_damage) == "function" and not rawget(sc, "_hb_bus_calc") then
 				local orig_calc = sc.calculate_damage
-				sc.calculate_damage = function(unit, ...)
-					local dmg, broken, r3, r4 = orig_calc(unit, ...)
+				-- 原版 ShieldComponent.calculate_damage 定 7 参（shield_component.lua:14）
+				sc.calculate_damage = function(unit, a2, a3, a4, a5, a6, a7)
+					local dmg, broken, r3, r4 = orig_calc(unit, a2, a3, a4, a5, a6, a7)
 					local stack = B._dmg_stack
 					local top = stack[#stack]
 					if top and top.comp == "shield" and top.victim == unit and type(dmg) == "number" and dmg > 0 then
@@ -1169,11 +1141,11 @@ do
 			if need_wrap then
 				local orig_up = wm.update
 				B._wm_table = wm
-				B._wm_wrapped = function(self, dt, ...)
+				B._wm_wrapped = function(self, dt, a1, a2)
 					B._in_wm_wrapped = true
 					pcall(B.tick, dt)
 					B._in_wm_wrapped = false
-					return orig_up(self, dt, ...)
+					return orig_up(self, dt, a1, a2)
 				end
 				wm.update = B._wm_wrapped
 				wm._hb_bus_wm = true

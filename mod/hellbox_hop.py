@@ -143,7 +143,21 @@ def values(dev=False, lang=None):
         if key in out:
             out[key] = "0"
     out["lang"] = lang or _lang()
+    out["music"] = music_flag()
     return out
+
+
+def music_flag():
+    """「音乐」页总开关（hellbox/music/config.json 的 enabled，缺省开）：游戏里 hellbox_music.lua 看到 "0" 就不写
+    music-state.txt（2026-12-10 性能：总开关关着时游戏主线程不再每 3 秒同步写盘）。读不到按开。"""
+    try:
+        with open(places.hb("music", "config.json"), encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict) and data.get("enabled") is False:
+            return "0"
+    except (OSError, ValueError):
+        pass
+    return "1"
 
 
 def yielded():

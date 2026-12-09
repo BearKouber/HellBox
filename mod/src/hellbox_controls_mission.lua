@@ -1549,7 +1549,7 @@ do
 			return 1.0
 		end, function()
 			return C.on("k20_flee_on", false) and next(C._k20_flee_state) ~= nil
-		end)
+		end, { live = true }) -- 超过 40m 必须立刻恢复原速（防原版 60m despawn），不进 0.25 秒倍率缓存
 		C._k20_flee_speed_reg = true
 		return true
 	end

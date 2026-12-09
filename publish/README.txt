@@ -1,17 +1,31 @@
-HellBox V1.20.6
+HellBox V1.20.7
 =============
 
 作者：07
-官网主页：https://hellbox.auroraascent.cyou
+官网发布页（官网下载）：https://hellbox.auroraascent.cyou
 使用说明书（安装 / 生效规则 / 导入教程 / FAQ）：https://hellbox.auroraascent.cyou/guide
 在线参数工坊：https://hellbox.auroraascent.cyou/workshop
 社区玩法排行榜：https://hellbox.auroraascent.cyou/leaderboard
 官方平衡图鉴：https://hellbox.auroraascent.cyou/balance
-发布页（GitHub Releases）：https://github.com/BearKouber/HellBox/releases
-GitHub 下载：https://github.com/BearKouber/HellBox/releases
+GitHub 下载（Releases）：https://github.com/BearKouber/HellBox/releases
 
 HELLDIVERS（1 代）免费开源 MOD 工具箱：200+ 项自定义修正参数、网页工坊与分享码、
 13 人联机与分头行动、原版引擎对局回放、选图、其他战线、指针替换、光圈配色与 QoL 修复。
+
+【V1.20.7 改了什么】（和 V1.20.6 比）
+- 新增「三族怪物混编」与三族 Boss 轮换 / 三王同屏：
+  · 桌面端与官网工坊新增「三族怪物混编（跨阵营联合入侵）」特性卡，支持虫族 / 生化人 / 光能者在巡逻队、警报增援、报复关中跨阵营同图混战，可自由选择混编阵营、外族比例与按波/波内大乱斗，开启巡逻混编时自动优化共享巡逻上限与同屏怪上限（单人可直接玩，联机需开启多人拓展防野人缺包）。
+  · 「Boss 入侵」支持三族 Boss 洗牌轮换与三王同屏：默认开启三族混编时自动按混编阵营轮换 Boss，也可独立选「三族 Boss 混出」或「仅当前地图阵营」；Boss 血条名称按游戏客户端语言自动本地化显示。
+- 12 项底层帧率优化（彻底解决大怪潮掉帧）：
+  · 移除高频引擎 API 全局包装、消除每帧热路径临时闭包与临时表分配、新增帧级缓存、按需装卸回放钩子并降低主线程磁盘 I/O 频次，显著提升高难大怪潮与联机房流畅度。
+- 更好的战备平衡、烟雾雷与选图体验升级：
+  · 拾荒者重做为全属性成长天赋：开局伤害 / 血量 / 承伤 / 移速 / 战备冷却统一 85% 起步，拾取样本后全维度持续成长（移除移速上限）。
+  · 机动车驾驶证所有载具/机甲使用次数翻倍并补齐防连丢冷却（机甲与装甲车 180s、神锤摩托 90s）；阵地核心炮台使用次数翻倍。
+  · 轨道激光炮索敌范围扩大 1 倍（15m → 30m，敌军与任务建筑同步生效）。
+  · 修复手持烟雾手雷未命中定制烟云的问题并调优为 2.1s～3.0s 自然淡出；自由选图大图恢复按难度正常生成样本。
+- 灵魂互换与回放稳定性修复：
+  · 灵魂互换支持倒地潜兵参与，并升级为同帧同时互换位置（消除先后瞬移卡顿感）。
+  · 修复回放中快进或观看 Boss 局 / 跨阵营混编录像时的缺包闪退问题。
 
 【V1.20.6 改了什么】（和 V1.20.5 比）
 - 新增「音乐」页面（独存音乐 & 车载音乐）：
@@ -376,7 +390,7 @@ HELLDIVERS（1 代）免费开源 MOD 工具箱：200+ 项自定义修正参数�
 【声明】
 - HellBox 完全免费，按 MIT 授权开源，源码在 GitHub（github.com/BearKouber/HellBox）。如果你是花钱买到的，请找卖家退款。
 - 可以自由修改、再发布，但请保留作者 07 的署名和授权说明（LICENSE.txt），并注明原发布页
-  （https://github.com/BearKouber/HellBox/releases）。
+  （https://hellbox.auroraascent.cyou）。
 - 收录的别人的作品（比如分屏、半糖的优化功能、Dive Harder 的几项）归原作者，转发时请一并注明。
 - 非官方 MOD，和游戏官方无关。用 MOD 有风险，出了问题可以用「关于」页的「恢复原版」。
 - 用到的开源组件：Python、PySide6 / Qt（LGPL-3.0）、LuaJIT、Silkscreen 字体，授权说明见 LICENSE.txt。

@@ -1217,9 +1217,12 @@ do
     if WorldManager and WorldManager.update then
         local original = WorldManager.update
         local next_check = 0
-        WorldManager.update = function(self, ...)
+        -- 每帧一次（原版 WorldManager:update(dt) 只传 dt，定参多留两个占位）
+        WorldManager.update = function(self, dt, a1, a2)
             local now = Application and Application.time_since_launch and Application.time_since_launch() or os.clock()
-            if now >= next_check then
+            -- 读盘错峰：这一帧 IO 名额被别的模块占了就下一帧再读（HellBoxFrame.io_claim，hellbox_alive.lua）
+            local F = rawget(_G, "HellBoxFrame")
+            if now >= next_check and (not (type(F) == "table" and type(F.io_claim) == "function") or F.io_claim()) then
                 local boot = rawget(_G, "Boot")
                 local sm = type(boot) == "table" and boot.state_machine
                 local in_game = type(sm) == "table" and sm.current_state_name == "game"
@@ -1227,7 +1230,7 @@ do
                 pcall(read_options)
                 safe_install()
             end
-            return original(self, ...)
+            return original(self, dt, a1, a2)
         end
     end
 end

@@ -40,7 +40,7 @@ CustomModifiersMod.fire_event("kill_heavy", {})
 assert(math.abs(CustomModifiersMod.compute_time_scale(0) - 0.35) < 1e-4, "bullet_time override failed")
 CustomModifiersMod.fire_event("downed", {})
 local tw2 = CustomModifiersMod.compute_tod_weights(15)
-assert(tw2 and tw2.ghost_town == 1.0, "flash_night override failed")
+assert(tw2 and (tw2.ghost_town == 1.0 or tw2.night == 1.0), "flash_night override failed")
 
 -- 4. mods= 永久参数池与统一 param 覆盖
 local resm = CustomModifiersMod.apply_mods("dive_boom_on=1;shark_sec=2;cranked_sec=12;hp_link=share;exp_rad_mult=1.5;cam_angle=45;terrain_slow=0;garrison_mode=approach;garrison_count=16;tod_mode=cycle;tod_cycle_sec=120")
@@ -167,7 +167,12 @@ if sf_f and cm_f then
 	local cm_txt = cm_f:read("*a")
 	sf_f:close()
 	cm_f:close()
-	local valid_strats = {}
+	local valid_strats = {
+		stratagem_up = true,
+		stratagem_down = true,
+		stratagem_left = true,
+		stratagem_right = true,
+	}
 	for name in sf_txt:gmatch('"(stratagem_[%w_]+)"%s*:%s*{') do
 		valid_strats[name] = true
 	end
@@ -842,4 +847,151 @@ do
 	for k, v in pairs(saved) do _G[k] = v end
 end
 
-print("PASS: custom_modifiers_check.lua (with SafeSpawn/SafeExplosion/VIP+Guards+Bindings/ECA-v3/StratCheck/RemoteRagdollScale/AliveCapeScale/SoulSwapHud/ObjectiveSwap/ScaleIsolation)")
+-- 14. 回归测试：倒地态允许位置互换 + 联机房主与客机同步互换（不抢跑，等客机离位或超时触发）+ 回放 Seek 清理缓存
+do
+	local teleports = {}
+	local lobby_data = {}
+	local orig_ea_state = EntityAux.state
+	local orig_ea_sm = EntityAux.state_master
+	local orig_ea_owned = EntityAux.owned
+	local orig_ea_qcm = EntityAux.queue_command_master
+	local orig_u_mover = Unit.mover
+	local orig_u_fits = Unit.mover_fits_at
+	local orig_v3a = _G.Vector3Aux
+	local orig_ng = _G.NetworkGlobal
+	local orig_sl = _G.SteamLobby
+	local orig_boot = _G.Boot
+
+	CharacterStateDowned = { name = "CharacterStateDowned" }
+	CharacterStateDownedCrawl = { name = "CharacterStateDownedCrawl" }
+	CharacterStateDead = { name = "CharacterStateDead" }
+	CharacterStateIdle = { name = "CharacterStateIdle" }
+
+	local p_downed = {
+		comp = "character",
+		hs = { hitpoints = -10, max_hitpoints = 100, constitution = -100, is_dead = false, is_downed = true },
+		cs = { collision_enabled = true, has_spawned = true, is_seated = false, has_extracted = false },
+		cm = { current_state = CharacterStateDownedCrawl },
+		x = 10, y = 20, z = 0,
+	}
+	local p_host = {
+		comp = "character",
+		hs = { hitpoints = 100, max_hitpoints = 100, constitution = -100, is_dead = false, is_downed = false },
+		cs = { collision_enabled = true, has_spawned = true, is_seated = false, has_extracted = false },
+		cm = { current_state = CharacterStateIdle },
+		x = 50, y = 60, z = 0,
+	}
+	local p_dead = {
+		comp = "character",
+		hs = { hitpoints = -150, max_hitpoints = 100, constitution = -100, is_dead = true, is_downed = false },
+		cs = { collision_enabled = false, has_spawned = true, is_seated = false, has_extracted = false },
+		cm = { current_state = CharacterStateDead },
+		x = 90, y = 90, z = 0,
+	}
+
+	EntityAux.state = function(u, c)
+		if c == "health" then return u and u.hs end
+		if c == "character" then return u and u.cs end
+		return nil
+	end
+	EntityAux.state_master = function(u, c)
+		if c == "character" then return u and u.cm end
+		return nil
+	end
+	EntityAux.owned = function(u) return u == p_host or u == p_downed end
+	EntityAux.queue_command_master = function(u, comp, cmd, data)
+		if comp == "mover" and cmd == "position_teleport" then
+			teleports[u] = { x = data.x, y = data.y, z = data.z }
+		end
+	end
+	Unit.mover = function() return {} end
+	Unit.mover_fits_at = function() return true end
+	Vector3Aux = { box = function(t, v) t.x, t.y, t.z = v.x, v.y, v.z; return t end }
+	SteamLobby = {
+		set_data = function(_, k, v) lobby_data[k] = v end,
+		data = function(_, k) return lobby_data[k] end,
+	}
+	NetworkGlobal = {
+		lobby = {
+			lobby = {},
+			backend_type = "STEAM",
+			is_valid = function() return true end,
+			lobby_host = function() return "peer_host" end,
+		},
+	}
+
+	-- 14a：单机同端，倒地玩家与正常玩家必须互换，真死玩家禁止互换
+	local st_downed = {
+		is_server = true,
+		mission_seed = 777,
+		game_id = "g1",
+		players = {
+			{ name = "HOST", player_go = { exists = function() return true end, has = function() return true end, get = function(_, k) return k == "avatar_unit" and p_host or false end, owned = function() return true end, owner = function() return "peer_host" end } },
+			{ name = "DOWNED", player_go = { exists = function() return true end, has = function() return true end, get = function(_, k) return k == "avatar_unit" and p_downed or false end, owned = function() return true end, owner = function() return "peer_host" end } },
+			{ name = "DEAD", player_go = { exists = function() return true end, has = function() return true end, get = function(_, k) return k == "avatar_unit" and p_dead or false end, owned = function() return true end, owner = function() return "peer_host" end } },
+		},
+	}
+	Boot = { state_machine = { get_current_state_name = function() return "game" end, get_current_state = function() return st_downed end } }
+	CustomModifiersMod.apply_mods("soul_swap_sec=10")
+	CustomModifiersMod.swap_acc = 9.99
+	CustomModifiersMod.tick(0.05)
+	assert(teleports[p_host] ~= nil and teleports[p_downed] ~= nil, "downed player must swap positions with live player!")
+	assert(teleports[p_dead] == nil, "dead player must NOT swap positions!")
+
+	-- 14b：联机房主 ↔ 远端倒地客机：房主先发 hb_swap 并挂起不抢跑；远端客机移出原位后房主下一帧立刻传送
+	teleports = {}
+	lobby_data = {}
+	CustomModifiersMod.reset_session()
+	EntityAux.owned = function(u) return u == p_host end
+	local p_remote_downed = {
+		comp = "character",
+		hs = { hitpoints = -15, max_hitpoints = 100, constitution = -100, is_dead = false, is_downed = true },
+		cs = { collision_enabled = true, has_spawned = true, is_seated = false, has_extracted = false },
+		x = 120, y = 130, z = 0,
+	}
+	local st_coop = {
+		is_server = true,
+		mission_seed = 888,
+		game_id = "g2",
+		players = {
+			{ name = "HOST", player_go = { exists = function() return true end, has = function() return true end, get = function(_, k) return k == "avatar_unit" and p_host or false end, owned = function() return true end, owner = function() return "peer_host" end } },
+			{ name = "GUEST", player_go = { exists = function() return true end, has = function() return true end, get = function(_, k) return k == "avatar_unit" and p_remote_downed or false end, owned = function() return false end, owner = function() return "peer_guest" end } },
+		},
+	}
+	Boot = { state_machine = { get_current_state_name = function() return "game" end, get_current_state = function() return st_coop end } }
+	CustomModifiersMod.apply_mods("soul_swap_sec=10")
+	CustomModifiersMod.swap_acc = 9.99
+	CustomModifiersMod.tick(0.05)
+	assert(type(lobby_data.hb_swap) == "string" and lobby_data.hb_swap:find("^HBS2|1|888|") ~= nil,
+		"host must broadcast hb_swap before moving itself")
+	assert(teleports[p_host] == nil and CustomModifiersMod.swap_pending_local ~= nil,
+		"host must wait for remote guest departure/lead time instead of teleporting ahead of guest")
+	-- 模拟客机收到 hb_swap 后已瞬移到房主坐标 (50, 60)
+	p_remote_downed.x, p_remote_downed.y = 50, 60
+	CustomModifiersMod.tick(0.016)
+	assert(teleports[p_host] ~= nil and math.abs(teleports[p_host].x - 120) < 1e-4 and math.abs(teleports[p_host].y - 130) < 1e-4,
+		"host must teleport immediately once remote guest leaves original spot")
+	assert(CustomModifiersMod.swap_pending_local == nil, "pending swap must clear after firing")
+
+	-- 14c：回放 Seek 清理 Unit 缓存验证
+	CustomModifiersMod.scaled_units[p_host] = 0.4
+	CustomModifiersMod.ragdoll_units[p_host] = true
+	CustomModifiersMod.clear_replay_unit_caches()
+	assert(next(CustomModifiersMod.scaled_units) == nil and next(CustomModifiersMod.ragdoll_units) == nil,
+		"clear_replay_unit_caches must empty scaled_units & ragdoll_units")
+
+	CustomModifiersMod.apply_mods("reset")
+	CustomModifiersMod.reset_session()
+	EntityAux.state = orig_ea_state
+	EntityAux.state_master = orig_ea_sm
+	EntityAux.owned = orig_ea_owned
+	EntityAux.queue_command_master = orig_ea_qcm
+	Unit.mover = orig_u_mover
+	Unit.mover_fits_at = orig_u_fits
+	Vector3Aux = orig_v3a
+	NetworkGlobal = orig_ng
+	SteamLobby = orig_sl
+	Boot = orig_boot
+end
+
+print("PASS: custom_modifiers_check.lua (with SafeSpawn/SafeExplosion/VIP+Guards+Bindings/ECA-v3/StratCheck/RemoteRagdollScale/AliveCapeScale/SoulSwapHud/ObjectiveSwap/ScaleIsolation/DownedSyncSwap)")

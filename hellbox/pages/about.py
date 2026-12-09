@@ -29,7 +29,7 @@ TAPS = 10
 TAP_GAP = 1.5
 
 AUTHOR = "07"
-HOME_URL = "https://github.com/BearKouber/HellBox/releases"
+HOME_URL = "https://hellbox.auroraascent.cyou"
 SOURCE_URL = "https://github.com/BearKouber/HellBox"
 THANKS = [
     ("部分排版", "91"),

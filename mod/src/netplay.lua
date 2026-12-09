@@ -4659,15 +4659,15 @@ do
 		end
 		local orig = Unit.create_actor
 		R.orig_create_actor = orig
-		Unit.create_actor = function(unit, ...)
-			if R.active then
+		Unit.create_actor = function(unit, a1, a2, a3)
+			if R.active and unit and Unit.alive(unit) then
 				local ok, off = pcall(Unit.get_data, unit, PHYS_OFF_KEY)
 				if ok and off then
 					R.create_actor_skips = (R.create_actor_skips or 0) + 1
 					return nil
 				end
 			end
-			return orig(unit, ...)
+			return orig(unit, a1, a2, a3)
 		end
 	end
 
@@ -4986,9 +4986,29 @@ do
 			return
 		end
 		local world = R.spawner and R.spawner.world_proxy and R.spawner.world_proxy:get_world()
+		local world_proxy = R.spawner and R.spawner.world_proxy or nil
 		local dm = sg.decay_manager
 		local corpse_cnt = 0
 		local hide_cnt = 0
+
+		-- 2026-12-10 防崩：触发 ragdoll_die / death 之前务必复位非 1.0x 体型缩放（如 Mini 潜兵 0.4x / 巨人 2.5x），
+		-- 防止带非 1.0 缩放的复用单位直接启用 PhysX 布娃娃刚体引发底层崩溃退出。
+		local function reset_unit_scale_before_death(u)
+			local cm_s = rawget(_G, "CustomModifiersMod")
+			if raw_type(cm_s) == "table" and raw_type(cm_s._reset_scale_for_ragdoll) == "function" then
+				pcall(cm_s._reset_scale_for_ragdoll, u, world_proxy)
+				return
+			end
+			if u and Unit.alive(u) and Unit.local_scale and Unit.set_local_scale then
+				local ok_l, ls = pcall(Unit.local_scale, u, 0)
+				if ok_l and ls and raw_type(ls.x) == "number" and math.abs(ls.x - 1.0) > 0.03 then
+					pcall(Unit.set_local_scale, u, 0, Vector3(1, 1, 1))
+					if world and World and World.update_unit then
+						pcall(World.update_unit, world, u)
+					end
+				end
+			end
+		end
 
 		for i = 1, #dead_list do
 			local item = dead_list[i]
@@ -5070,6 +5090,7 @@ do
 							local has_asm = Unit.has_animation_state_machine and Unit.has_animation_state_machine(unit)
 							local has_ev = has_asm and Unit.has_animation_event and Unit.has_animation_event(unit, "death")
 							if has_ev then
+								reset_unit_scale_before_death(unit)
 								pcall(Unit.animation_event, unit, "death")
 								if dm and dm.predict_decay then
 									pcall(dm.predict_decay, dm, unit)
@@ -5081,7 +5102,7 @@ do
 							end
 						end
 
-						-- 4) 潜兵：解除载具链接 + 关手电 + 手动补发 ragdoll_die 布娃娃倒地
+						-- 4) 潜兵：解除载具链接 + 关手电 + 先复位体型缩放 + 手动补发 ragdoll_die 布娃娃倒地
 						if EntityAux and EntityAux.has_component and EntityAux.has_component(unit, "character") then
 							local cst = EntityAux.state(unit, "character")
 							if raw_type(cst) == "table" then
@@ -5096,6 +5117,7 @@ do
 							local has_asm = Unit.has_animation_state_machine and Unit.has_animation_state_machine(unit)
 							local has_ev = has_asm and Unit.has_animation_event and Unit.has_animation_event(unit, "ragdoll_die")
 							if has_ev then
+								reset_unit_scale_before_death(unit)
 								pcall(Unit.animation_event, unit, "ragdoll_die")
 								return true
 							else
@@ -5107,6 +5129,7 @@ do
 						-- 5) 其他带血量动态实体（炮塔/建筑等）：set_dead 已生效，若有 death 动画则同步触发
 						if Unit.has_animation_state_machine and Unit.has_animation_state_machine(unit)
 							and Unit.has_animation_event and Unit.has_animation_event(unit, "death") then
+							reset_unit_scale_before_death(unit)
 							pcall(Unit.animation_event, unit, "death")
 						end
 						return true
@@ -5218,6 +5241,13 @@ do
 		R.level_obj_meta = {}
 		R.objective_names = {}
 		R.active = false
+		-- 与 R.install_replay_hooks 成对：正常退出 / abort_replay / 切状态失败兜底 / shutdown 都走这里，绝不漏卸
+		if raw_type(R.uninstall_replay_hooks) == "function" then
+			local ok_uh, err_uh = pcall(R.uninstall_replay_hooks)
+			if not ok_uh then
+				log_msg("还原回放基础层钩子出错: " .. tostring(err_uh), "ERROR")
+			end
+		end
 		unguard_create_actor()
 		if not keep_fake_lobby_until_menu then
 			R.lobby_fake = false
@@ -5721,6 +5751,11 @@ do
 			end,
 			on_prepare_seek = function(_target_ms, _kf_ms)
 				R.suppress_death_fx = true
+				-- Seek 会销毁并重建大量实体，先清空 CustomModifiersMod 的 Unit 键缩放/布娃娃缓存，防残留旧句柄干扰新帧
+				local cm_s = rawget(_G, "CustomModifiersMod")
+				if raw_type(cm_s) == "table" and raw_type(cm_s.clear_replay_unit_caches) == "function" then
+					pcall(cm_s.clear_replay_unit_caches)
+				end
 				local sg = R.state_game
 				if not sg then return end
 				-- 修正：清理 DecayManager 真实字段 decays / predicted_decays（【源码】lua__managers__decay_manager.lua:6-7）
@@ -5910,6 +5945,13 @@ do
 		R.player = player
 		R.vsession = player.vsession
 		R.active = true
+		-- 回放专用高频基础层钩子：此刻装上，cleanup_replay_state 成对还原（2026-12-10 性能）
+		if raw_type(R.install_replay_hooks) == "function" then
+			local ok_ih, err_ih = pcall(R.install_replay_hooks)
+			if not ok_ih then
+				log_msg("装回放基础层钩子出错: " .. tostring(err_ih), "ERROR")
+			end
+		end
 		R.lobby_fake = true
 		R.in_game = false
 		R.exiting = false
@@ -7343,67 +7385,234 @@ do
 		if R.hooked.foundation then return end
 		R.hooked.foundation = true
 
-		-- 1. _G.GameSession 动态调用全量转发到 VirtualGameSession
-		local gs = rawget(_G, "GameSession")
-		if raw_type(gs) == "table" then
-			local gs_methods = {
-				"in_session", "game_session_host", "other_peers", "synchronized_peers", "peers",
-				"host_error", "broken_connection", "wants_to_leave", "leave", "shutdown_game_session_host",
-				"make_game_session_host", "game_object_exists", "game_object_type", "game_object_is_type",
-				"game_object_owned", "game_object_owner", "objects_owned_by",
-				"game_object_field", "game_object_field_batched",
-				"set_game_object_field", "create_game_object", "destroy_game_object", "migrate_game_object",
-			}
-			for i = 1, #gs_methods do
-				local mname = gs_methods[i]
-				local orig = gs[mname]
-				if raw_type(orig) == "function" then
-					gs[mname] = function(session, ...)
-						if R.active and session == R.vsession then
-							return session[mname](session, ...)
-						end
-						return orig(session, ...)
-					end
-				end
-			end
+		-- =====================================================================
+		-- 2026-12-10 性能（按需装卸）：GameSession.*（23 个）、EntityAux.owned/owner/owned_go_id/owner_go_id、
+		-- GameObjectFieldsReplicator.read_fields/write_fields、NetworkRouter.transmit_*、Unit.level / Unit.flow_event
+		-- 都是每帧 / 每个实体都会调的高频基础 API。这些钩子只在 R.active（回放中）才做事，以前加载时就常驻，
+		-- 平时（HD1 win32 是 jit.off() 纯解释器）每次调用都白多一层 Lua 帧。
+		-- 现在：R.active 置 true 时 R.install_replay_hooks() 装上，cleanup_replay_state 置 false 时
+		-- R.uninstall_replay_hooks() 成对还原；WorldManager 每帧再对一次账（R.active 与装没装不一致就补装 / 补卸）。
+		-- 核对过原版（lua_src + foundation 反编译）：foundation 的 entity_aux / entity_spawner / level_aux /
+		-- game_object_fields_replicator 在文件头缓存的是开机时的原版函数（foundation 比 MOD 先加载，以前常驻时也拦不到）；
+		-- lua_src 的游戏脚本全部现查全局（没有文件头缓存），HellBox 其它脚本也没有在加载时缓存这些函数，延迟替换照样生效。
+		-- 每个钩子在 R.active == false 时都是原样直通，所以「只在回放期装着」与「常驻」行为完全一致。
+		-- 还原时只还原仍是我们包装的那一层；若期间被别的脚本包在外面（摘不掉），记进 stuck，留在链里照常直通，下次不重复包。
+		-- =====================================================================
+		local DYN = R._dyn_hooks or { list = {}, installed = false, stuck = {} }
+		R._dyn_hooks = DYN
+
+		local function dyn_wrap(tbl, name, factory)
+			if raw_type(tbl) ~= "table" then return end
+			local st = DYN.stuck[tbl]
+			if st and st[name] then return end
+			local orig = tbl[name]
+			if raw_type(orig) ~= "function" then return end
+			local w = factory(orig)
+			tbl[name] = w
+			DYN.list[#DYN.list + 1] = { tbl = tbl, name = name, orig = orig, wrapper = w }
 		end
 
-		-- 2. EntityAux（foundation__lua__entity__entity_aux.lua:4-5 本地缓存了 game_object_owned/owner）
-		local ea = rawget(_G, "EntityAux")
-		if raw_type(ea) == "table" then
-			local orig_owned = ea.owned
-			if raw_type(orig_owned) == "function" then
-				ea.owned = function(unit)
-					if R.active and R.vsession then return false end
-					return orig_owned(unit)
+		R.install_replay_hooks = function()
+			if DYN.installed then return end
+			DYN.installed = true
+
+			-- 1. _G.GameSession 动态调用全量转发到 VirtualGameSession
+			local gs = rawget(_G, "GameSession")
+			if raw_type(gs) == "table" then
+				local gs_methods = {
+					"in_session", "game_session_host", "other_peers", "synchronized_peers", "peers",
+					"host_error", "broken_connection", "wants_to_leave", "leave", "shutdown_game_session_host",
+					"make_game_session_host", "game_object_exists", "game_object_type", "game_object_is_type",
+					"game_object_owned", "game_object_owner", "objects_owned_by",
+					"game_object_field", "game_object_field_batched",
+					"set_game_object_field", "create_game_object", "destroy_game_object", "migrate_game_object",
+				}
+				for i = 1, #gs_methods do
+					local mname = gs_methods[i]
+					dyn_wrap(gs, mname, function(orig)
+						return function(session, ...)
+							if R.active and session == R.vsession then
+								return session[mname](session, ...)
+							end
+							return orig(session, ...)
+						end
+					end)
 				end
 			end
-			local orig_owned_gid = ea.owned_go_id
-			if raw_type(orig_owned_gid) == "function" then
-				ea.owned_go_id = function(go_id)
-					if R.active and R.vsession then return false end
-					return orig_owned_gid(go_id)
-				end
-			end
-			local orig_owner = ea.owner
-			if raw_type(orig_owner) == "function" then
-				ea.owner = function(unit)
-					if R.active and R.vsession then
-						local gid = ea.go_id and ea.go_id(unit)
-						return R.vsession:game_object_owner(gid)
+
+			-- 2. EntityAux（foundation__lua__entity__entity_aux.lua:4-5 本地缓存了 game_object_owned/owner）
+			local ea = rawget(_G, "EntityAux")
+			if raw_type(ea) == "table" then
+				dyn_wrap(ea, "owned", function(orig_owned)
+					return function(unit)
+						if R.active and R.vsession then return false end
+						return orig_owned(unit)
 					end
-					return orig_owner(unit)
-				end
-			end
-			local orig_owner_gid = ea.owner_go_id
-			if raw_type(orig_owner_gid) == "function" then
-				ea.owner_go_id = function(go_id)
-					if R.active and R.vsession then
-						return R.vsession:game_object_owner(go_id)
+				end)
+				dyn_wrap(ea, "owned_go_id", function(orig_owned_gid)
+					return function(go_id)
+						if R.active and R.vsession then return false end
+						return orig_owned_gid(go_id)
 					end
-					return orig_owner_gid(go_id)
+				end)
+				dyn_wrap(ea, "owner", function(orig_owner)
+					return function(unit)
+						if R.active and R.vsession then
+							local gid = ea.go_id and ea.go_id(unit)
+							return R.vsession:game_object_owner(gid)
+						end
+						return orig_owner(unit)
+					end
+				end)
+				dyn_wrap(ea, "owner_go_id", function(orig_owner_gid)
+					return function(go_id)
+						if R.active and R.vsession then
+							return R.vsession:game_object_owner(go_id)
+						end
+						return orig_owner_gid(go_id)
+					end
+				end)
+			end
+
+			-- 4. GameObjectFieldsReplicator（foundation__lua__component__game_object_fields_replicator.lua:1-2 本地缓存；
+			--    BaseComponent.write_game_objects 每次现取 replicator.write_fields，read_game_object_fields 现查方法）
+			local gofr = rawget(_G, "GameObjectFieldsReplicator")
+			if raw_type(gofr) == "table" then
+				dyn_wrap(gofr, "read_fields", function(orig_read)
+					return function(self, ctx)
+						if not R.active or self.network_session ~= R.vsession then
+							return orig_read(self, ctx)
+						end
+						local conv_ctx = self.conversion_context
+						local vs = self.network_session
+						local go_id = ctx.go_id
+						local state = ctx.state
+						local nfields = ctx.network_fields
+						if not go_id or not state or not nfields then return end
+						for i = 1, #nfields do
+							local fdef = nfields[i]
+							local fname = fdef.name
+							local val = vs:game_object_field(go_id, fname)
+							if val ~= nil then
+								if fdef.read then
+									state[fname] = fdef.read(val, conv_ctx, state[fname])
+								else
+									state[fname] = val
+								end
+							end
+						end
+					end
+				end)
+				dyn_wrap(gofr, "write_fields", function(orig_write)
+					return function(self, ctx)
+						if R.active and self.network_session == R.vsession then
+							return
+						end
+						return orig_write(self, ctx)
+					end
+				end)
+			end
+
+			-- 6. NetworkRouter：拦截所有发往房主/远端的出站 RPC
+			local nr = rawget(_G, "NetworkRouter")
+			if raw_type(nr) == "table" then
+				local tx_names = {
+					"transmit_to_all", "transmit_to_all_others", "transmit_to_all_others_except",
+					"transmit_to", "transmit_to_specified",
+				}
+				for i = 1, #tx_names do
+					dyn_wrap(nr, tx_names[i], function(orig)
+						return function(self, ...)
+							if R.active then
+								return
+							end
+							return orig(self, ...)
+						end
+					end)
 				end
 			end
+
+			-- 7. Unit.level 与 Unit.flow_event 垫片（支撑关卡残骸克隆恢复 & 退路模式）
+			local u_tbl = rawget(_G, "Unit")
+			if raw_type(u_tbl) == "table" then
+				dyn_wrap(u_tbl, "level", function(orig_level)
+					return function(unit)
+						if R.active and unit then
+							local ov = R.unit_level_override[unit]
+							if ov ~= nil then
+								return ov
+							end
+						end
+						return orig_level(unit)
+					end
+				end)
+				dyn_wrap(u_tbl, "flow_event", function(orig_flow)
+					local oneway_level_flows = {
+						on_dead = true,
+						set_dead = true,
+						on_upgrade = true,
+						on_activate = true,
+						on_complete = true,
+						do_animation = true,
+					}
+					return function(unit, event_name)
+						if R.active and unit then
+							-- 需求 1：Seek 及后置步进期间屏蔽死亡惨叫与血花 flow，放行静默 set_dead
+							-- 【源码】lua__components__health_component.lua:329-341
+							if R.suppress_death_fx and (event_name == "on_dead" or event_name == "on_bleed_dead") then
+								return
+							end
+							-- 需求 2：侦测关卡实体单向 flow 变化（残骸/升级/激活/发射等），登记供往回拖原地换新
+							local lid = R.level_unit_to_id[unit]
+							if lid then
+								if event_name == "on_dead" or event_name == "set_dead" then
+									if CFG.WRECK_RECOVERY_MODE == "keep_intact" then
+										return
+									end
+									R.wrecked_level_ids[lid] = true
+									R.dirty_level_ids[lid] = true
+									if R.player then
+										R.player:note_level_change(lid, R.player.time_ms)
+									end
+								elseif oneway_level_flows[event_name] then
+									R.dirty_level_ids[lid] = true
+									if R.player then
+										R.player:note_level_change(lid, R.player.time_ms)
+									end
+								end
+							end
+						end
+						return orig_flow(unit, event_name)
+					end
+				end)
+			end
+
+			log_msg("回放基础层钩子已装上（" .. tostring(#DYN.list) .. " 个，回放结束成对还原）", "INFO")
+		end
+
+		R.uninstall_replay_hooks = function()
+			if not DYN.installed then return end
+			DYN.installed = false
+			local restored, kept = 0, 0
+			for i = #DYN.list, 1, -1 do
+				local e = DYN.list[i]
+				DYN.list[i] = nil
+				if e.tbl[e.name] == e.wrapper then
+					e.tbl[e.name] = e.orig
+					restored = restored + 1
+				else
+					local st = DYN.stuck[e.tbl]
+					if not st then
+						st = {}
+						DYN.stuck[e.tbl] = st
+					end
+					st[e.name] = true
+					kept = kept + 1
+				end
+			end
+			log_msg("回放基础层钩子已还原 " .. tostring(restored) .. " 个"
+				.. (kept > 0 and ("（" .. tostring(kept) .. " 个已被别的脚本包在外层，留在链里原样直通）") or ""),
+				kept > 0 and "WARN" or "INFO")
 		end
 
 		-- 3. EntitySpawner（foundation__lua__entity__entity_spawner.lua:17-19 本地缓存了 create/field/type）
@@ -7561,46 +7770,7 @@ do
 			end
 		end
 
-		-- 4. GameObjectFieldsReplicator（foundation__lua__component__game_object_fields_replicator.lua:1-2 本地缓存）
-		local gofr = rawget(_G, "GameObjectFieldsReplicator")
-		if raw_type(gofr) == "table" then
-			local orig_read = gofr.read_fields
-			if raw_type(orig_read) == "function" then
-				gofr.read_fields = function(self, ctx)
-					if not R.active or self.network_session ~= R.vsession then
-						return orig_read(self, ctx)
-					end
-					local conv_ctx = self.conversion_context
-					local vs = self.network_session
-					local go_id = ctx.go_id
-					local state = ctx.state
-					local nfields = ctx.network_fields
-					if not go_id or not state or not nfields then return end
-					for i = 1, #nfields do
-						local fdef = nfields[i]
-						local fname = fdef.name
-						local val = vs:game_object_field(go_id, fname)
-						if val ~= nil then
-							if fdef.read then
-								state[fname] = fdef.read(val, conv_ctx, state[fname])
-							else
-								state[fname] = val
-							end
-						end
-					end
-				end
-			end
-
-			local orig_write = gofr.write_fields
-			if raw_type(orig_write) == "function" then
-				gofr.write_fields = function(self, ctx)
-					if R.active and self.network_session == R.vsession then
-						return
-					end
-					return orig_write(self, ctx)
-				end
-			end
-		end
+		-- 4. GameObjectFieldsReplicator：已改为回放期按需装卸（见上方 R.install_replay_hooks）
 
 		-- 5. NetworkSessionHandler：接管会话创建、收包驱动、发包与销毁
 		local nsh = rawget(_G, "NetworkSessionHandler")
@@ -7686,84 +7856,7 @@ do
 			end
 		end
 
-		-- 6. NetworkRouter：拦截所有发往房主/远端的出站 RPC
-		local nr = rawget(_G, "NetworkRouter")
-		if raw_type(nr) == "table" then
-			local tx_names = {
-				"transmit_to_all", "transmit_to_all_others", "transmit_to_all_others_except",
-				"transmit_to", "transmit_to_specified",
-			}
-			for i = 1, #tx_names do
-				local mname = tx_names[i]
-				local orig = nr[mname]
-				if raw_type(orig) == "function" then
-					nr[mname] = function(self, ...)
-						if R.active then
-							return
-						end
-						return orig(self, ...)
-					end
-				end
-			end
-		end
-
-		-- 7. Unit.level 与 Unit.flow_event 垫片（支撑关卡残骸克隆恢复 & 退路模式）
-		local u_tbl = rawget(_G, "Unit")
-		if raw_type(u_tbl) == "table" then
-			local orig_level = u_tbl.level
-			if raw_type(orig_level) == "function" then
-				u_tbl.level = function(unit)
-					if R.active and unit then
-						local ov = R.unit_level_override[unit]
-						if ov ~= nil then
-							return ov
-						end
-					end
-					return orig_level(unit)
-				end
-			end
-
-			local orig_flow = u_tbl.flow_event
-			if raw_type(orig_flow) == "function" then
-				local oneway_level_flows = {
-					on_dead = true,
-					set_dead = true,
-					on_upgrade = true,
-					on_activate = true,
-					on_complete = true,
-					do_animation = true,
-				}
-				u_tbl.flow_event = function(unit, event_name)
-					if R.active and unit then
-						-- 需求 1：Seek 及后置步进期间屏蔽死亡惨叫与血花 flow，放行静默 set_dead
-						-- 【源码】lua__components__health_component.lua:329-341
-						if R.suppress_death_fx and (event_name == "on_dead" or event_name == "on_bleed_dead") then
-							return
-						end
-						-- 需求 2：侦测关卡实体单向 flow 变化（残骸/升级/激活/发射等），登记供往回拖原地换新
-						local lid = R.level_unit_to_id[unit]
-						if lid then
-							if event_name == "on_dead" or event_name == "set_dead" then
-								if CFG.WRECK_RECOVERY_MODE == "keep_intact" then
-									return
-								end
-								R.wrecked_level_ids[lid] = true
-								R.dirty_level_ids[lid] = true
-								if R.player then
-									R.player:note_level_change(lid, R.player.time_ms)
-								end
-							elseif oneway_level_flows[event_name] then
-								R.dirty_level_ids[lid] = true
-								if R.player then
-									R.player:note_level_change(lid, R.player.time_ms)
-								end
-							end
-						end
-					end
-					return orig_flow(unit, event_name)
-				end
-			end
-		end
+		-- 6. NetworkRouter / 7. Unit.level 与 Unit.flow_event：已改为回放期按需装卸（见上方 R.install_replay_hooks）
 	end
 
 	-- -------------------------------------------------------------------------
@@ -8521,7 +8614,17 @@ do
 	if raw_type(wm) == "table" and raw_type(wm.update) == "function" and not R.hooked.wm then
 		R.hooked.wm = true
 		local orig_wm = wm.update
-		wm.update = function(self, ...)
+		-- 每帧一次（原版 WorldManager:update(dt) 只传 dt，定参多留两个占位）
+		wm.update = function(self, dt, a1, a2)
+			-- 对账：R.active 与回放基础层钩子装没装不一致（例如别处直接改了 R.active）就补装 / 补卸
+			local dyn = R._dyn_hooks
+			if dyn and (R.active == true) ~= (dyn.installed == true) then
+				if R.active then
+					pcall(R.install_replay_hooks)
+				else
+					pcall(R.uninstall_replay_hooks)
+				end
+			end
 			if not R.hooked.all_done then
 				pcall(hook_game_classes)
 				if R.hooked.StateGame and R.hooked.StateMissionStart and R.hooked.StateTransition
@@ -8551,7 +8654,7 @@ do
 					end
 				end
 			end
-			return orig_wm(self, ...)
+			return orig_wm(self, dt, a1, a2)
 		end
 	end
 end

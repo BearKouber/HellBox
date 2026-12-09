@@ -269,9 +269,18 @@ class MusicPage(Page):
 
     # ------------------------------------------------------------ 配置读写与联动
 
+    def _sync_music_flag(self):
+        """总开关变了：重写 hop.txt 的 music= 键（游戏每秒读），关着时游戏不再写 music-state.txt。"""
+        try:
+            import build  # 晚导入：mod/ 由 paths.setup() 加进 sys.path
+            build.write_live_options()
+        except Exception:
+            pass
+
     def _save_toggles(self):
         if self._syncing:
             return
+        was_enabled = bool(self.ctrl.get_config().get("enabled", True))
         self.ctrl.update_config(
             enabled=bool(self.var_enabled.get()),
             priority=str(self.var_priority.get() or "car"),
@@ -284,6 +293,8 @@ class MusicPage(Page):
             car_include_exo=bool(self.var_car_exo.get()),
             car_passenger=bool(self.var_car_pass.get()),
         )
+        if bool(self.var_enabled.get()) != was_enabled:
+            self._sync_music_flag()
         self._rendered_sig["solo"] = None
         self._rendered_sig["car"] = None
         self._refresh_live()
@@ -546,15 +557,16 @@ class MusicPage(Page):
                 veh = VEHICLE_ZH.get(st["vehicle"], st["vehicle"])
                 self.status_sq.set_color(ui.MINT)
                 self.status_lab.config(text=T("车载电台播放中（{0}）：{1}", veh, st["track_name"]), fg=ui.GOOD)
+        elif not cfg["enabled"]:
+            # 总开关关着时游戏不再写 music-state.txt（hop.txt music=0），状态文件会过期，直接显示关闭
+            self.status_sq.set_color(ui.DISABLED)
+            self.status_lab.config(text="音乐总开关已关闭", fg=ui.MUTED)
         elif st["in_game"] and st["game_fresh"]:
-            self.status_sq.set_color(ui.MINT if cfg["enabled"] else ui.DISABLED)
-            if not cfg["enabled"]:
-                self.status_lab.config(text="音乐总开关已关闭", fg=ui.MUTED)
-            else:
-                self.status_lab.config(
-                    text=T("任务中（存活 {0}/{1}）· 等待触发条件", st["alive"], st["total"]),
-                    fg=ui.INK,
-                )
+            self.status_sq.set_color(ui.MINT)
+            self.status_lab.config(
+                text=T("任务中（存活 {0}/{1}）· 等待触发条件", st["alive"], st["total"]),
+                fg=ui.INK,
+            )
         else:
             self.status_sq.set_color(ui.DISABLED)
             self.status_lab.config(text="待机（未在任务中）", fg=ui.MUTED)

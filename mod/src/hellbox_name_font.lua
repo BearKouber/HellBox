@@ -26,11 +26,43 @@ do
 		end
 	end
 
-	local function on()
+	-- 2026-12-10 性能：on() 每次画字都问（每帧上百次）。按 HellBoxFrame.n 每帧只读一次 hop 配置；帧号为 0 时照旧现读。
+	local function on_now()
 		local hop = rawget(_G, "HellBoxHop")
 		local cfg = hop and hop.config
 
-		return type(DATA) == "table" and cfg ~= nil and cfg.long_text == "1"
+		return cfg ~= nil and cfg.long_text == "1"
+	end
+
+	local frame_tbl, on_frame, on_val = nil, -1, false
+
+	local function on()
+		if type(DATA) ~= "table" then
+			return false
+		end
+
+		local F = frame_tbl
+
+		if F == nil then
+			F = rawget(_G, "HellBoxFrame")
+
+			if type(F) ~= "table" then
+				return on_now()
+			end
+
+			frame_tbl = F
+		end
+
+		local fn = F.n
+
+		if fn > 0 and fn == on_frame then
+			return on_val
+		end
+
+		on_val = on_now()
+		on_frame = fn
+
+		return on_val
 	end
 
 	local function parse(text)
@@ -226,6 +258,27 @@ do
 		return needs_chat(text, font) and chat_ready(self)
 	end
 
+	-- 2026-12-10 性能：画字包装改定参（不含 self 最多 9 个：原版 lua/gui/hd_gui.lua 与 foundation gui_drawer.lua 这几个方法全是定参，
+	-- text_box 9 个最多），不再用 ... + select + 每次新建 args 表 + unpack。
+	-- arg_at(i, a1..a9) 取第 i 个参数；swap_call 把第 fi / mi 个参数换掉后调用原版。
+	local function arg_at(i, a1, a2, a3, a4, a5, a6, a7, a8, a9)
+		if i == 1 then return a1 elseif i == 2 then return a2 elseif i == 3 then return a3
+		elseif i == 4 then return a4 elseif i == 5 then return a5 elseif i == 6 then return a6
+		elseif i == 7 then return a7 elseif i == 8 then return a8 elseif i == 9 then return a9 end
+		return nil
+	end
+
+	local function swap_call(original, self, fi, fv, mi, mv, a1, a2, a3, a4, a5, a6, a7, a8, a9)
+		for pass = 1, 2 do
+			local i, v = fi, fv
+			if pass == 2 then i, v = mi, mv end
+			if i == 1 then a1 = v elseif i == 2 then a2 = v elseif i == 3 then a3 = v
+			elseif i == 4 then a4 = v elseif i == 5 then a5 = v elseif i == 6 then a6 = v
+			elseif i == 7 then a7 = v elseif i == 8 then a8 = v elseif i == 9 then a9 = v end
+		end
+		return original(self, a1, a2, a3, a4, a5, a6, a7, a8, a9)
+	end
+
 	-- 包一个 HdGui 方法：text_at = 文字是第几个参数，font_at = 字体，material_at = 材质（没有就 nil）
 	local function wrap(name, text_at, font_at, material_at)
 		local original = HdGui[name]
@@ -234,32 +287,30 @@ do
 			return false
 		end
 
-		HdGui[name] = function(self, ...)
+		HdGui[name] = function(self, a1, a2, a3, a4, a5, a6, a7, a8, a9)
 			if on() then
-				local txt = select(text_at, ...)
+				local txt = arg_at(text_at, a1, a2, a3, a4, a5, a6, a7, a8, a9)
 				if type(txt) == "string" then
-					local font = select(font_at, ...) or current_font(self)
+					local font = arg_at(font_at, a1, a2, a3, a4, a5, a6, a7, a8, a9) or current_font(self)
 					local fcache = font and cache_by_font[font]
 					local cached = fcache and fcache[txt]
-					if cached == false then
-						return original(self, ...)
-					end
-					if cached == true or str_find(txt, "[\128-\255]") then
-						local ok, swap = pcall(check_hd_swap, self, txt, font)
-						if ok and swap then
-							local args = { n = select("#", ...), ... }
-							args[font_at] = CHAT_FONT
-							if material_at then
-								args[material_at] = CHAT_MATERIAL
-							end
-							args.n = math.max(args.n, font_at, material_at or 0)
-							return original(self, unpack(args, 1, args.n))
+					if cached ~= false and (cached == true or str_find(txt, "[\128-\255]")) then
+						local swap
+						if cached == true and gui_ok[self] == true then
+							swap = true -- 两样都缓存过：不用再 pcall
+						else
+							local ok, s = pcall(check_hd_swap, self, txt, font)
+							swap = ok and s
+						end
+						if swap then
+							return swap_call(original, self, font_at, CHAT_FONT, material_at, CHAT_MATERIAL,
+								a1, a2, a3, a4, a5, a6, a7, a8, a9)
 						end
 					end
 				end
 			end
 
-			return original(self, ...)
+			return original(self, a1, a2, a3, a4, a5, a6, a7, a8, a9)
 		end
 
 		return true
@@ -336,21 +387,41 @@ do
 			return false
 		end
 
-		GuiDrawer[name] = function(self, ...)
+		-- get_word_wrapped_text 原版带 ...（gui_drawer.lua:442），照旧变参转发；其余都是定参（最多 8 个），走定参包装
+		if name == "get_word_wrapped_text" then
+			GuiDrawer[name] = function(self, ...)
+				if on() then
+					local txt = select(text_at, ...)
+					if type(txt) == "string" and str_find(txt, "[\128-\255]") then
+						local cls = select(class_at, ...)
+						if type(cls) == "string" and cls ~= "chat" and drawer_swap(self, txt, cls, select(size_at, ...)) then
+							local n = select("#", ...)
+							local args = { ... }
+							args[class_at] = "chat"
+							return original(self, unpack(args, 1, math.max(n, class_at)))
+						end
+					end
+				end
+
+				return original(self, ...)
+			end
+
+			return true
+		end
+
+		GuiDrawer[name] = function(self, a1, a2, a3, a4, a5, a6, a7, a8, a9)
 			if on() then
-				local txt = select(text_at, ...)
+				local txt = arg_at(text_at, a1, a2, a3, a4, a5, a6, a7, a8, a9)
 				if type(txt) == "string" and str_find(txt, "[\128-\255]") then
-					local cls = select(class_at, ...)
-					if type(cls) == "string" and cls ~= "chat" and drawer_swap(self, txt, cls, select(size_at, ...)) then
-						local n = select("#", ...)
-						local args = { ... }
-						args[class_at] = "chat"
-						return original(self, unpack(args, 1, math.max(n, class_at)))
+					local cls = arg_at(class_at, a1, a2, a3, a4, a5, a6, a7, a8, a9)
+					if type(cls) == "string" and cls ~= "chat"
+							and drawer_swap(self, txt, cls, arg_at(size_at, a1, a2, a3, a4, a5, a6, a7, a8, a9)) then
+						return swap_call(original, self, class_at, "chat", nil, nil, a1, a2, a3, a4, a5, a6, a7, a8, a9)
 					end
 				end
 			end
 
-			return original(self, ...)
+			return original(self, a1, a2, a3, a4, a5, a6, a7, a8, a9)
 		end
 
 		return true
@@ -414,12 +485,13 @@ do
 	if not (G.installed and G.installed_drawer) and WorldManager and WorldManager.update then
 		local original = WorldManager.update
 
-		WorldManager.update = function(self, ...)
+		-- 一次性补装：装齐后只剩一次布尔判断（链中间的包装不能安全摘掉，别的脚本各自存了 orig）
+		WorldManager.update = function(self, dt, a1, a2)
 			if not (G.installed and G.installed_drawer) then
 				pcall(install)
 			end
 
-			return original(self, ...)
+			return original(self, dt, a1, a2)
 		end
 	end
 end

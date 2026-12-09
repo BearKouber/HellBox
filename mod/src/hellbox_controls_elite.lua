@@ -1384,14 +1384,28 @@ do
 	-- 2) E117 猎犬撞墙免晕（cyborg_dog_states.lua:427-429, 462-472, 502-513）
 	-- 拦截 L470 对 EntityAux.queue_command_master(..., "status", "add_status", rush_hit_obstacle_stun_effect) 的调用，
 	-- 清掉 hit_obstacle 并照 L463-464 原版写法干净切回 CyborgDogStateAttack（绝不把 stun 模板置 nil）
+	-- 2026-12-10 性能（jit.off 解释器）：以前开着时每只冲锋中的猎犬每帧都新建拦截闭包 + 覆写表 + { pcall(...) } 结果表，
+	-- 再经 with_overrides 多建几张登记表。现在拦截函数常驻（当前猎犬 / 眩晕效果名放在 C._k18_dr 里，可嵌套），
+	-- 直接 保存 → 换上 → pcall → 无条件换回（与 with_overrides 的还原语义一致；没有别处读 EntityAux 的覆写登记）。
+	-- 原版 CyborgDogStateRush.update(unit, ctx, dt, comp, full_update) 定 5 参（返回值原样透传前两个）。
+	C._k18_dr = C._k18_dr or { unit = nil, eff = nil, suppressed = false, orig = nil }
+	local DR = C._k18_dr
+	local function dr_intercept(u, cname, cmd, payload, ...)
+		if u == DR.unit and cname == "status" and cmd == "add_status" and payload == DR.eff then
+			DR.suppressed = true
+			return
+		end
+		return DR.orig(u, cname, cmd, payload, ...)
+	end
+
 	C._wrap_k18_dog_rush = function(cls)
 		if type(cls) ~= "table" or type(cls.update) ~= "function" or rawget(cls, "_hb_ctl_elite_dog_rush") then
 			return false
 		end
 		local orig_upd = cls.update
-		cls.update = function(unit, ctx, dt, comp, full_update, ...)
+		cls.update = function(unit, ctx, dt, comp, full_update)
 			if not C.on("k18_charge_nostun_on", false) then
-				return orig_upd(unit, ctx, dt, comp, full_update, ...)
+				return orig_upd(unit, ctx, dt, comp, full_update)
 			end
 			local st = type(ctx) == "table" and ctx.state or nil
 			local settings = type(ctx) == "table" and ctx.settings or nil
@@ -1401,21 +1415,20 @@ do
 			local ea = rawget(_G, "EntityAux")
 			local orig_qcm = type(ea) == "table" and ea.queue_command_master or nil
 			local suppressed = false
-			local r
+			local ok, r1, r2
 			if type(ea) == "table" and type(orig_qcm) == "function" then
-				local intercept_qcm = function(u, cname, cmd, payload, ...)
-					if u == unit and cname == "status" and cmd == "add_status" and payload == stun_eff then
-						suppressed = true
-						return
-					end
-					return orig_qcm(u, cname, cmd, payload, ...)
-				end
-				r = { pcall(C.with_overrides, ea, { queue_command_master = intercept_qcm }, orig_upd, unit, ctx, dt, comp, full_update, ...) }
+				local p_unit, p_eff, p_sup, p_orig = DR.unit, DR.eff, DR.suppressed, DR.orig
+				DR.unit, DR.eff, DR.suppressed, DR.orig = unit, stun_eff, false, orig_qcm
+				ea.queue_command_master = dr_intercept
+				ok, r1, r2 = pcall(orig_upd, unit, ctx, dt, comp, full_update)
+				ea.queue_command_master = orig_qcm
+				suppressed = DR.suppressed
+				DR.unit, DR.eff, DR.suppressed, DR.orig = p_unit, p_eff, p_sup, p_orig
 			else
-				r = { pcall(orig_upd, unit, ctx, dt, comp, full_update, ...) }
+				ok, r1, r2 = pcall(orig_upd, unit, ctx, dt, comp, full_update)
 			end
-			if not r[1] then
-				error(r[2], 0)
+			if not ok then
+				error(r1, 0)
 			end
 			if suppressed and type(st) == "table" and st.new_state == nil then
 				local hs = st.health_state
@@ -1437,7 +1450,7 @@ do
 					end
 				end
 			end
-			return unpack(r, 2, table.maxn(r))
+			return r1, r2
 		end
 		cls._hb_ctl_elite_dog_rush = true
 		C.log("装上了：CyborgDogStateRush.update (k18_charge_nostun)", "INFO")
@@ -1915,10 +1928,11 @@ do
 			return false
 		end
 		local orig_upd = cls.update
-		cls.update = function(unit, ctx, dt, comp, ...)
+		-- 原版 Illuminate*StateShoot.update(unit, ctx, dt, comp) 定 4 参（多留一个占位）；不再每帧建 { pcall(...) } 结果表
+		cls.update = function(unit, ctx, dt, comp, a5)
 			local salvo = math.floor(C.num("k18_orb_salvo", 1, 1, 3) + 0.5)
 			if salvo <= 1 then
-				return orig_upd(unit, ctx, dt, comp, ...)
+				return orig_upd(unit, ctx, dt, comp, a5)
 			end
 			local st = type(ctx) == "table" and ctx.state or nil
 			local settings = type(ctx) == "table" and ctx.settings or nil
@@ -1928,9 +1942,9 @@ do
 			local gpos_raw = type(st) == "table" and st.ground_position or nil
 			local shoot_unit = type(ei) == "table" and ei.shoot_unit or nil
 
-			local r = { pcall(orig_upd, unit, ctx, dt, comp, ...) }
-			if not r[1] then
-				error(r[2], 0)
+			local ok_u, r1, r2 = pcall(orig_upd, unit, ctx, dt, comp, a5)
+			if not ok_u then
+				error(r1, 0)
 			end
 
 			local atk_cls = rawget(_G, atk_name)
@@ -1983,7 +1997,7 @@ do
 				end
 			end
 
-			return unpack(r, 2, table.maxn(r))
+			return r1, r2
 		end
 		cls[mark] = true
 		C.log("装上了：" .. label, "INFO")

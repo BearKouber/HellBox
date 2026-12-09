@@ -400,15 +400,18 @@ do
 	if not G.hooked.world and rawget(_G, "WorldManager") and type(WorldManager.update) == "function" then
 		local orig_wm_update = WorldManager.update
 		G._poll_t = 0
-		WorldManager.update = function(self, dt, ...)
+		-- 每帧一次（原版 WorldManager:update(dt) 只传 dt，定参多留两个占位）
+		WorldManager.update = function(self, dt, a1, a2)
 			G._poll_t = (G._poll_t or 0) + (type(dt) == "number" and dt or 0.016)
-			if G._poll_t >= POLL_INTERVAL then
+			-- 读盘错峰：这一帧 IO 名额被别的模块占了就下一帧再读（HellBoxFrame.io_claim，hellbox_alive.lua）
+			local F = rawget(_G, "HellBoxFrame")
+			if G._poll_t >= POLL_INTERVAL and (not (type(F) == "table" and type(F.io_claim) == "function") or F.io_claim()) then
 				G._poll_t = 0
 				pcall(ensure_hooks)
 				pcall(poll_config)
 				pcall(sync_render_settings)
 			end
-			return orig_wm_update(self, dt, ...)
+			return orig_wm_update(self, dt, a1, a2)
 		end
 		G.hooked.world = true
 	end

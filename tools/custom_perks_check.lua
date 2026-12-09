@@ -415,7 +415,8 @@ do
 	local ok_d1 = pcall(HellBoxBus.damage_mult, fake_state, enemy3, { attacker_unit = dead_chem, owner_unit = host_unit, armorignore = true, ignore_authoritative = true }, "health")
 	local ok_d2 = pcall(HealthComponent.command_master, HealthComponent, enemy3, { state = health_master[enemy3] }, "do_damage", { attacker_unit = dead_chem, owner_unit = host_unit, damage = 40, armorignore = true, ignore_authoritative = true })
 	check(ok_d1 and ok_d2 and dead_get_data_hits == 0, "已销毁毒枪遗留 DoT 绝不触发死 Unit.get_data（防 C++ 闪退）")
-	check(Unit.get_data(dead_chem, "settings_path") == nil and Unit.has_data(dead_chem, "settings_path") == false, "HellBoxBus 全局护盾安全拦截死 Unit.get_data / Unit.has_data")
+	check(rawget(Unit, "_hb_safe_get_data") == nil and rawget(Unit, "_hb_safe_has_data") == nil and rawget(Unit, "_hb_safe_is_a") == nil,
+		"HellBoxBus 不覆写全局 Unit.get_data / has_data / is_a（遵守 LuaJIT 2.0 性能红线）")
 
 	-- B) 联机跨端击杀回血：客机角色为远端 slave（无 master health），击杀房主权威敌军时走 rpc_heal_request
 	local saved_guest_master = fake_state.entity_manager.component_name_to_contexts.health.master[guest_unit]

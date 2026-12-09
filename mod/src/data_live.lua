@@ -591,10 +591,13 @@ do
 	if type(wm) == "table" and type(wm.update) == "function" and wm.update ~= G.wrapped then
 		local orig = wm.update
 
-		G.wrapped = function(self, dt, ...)
+		-- 每帧一次（原版 WorldManager:update(dt) 只传 dt，定参多留两个占位）
+		G.wrapped = function(self, dt, a1, a2)
 			local now = Application.time_since_launch()
+			-- 读盘错峰：这一帧 IO 名额被别的模块占了就下一帧再读（HellBoxFrame.io_claim，hellbox_alive.lua）
+			local F = rawget(_G, "HellBoxFrame")
 
-			if now - G.last >= 1 then
+			if now - G.last >= 1 and (not (type(F) == "table" and type(F.io_claim) == "function") or F.io_claim()) then
 				G.last = now
 
 				local ok, err = pcall(step)
@@ -606,7 +609,7 @@ do
 				end
 			end
 
-			return orig(self, dt, ...)
+			return orig(self, dt, a1, a2)
 		end
 		wm.update = G.wrapped
 	end

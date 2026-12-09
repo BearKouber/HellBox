@@ -263,6 +263,7 @@ do
 		potato_grow = true, juggernaut_mode = true,
 		sample_shop = true, better_gear_balance = true, better_enemy_balance = true,
 		ghost_drone_light = true, ghost_beacon_light = true, ghost_veh_light = true,
+		mix_race_on = true, mix_patrol_on = true, mix_alarm_on = true, mix_genocide_on = true,
 	}
 
 	local function log(msg)
@@ -312,12 +313,12 @@ do
 		return type(np) == "table" and np.active == true
 	end
 
-	local function is_off()
+	-- 2026-12-10 性能：is_off() 被 G.param / C.on / C.num 与挨打等高频路径每帧问上千次，一次完整判断要过
+	-- HellBoxAlive + 房间门（ok / mixed 各一次计时 C 调用）+ 状态机两次方法调用（约 15 次 Lua 调用 + 3～4 次 C 调用）。
+	-- 现在除「是否在回放」（一次查表，实时判断）外按 HellBoxFrame.n 每帧只算一次；帧号为 0（离线测试 / 没装上）时照旧每次现算。
+	function G._is_off_now()
 		local alive = rawget(_G, "HellBoxAlive")
 		if type(alive) == "table" and type(alive.off) == "function" and alive.off() then
-			return true
-		end
-		if is_replaying() then
 			return true
 		end
 		local gate = rawget(_G, "HellBoxRoomGate")
@@ -334,6 +335,29 @@ do
 		end
 		return false
 	end
+
+	local function is_off()
+		if is_replaying() then
+			return true
+		end
+		local F = G._frame_tbl
+		if F == nil then
+			F = rawget(_G, "HellBoxFrame")
+			if type(F) ~= "table" then
+				return G._is_off_now()
+			end
+			G._frame_tbl = F
+		end
+		local fn = F.n
+		if fn > 0 and G._off_frame == fn then
+			return G._off_val
+		end
+		local v = G._is_off_now()
+		G._off_frame = fn
+		G._off_val = v
+		return v
+	end
+	G.is_off = is_off
 
 	local function now_sec()
 		local app = rawget(_G, "Application")
@@ -602,24 +626,34 @@ do
 		end
 		local cape_idx = nil
 		if is_char and type(U.find_actor) == "function" then
-			local ok_p, probe = pcall(U.find_actor, u, "l_cape_ragdoll1")
-			if ok_p and probe ~= nil then
-				cape_idx = {}
-				local names = G._cape_actor_names
-				if type(names) ~= "table" then
-					names = {
-						"l_cape_ragdoll1", "l_cape_ragdoll2", "l_cape_ragdoll3", "l_cape_ragdoll4", "l_cape_ragdoll5",
-						"r_cape_ragdoll1", "r_cape_ragdoll2", "r_cape_ragdoll3", "r_cape_ragdoll4", "r_cape_ragdoll5",
-						"l_back_cape_ragdoll1", "l_back_cape_ragdoll2", "l_back_cape_ragdoll3", "l_back_cape_ragdoll4", "l_back_cape_ragdoll5",
-						"r_back_cape_ragdoll1", "r_back_cape_ragdoll2", "r_back_cape_ragdoll3", "r_back_cape_ragdoll4", "r_back_cape_ragdoll5",
-					}
-					G._cape_actor_names = names
-				end
-				for _, cname in ipairs(names) do
-					local ok_f, idx = pcall(U.find_actor, u, cname)
-					if ok_f and idx ~= nil then
-						cape_idx[idx] = true
+			local cached = G._cape_actor_idx_cache
+			if cached == false then
+				cape_idx = nil
+			elseif type(cached) == "table" then
+				cape_idx = cached
+			else
+				local ok_p, probe = pcall(U.find_actor, u, "l_cape_ragdoll1")
+				if ok_p and probe ~= nil then
+					cape_idx = {}
+					local names = G._cape_actor_names
+					if type(names) ~= "table" then
+						names = {
+							"l_cape_ragdoll1", "l_cape_ragdoll2", "l_cape_ragdoll3", "l_cape_ragdoll4", "l_cape_ragdoll5",
+							"r_cape_ragdoll1", "r_cape_ragdoll2", "r_cape_ragdoll3", "r_cape_ragdoll4", "r_cape_ragdoll5",
+							"l_back_cape_ragdoll1", "l_back_cape_ragdoll2", "l_back_cape_ragdoll3", "l_back_cape_ragdoll4", "l_back_cape_ragdoll5",
+							"r_back_cape_ragdoll1", "r_back_cape_ragdoll2", "r_back_cape_ragdoll3", "r_back_cape_ragdoll4", "r_back_cape_ragdoll5",
+						}
+						G._cape_actor_names = names
 					end
+					for _, cname in ipairs(names) do
+						local ok_f, idx = pcall(U.find_actor, u, cname)
+						if ok_f and idx ~= nil then
+							cape_idx[idx] = true
+						end
+					end
+					G._cape_actor_idx_cache = cape_idx
+				else
+					G._cape_actor_idx_cache = false
 				end
 			end
 		end
@@ -2014,6 +2048,9 @@ do
 		G.last_swap_seq = nil
 		G.last_swap_gid = nil
 		G.swap_host_cleared = false
+		G.swap_pending_local = nil
+		G.swap_seen_active = false
+		G._last_swap_raw = false
 		G.swap_cam_snap_frames = 0
 		if G.swap_cam_saved_interp ~= nil then
 			local cm = rawget(_G, "CameraManager")
@@ -2075,6 +2112,8 @@ do
 		G.held_owner = setmetatable({}, { __mode = "k" })
 		G.held_in_hand = setmetatable({}, { __mode = "k" })
 		G.attached_scaled = setmetatable({}, { __mode = "k" })
+		G.attached_check = setmetatable({}, { __mode = "k" })
+		G._cape_actor_idx_cache = nil
 		G.weapon_synced_m = {}
 		G.weapon_synced_s = {}
 		G.weapon_setup_arg = {}
@@ -2095,6 +2134,20 @@ do
 		if not in_exit and not is_off() then
 			pcall(apply_strat_scramble)
 		end
+	end
+
+	-- 供回放 Seek 销毁/重建实体前清空全部 Unit 键视觉缩放缓存，防止残留已销毁或刚被 DeadSync 改态的 lightuserdata
+	function G.clear_replay_unit_caches()
+		G.scaled_units = {}
+		G.ragdoll_units = {}
+		G.cape_fix = {}
+		G.proj_scale = {}
+		G.held_owner = setmetatable({}, { __mode = "k" })
+		G.held_in_hand = setmetatable({}, { __mode = "k" })
+		G.attached_scaled = setmetatable({}, { __mode = "k" })
+		G.attached_check = setmetatable({}, { __mode = "k" })
+		G._cape_actor_idx_cache = nil
+		G._replay_scale_acc = 1.0
 	end
 
 	-- ============================================================ 玩家列表 & RoleManager（VIP / 护卫 / 大魔王 / 山芋）
@@ -2769,6 +2822,18 @@ do
 		}
 	end
 
+	function G.mix_race_params()
+		if not G.param_on("mix_race_on") then return nil end
+		return {
+			races = tostring(G.param("mix_races", "all")),
+			patrol = G.param("mix_patrol_on", true) ~= false,
+			alarm = G.param("mix_alarm_on", true) ~= false,
+			genocide = G.param("mix_genocide_on", true) ~= false,
+			ratio = tostring(G.param("mix_ratio", "equal")),
+			wave_style = tostring(G.param("mix_wave_style", "per_wave")),
+		}
+	end
+
 	function G.ff_mult()
 		return clamp(tonumber(G.param("ff_mult", 1.0)) or 1.0, 0, 10)
 	end
@@ -2924,8 +2989,8 @@ do
 		return ""
 	end
 
-	-- 位置交换禁换状态表：空投仓入场/出舱演出、载具内、阵亡、撤离登机、跳包滞空、瞬移、对话过场及全部倒地态严禁换位；
-	-- 做任务按终端（CharacterStateInteractObjective / CharacterStateInteract）与搬运任务物品（CharacterStateCarry）允许正常互换（换位前自动退出终端交互释放方向键）。
+	-- 位置交换禁换状态表：空投仓入场/出舱演出、载具内、阵亡、撤离登机、跳包滞空、瞬移、对话过场严禁换位；
+	-- 做任务按终端（CharacterStateInteractObjective / CharacterStateInteract）、搬运任务物品（CharacterStateCarry）以及倒地态（CharacterStateDowned*）均允许正常互换。
 	local SWAP_FORBIDDEN_STATES = {
 		CharacterStateCutscene = true,
 		CharacterStateSeated = true,
@@ -2935,11 +3000,6 @@ do
 		CharacterStateJump = true,
 		CharacterStateDialogue = true,
 		CharacterStateSleep = true,
-		CharacterStateDowned = true,
-		CharacterStateDownedCrawl = true,
-		CharacterStateDownedGetUp = true,
-		CharacterStateDownedReload = true,
-		CharacterStateDownedStratagems = true,
 	}
 
 	local function can_swap_player_unit(state, u, is_owned, slot_idx)
@@ -2965,22 +3025,35 @@ do
 			end
 		end
 
+		local is_downed_alive = false
 		local hi = safe_hp_info(u)
-		if hi and (hi.is_dead or hi.is_downed or (tonumber(hi.hp) or 1) <= 0) then
-			return false
+		if hi then
+			if hi.is_dead then return false end
+			if hi.is_downed then
+				is_downed_alive = true
+			end
 		end
 		if type(ea.state) == "function" then
 			local ok_hs, hs = pcall(ea.state, u, "health")
 			if ok_hs and type(hs) == "table" then
-				if hs.is_dead or hs.is_downed or (type(hs.hitpoints) == "number" and hs.hitpoints <= 0) then
+				if hs.is_dead then
+					return false
+				end
+				if hs.is_downed then
+					is_downed_alive = true
+				elseif type(hs.constitution) == "number" and type(hs.hitpoints) == "number" and hs.hitpoints <= hs.constitution then
 					return false
 				end
 			end
 			-- character 从端状态网络同步字段：空投仓落地演出（CharacterStateCutscene）、跳包飞行（CharacterStateJump）、
-			-- 撤离登机（CharacterStateExtract）期间 collision_enabled 均为 false，房主借此可精确识别远端客机禁换态！
+			-- 撤离登机（CharacterStateExtract）期间 collision_enabled 均为 false，房主借此可精确识别远端客机禁换态；
+			-- 倒地未死态允许正常换位，不因碰撞标记误拦。
 			local ok_cs, cs = pcall(ea.state, u, "character")
 			if ok_cs and type(cs) == "table" then
-				if cs.collision_enabled == false or cs.has_spawned == false or cs.is_seated == true or cs.has_extracted == true then
+				if cs.has_spawned == false or cs.is_seated == true or cs.has_extracted == true then
+					return false
+				end
+				if cs.collision_enabled == false and not is_downed_alive then
 					return false
 				end
 			end
@@ -3008,10 +3081,10 @@ do
 			local cm = (type(ea.state_master) == "function" and select(2, pcall(ea.state_master, u, "character"))) or nil
 			if type(cm) == "table" then
 				local sname = type(cm.current_state) == "table" and cm.current_state.name or nil
-				if type(sname) == "string" and (SWAP_FORBIDDEN_STATES[sname] or sname:find("^CharacterStateDowned") ~= nil) then
+				if type(sname) == "string" and SWAP_FORBIDDEN_STATES[sname] then
 					return false
 				end
-				-- 在车内或正在上车过渡期严禁换位（按任务终端交互允许换位）
+				-- 在车内或正在上车过渡期严禁换位（按任务终端交互与倒地态均允许换位）
 				if cm.current_seat_unit and unit_alive(cm.current_seat_unit) then
 					return false
 				end
@@ -3254,6 +3327,9 @@ do
 		if not raw_lobby or type(api.data) ~= "function" then return end
 		local ok_d, raw = pcall(api.data, raw_lobby, "hb_swap")
 		if not ok_d then return end
+		-- O(1) 早退：两次换位之间 20 秒内字符串完全未变，直接跳过正则解析与临时表/闭包分配（初始哨兵为 false，确保首次 nil/"" 也能正确初始化 last_swap_seq=0）
+		if G._last_swap_raw ~= false and raw == G._last_swap_raw then return end
+		G._last_swap_raw = raw
 		-- SteamLobby.data 对未设置或已清空键会返回 nil 或 ""，两种情况均确认当前无残留并归零基准 seq
 		if raw == nil or raw == "" then
 			if G.last_swap_seq == nil then
@@ -3298,6 +3374,7 @@ do
 		-- 无论本机此时是否仍在空投仓落地演出中，先推进 seq 消费掉本条消息，杜绝出舱瞬间补触发旧换位；同步归零倒计时
 		G.last_swap_seq = msg.seq
 		G.swap_acc = 0
+		G.swap_seen_active = true
 
 		local V3 = rawget(_G, "Vector3")
 		if not V3 then return end
@@ -3345,6 +3422,66 @@ do
 		end
 	end
 
+	-- 联机同步互换：估算远端客机安全同步提前量（仅对当前 GameSession 已同步 peer 调 Network.ping，避免引擎崩）
+	function G._swap_estimate_lead(state, remote_peer)
+		local lead = 0.18
+		if remote_peer ~= nil then
+			local ng = rawget(_G, "NetworkGlobal")
+			local sess = (type(state) == "table" and state.game_session)
+				or (type(ng) == "table" and ng.session) or nil
+			local net = rawget(_G, "Network")
+			if sess and type(sess.peers) == "function" and type(net) == "table" and type(net.ping) == "function" then
+				local ok_ps, peers = pcall(sess.peers, sess)
+				if ok_ps and type(peers) == "table" then
+					local found = false
+					for _, pr in ipairs(peers) do
+						if pr == remote_peer then found = true; break end
+					end
+					if found then
+						local ok_p, rtt = pcall(net.ping, remote_peer)
+						if ok_p and type(rtt) == "number" and rtt == rtt and rtt > 0 and rtt < 2.0 then
+							lead = clamp(rtt * 0.5 + 0.12, 0.14, 0.35)
+						end
+					end
+				end
+			end
+		end
+		return lead
+	end
+
+	-- 房主每帧检查待同步本机传送：一旦观测到远端目标客机已离开原位（说明客机已收到 hb_swap 并瞬移），立刻触发房主瞬移，
+	-- 实现主客机几乎同帧互换、绝不抢跑撞进客机枪口；若客机原地未动或距离过近，到达 fire_at 时自动兜底触发。
+	function G._tick_pending_swap(state, now)
+		local pend = G.swap_pending_local
+		if type(pend) ~= "table" then return end
+		local fire = (now >= (pend.fire_at or 0))
+		if not fire then
+			local ru = pend.remote_unit
+			if not ru or not unit_alive(ru) then
+				fire = true
+			else
+				local U = rawget(_G, "Unit")
+				if type(U) == "table" and type(U.world_position) == "function" then
+					local ok_rp, rp = pcall(U.world_position, ru, 0)
+					if ok_rp and rp and type(rp.x) == "number" and type(rp.y) == "number" then
+						local dx = rp.x - pend.rx0
+						local dy = rp.y - pend.ry0
+						if (dx * dx + dy * dy) >= 4.84 then -- >= 2.2m：远端客机已离位
+							fire = true
+						end
+					end
+				end
+			end
+		end
+		if fire then
+			G.swap_pending_local = nil
+			local V3 = rawget(_G, "Vector3")
+			if pend.unit and unit_alive(pend.unit) and V3 and pend.dx ~= nil then
+				swap_teleport_unit(pend.unit, V3(pend.dx, pend.dy, pend.dz), state, pend.slot)
+			end
+		end
+	end
+
 	local function swap_two_players(state)
 		if type(state) ~= "table" then return end
 		local entries = player_entries(state)
@@ -3363,32 +3500,62 @@ do
 			return Unit.world_position(e1.unit, 0), Unit.world_position(e2.unit, 0)
 		end)
 		if not (ok_p and p1 and p2) then return end
-		if e1.owned then swap_teleport_unit(e1.unit, p2, state, e1.idx) end
-		if e2.owned then swap_teleport_unit(e2.unit, p1, state, e2.idx) end
-		if not e1.owned or not e2.owned then
-			local raw_lobby, api = swap_lobby_io()
-			if raw_lobby and type(api.set_data) == "function" then
-				local cur_seed = swap_mission_seed(state)
-				local cur_gid = swap_session_gid(state)
-				local cur_seq = tonumber(G.swap_seq) or 0
-				if type(api.data) == "function" then
-					local ok_d, prev = pcall(api.data, raw_lobby, "hb_swap")
-					local pm = ok_d and swap_parse_msg(prev) or nil
-					if pm and pm.seed == cur_seed and (pm.gid == "" or cur_gid == "" or pm.gid == cur_gid) and pm.seq > cur_seq then
-						cur_seq = pm.seq
-					end
+
+		-- 单机多手柄（双方均由本机权威控制）：同一帧直接同时互换
+		if e1.owned and e2.owned then
+			swap_teleport_unit(e1.unit, p2, state, e1.idx)
+			swap_teleport_unit(e2.unit, p1, state, e2.idx)
+			return
+		end
+
+		-- 联机（含远端客机）：先通过 Lobby 下发 hb_swap，房主若参与互换则挂起等待客机离位或 RTT 对齐后同帧瞬移
+		local sent_lobby = false
+		local raw_lobby, api = swap_lobby_io()
+		if raw_lobby and type(api.set_data) == "function" then
+			local cur_seed = swap_mission_seed(state)
+			local cur_gid = swap_session_gid(state)
+			local cur_seq = tonumber(G.swap_seq) or 0
+			if type(api.data) == "function" then
+				local ok_d, prev = pcall(api.data, raw_lobby, "hb_swap")
+				local pm = ok_d and swap_parse_msg(prev) or nil
+				if pm and pm.seed == cur_seed and (pm.gid == "" or cur_gid == "" or pm.gid == cur_gid) and pm.seq > cur_seq then
+					cur_seq = pm.seq
 				end
-				cur_seq = cur_seq + 1
-				G.swap_seq = cur_seq
-				local peer1 = swap_norm_peer(e1.owner)
-				local peer2 = swap_norm_peer(e2.owner)
-				local payload = string.format(
-					"HBS2|%d|%d|%s|%s:%d:%.2f,%.2f,%.2f|%s:%d:%.2f,%.2f,%.2f",
-					cur_seq, cur_seed, cur_gid,
-					peer1, tonumber(e1.idx) or 1, p2.x, p2.y, p2.z,
-					peer2, tonumber(e2.idx) or 2, p1.x, p1.y, p1.z
-				)
-				pcall(api.set_data, raw_lobby, "hb_swap", payload)
+			end
+			cur_seq = cur_seq + 1
+			G.swap_seq = cur_seq
+			local peer1 = swap_norm_peer(e1.owner)
+			local peer2 = swap_norm_peer(e2.owner)
+			local payload = string.format(
+				"HBS2|%d|%d|%s|%s:%d:%.2f,%.2f,%.2f|%s:%d:%.2f,%.2f,%.2f",
+				cur_seq, cur_seed, cur_gid,
+				peer1, tonumber(e1.idx) or 1, p2.x, p2.y, p2.z,
+				peer2, tonumber(e2.idx) or 2, p1.x, p1.y, p1.z
+			)
+			sent_lobby = pcall(api.set_data, raw_lobby, "hb_swap", payload) == true
+		end
+
+		if e1.owned or e2.owned then
+			local host_e = e1.owned and e1 or e2
+			local rem_e = e1.owned and e2 or e1
+			local dst = e1.owned and p2 or p1
+			local V3 = rawget(_G, "Vector3")
+			if sent_lobby and V3 then
+				-- 仅保存纯数字坐标（严禁跨帧持有 Stingray 临时 Vector3 对象），触发帧再构造 Vector3
+				local lead = G._swap_estimate_lead(state, rem_e.owner)
+				G.swap_pending_local = {
+					unit = host_e.unit,
+					dx = dst.x,
+					dy = dst.y,
+					dz = dst.z,
+					slot = host_e.idx,
+					remote_unit = rem_e.unit,
+					rx0 = dst.x,
+					ry0 = dst.y,
+					fire_at = now_sec() + lead,
+				}
+			else
+				swap_teleport_unit(host_e.unit, dst, state, host_e.idx)
 			end
 		end
 	end
@@ -4222,6 +4389,9 @@ do
 		if state.is_server == true and not G.swap_host_cleared then
 			swap_clear_lobby_once(state)
 		end
+		if state.is_server == true and G.swap_pending_local ~= nil then
+			G._tick_pending_swap(state, now)
+		end
 		local swap_sec = tonumber(G.param("soul_swap_sec", 0)) or 0
 		if state.is_server == true and swap_sec > 0 then
 			G.swap_acc = (G.swap_acc or 0) + dt
@@ -4236,12 +4406,15 @@ do
 					G.swap_acc = G.swap_acc % swap_sec
 				end
 			end
-			-- 客机不再依赖桌面端 data-live.txt 同步完成 soul_swap_sec > 0 才开启轮询：
-			-- 只要在 HellBox 房对局内（前文已过 is_off() 门禁），固定每 0.1s 检查一次大厅 hb_swap（本地内存读表几乎零开销）
-			G.swap_poll_acc = (G.swap_poll_acc or 0) + dt
-			if G.swap_poll_acc >= 0.1 then
-				G.swap_poll_acc = 0
+			-- 客机：已启用灵魂互换（或本局已收到过换位）时每帧读本地内存 hb_swap，消除 0~100ms 轮询延迟；未启用时每 0.25s 低频检查
+			if swap_sec > 0 or G.swap_seen_active then
 				swap_poll_remote(state)
+			else
+				G.swap_poll_acc = (G.swap_poll_acc or 0) + dt
+				if G.swap_poll_acc >= 0.25 then
+					G.swap_poll_acc = 0
+					swap_poll_remote(state)
+				end
 			end
 		end
 
@@ -5615,7 +5788,7 @@ do
 				-- 兜底：若从端 is_dead 先于动画事件同步（如热加入/断线迁移），提前复位缩放并标记 ragdoll_units
 				if type(cc.update_slaves) == "function" then
 					local orig_cc_us = cc.update_slaves
-					cc.update_slaves = function(self, entities, dt, ...)
+					cc.update_slaves = function(self, entities, dt, a1)
 						if next(G.scaled_units) ~= nil and type(entities) == "table" then
 							local wp = type(self) == "table" and self.world_proxy or nil
 							for u, ctx in pairs(entities) do
@@ -5628,7 +5801,7 @@ do
 								end
 							end
 						end
-						return orig_cc_us(self, entities, dt, ...)
+						return orig_cc_us(self, entities, dt, a1)
 					end
 				end
 				cc._hb_cmod_cc = true
@@ -6131,6 +6304,9 @@ do
 				["equipment/equipment_impact_grenade_02"] = true,
 				["equipment/equipment_impact_grenade_incendiary"] = true,
 			},
+			non_player_cache = {},
+			player_hand_cache = {},
+			turret_shared_cache = {},
 		}
 		for i = 1, #PROJ_CLS.non_player_paths do
 			PROJ_CLS.non_player_path_set[PROJ_CLS.non_player_paths[i]] = true
@@ -6174,53 +6350,103 @@ do
 			if not u or not unit_alive(u) then return false end
 			if G.turret_projectiles and G.turret_projectiles[u] then return true end
 			local hid = unit_id_hex16(u)
-			if hid and PROJ_CLS.non_player_ids[hid] then return true end
+			if hid then
+				if PROJ_CLS.non_player_ids[hid] then return true end
+				local cv = PROJ_CLS.non_player_cache[hid]
+				if cv ~= nil then return cv end
+			end
 			local sp = unit_path_for_scale(u)
 			if sp then
-				if PROJ_CLS.non_player_path_set[sp] then return true end
-				if sp:sub(1, 11) == "characters/" and not sp:find("helldiver", 1, true) then
+				if PROJ_CLS.non_player_path_set[sp] then
+					if hid then PROJ_CLS.non_player_cache[hid] = true end
 					return true
+				end
+				if sp:sub(1, 11) == "characters/" and not sp:find("helldiver", 1, true) then
+					if hid then PROJ_CLS.non_player_cache[hid] = true end
+					return true
+				end
+				local cvp = PROJ_CLS.non_player_cache[sp]
+				if cvp ~= nil then
+					if hid then PROJ_CLS.non_player_cache[hid] = cvp end
+					return cvp
 				end
 			end
 			local U = rawget(_G, "Unit")
+			local res = false
 			if type(U) == "table" and type(U.is_a) == "function" then
 				for i = 1, #PROJ_CLS.non_player_paths do
 					local ok_a, matched = pcall(U.is_a, u, PROJ_CLS.non_player_paths[i])
-					if ok_a and matched == true then return true end
+					if ok_a and matched == true then res = true; break end
 				end
 			end
-			return false
+			if hid then PROJ_CLS.non_player_cache[hid] = res end
+			if sp then PROJ_CLS.non_player_cache[sp] = res end
+			return res
 		end
 
 		local function is_player_hand_projectile_unit(u)
 			if not u or not unit_alive(u) then return false end
 			local hid = unit_id_hex16(u)
-			if hid and PROJ_CLS.player_hand_ids[hid] then return true end
+			if hid then
+				if PROJ_CLS.player_hand_ids[hid] then return true end
+				local cv = PROJ_CLS.player_hand_cache[hid]
+				if cv ~= nil then return cv end
+			end
 			local sp = unit_path_for_scale(u)
-			if sp and PROJ_CLS.player_hand_path_set[sp] then return true end
+			if sp then
+				if PROJ_CLS.player_hand_path_set[sp] then
+					if hid then PROJ_CLS.player_hand_cache[hid] = true end
+					return true
+				end
+				local cvp = PROJ_CLS.player_hand_cache[sp]
+				if cvp ~= nil then
+					if hid then PROJ_CLS.player_hand_cache[hid] = cvp end
+					return cvp
+				end
+			end
 			local U = rawget(_G, "Unit")
+			local res = false
 			if type(U) == "table" and type(U.is_a) == "function" then
 				for i = 1, #PROJ_CLS.player_hand_paths do
 					local ok_a, matched = pcall(U.is_a, u, PROJ_CLS.player_hand_paths[i])
-					if ok_a and matched == true then return true end
+					if ok_a and matched == true then res = true; break end
 				end
 			end
-			return false
+			if hid then PROJ_CLS.player_hand_cache[hid] = res end
+			if sp then PROJ_CLS.player_hand_cache[sp] = res end
+			return res
 		end
 
 		local function is_turret_shared_proj(u)
 			local hid = unit_id_hex16(u)
-			if hid and PROJ_CLS.turret_shared_ids[hid] then return true end
+			if hid then
+				if PROJ_CLS.turret_shared_ids[hid] then return true end
+				local cv = PROJ_CLS.turret_shared_cache[hid]
+				if cv ~= nil then return cv end
+			end
 			local sp = unit_path_for_scale(u)
-			if sp and PROJ_CLS.turret_shared_paths[sp] then return true end
+			if sp then
+				if PROJ_CLS.turret_shared_paths[sp] then
+					if hid then PROJ_CLS.turret_shared_cache[hid] = true end
+					return true
+				end
+				local cvp = PROJ_CLS.turret_shared_cache[sp]
+				if cvp ~= nil then
+					if hid then PROJ_CLS.turret_shared_cache[hid] = cvp end
+					return cvp
+				end
+			end
 			local U = rawget(_G, "Unit")
+			local res = false
 			if type(U) == "table" and type(U.is_a) == "function" then
 				for path in pairs(PROJ_CLS.turret_shared_paths) do
 					local ok_a, matched = pcall(U.is_a, u, path)
-					if ok_a and matched == true then return true end
+					if ok_a and matched == true then res = true; break end
 				end
 			end
-			return false
+			if hid then PROJ_CLS.turret_shared_cache[hid] = res end
+			if sp then PROJ_CLS.turret_shared_cache[sp] = res end
+			return res
 		end
 
 		local function resolve_proj_owner(u)
@@ -6472,7 +6698,7 @@ do
 			return false
 		end
 
-		-- 读取单位节点 0 当前真实世界缩放（用于判断 World.link_unit 是否已继承父骨骼缩放，防止手持物过小或二次放大）
+		-- 读取单位节点 0 当前真实世界缩放（零匿名闭包：用于判断 World.link_unit 是否已继承父骨骼缩放，防止手持物过小或二次放大）
 		local function unit_world_scale_x(u)
 			local U = rawget(_G, "Unit")
 			local M4 = rawget(_G, "Matrix4x4")
@@ -6483,14 +6709,12 @@ do
 			end
 			local xfn = type(M4.x) == "function" and M4.x or (type(M4.right) == "function" and M4.right or nil)
 			if not xfn then return nil end
-			local ok, ws = pcall(function()
-				local pose = U.world_pose(u, 0)
-				if not pose then return nil end
-				local xv = xfn(pose)
-				if not xv then return nil end
-				return V3.length(xv)
-			end)
-			if ok and type(ws) == "number" and ws == ws and ws > 1e-4 and ws < 100 then
+			local ok_p, pose = pcall(U.world_pose, u, 0)
+			if not (ok_p and pose) then return nil end
+			local ok_x, xv = pcall(xfn, pose)
+			if not (ok_x and xv) then return nil end
+			local ok_l, ws = pcall(V3.length, xv)
+			if ok_l and type(ws) == "number" and ws == ws and ws > 1e-4 and ws < 100 then
 				return ws
 			end
 			return nil
@@ -6498,12 +6722,23 @@ do
 
 		-- 统一缩放手持/背负/搬运物件（武器、背包、手持手雷/战备球、腰间手雷、黑匣子）：
 		-- 仅当世界实际尺寸与持有者目标体型不一致时补足 local_scale，已通过 link_unit 继承父缩放的绝不二次放大！
+		-- 性能优化：按单位记录上次核对的目标缩放与时间戳，目标未变时 0.25s 内直接跳过重复的 world_pose / local_scale / PhysX 查询。
 		local function sync_attached_scale(u, target_s)
 			if not unit_alive(u) then return end
+			local want_world = clamp(tonumber(target_s) or 1.0, 0.4, 3.0)
+			local chk_tbl = G.attached_check
+			if type(chk_tbl) ~= "table" then
+				chk_tbl = setmetatable({}, { __mode = "k" })
+				G.attached_check = chk_tbl
+			end
+			local now = now_sec()
+			local ck = chk_tbl[u]
+			if type(ck) == "table" and math.abs((ck.s or 1.0) - want_world) <= 0.015 and (now - (ck.t or -10)) < 0.25 then
+				return
+			end
 			local U = rawget(_G, "Unit")
 			local V3 = rawget(_G, "Vector3")
 			if type(U) ~= "table" or type(U.set_local_scale) ~= "function" or not V3 then return end
-			local want_world = clamp(tonumber(target_s) or 1.0, 0.4, 3.0)
 			local cur_ls = 1.0
 			if type(U.local_scale) == "function" then
 				local ok_l, ls = pcall(U.local_scale, u, 0)
@@ -6522,6 +6757,7 @@ do
 					end
 					G.attached_scaled[u] = nil
 				end
+				if type(ck) == "table" then ck.s, ck.t = want_world, now else chk_tbl[u] = { s = want_world, t = now } end
 				return
 			end
 			local parent_sc = cur_ws / cur_ls
@@ -6536,6 +6772,7 @@ do
 					end
 					G.attached_scaled[u] = nil
 				end
+				if type(ck) == "table" then ck.s, ck.t = want_world, now else chk_tbl[u] = { s = want_world, t = now } end
 				return
 			end
 			if math.abs(cur_ls - want_ls) > 0.03 then
@@ -6551,6 +6788,7 @@ do
 					G.attached_scaled[u] = want_ls
 				end
 			end
+			if type(ck) == "table" then ck.s, ck.t = want_world, now else chk_tbl[u] = { s = want_world, t = now } end
 		end
 
 		local function can_visual_scale_now()
@@ -6680,8 +6918,8 @@ do
 					end
 				end
 				local orig_sus = sc.update_slaves
-				sc.update_slaves = function(self, contexts, dt, ...)
-					local r1, r2, r3 = orig_sus(self, contexts, dt, ...)
+				sc.update_slaves = function(self, contexts, dt, a1)
+					local r1, r2, r3 = orig_sus(self, contexts, dt, a1)
 					if can_visual_scale_now() and type(contexts) == "table" then
 						pcall(sync_deployed_stratagem_scales, contexts)
 					end
@@ -6703,14 +6941,18 @@ do
 		if type(thc) == "table" and type(thc.update_slaves) == "function" and type(thc.update_masters) == "function" then
 			if not rawget(thc, "_hb_cmod_tsc") then
 				local orig_tus = thc.update_slaves
-				thc.update_slaves = function(self, contexts, dt, ...)
-					orig_tus(self, contexts, dt, ...)
-					pcall(scale_throwables, contexts, true)
+				thc.update_slaves = function(self, contexts, dt, a1)
+					orig_tus(self, contexts, dt, a1)
+					if can_visual_scale_now() then
+						pcall(scale_throwables, contexts, true)
+					end
 				end
 				local orig_tum = thc.update_masters
-				thc.update_masters = function(self, contexts, dt, ...)
-					orig_tum(self, contexts, dt, ...)
-					pcall(scale_throwables, contexts, true)
+				thc.update_masters = function(self, contexts, dt, a1)
+					orig_tum(self, contexts, dt, a1)
+					if can_visual_scale_now() then
+						pcall(scale_throwables, contexts, true)
+					end
 				end
 				thc._hb_cmod_tsc = true
 			end
@@ -6789,20 +7031,21 @@ do
 
 		-- 7.6c 非 ThrowableComponent 的发射/爆炸物视觉缩放（追踪火箭 HomingComponent + C4/地雷 ExplosiveComponent）
 		if type(exc) == "table" and type(exc.update_slaves) == "function" and not rawget(exc, "_hb_cmod_esc") then
+			local function scale_explosives_pass(contexts)
+				local ea = rawget(_G, "EntityAux")
+				local has_c = type(ea) == "table" and type(ea.has_component) == "function" and ea.has_component or nil
+				for u, _ in pairs(contexts) do
+					local is_th = has_c and select(2, pcall(has_c, u, "throwable")) == true
+					if not is_th then
+						scale_projectile_unit(u, false)
+					end
+				end
+			end
 			local orig_eus = exc.update_slaves
-			exc.update_slaves = function(self, contexts, dt, ...)
-				orig_eus(self, contexts, dt, ...)
+			exc.update_slaves = function(self, contexts, dt, a1)
+				orig_eus(self, contexts, dt, a1)
 				if can_visual_scale_now() and type(contexts) == "table" then
-					pcall(function()
-						local ea = rawget(_G, "EntityAux")
-						local has_c = type(ea) == "table" and type(ea.has_component) == "function" and ea.has_component or nil
-						for u, _ in pairs(contexts) do
-							local is_th = has_c and select(2, pcall(has_c, u, "throwable")) == true
-							if not is_th then
-								scale_projectile_unit(u, false)
-							end
-						end
-					end)
+					pcall(scale_explosives_pass, contexts)
 				end
 			end
 			exc._hb_cmod_esc = true
@@ -6811,24 +7054,25 @@ do
 		-- 7.6d 手持/背负/搬运物件统一缩放（武器、背包、手持手雷/战备球、腰间手雷、任务搬运物；主客机与回放完全一致）
 		local eqc = rawget(_G, "EquipmentComponent")
 		if type(eqc) == "table" and type(eqc.update_slaves) == "function" and not rawget(eqc, "_hb_cmod_eqsc") then
-			local orig_equs = eqc.update_slaves
-			eqc.update_slaves = function(self, contexts, dt, ...)
-				orig_equs(self, contexts, dt, ...)
-				if (can_visual_scale_now() or next(G.attached_scaled) ~= nil) and type(contexts) == "table" then
-					pcall(function()
-						for u, ctx in pairs(contexts) do
-							local st = type(ctx) == "table" and ctx.state or nil
-							if type(st) == "table" then
-								local w = st.wielder
-								local s = (w and unit_alive(w)) and unit_scale_of(w) or nil
-								if s then
-									sync_attached_scale(u, s)
-								elseif G.attached_scaled[u] then
-									sync_attached_scale(u, 1.0)
-								end
-							end
+			local function scale_equipment_pass(contexts)
+				for u, ctx in pairs(contexts) do
+					local st = type(ctx) == "table" and ctx.state or nil
+					if type(st) == "table" then
+						local w = st.wielder
+						local s = (w and unit_alive(w)) and unit_scale_of(w) or nil
+						if s then
+							sync_attached_scale(u, s)
+						elseif G.attached_scaled[u] then
+							sync_attached_scale(u, 1.0)
 						end
-					end)
+					end
+				end
+			end
+			local orig_equs = eqc.update_slaves
+			eqc.update_slaves = function(self, contexts, dt, a1)
+				orig_equs(self, contexts, dt, a1)
+				if (can_visual_scale_now() or next(G.attached_scaled) ~= nil) and type(contexts) == "table" then
+					pcall(scale_equipment_pass, contexts)
 				end
 			end
 			eqc._hb_cmod_eqsc = true
@@ -6836,63 +7080,64 @@ do
 
 		local invc_s = rawget(_G, "InventoryComponent")
 		if type(invc_s) == "table" and type(invc_s.update_slaves) == "function" and not rawget(invc_s, "_hb_cmod_invsc") then
-			local orig_ius = invc_s.update_slaves
-			invc_s.update_slaves = function(self, contexts, dt, ...)
-				orig_ius(self, contexts, dt, ...)
-				if type(contexts) == "table" and (can_visual_scale_now() or next(G.attached_scaled) ~= nil or next(G.held_in_hand) ~= nil) then
-					pcall(function()
-						for u, ctx in pairs(contexts) do
-							local st = type(ctx) == "table" and ctx.state or nil
-							if type(st) == "table" then
-								local s = unit_scale_of(u)
-								local hg = st.held_grenade
-								if hg and unit_alive(hg) and not st.grenade_thrown then
-									-- 主客机同步记录手持归属（解决战备球无 owner_unit 同步的根本问题）
-									G.held_owner[hg] = u
-									G.held_in_hand[hg] = true
+			local function scale_inventory_pass(contexts)
+				for u, ctx in pairs(contexts) do
+					local st = type(ctx) == "table" and ctx.state or nil
+					if type(st) == "table" then
+						local s = unit_scale_of(u)
+						local hg = st.held_grenade
+						if hg and unit_alive(hg) and not st.grenade_thrown then
+							-- 主客机同步记录手持归属（解决战备球无 owner_unit 同步的根本问题）
+							G.held_owner[hg] = u
+							G.held_in_hand[hg] = true
+							if s then
+								sync_attached_scale(hg, s)
+							elseif G.attached_scaled[hg] then
+								sync_attached_scale(hg, 1.0)
+							end
+						end
+						if type(st.grenades) == "table" then
+							for _, gu in ipairs(st.grenades) do
+								if unit_alive(gu) then
 									if s then
-										sync_attached_scale(hg, s)
-									elseif G.attached_scaled[hg] then
-										sync_attached_scale(hg, 1.0)
-									end
-								end
-								if type(st.grenades) == "table" then
-									for _, gu in ipairs(st.grenades) do
-										if unit_alive(gu) then
-											if s then
-												sync_attached_scale(gu, s)
-											elseif G.attached_scaled[gu] then
-												sync_attached_scale(gu, 1.0)
-											end
-										end
+										sync_attached_scale(gu, s)
+									elseif G.attached_scaled[gu] then
+										sync_attached_scale(gu, 1.0)
 									end
 								end
 							end
 						end
-						-- 清理已脱离手部的 held_in_hand 标记（兼容客机端 held_grenade 置空时的脱手瞬间）
-						for hu in pairs(G.held_in_hand) do
-							local still = false
-							if unit_alive(hu) then
-								local ow = G.held_owner[hu]
-								local ctx = ow and contexts[ow] or nil
-								local st = type(ctx) == "table" and ctx.state or nil
-								if type(st) == "table" and st.held_grenade == hu and not st.grenade_thrown then
-									still = true
-								end
-							end
-							if not still then
-								G.held_in_hand[hu] = nil
-								local rec = G.proj_scale[hu]
-								if type(rec) == "table" and rec.mode ~= "strat_root" then
-									rec.in_hand = false
-									rec.done = false
-									rec.mode = nil
-									rec.verify = 0
-									rec.child_bases = nil
-								end
-							end
+					end
+				end
+				-- 清理已脱离手部的 held_in_hand 标记（兼容客机端 held_grenade 置空时的脱手瞬间）
+				for hu in pairs(G.held_in_hand) do
+					local still = false
+					if unit_alive(hu) then
+						local ow = G.held_owner[hu]
+						local ctx = ow and contexts[ow] or nil
+						local st = type(ctx) == "table" and ctx.state or nil
+						if type(st) == "table" and st.held_grenade == hu and not st.grenade_thrown then
+							still = true
 						end
-					end)
+					end
+					if not still then
+						G.held_in_hand[hu] = nil
+						local rec = G.proj_scale[hu]
+						if type(rec) == "table" and rec.mode ~= "strat_root" then
+							rec.in_hand = false
+							rec.done = false
+							rec.mode = nil
+							rec.verify = 0
+							rec.child_bases = nil
+						end
+					end
+				end
+			end
+			local orig_ius = invc_s.update_slaves
+			invc_s.update_slaves = function(self, contexts, dt, a1)
+				orig_ius(self, contexts, dt, a1)
+				if type(contexts) == "table" and (can_visual_scale_now() or next(G.attached_scaled) ~= nil or next(G.held_in_hand) ~= nil) then
+					pcall(scale_inventory_pass, contexts)
 				end
 			end
 			invc_s._hb_cmod_invsc = true
@@ -6900,25 +7145,26 @@ do
 
 		local oco = rawget(_G, "ObjectiveCarryObjectComponent")
 		if type(oco) == "table" and type(oco.update_slaves) == "function" and not rawget(oco, "_hb_cmod_ocosc") then
-			local orig_ocus = oco.update_slaves
-			oco.update_slaves = function(self, contexts, dt, ...)
-				orig_ocus(self, contexts, dt, ...)
-				if (can_visual_scale_now() or next(G.attached_scaled) ~= nil) and type(contexts) == "table" then
-					pcall(function()
-						for u, ctx in pairs(contexts) do
-							local st = type(ctx) == "table" and ctx.state or nil
-							if type(st) == "table" then
-								local car = st.carrier
-								local linked = car and unit_alive(car) and (tonumber(st.attach_timer) or 0) <= 0
-								local s = linked and unit_scale_of(car) or nil
-								if s then
-									sync_attached_scale(u, s)
-								elseif G.attached_scaled[u] then
-									sync_attached_scale(u, 1.0)
-								end
-							end
+			local function scale_carry_pass(contexts)
+				for u, ctx in pairs(contexts) do
+					local st = type(ctx) == "table" and ctx.state or nil
+					if type(st) == "table" then
+						local car = st.carrier
+						local linked = car and unit_alive(car) and (tonumber(st.attach_timer) or 0) <= 0
+						local s = linked and unit_scale_of(car) or nil
+						if s then
+							sync_attached_scale(u, s)
+						elseif G.attached_scaled[u] then
+							sync_attached_scale(u, 1.0)
 						end
-					end)
+					end
+				end
+			end
+			local orig_ocus = oco.update_slaves
+			oco.update_slaves = function(self, contexts, dt, a1)
+				orig_ocus(self, contexts, dt, a1)
+				if (can_visual_scale_now() or next(G.attached_scaled) ~= nil) and type(contexts) == "table" then
+					pcall(scale_carry_pass, contexts)
 				end
 			end
 			oco._hb_cmod_ocosc = true

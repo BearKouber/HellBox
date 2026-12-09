@@ -377,7 +377,8 @@ do
 	end
 
 	-- ============================================================ 1.4.1 敌军移速拦截（只在主端，零开销跳过）
-	C.add_enemy_speed_contrib = function(id, fn, active_fn)
+	-- opts.live = true：这一项每帧实时算，不进 0.25 秒的单位倍率缓存（需要「立即」生效的，如 k20 逃窜超过 40m 立刻恢复原速）
+	C.add_enemy_speed_contrib = function(id, fn, active_fn, opts)
 		if id == nil then return false end
 		if fn == nil then
 			C._enemy_speed_contribs[id] = nil
@@ -387,8 +388,10 @@ do
 			C._enemy_speed_order[#C._enemy_speed_order + 1] = id
 		end
 		C._enemy_speed_contribs[id] = {
+			id = id,
 			fn = fn,
 			active_fn = type(active_fn) == "function" and active_fn or nil,
+			live = type(opts) == "table" and opts.live == true or nil,
 		}
 		return true
 	end
@@ -443,47 +446,129 @@ do
 	end
 	local eh_override_box = { calculate_movement = eh_calc_wrapped }
 
+	-- 2026-12-10 性能（jit.off 解释器）：以前只要有一项移速修正生效，每个敌人每帧都要把 8 个贡献者逐个
+	-- active_fn + pcall 算一遍（150 只怪 ≈ 每帧几千次调用），还每帧新建一个 restore 闭包。现在：
+	--   1) 每帧先筛一次生效的贡献者（按贡献者表本身比对，增删 / 换函数立刻让缓存作废）；
+	--   2) 每只怪的倍率按 ctx.state 弱键缓存 0.25 秒（主端是否本机也一并缓存）；
+	--   3) restore 提成外层具名函数。C.eval_enemy_speed 本身不变（其它模块 / 测试照旧实时算）。
+	local SPD_TTL = 0.25
+	local spd_act = {} -- 本帧生效、可缓存的贡献者（复用，不每帧建表）
+	local spd_act_n = 0
+	local spd_live = {} -- 本帧生效、每帧实时算的贡献者（opts.live）
+	local spd_live_n = 0
+	local spd_ver = 0 -- 可缓存集合版本号：变了缓存全部作废
+	local spd_cache = setmetatable({}, { __mode = "k" }) -- ctx.state -> { m（缓存项连乘，未钳制）, t, ver }
+
+	local function spd_collect_active()
+		local order = C._enemy_speed_order
+		local contribs = C._enemy_speed_contribs
+		local n, ln = 0, 0
+		local changed = false
+		for i = 1, #order do
+			local item = contribs[order[i]]
+			if type(item) == "table" and type(item.fn) == "function" then
+				local afn = item.active_fn
+				if not afn or afn() == true then
+					if item.live then
+						ln = ln + 1
+						spd_live[ln] = item
+					else
+						n = n + 1
+						if spd_act[n] ~= item then
+							spd_act[n] = item
+							changed = true
+						end
+					end
+				end
+			end
+		end
+		if n ~= spd_act_n then
+			changed = true
+			for i = n + 1, spd_act_n do spd_act[i] = nil end
+		end
+		for i = ln + 1, spd_live_n do spd_live[i] = nil end
+		spd_act_n, spd_live_n = n, ln
+		if changed then spd_ver = spd_ver + 1 end
+		return n + ln
+	end
+
+	local function spd_product(list, n, state, unit)
+		local total = 1.0
+		for i = 1, n do
+			local item = list[i]
+			local ok, v = pcall(item.fn, state, unit)
+			if not ok then
+				C.log_limited("enemy_speed:" .. tostring(item.id), v)
+			elseif C.is_finite(v) and v > 0 then
+				total = total * v
+			end
+		end
+		return total
+	end
+
+	local function restore_eh(prev_orig, ok, ...)
+		active_eh_orig = prev_orig
+		for k in pairs(active_eh_mults) do active_eh_mults[k] = nil end
+		if not ok then error((...), 0) end
+		return ...
+	end
+
 	C._wrap_enemy_speed = function(ec)
 		if type(ec) ~= "table" or type(ec.update_masters) ~= "function" or rawget(ec, "_hb_ctl_enemy_speed") then
 			return false
 		end
 		local orig = ec.update_masters
-		ec.update_masters = function(self, entities, dt, ...)
-			if not C.any_enemy_speed_active() or type(entities) ~= "table" then
-				return orig(self, entities, dt, ...)
+		-- 原版 EnemyComponent.update_masters(self, entities, dt) 定 3 参（多留一个占位）
+		ec.update_masters = function(self, entities, dt, a1)
+			if type(entities) ~= "table" or spd_collect_active() == 0 then
+				return orig(self, entities, dt, a1)
 			end
 			local eh = rawget(_G, "EnemyHelper")
 			if type(eh) ~= "table" or type(eh.calculate_movement) ~= "function" then
-				return orig(self, entities, dt, ...)
+				return orig(self, entities, dt, a1)
 			end
 			local state = C.current_game_state()
+			local now = C.now_sec()
+			local ver = spd_ver
 			local has_any = false
 			for k in pairs(active_eh_mults) do active_eh_mults[k] = nil end
 			for unit, ctx in pairs(entities) do
-				if C.unit_alive(unit) and C.enemy_is_owned(state, unit) then
-					local st = type(ctx) == "table" and ctx.state or nil
-					local helper = type(st) == "table" and st.enemy_helper or nil
-					if helper ~= nil then
-						local m = C.eval_enemy_speed(state, unit)
-						if math.abs(m - 1.0) > 1e-4 then
-							active_eh_mults[helper] = m
-							has_any = true
+				local st = type(ctx) == "table" and ctx.state or nil
+				local helper = type(st) == "table" and st.enemy_helper or nil
+				if helper ~= nil then
+					local rec = spd_cache[st]
+					local m, owned
+					if rec ~= nil and rec.ver == ver and now >= rec.t and now - rec.t < SPD_TTL then
+						m, owned = rec.m, rec.owned
+					else
+						owned = C.unit_alive(unit) and C.enemy_is_owned(state, unit)
+						m = owned and spd_product(spd_act, spd_act_n, state, unit) or 1.0
+						if rec == nil then
+							rec = {}
+							spd_cache[st] = rec
 						end
+						rec.m, rec.t, rec.ver, rec.owned = m, now, ver, owned
+					end
+					if owned then
+						if spd_live_n > 0 then
+							m = m * spd_product(spd_live, spd_live_n, state, unit)
+						end
+						m = C.clamp(m, 0.2, 2.5)
+					else
+						m = 1.0
+					end
+					if math.abs(m - 1.0) > 1e-4 then
+						active_eh_mults[helper] = m
+						has_any = true
 					end
 				end
 			end
 			if not has_any then
-				return orig(self, entities, dt, ...)
+				return orig(self, entities, dt, a1)
 			end
 			local prev_orig = active_eh_orig
 			active_eh_orig = eh.calculate_movement
-			local function restore_eh(ok, ...)
-				active_eh_orig = prev_orig
-				for k in pairs(active_eh_mults) do active_eh_mults[k] = nil end
-				if not ok then error((...), 0) end
-				return ...
-			end
-			return restore_eh(pcall(C.with_overrides, eh, eh_override_box, orig, self, entities, dt, ...))
+			return restore_eh(prev_orig, pcall(C.with_overrides, eh, eh_override_box, orig, self, entities, dt, a1))
 		end
 		ec._hb_ctl_enemy_speed = true
 		C.log("装上了：EnemyComponent.update_masters (enemy_speed)", "INFO")

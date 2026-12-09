@@ -172,10 +172,50 @@ FEATURE_CARDS = [
             (507, "boss_interval", "int", 180, "时间间隔（秒）", [45, 60, 90, 120, 180, 300], "定时模式下的刷新周期。", True),
             (508, "boss_min_diff", "int", 12, "最低难度", [1, 3, 6, 9, 12, 15], "最低触发难度（1 = 全难度可刷）。"),
             (509, "boss_race", "enum", "match", "Boss 类型",
-             [("match", "当前地图阵营"), ("random", "随机三族 Boss"), ("bugs", "虫王"), ("cyborgs", "攻城机甲"), ("illuminates", "大眼")], "指定或随机阵营 Boss。"),
+             [("match", "默认（随地图 / 三族混编自动轮换）"),
+              ("planet_only", "仅当前地图阵营（不受三族混编影响）"),
+              ("all_mix", "三族 Boss 混出（轮换/三王同屏）"),
+              ("random", "随机三族 Boss（整局固定 1 种）"),
+              ("bugs", "虫王"), ("cyborgs", "攻城机甲"), ("illuminates", "大眼")],
+             "默认随地图阵营（开启三族怪物混编时自动按混编阵营轮换 Boss，配同场上限 2~3 可三王同屏）；也可选「仅当前地图阵营」或单独强制「三族 Boss 混出」。"),
             (510, "boss_max", "int", 1, "同场上限", [1, 2, 3], "同时存活的 Boss 上限。", True),
             (511, "boss_hp", "f100", 1.0, "Boss 血量倍率", [0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0], "独立缩放 Boss 血量。", True),
             (512, "boss_rush", "bool", False, "Boss Rush 模式（杀完立刻刷下一只）", None, "击杀一只 Boss 后自动补给并立即召唤下一只！", True),
+        ],
+    },
+    {
+        "id": "multi_race_mix",
+        "master": "mix_race_on",
+        "cat": "spawn",
+        "sub": "三族混编",
+        "title": "三族怪物混编（跨阵营联合入侵）",
+        "desc": "自由定制虫族、生化人、光能者同图混编：可细分开启巡逻/警报/报复关、挑选外族组合、调节外族比例，并支持按波或同波大乱斗！（单人可直接玩，联机需开启多人拓展）",
+        "scope": "multi",
+        "tags": "sanzu hunbian kuazhenying chongzu shenghua guangneng multirace mix bugs cyborgs illuminates 三族 混编 跨阵营 联合入侵 大乱斗",
+        "params": [
+            (520, "mix_race_on", "bool", False, "开启三族怪物混编", None, "加载额外阵营资源包，让虫族、生化人、光能者在同一张地图联合作战！（单人可直接玩，联机需开启多人拓展防野人缺包）"),
+            (521, "mix_races", "enum", "all", "加入混编的阵营",
+             [("all", "三族全混（虫+生化+光能）"),
+              ("bugs", "仅额外加入虫族"),
+              ("cyborgs", "仅额外加入生化人"),
+              ("illuminates", "仅额外加入光能者"),
+              ("bugs_cyborgs", "虫族 + 生化人"),
+              ("bugs_illuminates", "虫族 + 光能者"),
+              ("cyborgs_illuminates", "生化人 + 光能者")],
+             "自由选择要加入战场的跨阵营敌军；当前星球的原生阵营默认保留（除非下方选择「全外族入侵」）。"),
+            (522, "mix_patrol_on", "bool", True, "巡逻队混编", None, "普通任务图的地图巡逻队也会按设定比例刷出外族侦察与巡逻小队。"),
+            (523, "mix_alarm_on", "bool", True, "警报增援混编", None, "触发警报与撤离增援时，从混编阵营池中抽取对应难度的增援波次。"),
+            (524, "mix_genocide_on", "bool", True, "报复关波次混编", None, "报复关（歼灭战）每波敌人也会混入已选阵营的对应难度编组。"),
+            (525, "mix_ratio", "enum", "equal", "本族与外族比例",
+             [("equal", "各阵营均等"),
+              ("home_heavy", "本族为主（约 60% 本族）"),
+              ("foreign_heavy", "外族为主（约 75% 外族）"),
+              ("foreign_only", "全外族入侵（100% 外族）")],
+             "调节当前星球原生阵营与外族阵营的刷新权重比例。"),
+            (526, "mix_wave_style", "enum", "per_wave", "警报同波混编方式",
+             [("per_wave", "按波混编（每波一个阵营）"),
+              ("in_wave", "波内大乱斗（单波多族同降）")],
+             "按波混编保持原版各族波次编组手感；波内大乱斗把单波拆混成虫族/生化/光能同时降临！"),
         ],
     },
 
@@ -839,6 +879,8 @@ def detect_conflicts_typed(raw, bindings=None):
         out.append(("warn", "提醒：单人模式下开启「禁止自救」后倒地将无法自行爬起，只能流血阵亡。"))
     if int(m.get("k24_ff_push", 0)) > 0 and (m.get("heal_bullets") or float(m.get("ff_mult", 1.0)) <= 1e-6):
         out.append(("warn", "提醒：「友伤击飞」与「治疗弹」或「关闭友伤」同时开启时，友伤伤害被抵消会影响击飞触发。"))
+    if m.get("mix_race_on") and not m.get("mix_patrol_on") and not m.get("mix_alarm_on") and not m.get("mix_genocide_on"):
+        out.append(("warn", "提醒：「三族怪物混编」已开启，但巡逻、警报和报复关混编全部关闭，本局不会刷出外族敌人。"))
     out.extend(mc.controls_conflicts(m))
     return out
 
@@ -861,6 +903,7 @@ def calc_rating(payload):
     if m.get("lives_pool_on") and int(m.get("lives_pool", 4)) <= 2: diff += 1.0
     if m.get("garrison_mode") != "off": diff += 0.8 + (0.4 if m.get("garrison_style") in ("heavy", "boss", "elite") else 0)
     if m.get("boss_on"): diff += 1.0 + (0.5 if m.get("boss_rush") else 0)
+    if m.get("mix_race_on"): diff += 0.8 + (0.4 if m.get("mix_wave_style") == "in_wave" else 0)
     if int(m.get("cranked_sec", 0)) > 0: diff += 0.8
     if int(m.get("shark_sec", 0)) > 0: diff += 0.7
     if int(m.get("floor_lava_sec", 0)) > 0: diff += 0.8
@@ -884,6 +927,7 @@ def calc_rating(payload):
     if m.get("confuse_mode") != "off": chaos += 0.8
     if m.get("p_scale_on") or abs(float(m.get("vip_scale", 1.0)) - 1.0) > 0.1 or abs(float(m.get("guard_scale", 1.0)) - 1.0) > 0.1:
         chaos += 0.6
+    if m.get("mix_race_on"): chaos += 1.0
     chaos += min(1.5, len(bs) * 0.25 + len(rules) * 0.2)
 
     d_stars = max(1, min(5, int(round(diff))))
@@ -939,6 +983,7 @@ def mods_diff(raw):
         "lives_pool_on": ("lives_pool",),
         "shotgun_on": ("shotgun_pellets", "shotgun_dmg"),
         "boss_on": ("boss_trigger", "boss_kills", "boss_interval", "boss_min_diff", "boss_race", "boss_max", "boss_hp", "boss_rush"),
+        "mix_race_on": ("mix_races", "mix_patrol_on", "mix_alarm_on", "mix_genocide_on", "mix_ratio", "mix_wave_style"),
         "boots_on": ("boots_dmg_taken",),
         "vip_mode": ("vip_pick", "vip_hp_mult", "vip_scale", "vip_speed_mult", "vip_dmg_mult",
                      "vip_regen", "vip_dive_boom", "vip_on_death", "vip_hud_mark",

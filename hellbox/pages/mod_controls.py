@@ -6428,8 +6428,7 @@ CONTROLS = [
                 "stage": 6,
                 "help": "接近伏击模式下的警戒半径。",
             },
-            # pid 1398 保留给 E129（三族混合大乱斗 #181，批次 6 未做：需改 hellbox_play.lua 预加载跨族怪物包，客机易缺包闪退）
-            # pid 1399 留空
+            # pid 1398 / 1399 留空（三族怪物混编已作为独立 multi 作用域特性卡片 multi_race_mix，pid 520..526 注册在 mod_registry.py）
         ],
         "presets": [
             {

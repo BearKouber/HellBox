@@ -19,7 +19,7 @@ return function(env)
             local name = current and current.name
             local supported = normal[name] or name=="CharacterStateReload" or name=="CharacterStateDownedReload"
             local eligible = unit==env.own_unit() and env.alive(unit) and not character.seated
-                and weapon and state and Unit.get_data(weapon,"unit_path")=="equipment/wep_bolt_action_01"
+                and weapon and env.alive(weapon) and state and Unit.get_data(weapon,"unit_path")=="equipment/wep_bolt_action_01"
                 and state.attributes and state.attributes.add_single_rounds==true and type(input)=="table"
             if not eligible then
                 records[character] = nil

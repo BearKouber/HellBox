@@ -781,11 +781,12 @@ do
 			end
 		end)
 
-		-- 31) 外层空间轨道激光炮攻击：外围和内部伤害都 x5，无视护甲（稳定摧毁防空炮/光能信标），并解锁锁定生化战车与虫族重甲巨兽
+		-- 31) 外层空间轨道激光炮攻击：外围和内部伤害都 x5，无视护甲（稳定摧毁防空炮/光能信标），索敌范围 x2（15m -> 30m），并解锁锁定生化战车与虫族重甲巨兽
 		for_unit_tables("gameobjects/orbital_strike", function(t)
 			mul_val(t, "explosive_info.center_power", 5.0)
 			mul_val(t, "explosive_info.blast_power", 5.0)
 			save_and_set(t, "explosive_info.ignore_armor", true)
+			mul_val(t, "homing_info.check_for_targets_radius", 2.0)
 			save_and_set(t, "homing_info.untargetable_units", {})
 		end)
 
@@ -1174,12 +1175,126 @@ do
 
 	-- 3) 真·隐身系统（烟雾弹 + 「我很神秘」统一入口）& 手持烟雾手雷 3 秒持续时间（到期同步停止烟雾粒子特效与隐藏区域模型）
 	local GRENADE_SMOKE_DUR = 3.0
-	local GRENADE_SMOKE_FADE_TAIL = 1.4
+	local GRENADE_SMOKE_FADE_START = 2.1
+	local GRENADE_SMOKE_FADE_TAIL = 0.4
 	local GRENADE_SMOKE_CLOUD_EFFECT = "effects/hb_grenade_smoke_cloud"
 	local smoke_areas = setmetatable({}, { __mode = "k" }) -- smoke_unit -> radius
 	local grenade_smoke_ttl = setmetatable({}, { __mode = "k" }) -- 手持烟雾雷生成的 smoke_unit -> { rem = 秒, stopped = bool }（兜底）
 	local grenade_smoke_vfx = {} -- { { world, pids = {}, elapsed, active_end, cleanup_end, stopped } }
 	local recent_smoke_grenades = {} -- { x, y, t }（仅用于区分手持烟雾雷与烟雾炮击）
+
+	local function stop_vfx_pid(world, pid)
+		if not World.are_particles_playing or World.are_particles_playing(world, pid) then
+			World.stop_spawning_particles(world, pid)
+		end
+	end
+
+	local function destroy_vfx_pid(world, pid)
+		if not World.are_particles_playing or World.are_particles_playing(world, pid) then
+			World.destroy_particles(world, pid)
+		end
+	end
+
+	local function update_grenade_smoke_vfx(cur_world, dt)
+		if type(dt) ~= "number" or dt <= 0 or #grenade_smoke_vfx == 0 then
+			return
+		end
+
+		local has_stop = type(World.stop_spawning_particles) == "function"
+
+		for i = #grenade_smoke_vfx, 1, -1 do
+			local rec = grenade_smoke_vfx[i]
+
+			rec.elapsed = (rec.elapsed or 0) + dt
+
+			if cur_world and rec.world == cur_world then
+				if not rec.stopped and rec.elapsed >= rec.active_end then
+					rec.stopped = true
+
+					if has_stop then
+						for j = 1, #rec.pids do
+							pcall(stop_vfx_pid, cur_world, rec.pids[j])
+						end
+					end
+				end
+
+				if rec.elapsed >= rec.cleanup_end then
+					for j = 1, #rec.pids do
+						pcall(destroy_vfx_pid, cur_world, rec.pids[j])
+					end
+
+					table.remove(grenade_smoke_vfx, i)
+				end
+			elseif rec.elapsed >= rec.cleanup_end then
+				table.remove(grenade_smoke_vfx, i)
+			end
+		end
+	end
+
+	local function spawn_grenade_smoke_cloud(pos)
+		if not pos then
+			return false
+		end
+
+		local st_game = game_state()
+		local wp = type(st_game) == "table" and st_game.world_proxy or nil
+
+		if not wp then
+			local wm = rawget(_G, "WorldManager")
+
+			if type(wm) == "table" and type(wm.get_world_proxy) == "function" then
+				local ok_wp, got = pcall(wm.get_world_proxy, wm, "game_world")
+
+				if ok_wp then
+					wp = got
+				end
+			end
+		end
+
+		local world = wp and type(wp.get_world) == "function" and wp:get_world() or nil
+
+		if not world or type(World) ~= "table" or type(World.create_particles) ~= "function" then
+			return false
+		end
+
+		local app = rawget(_G, "Application")
+
+		if type(app) == "table" and type(app.can_get) == "function" then
+			local ok_cg, yes_cg = pcall(app.can_get, "particles", GRENADE_SMOKE_CLOUD_EFFECT)
+
+			if not (ok_cg and yes_cg == true) then
+				if not BG._logged_smoke_vfx then
+					BG._logged_smoke_vfx = true
+					log("smoke_cloud unavailable (can_get=false), fallback to vanilla on_field_start")
+				end
+
+				return false
+			end
+		end
+
+		local rot = (type(Quaternion) == "table" and type(Quaternion.identity) == "function") and Quaternion.identity() or nil
+		local ok_c, pid_cloud = pcall(World.create_particles, world, GRENADE_SMOKE_CLOUD_EFFECT, pos, rot)
+
+		if not BG._logged_smoke_vfx then
+			BG._logged_smoke_vfx = true
+			log("smoke_cloud spawned: ok=" .. tostring(ok_c) .. " pid=" .. tostring(pid_cloud))
+		end
+
+		if ok_c and pid_cloud then
+			grenade_smoke_vfx[#grenade_smoke_vfx + 1] = {
+				world = world,
+				pids = { pid_cloud },
+				elapsed = 0,
+				active_end = GRENADE_SMOKE_FADE_START,
+				cleanup_end = GRENADE_SMOKE_DUR + GRENADE_SMOKE_FADE_TAIL,
+				stopped = false,
+			}
+
+			return true
+		end
+
+		return false
+	end
 
 	local function get_smoke_radius(sunit)
 		local r = smoke_areas[sunit]
@@ -1317,49 +1432,9 @@ do
 		local cur_world = wp and type(wp.get_world) == "function" and wp:get_world() or nil
 
 		-- 驱动手持烟雾手雷 3 秒持续浓烟视觉：
-		--   起爆瞬间仅播 1 次 wep_handgrenade_smoke 爆烟 + 1 次 3 秒定制持续烟云 effects/hb_grenade_smoke_cloud（不再反复炸三下）；
-		--   3.1s 有效期满后调用 stop_spawning_particles 让浓烟自然淡出，最晚 4.5s 兜底销毁粒子句柄。
-		if type(dt) == "number" and dt > 0 and #grenade_smoke_vfx > 0 then
-			for i = #grenade_smoke_vfx, 1, -1 do
-				local rec = grenade_smoke_vfx[i]
-
-				rec.elapsed = (rec.elapsed or 0) + dt
-
-				if cur_world and rec.world == cur_world then
-					if not rec.stopped and rec.elapsed >= rec.active_end then
-						rec.stopped = true
-
-						if type(World.stop_spawning_particles) == "function" then
-							for j = 1, #rec.pids do
-								local pid = rec.pids[j]
-
-								pcall(function()
-									if not World.are_particles_playing or World.are_particles_playing(cur_world, pid) then
-										World.stop_spawning_particles(cur_world, pid)
-									end
-								end)
-							end
-						end
-					end
-
-					if rec.elapsed >= rec.cleanup_end then
-						for j = 1, #rec.pids do
-							local pid = rec.pids[j]
-
-							pcall(function()
-								if not World.are_particles_playing or World.are_particles_playing(cur_world, pid) then
-									World.destroy_particles(cur_world, pid)
-								end
-							end)
-						end
-
-						table.remove(grenade_smoke_vfx, i)
-					end
-				elseif rec.elapsed >= rec.cleanup_end then
-					table.remove(grenade_smoke_vfx, i)
-				end
-			end
-		end
+		--   在 gameobject_smoke_area 激活瞬间用 3 秒定制浓烟云团 effects/hb_grenade_smoke_cloud 替换原版 14 秒浓烟；
+		--   3.0s 有效期满后调用 stop_spawning_particles 令散烟停发，主云团随内置透明度曲线在 3.0~3.9s 平滑淡出，4.8s 兜底清理。
+		update_grenade_smoke_vfx(cur_world, dt)
 
 		-- 驱动手持烟雾手雷 3 秒兜底倒计时（不影响轰鸣者烟雾炮击的 12 秒）
 		if type(dt) == "number" and dt > 0 then
@@ -1542,12 +1617,12 @@ do
 			expc._hb_bg_smoke_exp = true
 		end
 
-		-- 客机端同步记录手持烟雾雷引爆坐标（使客机也能准确区分手持烟雾雷与 12 秒烟雾炮击）
+		-- 客机端（及回放端）同步记录手持烟雾雷引爆坐标（使客机与回放也能准确区分手持烟雾雷与 12 秒烟雾炮击）
 		if type(expc) == "table" and type(expc.update_slaves) == "function" and not rawget(expc, "_hb_bg_smoke_exps") then
 			local orig_exp_us = expc.update_slaves
 
 			expc.update_slaves = function(self, entities, dt, ...)
-				if active() and type(entities) == "table" then
+				if (active() or replay_visual_active()) and type(entities) == "table" then
 					for u, ctx in pairs(entities) do
 						local st = type(ctx) == "table" and ctx.state
 
@@ -1580,10 +1655,11 @@ do
 		end
 
 		-- 彻底根治手持烟雾雷 14 秒视觉残留：
-		-- gameobject_smoke_area.unit 的 on_field_start 事件通过 C++ 内置 Flow 节点 0x0b 发射 14s 独立粒子（fef263ddb1c8a8a3），
+		-- gameobject_smoke_area.unit 的 on_field_start 事件通过 C++ 内置 Flow 节点 0x0b 发射 14s 独立浓烟粒子（fef263ddb1c8a8a3），
 		-- 不经过 FlowCallbacks 且 on_field_stop 仅删碰撞盒 c_triggerbox 不停粒子。
-		-- 仅对手持烟雾雷生成的 gameobject_smoke_area 跳过 on_field_start（保留原版物理球体），
-		-- 视觉完全由已接管 pid 的 wep_handgrenade_smoke 呈现并在 3s 时同步销毁；烟雾炮击不受影响保持 12~14s。
+		-- 仅对手持烟雾雷生成的 gameobject_smoke_area 在激活瞬间生成 3s 定制浓烟云团 effects/hb_grenade_smoke_cloud（原版同源，
+		-- 0.1~3.0s 维持浓烟、3.0~3.9s 平滑淡出）并跳过 on_field_start（保留原版物理球体与手雷引爆特效 wep_handgrenade_smoke）；
+		-- 烟雾炮击不受影响保持 12~14s。
 		local saec = rawget(_G, "SpawnAreaEffectComponent")
 
 		if type(saec) == "table" and not rawget(saec, "_hb_bg_smoke_sae") then
@@ -1619,25 +1695,37 @@ do
 				local orig_sus = saec.update_slaves
 
 				saec.update_slaves = function(self, entities, dt, ...)
-					if active() and type(entities) == "table" then
+					local is_live = active()
+					local is_rep = (not is_live) and replay_visual_active()
+
+					if (is_live or is_rep) and type(entities) == "table" then
 						for u, ctx in pairs(entities) do
 							local st = type(ctx) == "table" and ctx.state
 
 							if u and Unit.alive(u) and type(st) == "table"
 									and st.field_active and not st.field_was_active
 									and unit_path_of(u):find("smoke_area") then
-								if not grenade_smoke_ttl[u] then
-									pcall(function()
-										local pos = (type(st.position) == "table" and Vector3Aux.unbox(st.position)) or Unit.world_position(u, 0)
+								local pos = nil
+								local ok_pos, got_pos = pcall(function()
+									return (type(st.position) == "table" and Vector3Aux.unbox(st.position)) or Unit.world_position(u, 0)
+								end)
 
-										if is_near_recent_grenade_smoke(pos) then
-											apply_grenade_smoke_duration(u)
-										end
-									end)
+								if ok_pos then
+									pos = got_pos
 								end
 
-								if grenade_smoke_ttl[u] then
-									-- 提前置 field_was_active = true，令原版 update_slaves 跳过 Unit.flow_event(u, "on_field_start")
+								local is_grenade = (grenade_smoke_ttl[u] ~= nil)
+
+								if not is_grenade and pos and is_near_recent_grenade_smoke(pos) then
+									is_grenade = true
+
+									if is_live then
+										apply_grenade_smoke_duration(u)
+									end
+								end
+
+								if is_grenade and pos and spawn_grenade_smoke_cloud(pos) then
+									-- 3s 定制浓烟已成功生成：提前置 field_was_active = true 跳过原版 14s on_field_start，保留物理球体
 									st.field_was_active = true
 
 									local fi = st.field_info
@@ -1666,82 +1754,6 @@ do
 			end
 
 			saec._hb_bg_smoke_sae = true
-		end
-
-		-- 拦截手持烟雾雷 on_explode 触发的 particle_effect_world_aligned，记录粒子句柄以便 3 秒到期同步销毁视觉烟雾（不影响烟雾炮击）
-		local fc = rawget(_G, "FlowCallbacks")
-
-		if type(fc) == "table" and type(fc.particle_effect_world_aligned) == "function" and not rawget(fc, "_hb_bg_smoke_vfx") then
-			local orig_pe = fc.particle_effect_world_aligned
-
-			fc.particle_effect_world_aligned = function(arg, ...)
-				if (active() or replay_visual_active()) and type(arg) == "table"
-						and arg.effect == "effects/generated/wep_handgrenade_smoke"
-						and arg.unit and Unit.alive(arg.unit)
-						and unit_path_of(arg.unit):find("grenade_smoke") then
-					local ok, handled = pcall(function()
-						local wp = fc.world_proxy or (fc.current_state and fc.current_state.world_proxy)
-						local world = wp and type(wp.get_world) == "function" and wp:get_world() or nil
-
-						if not world then
-							return false
-						end
-
-						local node = arg.node ~= nil and Unit.node(arg.unit, arg.node) or 0
-						local pos = Unit.world_position(arg.unit, node)
-						local rot = Unit.world_rotation(arg.unit, node)
-						local fwd = Quaternion.forward(rot)
-
-						fwd.z = 0
-
-						local nfwd = Vector3.normalize(fwd)
-
-						if Vector3.length_xy_squared(nfwd) > 0 then
-							rot = Quaternion.look(nfwd)
-						else
-							rot = Quaternion.look(Vector3.forward())
-						end
-
-						local pids = {}
-						local pid_burst = World.create_particles(world, arg.effect, pos, rot)
-
-						if pid_burst then
-							pids[#pids + 1] = pid_burst
-						end
-
-						-- 叠加 1 次 3 秒持续浓烟云团（与原版烟雾区同源，仅缩短寿命为 3s，彻底避免重复引爆）
-						local app = rawget(_G, "Application")
-						local can_cloud = (type(app) == "table" and type(app.can_get) == "function"
-							and select(2, pcall(app.can_get, "particles", GRENADE_SMOKE_CLOUD_EFFECT)) == true)
-						if can_cloud then
-							local ok_c, pid_cloud = pcall(World.create_particles, world, GRENADE_SMOKE_CLOUD_EFFECT, pos, rot)
-							if ok_c and pid_cloud then
-								pids[#pids + 1] = pid_cloud
-							end
-						end
-
-						if #pids > 0 then
-							grenade_smoke_vfx[#grenade_smoke_vfx + 1] = {
-								world = world,
-								pids = pids,
-								elapsed = 0,
-								active_end = 0.1 + GRENADE_SMOKE_DUR,
-								cleanup_end = 0.1 + GRENADE_SMOKE_DUR + GRENADE_SMOKE_FADE_TAIL,
-								stopped = false,
-							}
-						end
-
-						return true
-					end)
-
-					if ok and handled then
-						return
-					end
-				end
-
-				return orig_pe(arg, ...)
-			end
-			fc._hb_bg_smoke_vfx = true
 		end
 
 		-- 监听生成烟雾区域单位（若是手持烟雾手雷生成，则压到 3 秒并在失效时同步清理视觉与区域）
@@ -2328,15 +2340,29 @@ do
 		if type(hc.update_masters) == "function" and not rawget(hc, "_hb_bg_orbital_steer") then
 			local orig_um = hc.update_masters
 
-			hc.update_masters = function(self, entities, dt, ...)
+			-- 2026-12-10 性能：每个制导实体是不是轨道炮只认一次（按 ctx.state 弱键缓存），不再每帧对每个实体
+			-- pcall(Unit.get_data) 查路径；去掉每帧 { orig_um(...) } 结果表（原版 update_masters 定 3 参、无返回值）。
+			BG._orb_kind = BG._orb_kind or setmetatable({}, { __mode = "k" })
+
+			hc.update_masters = function(self, entities, dt, a1)
 				local pre = nil
 
 				if (active() or ctl_on("k13_orbital_hunt_on")) and type(entities) == "table" and type(dt) == "number" and dt > 0 then
+					local orb_kind = BG._orb_kind
 					for u, ctx in pairs(entities) do
-						if u and Unit.alive(u) and unit_path_of(u):find("orbital_strike")
-								and type(ctx) == "table" and type(ctx.state) == "table" then
-							local st = ctx.state
+						local st = type(ctx) == "table" and ctx.state or nil
+						local is_orb = false
 
+						if u and type(st) == "table" and Unit.alive(u) then
+							is_orb = orb_kind[st]
+
+							if is_orb == nil then
+								is_orb = unit_path_of(u):find("orbital_strike") ~= nil
+								orb_kind[st] = is_orb
+							end
+						end
+
+						if is_orb then
 							if not st.has_exploded and st.target_unit and type(st.position) == "table" and type(st.velocity) == "table" then
 								pre = pre or {}
 								pre[u] = {
@@ -2350,7 +2376,7 @@ do
 					end
 				end
 
-				local res = { orig_um(self, entities, dt, ...) }
+				local r1, r2 = orig_um(self, entities, dt, a1)
 
 				if pre and (active() or ctl_on("k13_orbital_hunt_on")) then
 					for u, old in pairs(pre) do
@@ -2450,7 +2476,7 @@ do
 					end
 				end
 
-				return unpack(res)
+				return r1, r2
 			end
 
 			hc._hb_bg_orbital_steer = true
@@ -3572,23 +3598,25 @@ do
 		end
 
 		if pm._hb_eb_orig_patrol_cap == nil then
-			pm._hb_eb_orig_patrol_cap = pm.max_num_patrol_units
+			pm._hb_eb_orig_patrol_cap = pm._hb_mix_orig_patrol_cap or pm.max_num_patrol_units
 		end
 
 		local race = pm.mission_enemy
 		local diff = current_mission_difficulty(state, pm)
 		local _, _, patrol_bonus = enemy_patrol_tier(diff)
+		local mix_cap = tonumber(pm._hb_mix_patrol_cap) or 0
+		local want = pm._hb_eb_orig_patrol_cap
 
 		if enemy_active() and patrol_bonus and PATROL_ELITE_SPEC[race] and is_regular_mission_state(state, pm) then
-			local want = pm._hb_eb_orig_patrol_cap + patrol_bonus
+			want = pm._hb_eb_orig_patrol_cap + patrol_bonus
+		end
 
-			if pm.max_num_patrol_units ~= want then
-				pm.max_num_patrol_units = want
-			end
-		else
-			if pm.max_num_patrol_units ~= pm._hb_eb_orig_patrol_cap then
-				pm.max_num_patrol_units = pm._hb_eb_orig_patrol_cap
-			end
+		if mix_cap > want then
+			want = mix_cap
+		end
+
+		if pm.max_num_patrol_units ~= want then
+			pm.max_num_patrol_units = want
 		end
 	end
 
@@ -3686,12 +3714,10 @@ do
 					return orig_sp(self, patrol, ...)
 				end
 
-				local race = self.mission_enemy
-				local spec = PATROL_ELITE_SPEC[race]
 				local diff = current_mission_difficulty(st, self)
 				local escort_n = enemy_patrol_tier(diff)
 
-				if not spec or escort_n == nil then
+				if escort_n == nil then
 					return orig_sp(self, patrol, ...)
 				end
 
@@ -3706,6 +3732,27 @@ do
 				local old = info and type(groups) == "table" and groups[info]
 
 				if type(old) ~= "table" or type(old.units) ~= "table" or spawn_rules_overrides_patrol(info) then
+					return orig_sp(self, patrol, ...)
+				end
+
+				-- 三族混编兼容：优先按当前巡逻组首个单位路径识别实际阵营，确保外族巡逻队刷对应阵营精英领队
+				local race = self.mission_enemy
+				local first_u = old.units[1]
+				local up = type(first_u) == "table" and first_u.unit_path or nil
+
+				if type(up) == "string" then
+					if up:sub(1, 15) == "characters/bug_" then
+						race = "bugs"
+					elseif up:sub(1, 18) == "characters/cyborg_" then
+						race = "cyborgs"
+					elseif up:sub(1, 22) == "characters/illuminate_" then
+						race = "illuminates"
+					end
+				end
+
+				local spec = PATROL_ELITE_SPEC[race]
+
+				if not spec then
 					return orig_sp(self, patrol, ...)
 				end
 
@@ -3902,6 +3949,7 @@ do
 		clear_table(grenade_smoke_ttl)
 		clear_table(grenade_smoke_vfx)
 		clear_table(recent_smoke_grenades)
+		BG._logged_smoke_vfx = nil
 		clear_table(dz_saved)
 		clear_table(tesla_ring_cd)
 		clear_table(ninja_sneak_rec)
@@ -4173,53 +4221,10 @@ do
 
 		if not on then
 			if replay_visual_active() then
-				-- 回放期只运行纯视觉附带效果（电塔范围光圈 + 烟雾雷 3s 视觉粒子续播/清理），绝不触碰烟雾区逻辑与任何数值表
+				-- 回放期只运行纯视觉附带效果（电塔范围光圈 + 烟雾雷 3s 浓烟粒子淡出/清理），绝不触碰烟雾区逻辑与任何数值表
 				local wp = st.world_proxy
 				local cur_world = wp and type(wp.get_world) == "function" and wp:get_world() or nil
-				if type(d) == "number" and d > 0 and #grenade_smoke_vfx > 0 then
-					for i = #grenade_smoke_vfx, 1, -1 do
-						local rec = grenade_smoke_vfx[i]
-						rec.elapsed = (rec.elapsed or 0) + d
-						if cur_world and rec.world == cur_world then
-							if not rec.stopped and rec.elapsed < (rec.active_end - 0.35) and rec.elapsed >= rec.next_emit then
-								rec.next_emit = rec.next_emit + GRENADE_SMOKE_REEMIT_INTERVAL
-								pcall(function()
-									local ang = math.random() * math.pi * 2
-									local pos = Vector3(rec.x, rec.y, rec.z)
-									local rot = Quaternion(Vector3.up(), ang)
-									local pid = World.create_particles(cur_world, rec.effect, pos, rot)
-									if pid then rec.pids[#rec.pids + 1] = pid end
-								end)
-							end
-							if not rec.stopped and rec.elapsed >= rec.active_end then
-								rec.stopped = true
-								if type(World.stop_spawning_particles) == "function" then
-									for j = 1, #rec.pids do
-										local pid = rec.pids[j]
-										pcall(function()
-											if not World.are_particles_playing or World.are_particles_playing(cur_world, pid) then
-												World.stop_spawning_particles(cur_world, pid)
-											end
-										end)
-									end
-								end
-							end
-							if rec.elapsed >= rec.cleanup_end then
-								for j = 1, #rec.pids do
-									local pid = rec.pids[j]
-									pcall(function()
-										if not World.are_particles_playing or World.are_particles_playing(cur_world, pid) then
-											World.destroy_particles(cur_world, pid)
-										end
-									end)
-								end
-								table.remove(grenade_smoke_vfx, i)
-							end
-						elseif rec.elapsed >= rec.cleanup_end then
-							table.remove(grenade_smoke_vfx, i)
-						end
-					end
-				end
+				update_grenade_smoke_vfx(cur_world, d)
 				update_tesla_range_rings(st, d, true)
 			else
 				update_tesla_range_rings(st, d, false)

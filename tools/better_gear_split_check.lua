@@ -1275,7 +1275,7 @@ do
 		unit_path = "equipment/wep_mg_01",
 		weapon_info = { magazine_capacity = 150, reload_duration = 5.0, reload_duration_fast = 5.0, attributes = { armorpiercing = false } },
 	}
-	local orb = { unit_path = "gameobjects/orbital_strike", explosive_info = { center_power = 400, blast_power = 200 }, homing_info = { untargetable_units = { "tank" } } }
+	local orb = { unit_path = "gameobjects/orbital_strike", explosive_info = { center_power = 400, blast_power = 200 }, homing_info = { check_for_targets_radius = 15, untargetable_units = { "tank" } } }
 	local hd_char = { unit_path = "characters/helldiver", character_info = { move_speed_sprint_max = 7, move_speed_sprint_min = 5 } }
 
 	for k, v in pairs({
@@ -1344,8 +1344,9 @@ do
 		and approx(mg94.weapon_info.reload_duration_fast, 2.5)
 		and mg94.weapon_info.attributes.armorpiercing == true,
 		"7A: MG-94 tuned to cap +50 (150->200), reload 2.5s + armorpiercing")
-	check(orb.explosive_info.center_power == 2000 and orb.explosive_info.blast_power == 1000 and orb.explosive_info.ignore_armor == true,
-		"7A: Orbital Laser scaled x5 (400->2000 / 200->1000)")
+	check(orb.explosive_info.center_power == 2000 and orb.explosive_info.blast_power == 1000 and orb.explosive_info.ignore_armor == true
+		and orb.homing_info.check_for_targets_radius == 30,
+		"7A: Orbital Laser scaled x5 (400->2000 / 200->1000) and search radius x2 (15->30)")
 
 	-- 7B) 激光瞄准模块：不改面板 power_crit（严守 1000 坦克重甲墙），护甲后乘算主/副 +10%、支援 +30%
 	local w_pri = make_unit("ls_pri", 0, 0, { equipment = {}, firearm = {} }, "equipment/wep_assaultrifle_01")
@@ -1423,7 +1424,50 @@ do
 	end
 	check(approx(BP.get_incoming_defense_mult(veh_u), 0.80), "7C: Vehicle driven by perk_driver_license player gets 0.80 (-20% DR)")
 
-	-- 7D) 拾荒者：常规图 85% + 3.5%/样本 + 拾取样本回弹药与手雷；无样本图（报复打击/Boss战）固定 115% 伤害 + 5% 移速
+	-- 7C2) 机动车驾驶证：载具/机甲战备使用次数翻倍（1->2）+ 防连拍冷却（机甲/装甲车 180s、摩托 90s），非载具不受影响，还原恢复原值
+	local dl_m_slots = {
+		{ id = 25, uses_left = 1, upgrade_value = 0, loadout_info = { name = "stratagem_exosuit", stratagem_type = "supply", num_uses = 1, cooldown_time = 0 } },
+		{ id = 30, uses_left = 1, upgrade_value = 0, loadout_info = { name = "stratagem_bike", stratagem_type = "supply", num_uses = 1, cooldown_time = 0 } },
+		{ id = 35, uses_left = 3, upgrade_value = 0, loadout_info = { name = "stratagem_turret", stratagem_type = "defensive", num_uses = 3, cooldown_time = 180 } },
+	}
+	local dl_s_slots = {
+		{ id = 25, uses_left = 1, upgrade_value = 0, loadout_info = dl_m_slots[1].loadout_info },
+		{ id = 30, uses_left = 1, upgrade_value = 0, loadout_info = dl_m_slots[2].loadout_info },
+		{ id = 35, uses_left = 3, upgrade_value = 0, loadout_info = dl_m_slots[3].loadout_info },
+	}
+	local dl_m_inv = { stratagems = dl_m_slots }
+	local dl_s_inv = { stratagems = dl_s_slots }
+	local dl_u = make_unit("driver_2x_u", 0, 0, {
+		character = {},
+		inventory = dl_m_inv,
+	})
+	dl_u._owned = true
+	local orig_ea_state = EntityAux.state
+	local orig_ea_state_master = EntityAux.state_master
+	EntityAux.state = function(u, comp)
+		if u == dl_u and comp == "inventory" then return dl_s_inv end
+		return orig_ea_state(u, comp)
+	end
+	EntityAux.state_master = function(u, comp)
+		if u == dl_u and comp == "inventory" then return dl_m_inv end
+		return orig_ea_state_master(u, comp)
+	end
+	BP.apply_driver_vehicle_2x(dl_u, _cur_game_state, nil)
+	check(dl_m_slots[1].uses_left == 2 and dl_m_slots[1].loadout_info.num_uses == 2
+		and dl_m_slots[1].loadout_info.cooldown_time == 180 and dl_s_slots[1].loadout_info.cooldown_time == 180
+		and dl_m_slots[2].uses_left == 2 and dl_m_slots[2].loadout_info.cooldown_time == 90
+		and dl_s_slots[1].uses_left == 2 and dl_m_slots[3].uses_left == 3,
+		"7C2: perk_driver_license doubles vehicle/mech uses (1->2) and adds 180s/90s CD on master/slave without touching turrets")
+	BP.restore_driver_vehicle_2x(dl_u, _cur_game_state, nil)
+	check(dl_m_slots[1].uses_left == 1 and dl_m_slots[1].loadout_info.num_uses == 1
+		and dl_m_slots[1].loadout_info.cooldown_time == 0
+		and dl_m_slots[2].uses_left == 1 and dl_m_slots[2].loadout_info.cooldown_time == 0
+		and dl_s_slots[1].uses_left == 1,
+		"7C2: restore_driver_vehicle_2x cleanly restores vehicle uses back to 1 and cooldown_time back to 0")
+	EntityAux.state = orig_ea_state
+	EntityAux.state_master = orig_ea_state_master
+
+	-- 7D) 拾荒者：5 项全属性 85% 起手，每样本 +3% 伤害/血量/防御/战备冷却效率 & +1.5% 无上限移速 + 回弹回雷；无样本图固定全属性 110% + 105% 移速
 	BL.get_unit_perk = function(u)
 		if u == ls_u then return "perk_scavenger" end
 		return nil
@@ -1431,8 +1475,15 @@ do
 	BP.match_samples = 0
 	_cur_game_state.generated_level = { seed = 12, mission_type_name = "mission" }
 	check(approx(BP.get_scavenger_mult(ls_u, _cur_game_state), 0.85)
-		and approx(BP.get_scavenger_speed_mult(ls_u, _cur_game_state), 1.0),
-		"7D: Scavenger starts at 85% damage & 1.0x speed on normal mission")
+		and approx(BP.get_scavenger_hp_mult(ls_u, _cur_game_state), 0.85)
+		and approx(BP.get_scavenger_defense_mult(ls_u, _cur_game_state), 1.0 / 0.85)
+		and approx(BP.get_scavenger_cd_mult(ls_u, _cur_game_state), 1.0 / 0.85)
+		and approx(BP.get_scavenger_speed_mult(ls_u, _cur_game_state), 0.85)
+		and approx(BP.get_incoming_defense_mult(ls_u), 1.0 / 0.85),
+		"7D: Scavenger starts at 85% across all 5 stats (dmg/hp/def/cd-eff/speed) on normal mission")
+	BP.apply_scavenger_cd(ls_u, _cur_game_state)
+	check(approx(ls_u._comps.inventory.stratagem_cooldown_multiplier, 1.0 / 0.85),
+		"7D: Scavenger 0-sample stratagem_cooldown_multiplier starts slower at 1/0.85")
 	queued_cmds = {}
 	local smp1 = make_unit("sample_1", 1, 1, {})
 	StateGame.on_research_sample_picked_up(_cur_game_state, smp1)
@@ -1441,23 +1492,37 @@ do
 		if c.cmd == "ammo_pickup" then ammo_pickups = ammo_pickups + 1 end
 		if c.cmd == "set_grenades" then gren_set = c.val end
 	end
-	check(BP.match_samples == 1 and approx(BP.get_scavenger_mult(ls_u, _cur_game_state), 0.885)
+	check(BP.match_samples == 1 and approx(BP.get_scavenger_mult(ls_u, _cur_game_state), 0.88)
+		and approx(BP.get_scavenger_speed_mult(ls_u, _cur_game_state), 0.865)
+		and approx(ls_u._comps.inventory.stratagem_cooldown_multiplier, 1.0 / 0.88)
 		and ammo_pickups == 2 and gren_set == 2,
-		"7D: Picking up 1 sample raises damage to 88.5%, refills 2 equipped weapons & +1 grenade (1->2)")
-	BP.match_samples = 20
-	check(approx(BP.get_scavenger_mult(ls_u, _cur_game_state), 1.55)
-		and approx(BP.get_scavenger_speed_mult(ls_u, _cur_game_state), 1.15),
-		"7D: 20 samples -> 155% damage & capped +15% speed")
+		"7D: Picking up 1 sample raises stats to 88% / speed 86.5%, updates CD, refills 2 weapons & +1 grenade")
+	BP.match_samples = 5
+	check(approx(BP.get_scavenger_mult(ls_u, _cur_game_state), 1.0)
+		and approx(BP.get_scavenger_defense_mult(ls_u, _cur_game_state), 1.0)
+		and approx(BP.get_scavenger_cd_mult(ls_u, _cur_game_state), 1.0)
+		and approx(BP.get_scavenger_speed_mult(ls_u, _cur_game_state), 0.925),
+		"7D: 5 samples breaks even at 100% dmg/hp/def/cd & 92.5% speed")
+	BP.match_samples = 40
+	BP.apply_scavenger_cd(ls_u, _cur_game_state)
+	check(approx(BP.get_scavenger_mult(ls_u, _cur_game_state), 2.05)
+		and approx(BP.get_scavenger_speed_mult(ls_u, _cur_game_state), 1.45)
+		and approx(BP.get_scavenger_defense_mult(ls_u, _cur_game_state), 1.0 / 2.05)
+		and approx(ls_u._comps.inventory.stratagem_cooldown_multiplier, 1.0 / 2.05),
+		"7D: 40 samples scales uncapped to 205% stats, 145% speed, and 1/2.05 CD & incoming dmg")
+	BP.restore_scavenger_cd(ls_u, _cur_game_state)
+	check(approx(ls_u._comps.inventory.stratagem_cooldown_multiplier, 1.0),
+		"7D: restore_scavenger_cd restores stratagem_cooldown_multiplier back to 1.0")
 	BP.match_samples = 0
 	_cur_game_state.generated_level = { seed = 999, mission_type_name = "genocide" }
 	check(approx(BP.get_scavenger_mult(ls_u, _cur_game_state), 1.10)
 		and approx(BP.get_scavenger_speed_mult(ls_u, _cur_game_state), 1.05),
-		"7D: 0-sample Retaliatory Strike (genocide) grants fixed 110% damage & +5% speed")
+		"7D: 0-sample Retaliatory Strike (genocide) grants fixed 110% all-stats & 105% speed")
 	_cur_game_state.generated_level = { seed = 12, mission_type_name = "mission" }
 	_cur_game_state.is_server = false
 	_cur_game_state.get_num_spawned_research_samples = function() return 0 end
 	check(approx(BP.get_scavenger_mult(ls_u, _cur_game_state), 1.10),
-		"7D: 0-sample custom mission map also grants 110% damage for guests/hosts")
+		"7D: 0-sample custom mission map also grants 110% all-stats for guests/hosts")
 	_cur_game_state.get_num_spawned_research_samples = nil
 	_cur_game_state.is_server = true
 

@@ -27,7 +27,7 @@ REPO = "BearKouber/HellBox"
 R2_LATEST_URL = os.environ.get("HELLBOX_R2_LATEST_URL", "https://dl.hellbox.auroraascent.cyou/latest.json")
 HUB_API = os.environ.get("HELLBOX_UPDATE_API", "https://hellbox.auroraascent.cyou/api/release/latest")
 API = f"https://api.github.com/repos/{REPO}/releases/latest"
-PAGE = f"https://github.com/{REPO}/releases/latest"
+PAGE = "https://hellbox.auroraascent.cyou"
 AGENT = "HellBox-updater"
 TIMEOUT = 15
 STATE_DIR = places.HB_DIR
@@ -104,7 +104,7 @@ def _check_mirror(url, current, source_name):
         "size": data.get("size") or None,
         "sha256": (data.get("sha256") or "").lower() or None,
         "notes": data.get("notes") or "",
-        "page": data.get("page") or PAGE,
+        "page": PAGE,
         "source": source_name,
     }
 
@@ -135,7 +135,7 @@ def _check_github(current):
         "size": asset and asset.get("size"),
         "sha256": sha.group(0).lower() if sha else None,
         "notes": notes,
-        "page": data.get("html_url") or PAGE,
+        "page": PAGE,
         "source": "github",
     }
 

@@ -8,7 +8,23 @@ do
 	HellBoxMusicState = G
 
 	local CHECK_INTERVAL = 0.25
-	local HEARTBEAT_INTERVAL = 2.0
+	local HEARTBEAT_INTERVAL = 3.0
+
+	local function go_exists(go)
+		return go ~= nil and type(go.exists) == "function" and go:exists() == true
+	end
+
+	local function go_get_bool(go, key)
+		return type(go.has) == "function" and go:has(key) and go:get(key) == true
+	end
+
+	local function go_get_val(go, key)
+		return type(go.has) == "function" and go:has(key) and go:get(key) or nil
+	end
+
+	local function go_owned(go)
+		return type(go.owned) == "function" and go:owned() == true
+	end
 
 	local function now_sec()
 		local app = rawget(_G, "Application")
@@ -320,6 +336,23 @@ do
 			end
 		end
 
+		-- 2026-12-10 性能：桌面端「音乐」页总开关关着（hop.txt 里 music=0）时整个不扫描、不写盘；
+		-- 旧版 hop.txt 没有 music= 这一键按开着处理（只有明确 "0" 才停）
+		local hop = rawget(_G, "HellBoxHop")
+		local hcfg = type(hop) == "table" and hop.config or nil
+		if type(hcfg) == "table" and hcfg.music == "0" then
+			return
+		end
+
+		-- 回放模式下不播独存/车载音乐，直接切 idle 并跳过扫描与高频写盘
+		local np = rawget(_G, "HellBoxNetPlayState")
+		if type(np) == "table" and np.active == true then
+			if G._last_sig ~= "idle:replay" then
+				flush_idle("replay")
+			end
+			return
+		end
+
 		local t = now_sec()
 		local sname, st = state_now()
 		local in_game = (sname == "game" and type(st) == "table" and st.generated_level ~= nil)
@@ -365,17 +398,11 @@ do
 		local reinforce_active = has_active_reinforce(st, players) and 1 or 0
 		for _, p in pairs(players) do
 			local go = type(p) == "table" and p.player_go or nil
-			local ok_e, exists = pcall(function()
-				return go and go:exists() == true
-			end)
+			local ok_e, exists = pcall(go_exists, go)
 			if ok_e and exists then
 				total = total + 1
-				local ok_ex, is_ex = pcall(function()
-					return go:has("has_extracted") and go:get("has_extracted") == true
-				end)
-				local ok_av, av = pcall(function()
-					return go:has("avatar_unit") and go:get("avatar_unit") or nil
-				end)
+				local ok_ex, is_ex = pcall(go_get_bool, go, "has_extracted")
+				local ok_av, av = pcall(go_get_val, go, "avatar_unit")
 				local av_valid = ok_av and av or nil
 				local is_extracted = (ok_ex and is_ex == true) or (av_valid and is_avatar_extracting(av_valid))
 				if is_extracted then
@@ -385,9 +412,7 @@ do
 					G._ever_alive[go] = true
 
 					-- 仅检查本机玩家（房主或客机本地控制的角色）是否驾驶载具
-					local ok_own, owned = pcall(function()
-						return go:owned() == true
-					end)
+					local ok_own, owned = pcall(go_owned, go)
 					if ok_own and owned then
 						local_alive = 1
 						local cst = get_comp_state(av_valid, "character")
@@ -484,13 +509,13 @@ do
 		local wm = rawget(_G, "WorldManager")
 		if type(wm) == "table" and type(wm.update) == "function" and wm.update ~= G._wm_wrapped then
 			local orig = wm.update
-			G._wm_wrapped = function(self, ...)
+			G._wm_wrapped = function(self, dt, a1, a2)
 				local t = now_sec()
 				if t - (G._last_check or -10) >= CHECK_INTERVAL or t < (G._last_check or 0) then
 					G._last_check = t
 					pcall(collect_and_write)
 				end
-				return orig(self, ...)
+				return orig(self, dt, a1, a2)
 			end
 			wm.update = G._wm_wrapped
 		end

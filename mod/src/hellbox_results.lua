@@ -555,6 +555,13 @@ do
             end
         end
         local line = table.concat(parts, "|")
+        -- 2026-12-10 性能：签名去掉两个时间字段（第 4 段写盘时刻 os.time、第 6 段 elapsed），
+        -- 只有战绩 / 目标进度变了才写盘，另每 15 秒心跳一次（桌面端靠第 4 段判断新鲜度），force（退图）照写。
+        local p4, p6 = parts[4], parts[6]
+        parts[4], parts[6] = "", ""
+        local sig = table.concat(parts, "|")
+        parts[4], parts[6] = p4, p6
+        local need_write = force or sig ~= M.live_sig or (now_t - (M.live_write_t or -99)) >= 15.0
         G.live_order = G.live_order or {}
         G.live_map = G.live_map or {}
         if not G.live_map[snap_key] then
@@ -596,14 +603,26 @@ do
                 G.live_order, G.live_map = prev_order, prev_map
             end
         end
+        if not need_write then return end
+        -- 回放（录像里不是本机这一局）不写盘
+        local np = rawget(_G, "HellBoxNetPlayState")
+        if type(np) == "table" and np.active == true then return end
         local out = {}
         for _, k in ipairs(G.live_order) do
             if G.live_map[k] then out[#out + 1] = G.live_map[k] end
         end
-        local wf = io.open(path, "w")
+        -- tmp + rename 原子落盘：桌面端不会读到写了一半的文件
+        local tmp = path .. ".tmp"
+        local wf = io.open(tmp, "w")
         if wf then
             wf:write(table.concat(out, "\n"), "\n")
             wf:close()
+            os.remove(path)
+            if not os.rename(tmp, path) then
+                os.remove(tmp)
+            end
+            M.live_sig = sig
+            M.live_write_t = now_t
         end
     end
 

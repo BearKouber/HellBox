@@ -46,7 +46,9 @@ CARD_COLORS = [
 # ---------------------------------------------------------------- 第 2 层：参数化战场机制
 BOSS_TRIGGER_MODES = [("kills", "按击杀数"), ("timer", "按时间间隔")]
 BOSS_RACES = [
-    ("match", "当前地图阵营"),
+    ("match", "默认（随地图 / 三族混编自动轮换）"),
+    ("planet_only", "仅当前地图阵营（不受三族混编影响）"),
+    ("all_mix", "三族 Boss 混出（轮换/三王同屏）"),
     ("random", "随机三族 Boss"),
     ("bugs", "虫族 · 虫王"),
     ("cyborgs", "生化人 · 攻城机甲"),
@@ -2110,10 +2112,10 @@ def payload_empty(payload):
 
 
 def needs_boss_multi(payload):
-    """判断负载是否触发 Boss 入侵/召唤（单人可直接玩，联机需开启多人拓展防野人缺包）。"""
+    """判断负载是否触发 Boss 入侵/召唤或三族怪物混编（单人可直接玩，联机需开启多人拓展防野人缺包）。"""
     p = normalize_payload(payload)
     m = p.get("mods") or {}
-    if m.get("boss_on"):
+    if m.get("boss_on") or m.get("mix_race_on"):
         return True
     if m.get("garrison_mode") and m.get("garrison_mode") != "off" and m.get("garrison_style") == "boss":
         return True
@@ -2186,6 +2188,8 @@ def auto_name(payload):
     m = p.get("mechanics") or {}
     if m.get("boss_on"):
         tags.append(tr("Boss 入侵"))
+    if (p.get("mods") or {}).get("mix_race_on"):
+        tags.append(tr("三族混编"))
     if m.get("hit_ammo_on"):
         tags.append(tr("命中补给"))
     if m.get("drop_on"):
@@ -2268,7 +2272,11 @@ def describe_modifier(payload):
     if not lines:
         return [tr("（无改动，与原版相同）")]
     if needs_boss_multi(p):
-        lines.append(tr("联机前置：含 Boss 召唤，单人可直接玩；联机需开 13 人房防野人缺包"))
+        mods_p = p.get("mods") or {}
+        if mods_p.get("mix_race_on") and not mods_p.get("boss_on") and not (p.get("mechanics") or {}).get("boss_on"):
+            lines.append(tr("联机前置：含跨阵营怪物资源包，单人可直接玩；联机需开 13 人房防野人缺包"))
+        else:
+            lines.append(tr("联机前置：含 Boss 召唤，单人可直接玩；联机需开 13 人房防野人缺包"))
     d_st, c_st = mr.calc_rating(p)
     lines.append(T("平衡参考：难度 {0}/5 · 混乱度 {1}/5", d_st, c_st))
     return lines
