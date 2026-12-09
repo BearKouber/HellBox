@@ -31,6 +31,7 @@ PUBLIC_FILES = [
     "hellbox/pages/mod_registry.py",
     "hellbox/pages/modifier_dialogs.py",
     "hellbox/pages/multi.py",
+    "hellbox/pages/music.py",
     "hellbox/pages/names.py",
     "hellbox/pages/options_widgets.py",
     "hellbox/pages/perf.py",

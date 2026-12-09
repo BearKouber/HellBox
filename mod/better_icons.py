@@ -71,7 +71,12 @@ ENEMY_RING_VARIANTS = (
 )
 TESLA_RING_NAMES = tuple(n for n, _s in TESLA_RING_VARIANTS)
 ENEMY_RING_NAMES = tuple(n for n, _s in ENEMY_RING_VARIANTS)
-TESLA_RING_VER = "v5_enemy_ring"
+# 手持烟雾雷 3 秒持续浓烟粒子（基于原版 gameobject_smoke_area 14s 粒子 0xfef263ddb1c8a8a3 克隆缩短寿命，
+# 避免重复播放 3 次 wep_handgrenade_smoke 导致「炸三下」，同时不动原版 12~14s 烟雾炮击）
+GRENADE_SMOKE_SRC_PART = 0xFEF263DDB1C8A8A3
+GRENADE_SMOKE_CLOUD_NAME = "effects/hb_grenade_smoke_cloud"
+GRENADE_SMOKE_CLOUD_HASH = murmur64a(GRENADE_SMOKE_CLOUD_NAME.encode("ascii"))
+TESLA_RING_VER = "v6_enemy_ring_smoke3s"
 
 
 def tesla_ring_ver(cfg=None) -> str:
@@ -224,6 +229,10 @@ def patch_tesla_package(blob: bytes) -> bytes:
     ref_tex = by_key.get((TEX_TYPE, TESLA_RING_BLUE_TEX))
     if ref_tex is not None:
         by_key[(TEX_TYPE, ENEMY_RING_TEX_HASH)] = ref_tex
+    smoke_ref_part = by_key.get((PART_TYPE, GRENADE_SMOKE_SRC_PART)) or ref_part
+    smoke_ref_mat = by_key.get((MAT_TYPE, GRENADE_SMOKE_SRC_PART)) or ref_mat
+    by_key[(PART_TYPE, GRENADE_SMOKE_CLOUD_HASH)] = smoke_ref_part
+    by_key[(MAT_TYPE, GRENADE_SMOKE_CLOUD_HASH)] = smoke_ref_mat
     ordered = sorted(by_key.items(), key=lambda kv: kv[0])
     out = [struct.pack("<I", len(ordered))]
     for (t, nm), ps in ordered:
@@ -1287,9 +1296,16 @@ def _build_tesla_ring_entries(contents_dir: str):
         (PART_TYPE, TESLA_RING_PART),
         (MAT_TYPE, TESLA_RING_PART),
         (TEX_TYPE, TESLA_RING_BLUE_TEX),
+        (PART_TYPE, GRENADE_SMOKE_SRC_PART),
+        (MAT_TYPE, GRENADE_SMOKE_SRC_PART),
     }
     raw_ents = _read_bundle_entries_fast(base_path, want)
-    if len(raw_ents) != 4:
+    if not all(k in raw_ents for k in (
+        (PART_TYPE, TESLA_IDLE_PART),
+        (PART_TYPE, TESLA_RING_PART),
+        (MAT_TYPE, TESLA_RING_PART),
+        (TEX_TYPE, TESLA_RING_BLUE_TEX),
+    )):
         return None
 
     idle_so, idle_vs = raw_ents[(PART_TYPE, TESLA_IDLE_PART)]
@@ -1386,6 +1402,39 @@ def _build_tesla_ring_entries(contents_dir: str):
         h = murmur64a(name.encode("ascii"))
         out[(PART_TYPE, h)] = (ring_so, [(ring_lang, bytes(ring_scaled), ring_ss)])
         out[(MAT_TYPE, h)] = (mat_so, [(mat_lang, enemy_mat_bytes, mat_ss)])
+
+    # 6) 手持烟雾雷 3 秒持续浓烟粒子（effects/hb_grenade_smoke_cloud）：
+    #    克隆原版 gameobject_smoke_area 14s 粒子（0xfef263ddb1c8a8a3），将总时长 14s->3.6s、
+    #    E0/E2 浓烟主云团寿命 11.5~12.5s->2.9~3.3s、E1 散烟寿命 2~4s->1.4~2.2s，保留原版平滑淡入淡出曲线。
+    smoke_part_ent = raw_ents.get((PART_TYPE, GRENADE_SMOKE_SRC_PART))
+    smoke_mat_ent = raw_ents.get((MAT_TYPE, GRENADE_SMOKE_SRC_PART))
+    if smoke_part_ent and smoke_mat_ent:
+        sp_so, sp_vs = smoke_part_ent
+        sm_so, sm_vs = smoke_mat_ent
+        sp_lang, sp_blob, sp_ss = sp_vs[0]
+        sm_lang, sm_blob, sm_ss = sm_vs[0]
+        smoke_3s = bytearray(sp_blob)
+        smoke_ok = True
+        for off, expect, new_val in (
+            (4, 14.0, 3.6),
+            (300, 11.5, 2.9),
+            (304, 12.5, 3.3),
+            (1480, 2.0, 1.4),
+            (1484, 4.0, 2.2),
+            (2896, 11.5, 2.9),
+            (2900, 12.5, 3.3),
+        ):
+            if off + 4 > len(smoke_3s):
+                smoke_ok = False
+                break
+            cur_v = struct.unpack_from("<f", smoke_3s, off)[0]
+            if abs(cur_v - expect) > 0.5:
+                smoke_ok = False
+                break
+            struct.pack_into("<f", smoke_3s, off, new_val)
+        if smoke_ok:
+            out[(PART_TYPE, GRENADE_SMOKE_CLOUD_HASH)] = (sp_so, [(sp_lang, bytes(smoke_3s), sp_ss)])
+            out[(MAT_TYPE, GRENADE_SMOKE_CLOUD_HASH)] = (sm_so, [(sm_lang, sm_blob, sm_ss)])
     return out
 
 

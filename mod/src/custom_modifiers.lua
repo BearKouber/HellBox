@@ -592,20 +592,91 @@ do
 		local has_kin = type(A.is_kinematic) == "function"
 		local ok_n, na = pcall(U.num_actors, u)
 		if not (ok_n and type(na) == "number" and na > 0) then return false end
+		-- 潜兵本体（helldiver_private_01）常驻 16 根动态披风物理刚体（l/r[_back]_cape_ragdoll1..5），存活期即为 dynamic+non-kinematic；
+		-- 若不排除披风刚体，存活潜兵会几乎始终被误判为「已进布娃娃」而被 safe_scale 拦截，且阵亡前 reset_scale_for_ragdoll 也会被误拦。
+		local ea = rawget(_G, "EntityAux")
+		local is_char = false
+		if type(ea) == "table" and type(ea.has_component) == "function" then
+			local ok_c, has_c = pcall(ea.has_component, u, "character")
+			is_char = ok_c and has_c == true
+		end
+		local cape_idx = nil
+		if is_char and type(U.find_actor) == "function" then
+			local ok_p, probe = pcall(U.find_actor, u, "l_cape_ragdoll1")
+			if ok_p and probe ~= nil then
+				cape_idx = {}
+				local names = G._cape_actor_names
+				if type(names) ~= "table" then
+					names = {
+						"l_cape_ragdoll1", "l_cape_ragdoll2", "l_cape_ragdoll3", "l_cape_ragdoll4", "l_cape_ragdoll5",
+						"r_cape_ragdoll1", "r_cape_ragdoll2", "r_cape_ragdoll3", "r_cape_ragdoll4", "r_cape_ragdoll5",
+						"l_back_cape_ragdoll1", "l_back_cape_ragdoll2", "l_back_cape_ragdoll3", "l_back_cape_ragdoll4", "l_back_cape_ragdoll5",
+						"r_back_cape_ragdoll1", "r_back_cape_ragdoll2", "r_back_cape_ragdoll3", "r_back_cape_ragdoll4", "r_back_cape_ragdoll5",
+					}
+					G._cape_actor_names = names
+				end
+				for _, cname in ipairs(names) do
+					local ok_f, idx = pcall(U.find_actor, u, cname)
+					if ok_f and idx ~= nil then
+						cape_idx[idx] = true
+					end
+				end
+			end
+		end
+		-- 若引擎 Unit.find_actor 不索引 ragdoll 刚体，则对完整潜兵（na>=16）允许最多 16 根存活期披风刚体；
+		-- 躯干布娃娃启用后会激活 18 根躯干刚体（总计 >= 18 > 16），仍能精确拦截尸体缩放。
+		local max_allowed = (is_char and cape_idx == nil and na >= 16) and 16 or 0
+		local dyn_cnt = 0
 		for i = 0, na - 1 do
-			local ok_a, act = pcall(U.actor, u, i)
-			if ok_a and act ~= nil then
-				local ok_d, is_dyn = pcall(A.is_dynamic, act)
-				if ok_d and is_dyn == true then
-					if not has_kin then return true end
-					local ok_k, is_kin = pcall(A.is_kinematic, act)
-					if ok_k and is_kin == false then
-						return true
+			if not (cape_idx and cape_idx[i]) then
+				local ok_a, act = pcall(U.actor, u, i)
+				if ok_a and act ~= nil then
+					local ok_d, is_dyn = pcall(A.is_dynamic, act)
+					if ok_d and is_dyn == true then
+						local is_free = true
+						if has_kin then
+							local ok_k, is_kin = pcall(A.is_kinematic, act)
+							is_free = (ok_k and is_kin == false)
+						end
+						if is_free then
+							dyn_cnt = dyn_cnt + 1
+							if dyn_cnt > max_allowed then
+								return true
+							end
+						end
 					end
 				end
 			end
 		end
 		return false
+	end
+
+	-- 潜兵体型联动声线变调（Timpani.set_bus_pitch 单位为音分 cents，底层 powf(2, cents/1200)）
+	-- 体型越小声音越尖锐（+音分），体型越大声音越低沉浑厚（-音分）；仅作用于 vo / vo_pain 总线，离局或复位 1.0x 自动归零
+	local function scale_to_pitch_cents(scale)
+		local sc = clamp(tonumber(scale) or 1.0, 0.35, 3.0)
+		if math.abs(sc - 1.0) <= 0.03 then
+			return 0
+		end
+		local log2 = math.log(sc) / math.log(2)
+		return math.floor(clamp(-600 * log2, -750, 750) + 0.5)
+	end
+
+	local function set_voice_pitch_cents(cents)
+		local T = rawget(_G, "Timpani")
+		if type(T) ~= "table" or type(T.set_bus_pitch) ~= "function" then return end
+		local c = tonumber(cents) or 0
+		if math.abs(c) < 1 then c = 0 end
+		if G._voice_pitch_applied == c then return end
+		pcall(T.set_bus_pitch, "vo", c)
+		pcall(T.set_bus_pitch, "vo_pain", c)
+		G._voice_pitch_applied = c
+	end
+
+	local function restore_voice_pitch()
+		if G._voice_pitch_applied ~= nil and G._voice_pitch_applied ~= 0 then
+			set_voice_pitch_cents(0)
+		end
 	end
 
 	local function safe_scale(u, s)
@@ -1843,12 +1914,16 @@ do
 		pcall(restore_strat_combos)
 		pcall(restore_enemy_dense)
 		pcall(restore_weapon_mods)
+		pcall(restore_voice_pitch)
 	end
 
 	-- 参数更新/reset 时立即将已切回默认值的镜头/天气/光照/管理器/无限复活还原，不等下一帧或换图
 	sync_defaults_now = function()
 		if is_off() then return end
 		local st = current_game_state()
+		if not G.param_on("p_scale_on") and not G.param_on("vip_mode") and not G.param_on("juggernaut_mode") then
+			pcall(restore_voice_pitch)
+		end
 		if tostring(G.param("weather", "vanilla")) == "vanilla" and G.active_weather then
 			pcall(restore_weather_defaults, true)
 		end
@@ -2016,6 +2091,7 @@ do
 			_G.TIME_SCALE = 1
 			G.time_scale_dirty = false
 		end
+		pcall(restore_voice_pitch)
 		if not in_exit and not is_off() then
 			pcall(apply_strat_scramble)
 		end
@@ -2848,7 +2924,8 @@ do
 		return ""
 	end
 
-	-- 位置交换禁换状态表：空投仓入场/出舱演出、载具、阵亡、撤离登机、跳包滞空、瞬移、搬运、终端/救援交互及全部倒地态严禁换位
+	-- 位置交换禁换状态表：空投仓入场/出舱演出、载具内、阵亡、撤离登机、跳包滞空、瞬移、对话过场及全部倒地态严禁换位；
+	-- 做任务按终端（CharacterStateInteractObjective / CharacterStateInteract）与搬运任务物品（CharacterStateCarry）允许正常互换（换位前自动退出终端交互释放方向键）。
 	local SWAP_FORBIDDEN_STATES = {
 		CharacterStateCutscene = true,
 		CharacterStateSeated = true,
@@ -2856,9 +2933,6 @@ do
 		CharacterStateExtract = true,
 		CharacterStateTeleport = true,
 		CharacterStateJump = true,
-		CharacterStateCarry = true,
-		CharacterStateInteract = true,
-		CharacterStateInteractObjective = true,
 		CharacterStateDialogue = true,
 		CharacterStateSleep = true,
 		CharacterStateDowned = true,
@@ -2937,10 +3011,12 @@ do
 				if type(sname) == "string" and (SWAP_FORBIDDEN_STATES[sname] or sname:find("^CharacterStateDowned") ~= nil) then
 					return false
 				end
-				if cm.current_carry_unit and unit_alive(cm.current_carry_unit) then
+				-- 在车内或正在上车过渡期严禁换位（按任务终端交互允许换位）
+				if cm.current_seat_unit and unit_alive(cm.current_seat_unit) then
 					return false
 				end
-				if type(cm.interactor_state) == "table" and cm.interactor_state.busy then
+				local seated_cls = rawget(_G, "CharacterStateSeated")
+				if seated_cls ~= nil and cm.interact_target_state == seated_cls then
 					return false
 				end
 			end
@@ -3076,6 +3152,27 @@ do
 			fire_teleport_cape(u)
 			local ea = rawget(_G, "EntityAux")
 			local v3a = rawget(_G, "Vector3Aux")
+			-- 若玩家正在按任务终端（CharacterStateInteractObjective / CharacterStateInteract），换位前优雅中止交互：
+			-- 令原版状态机下一拍触发 on_exit（发 rpc_on_exit_interact 释放终端、切回武器并解除键鼠方向键锁定），避免瞬移后卡在终端输入态。
+			if type(ea) == "table" and type(ea.state_master) == "function" then
+				local ok_cm, cm = pcall(ea.state_master, u, "character")
+				if ok_cm and type(cm) == "table" then
+					local sname = type(cm.current_state) == "table" and cm.current_state.name or nil
+					if sname == "CharacterStateInteractObjective" or (cm.current_interact_objective_unit and unit_alive(cm.current_interact_objective_unit)) then
+						cm.interact_objective_aborted = true
+						cm.interact_objective_aborted_timer = 0
+					elseif sname == "CharacterStateInteract" and not (cm.current_seat_unit and unit_alive(cm.current_seat_unit)) then
+						cm.interact_time = -1
+						cm.interact_target_state = nil
+						if type(cm.input) == "table" then
+							cm.input.interact = false
+						end
+						if type(ea.queue_command_master) == "function" then
+							pcall(ea.queue_command_master, u, "interactor", "abort_interaction")
+						end
+					end
+				end
+			end
 			if type(ea) == "table" and type(ea.queue_command_master) == "function" then
 				pcall(ea.queue_command_master, u, "health", "set_ignore_death_plane_timeout", 0.5)
 			end
@@ -3175,9 +3272,10 @@ do
 			return
 		end
 
-		-- 收到房主本局开局哨兵（seq=0）：刷新本局 gid 并归零基准 seq
+		-- 收到房主本局开局哨兵（seq=0）：刷新本局 gid 并归零基准 seq 与倒计时
 		if msg.reset or msg.seq == 0 then
 			G.last_swap_seq = 0
+			G.swap_acc = 0
 			if msg.gid ~= "" then G.last_swap_gid = msg.gid end
 			return
 		end
@@ -3197,8 +3295,9 @@ do
 			return
 		end
 		if msg.seq <= G.last_swap_seq then return end
-		-- 无论本机此时是否仍在空投仓落地演出中，先推进 seq 消费掉本条消息，杜绝出舱瞬间补触发旧换位
+		-- 无论本机此时是否仍在空投仓落地演出中，先推进 seq 消费掉本条消息，杜绝出舱瞬间补触发旧换位；同步归零倒计时
 		G.last_swap_seq = msg.seq
+		G.swap_acc = 0
 
 		local V3 = rawget(_G, "Vector3")
 		if not V3 then return end
@@ -3746,6 +3845,12 @@ do
 		if (G.lava_active_until or 0) > now then
 			lines[#lines + 1] = { string.format("[FLOOR IS LAVA] %.1fs - DIVE / JUMP!", G.lava_active_until - now), Color(255, 255, 90, 60) }
 		end
+		local swap_sec = tonumber(G.param("soul_swap_sec", 0)) or 0
+		if swap_sec > 0 then
+			local rem = math.max(0, swap_sec - (G.swap_acc or 0))
+			local col = rem <= 3.0 and Color(255, 255, 95, 70) or Color(255, 175, 210, 255)
+			lines[#lines + 1] = { string.format("[SOUL SWAP] %.1fs", rem), col }
+		end
 		local lim_min = tonumber(G.param("mission_limit_min", 0)) or 0
 		if lim_min > 0 then
 			local rem = math.max(0, lim_min * 60 - (G.mission_elapsed or 0))
@@ -4125,6 +4230,12 @@ do
 				swap_two_players(state)
 			end
 		elseif state.is_server ~= true then
+			if swap_sec > 0 then
+				G.swap_acc = (G.swap_acc or 0) + dt
+				if G.swap_acc >= swap_sec then
+					G.swap_acc = G.swap_acc % swap_sec
+				end
+			end
 			-- 客机不再依赖桌面端 data-live.txt 同步完成 soul_swap_sec > 0 才开启轮询：
 			-- 只要在 HellBox 房对局内（前文已过 is_off() 门禁），固定每 0.1s 检查一次大厅 hb_swap（本地内存读表几乎零开销）
 			G.swap_poll_acc = (G.swap_poll_acc or 0) + dt
@@ -4339,14 +4450,28 @@ do
 			local all_av = all_alive_avatars(state)
 
 			-- 潜兵统一应用 Profile（体型缩放；在载具内时临时归 1.0 防车座拉伸变形，下车后自动恢复；血量倍率已迁入 HellBoxBus）
+			local local_u = owned[1]
+			local voice_sc = nil
 			for _, u in ipairs(all_av) do
 				local prof = G.resolve_profile(state, u)
+				if u == local_u then
+					voice_sc = prof.scale
+				end
 				local want_sc = player_seat_unit(u) ~= nil and 1.0 or prof.scale
 				if math.abs(want_sc - 1.0) > 0.03 or G.scaled_units[u] ~= nil then
 					safe_scale(u, want_sc)
 				end
 				sync_cape(u, want_sc)
 			end
+			if voice_sc == nil then
+				if G.param_on("p_scale_on") then
+					local ptgt = tostring(G.param("p_scale_target", "all_players"))
+					if ptgt == "all" or ptgt == "all_players" then
+						voice_sc = tonumber(G.param("p_scale", 1.0)) or 1.0
+					end
+				end
+			end
+			set_voice_pitch_cents(scale_to_pitch_cents(voice_sc or 1.0))
 
 			-- 护卫光环（贴近 VIP 回血 / 拴绳掉血）
 			local ga_rad = tonumber(G.param("guard_aura_range", 0)) or 0
@@ -4634,11 +4759,18 @@ do
 		local k17_sc = clamp(tonumber(G.replay_param("k17_scale_mult", 1.0)) or 1.0, 0.35, 3.0)
 		local eff_e_sc = clamp(e_sc * k17_sc, 0.35, 3.0)
 
+		local has_scaled_player = false
+		for su in pairs(G.scaled_units or {}) do
+			if unit_alive(su) and is_player_unit(su) then
+				has_scaled_player = true
+				break
+			end
+		end
 		local need_p_scale = (hs_scales ~= nil)
 			or math.abs(p_sc - 1.0) > 0.03
 			or (vip_on and (math.abs(vip_sc - 1.0) > 0.03 or math.abs(guard_sc - 1.0) > 0.03))
 			or (jugg_on and math.abs(jugg_sc - 1.0) > 0.03)
-			or (next(G.scaled_units) ~= nil)
+			or has_scaled_player
 		local need_e_scale = math.abs(eff_e_sc - 1.0) > 0.03
 
 		if need_p_scale or need_e_scale then
@@ -4691,6 +4823,8 @@ do
 						end
 					end
 
+					local replay_voice_sc = nil
+					local ea_vp = rawget(_G, "EntityAux")
 					for _, e in ipairs(entries) do
 						local av = e.unit
 						local want_sc = 1.0
@@ -4719,6 +4853,16 @@ do
 							end
 							want_sc = clamp(sc, 0.4, 3.0)
 						end
+						local is_owned_e = false
+						if av and type(ea_vp) == "table" and type(ea_vp.owned) == "function" then
+							local ok_o, ow = pcall(ea_vp.owned, av)
+							is_owned_e = ok_o and ow == true
+						end
+						if is_owned_e then
+							replay_voice_sc = want_sc
+						elseif replay_voice_sc == nil then
+							replay_voice_sc = want_sc
+						end
 						if player_seat_unit(av) ~= nil then
 							want_sc = 1.0
 						end
@@ -4727,6 +4871,9 @@ do
 							sync_cape(av, want_sc)
 						end
 					end
+					set_voice_pitch_cents(scale_to_pitch_cents(replay_voice_sc or (p_sc_on and p_sc or 1.0)))
+				else
+					restore_voice_pitch()
 				end
 				if need_e_scale and type(state.entity_manager) == "table" and type(state.entity_manager.get_slave_entities) == "function" then
 					local ok_en, enemies = pcall(state.entity_manager.get_slave_entities, state.entity_manager, "enemy")
@@ -5646,14 +5793,23 @@ do
 			if not rawget(ltc, "_hb_cmod_lt") then
 				local orig_df = ltc.do_fire
 				ltc.do_fire = function(self, unit, state, ...)
-					if not is_off() and G.param("turret_mode", "vanilla") == "safe"
+					local track_safe = (not is_off()) and G.param("turret_mode", "vanilla") == "safe"
+					local track_scale = (not is_off()) and next(G.scaled_units) ~= nil
+					if (track_safe or track_scale)
 						and type(self.entity_spawner) == "table" and type(self.entity_spawner.spawn_entity) == "function" then
 						local sp = self.entity_spawner
 						local orig_se = sp.spawn_entity
 						local own_se = rawget(sp, "spawn_entity")
 						sp.spawn_entity = function(s, ...)
 							local proj = orig_se(s, ...)
-							if proj and not is_enemy_unit(unit) then pcall(function() G.turret_projectiles[proj] = true end) end
+							if proj then
+								if track_safe and not is_enemy_unit(unit) then
+									pcall(function() G.turret_projectiles[proj] = true end)
+								end
+								if track_scale then
+									G.proj_scale[proj] = { s = false, t = now_sec(), permanent = true, non_player = true }
+								end
+							end
 							return proj
 						end
 						local ok, r1, r2, r3 = pcall(orig_df, self, unit, state, ...)
@@ -5865,35 +6021,222 @@ do
 			all_done = false
 		end
 
-		-- 抛出去的弹 / 发射物（雷鸣弹、手雷、战备球、追踪火箭、C4/地雷）：主客机统一归属与缩放！
-		--   1) 战备球 stratagem.owner_unit 不跨网同步，客机必须走 held_owner / held_grenade / EntityAux.owner(u) 对齐 peer_id 才能拿到投掷者；
-		--   2) 首帧 GO_CREATE 时 owner_unit 常为 65535(nil)，负缓存仅留 0.25s（绝不死缓存 20s）；
-		--   3) 物体在手里时由 sync_attached_scale 按 world_pose 精确补齐且不锁 rec.done，脱手后（thrown）清 rec.done 重新走安全缩放。
-		-- 敌军自身投掷/发射的爆炸物无 owner_unit 且网络 owner 为房主 peer；禁止它们走 peer 兜底误继承房主玩家体型
-		local ENEMY_PROJECTILE_PATHS = {
-			"characters/cyborg_soldier/cyborg_soldier_grenade",
-			"characters/cyborg_boss/cyborg_boss_grenade",
-			"characters/bug_boss/poison_booger",
-			"characters/illuminate_apprentice/illuminate_apprentice_bomb",
-			"characters/illuminate_illusionist/illuminate_illusionist_bomb",
-			"characters/illuminate_illusionist/illuminate_councilmember_bomb",
-			"characters/illuminate_summon/enemy_nanobot_strike",
+		-- 抛出去的弹 / 发射物（仅限潜兵本人亲手扔出或单兵手持发射器射出的手雷、战备球、雷鸣弹、C4、单兵火箭）：
+		--   1) 严格目标隔离：敌军投射物（军团士兵手榴弹、Boss 榴弹、虫族 Boss 毒球、光能球/纳米打击等）以及非潜兵我方召唤物
+		--      （榴弹炮台弹、机甲导弹、空袭、轨道炮/激光、地雷、核弹等）一律永久禁止继承潜兵体型！
+		--   2) 4 重识别（tostring #ID 64 位哈希 + Unit.is_a + settings_path + LuaSettingsManager），防止单一 API 失效漏判；
+		--   3) Peer 兜底严格限制在「潜兵单兵投掷物白名单」内且校验出生距离，任何未知/非白名单无主物体绝不误归属给房主潜兵；
+		--   4) 物体在手里时由 sync_attached_scale 按 world_pose 精确补齐且不锁 rec.done，脱手后（thrown）清 rec.done 重新走安全缩放。
+		local PROJ_CLS = {
+			-- 永久禁止继承潜兵体型的非潜兵投射物与召唤物（敌军投射物 + 机甲/空袭/轨道/炮击/地雷/核弹）
+			non_player_paths = {
+				"characters/cyborg_soldier/cyborg_soldier_grenade",
+				"characters/cyborg_boss/cyborg_boss_grenade",
+				"characters/bug_boss/poison_booger",
+				"characters/illuminate_apprentice/illuminate_apprentice_bomb",
+				"characters/illuminate_illusionist/illuminate_illusionist_bomb",
+				"characters/illuminate_illusionist/illuminate_councilmember_bomb",
+				"characters/illuminate_summon/enemy_nanobot_strike",
+				"gameobjects/enemy_nanobot_strike",
+				"gameobjects/gameobject_homing_missile_mech",
+				"gameobjects/gameobject_airsupport_missile",
+				"gameobjects/orbital_strike",
+				"gameobjects/airstrike_01",
+				"gameobjects/dive_bomb_01",
+				"gameobjects/napalmstrike_01",
+				"gameobjects/artillery_01",
+				"gameobjects/artillery_02",
+				"gameobjects/missile_barrage_01",
+				"gameobjects/missile_strike",
+				"gameobjects/precision_artillery_strike",
+				"gameobjects/railcannon_strike",
+				"gameobjects/mine_01",
+				"gameobjects/mine_stun",
+				"gameobjects/minedrop_01",
+				"gameobjects/minedrop_stun",
+				"gameobjects/gameobject_hellpod_hellbomb",
+			},
+			non_player_path_set = {},
+			non_player_ids = {
+				["35ff576978ec6726"] = true, -- characters/cyborg_soldier/cyborg_soldier_grenade
+				["0fce0dc883d6084d"] = true, -- characters/cyborg_boss/cyborg_boss_grenade
+				["0fcbc670c83aef7b"] = true, -- characters/bug_boss/poison_booger
+				["5c6ec6c3675e286d"] = true, -- characters/illuminate_apprentice/illuminate_apprentice_bomb
+				["c8fbf986ed030671"] = true, -- characters/illuminate_illusionist/illuminate_illusionist_bomb
+				["a29d719561360257"] = true, -- characters/illuminate_illusionist/illuminate_councilmember_bomb
+				["bf8e719d0caae836"] = true, -- characters/illuminate_summon/enemy_nanobot_strike
+				["61d306d460be0c5d"] = true, -- gameobjects/enemy_nanobot_strike
+				["91142e076e411856"] = true, -- gameobjects/gameobject_homing_missile_mech
+				["a6b59aa7036f2b73"] = true, -- gameobjects/gameobject_airsupport_missile
+				["3ba314d7670044dd"] = true, -- gameobjects/orbital_strike
+				["bd3a8edd9e31cabd"] = true, -- gameobjects/airstrike_01
+				["1fb53e323b37934b"] = true, -- gameobjects/dive_bomb_01
+				["02d01418b312fd5e"] = true, -- gameobjects/napalmstrike_01
+				["0f7f15e700310ff8"] = true, -- gameobjects/artillery_01
+				["8f879c32cc1190d7"] = true, -- gameobjects/artillery_02
+				["2dbcf64da73896e0"] = true, -- gameobjects/missile_barrage_01
+				["7744219e309d0401"] = true, -- gameobjects/missile_strike
+				["be575ccae11266f6"] = true, -- gameobjects/precision_artillery_strike
+				["095f85af3b7e7ac6"] = true, -- gameobjects/railcannon_strike
+				["7856ee155f856a82"] = true, -- gameobjects/mine_01
+				["6e467e424b5e3ccd"] = true, -- gameobjects/mine_stun
+				["0dd26b2049ae963a"] = true, -- gameobjects/minedrop_01
+				["191a3625c980b0f4"] = true, -- gameobjects/minedrop_stun
+				["450910b6ee4debf3"] = true, -- gameobjects/gameobject_hellpod_hellbomb
+			},
+			-- 潜兵本人手扔/单兵手持武器发射的投射物严格白名单
+			player_hand_paths = {
+				"equipment/equipment_grenade_01",
+				"equipment/equipment_grenade_incendiary",
+				"equipment/equipment_grenade_smoke",
+				"equipment/equipment_grenade_stun",
+				"equipment/equipment_impact_grenade_01",
+				"equipment/equipment_impact_grenade_02",
+				"equipment/equipment_impact_grenade_03",
+				"equipment/equipment_impact_grenade_incendiary",
+				"equipment/equipment_impact_grenade_toxic",
+				"equipment/equipment_satchelcharge_01",
+				"equipment/equipment_satchelcharge_02",
+				"equipment/wep_satchelcharge_01",
+				"gameobjects/flare_01",
+				"gameobjects/gameobject_homing_missile_01",
+				"gameobjects/gameobject_homing_missile_02",
+				"gameobjects/gameobject_homing_missile_anti_tank",
+			},
+			player_hand_path_set = {},
+			player_hand_ids = {
+				["3318fbb51bba5048"] = true, -- equipment/equipment_grenade_01
+				["b363ef6ff48d4acc"] = true, -- equipment/equipment_grenade_incendiary
+				["d5182b8c3b8c50fb"] = true, -- equipment/equipment_grenade_smoke
+				["95a3d87c824f6228"] = true, -- equipment/equipment_grenade_stun
+				["75d0abe0ddbcb3af"] = true, -- equipment/equipment_impact_grenade_01
+				["1c7a29b0c175c6f6"] = true, -- equipment/equipment_impact_grenade_02
+				["8f72c1987fa97013"] = true, -- equipment/equipment_impact_grenade_03
+				["acc65739027a2b10"] = true, -- equipment/equipment_impact_grenade_incendiary
+				["64256da56f08c675"] = true, -- equipment/equipment_impact_grenade_toxic
+				["6982d6b635244639"] = true, -- equipment/equipment_satchelcharge_01
+				["ffed5898cd90acc9"] = true, -- equipment/equipment_satchelcharge_02
+				["fe995b061c933ded"] = true, -- equipment/wep_satchelcharge_01
+				["13d6f9ad9db0e0b0"] = true, -- gameobjects/flare_01
+				["7dc8a76685d9df63"] = true, -- gameobjects/gameobject_homing_missile_01
+				["9e060daf565a6d7b"] = true, -- gameobjects/gameobject_homing_missile_02
+				["15bf96f70bcee47d"] = true, -- gameobjects/gameobject_homing_missile_anti_tank
+			},
+			-- 榴弹炮台会复用的单兵榴弹路径（客机从端无 do_fire 标记时额外做距离校验）
+			turret_shared_ids = {
+				["1c7a29b0c175c6f6"] = true, -- equipment/equipment_impact_grenade_02
+				["acc65739027a2b10"] = true, -- equipment/equipment_impact_grenade_incendiary
+			},
+			turret_shared_paths = {
+				["equipment/equipment_impact_grenade_02"] = true,
+				["equipment/equipment_impact_grenade_incendiary"] = true,
+			},
 		}
-		local function is_enemy_projectile_unit(u)
+		for i = 1, #PROJ_CLS.non_player_paths do
+			PROJ_CLS.non_player_path_set[PROJ_CLS.non_player_paths[i]] = true
+		end
+		for i = 1, #PROJ_CLS.player_hand_paths do
+			PROJ_CLS.player_hand_path_set[PROJ_CLS.player_hand_paths[i]] = true
+		end
+
+		local function unit_id_hex16(u)
+			if not u then return nil end
+			local ok_s, s = pcall(tostring, u)
+			if not ok_s or type(s) ~= "string" then return nil end
+			local hex = s:match("#ID%[([0-9a-fA-F]+)%]")
+			if not hex then return nil end
+			hex = string.lower(hex)
+			if #hex < 16 then
+				hex = string.rep("0", 16 - #hex) .. hex
+			end
+			return hex
+		end
+
+		local function unit_path_for_scale(u)
+			if not u or not unit_alive(u) then return nil end
 			local U = rawget(_G, "Unit")
-			if not u or not unit_alive(u) or type(U) ~= "table" or type(U.is_a) ~= "function" then return false end
-			for i = 1, #ENEMY_PROJECTILE_PATHS do
-				local ok_a, matched = pcall(U.is_a, u, ENEMY_PROJECTILE_PATHS[i])
-				if ok_a and matched == true then return true end
+			if type(U) == "table" and type(U.get_data) == "function" then
+				local ok_d, sp = pcall(U.get_data, u, "settings_path")
+				if ok_d and type(sp) == "string" and sp ~= "" then return sp end
+			end
+			local lsm = rawget(_G, "LuaSettingsManager")
+			if type(lsm) == "table" and type(lsm.get_settings_by_unit) == "function" then
+				local ok_l, cfg = pcall(lsm.get_settings_by_unit, lsm, u)
+				if ok_l and type(cfg) == "table" then
+					local p = cfg.unit_path or cfg.settings_path or cfg.name
+					if type(p) == "string" and p ~= "" then return p end
+				end
+			end
+			return nil
+		end
+
+		local function is_non_player_projectile_unit(u)
+			if not u or not unit_alive(u) then return false end
+			if G.turret_projectiles and G.turret_projectiles[u] then return true end
+			local hid = unit_id_hex16(u)
+			if hid and PROJ_CLS.non_player_ids[hid] then return true end
+			local sp = unit_path_for_scale(u)
+			if sp then
+				if PROJ_CLS.non_player_path_set[sp] then return true end
+				if sp:sub(1, 11) == "characters/" and not sp:find("helldiver", 1, true) then
+					return true
+				end
+			end
+			local U = rawget(_G, "Unit")
+			if type(U) == "table" and type(U.is_a) == "function" then
+				for i = 1, #PROJ_CLS.non_player_paths do
+					local ok_a, matched = pcall(U.is_a, u, PROJ_CLS.non_player_paths[i])
+					if ok_a and matched == true then return true end
+				end
+			end
+			return false
+		end
+
+		local function is_player_hand_projectile_unit(u)
+			if not u or not unit_alive(u) then return false end
+			local hid = unit_id_hex16(u)
+			if hid and PROJ_CLS.player_hand_ids[hid] then return true end
+			local sp = unit_path_for_scale(u)
+			if sp and PROJ_CLS.player_hand_path_set[sp] then return true end
+			local U = rawget(_G, "Unit")
+			if type(U) == "table" and type(U.is_a) == "function" then
+				for i = 1, #PROJ_CLS.player_hand_paths do
+					local ok_a, matched = pcall(U.is_a, u, PROJ_CLS.player_hand_paths[i])
+					if ok_a and matched == true then return true end
+				end
+			end
+			return false
+		end
+
+		local function is_turret_shared_proj(u)
+			local hid = unit_id_hex16(u)
+			if hid and PROJ_CLS.turret_shared_ids[hid] then return true end
+			local sp = unit_path_for_scale(u)
+			if sp and PROJ_CLS.turret_shared_paths[sp] then return true end
+			local U = rawget(_G, "Unit")
+			if type(U) == "table" and type(U.is_a) == "function" then
+				for path in pairs(PROJ_CLS.turret_shared_paths) do
+					local ok_a, matched = pcall(U.is_a, u, path)
+					if ok_a and matched == true then return true end
+				end
 			end
 			return false
 		end
 
 		local function resolve_proj_owner(u)
 			if not u or not unit_alive(u) then return nil, false end
+			-- 1) 最先拦截：一切敌军投射物（军团士兵手榴弹、幻术师炸弹、Boss 榴弹/毒球等）与非潜兵我方召唤物
+			--    （机甲导弹、空袭、轨道炮/激光、炮击、地雷、核弹、炮台弹）永久禁止继承潜兵体型！
+			if is_non_player_projectile_unit(u) then
+				return nil, true
+			end
 			local ho = G.held_owner[u]
-			if ho and unit_alive(ho) then return ho, false end
+			if ho and unit_alive(ho) then
+				return is_player_unit(ho) and ho or nil, false
+			end
 			local ea = rawget(_G, "EntityAux")
+			local U = rawget(_G, "Unit")
+			local V3 = rawget(_G, "Vector3")
 			if type(ea) == "table" and type(ea.has_component) == "function" and type(ea.state) == "function" then
 				for _, pair in ipairs({
 					{ "explosive", "owner_unit" },
@@ -5906,11 +6249,31 @@ do
 						if ea.has_component(u, pair[1]) then return ea.state(u, pair[1]) end
 					end)
 					local ow = ok_e and type(est) == "table" and est[pair[2]] or nil
-					if ow and unit_alive(ow) then return ow, false end
+					if ow and unit_alive(ow) then
+						-- 仅接受明确归属给存活潜兵的单兵手持/投掷物（潜兵坐载具/机甲内发出的导弹不继承体型）
+						if not is_player_unit(ow) then
+							return nil, true
+						end
+						if pair[1] == "homing" and player_seat_unit(ow) ~= nil then
+							return nil, true
+						end
+						-- 榴弹炮台发射的 equipment_impact_grenade_02 / incendiary 在客机从端可能带呼唤者 owner_unit，
+						-- 若出生位置远离该潜兵（> 5.5m）则判定为炮台弹而非潜兵手持雷鸣发射
+						if pair[1] == "explosive" and is_turret_shared_proj(u)
+							and type(U) == "table" and type(U.world_position) == "function"
+							and type(V3) == "table" and type(V3.distance) == "function" then
+							local ok_up, up = pcall(U.world_position, u, 0)
+							local ok_op, op = pcall(U.world_position, ow, 0)
+							if ok_up and ok_op and up and op then
+								local d = V3.distance(up, op)
+								if type(d) == "number" and d > 5.5 then
+									return nil, true
+								end
+							end
+						end
+						return ow, false
+					end
 				end
-			end
-			if is_enemy_projectile_unit(u) then
-				return nil, true
 			end
 			local st = current_game_state()
 			if type(st) ~= "table" then return nil, false end
@@ -5928,7 +6291,11 @@ do
 					end
 				end
 			end
-			-- 终极主客机统一兜底：按网络 EntityAux.owner(u) 匹配 player_entries 的 peer_id
+			-- 严禁未知/非潜兵单兵投掷物走 peer 兜底：彻底杜绝任何无 owner_unit 的敌军/环境/炮台/载具物体误继承房主潜兵体型
+			if not is_player_hand_projectile_unit(u) then
+				return nil, true
+			end
+			-- 仅对白名单潜兵单兵投掷物（手雷、战备球、单兵榴弹/C4/单兵火箭）执行主客机 peer 兜底
 			local peer = nil
 			if type(ea) == "table" and type(ea.owner) == "function" then
 				local ok_o, po = pcall(ea.owner, u)
@@ -5944,10 +6311,8 @@ do
 			if #matches == 0 then return nil, false end
 			local is_strat = type(ea) == "table" and type(ea.has_component) == "function"
 				and select(2, pcall(ea.has_component, u, "stratagem")) == true
-			local U = rawget(_G, "Unit")
-			local V3 = rawget(_G, "Vector3")
 			local best_e, best_d = matches[1], 1e9
-			if (#matches > 1 or is_strat) and type(U) == "table" and type(U.world_position) == "function"
+			if type(U) == "table" and type(U.world_position) == "function"
 				and type(V3) == "table" and type(V3.distance) == "function" then
 				local ok_up, up = pcall(U.world_position, u, 0)
 				if ok_up and up then
@@ -5962,10 +6327,16 @@ do
 					end
 				end
 			end
-			-- 仅对房主脚本凭空空投的超级地球战备球（无 owner_unit 且离房主 > 4.5m）跳过继承；
-			-- 客机玩家投出的战备球一律保留归属，房主本人投出的球会在 setup_slave / 手持瞬间缓存且永不过期。
-			if is_strat and best_e.is_host == true and best_d > 4.5 and best_d < 1e8 then
-				return nil, false
+			-- 房主 peer 无 owner_unit 的投射物（如脚本凭空空投的战备球、或客机端炮台打出的同路径榴弹）离房主过远时跳过继承
+			if best_e.is_host == true and best_d < 1e8 then
+				local max_d = is_strat and 4.5 or 5.5
+				if best_d > max_d then
+					return nil, is_turret_shared_proj(u)
+				end
+			end
+			-- 潜兵坐在载具/机甲内时发射的导弹不继承体型
+			if player_seat_unit(best_e.unit) ~= nil and not is_strat then
+				return nil, true
 			end
 			return best_e.unit, false
 		end
@@ -5999,6 +6370,7 @@ do
 			end
 			return s
 		end
+		G._throwable_scale_for_test = throwable_scale
 
 		-- 12-04 实测：雷鸣弹/手雷带物理刚体，根节点 0 不可缩放（会被 PhysX 覆写或死锁），改为缩放直接子节点；
 		-- 记录每个直接子节点原始 local_scale，在战备球落地销毁刚体切回根节点 0 缩放时可无损还原、避免二次缩放。
@@ -6085,6 +6457,7 @@ do
 			return false
 		end
 		local function has_physx_actor(u)
+			if not u or not unit_alive(u) then return false end
 			local U = rawget(_G, "Unit")
 			if type(U) == "table" and type(U.num_actors) == "function" then
 				local ok_n, na = pcall(U.num_actors, u)
@@ -6650,6 +7023,7 @@ do
 		end
 		G.hb_instigator_scale = function(u)
 			if not u or is_off() or next(G.scaled_units) == nil then return nil end
+			if is_non_player_projectile_unit(u) then return nil end
 			local s = unit_scale_of(u)
 			if s then return s end
 			s = throwable_scale(u)

@@ -25,10 +25,24 @@ table.clone = function(t)
 end
 
 local unit_pos_map = {}
+local dead_get_data_hits = 0
+local raw_unit_get_data = function(u, k)
+	if type(u) == "table" and u._alive == false then
+		dead_get_data_hits = dead_get_data_hits + 1
+		error("C++ CRASH: Unit.get_data called on destroyed unit")
+	end
+	return u and u[k]
+end
 Unit = {
 	alive = function(u) return type(u) == "table" and u._alive ~= false end,
 	world_position = function(u) return unit_pos_map[u] or { x = 0, y = 0, z = 0 } end,
-	get_data = function(u, k) return u and u[k] end,
+	get_data = raw_unit_get_data,
+	has_data = function(u, k)
+		if type(u) == "table" and u._alive == false then
+			error("C++ CRASH: Unit.has_data called on destroyed unit")
+		end
+		return u and u[k] ~= nil
+	end,
 }
 
 local host_unit = { _alive = true, _is_player = true, _name = "host" }
@@ -92,6 +106,8 @@ StratagemComponent = {
 local last_dmg_data = nil
 local last_slave_dmg_data = nil
 local status_applied = {}
+local rpc_heals = {}
+local queued_set_hp = {}
 HealthComponent = {
 	command_master = function(self, u, ctx, cmd, data)
 		if cmd == "do_damage" then
@@ -106,6 +122,11 @@ HealthComponent = {
 		return true
 	end,
 	set_protected = function(self, st, k, v) st[k] = v end,
+	trigger_rpc_event_to = function(self, peer, rpc_name, u, amt)
+		if rpc_name == "rpc_heal_request" then
+			rpc_heals[#rpc_heals + 1] = { peer = peer, unit = u, amount = amt }
+		end
+	end,
 }
 local observed_fc = {}
 FirearmComponent = {
@@ -158,11 +179,17 @@ EntityAux = {
 	queue_command_master = function(u, comp, cmd, val)
 		if comp == "health" and cmd == "set_health_decay" and health_master[u] then
 			health_master[u].hitpoints_decay = val
+		elseif comp == "health" and cmd == "set_hitpoints" and health_master[u] then
+			queued_set_hp[#queued_set_hp + 1] = { unit = u, val = val }
+			local nh = type(val) == "table" and val.new_hitpoints or val
+			health_master[u].hitpoints_real = nh
+			health_master[u].hitpoints = math.floor(nh)
 		elseif comp == "status" and cmd == "add_status" then
 			status_applied[#status_applied + 1] = { u = u, val = val }
 		end
 	end,
 	owned = function(u) return u == host_unit end,
+	owner = function(u) return u == guest_unit and "guest_peer" or "host_peer" end,
 }
 
 -- 模拟 SteamLobby 成员数据（客机选 perk_hb_custom_2）
@@ -374,6 +401,59 @@ check(math.abs(observed_fc[w_host].round_delay - 0.2) < 1e-4 and observed_fc[w_h
 last_dmg_data = nil
 HealthComponent:command_master(enemy2, { state = health_master[enemy2] }, "do_damage", { attacker_unit = host_unit, damage = 50 })
 check(last_dmg_data and last_dmg_data.ignore_armor == nil, "离开阵地 >30m 后不再注入反重甲")
+
+-- 6.8 回归检查：毒枪销毁后遗留 DoT 不崩溃 + 联机跨端 kill_heal_pct + glass_down 走原版 set_hitpoints
+do
+	-- A) 模拟毒枪已销毁（_alive=false），而玩家角色仍存在，敌人持续毒跳伤触发 resolve_attacker_owner
+	local dead_chem = { _alive = false, settings_path = "equipment/wep_chemthrower_01" }
+	active_params.hb_cperks = "1~7~%E5%97%9C%E8%A1%80%E6%88%90%E6%80%A7~~hp_mult:2,kill_heal_pct:20,low_hp_berserk:60,drawback_flag:glass_down"
+		.. "|2~5~%E5%B9%BD%E7%81%B5~~kill_heal_pct:20"
+	now_t = now_t + 1.0
+	HellBoxBus.tick(0.1)
+	local enemy3 = { _alive = true, _is_enemy = true, _name = "commander" }
+	health_master[enemy3] = { max_hitpoints = 1600, hitpoints_real = 1000, hitpoints = 1000, constitution = 0, is_dead = false }
+	local ok_d1 = pcall(HellBoxBus.damage_mult, fake_state, enemy3, { attacker_unit = dead_chem, owner_unit = host_unit, armorignore = true, ignore_authoritative = true }, "health")
+	local ok_d2 = pcall(HealthComponent.command_master, HealthComponent, enemy3, { state = health_master[enemy3] }, "do_damage", { attacker_unit = dead_chem, owner_unit = host_unit, damage = 40, armorignore = true, ignore_authoritative = true })
+	check(ok_d1 and ok_d2 and dead_get_data_hits == 0, "已销毁毒枪遗留 DoT 绝不触发死 Unit.get_data（防 C++ 闪退）")
+	check(Unit.get_data(dead_chem, "settings_path") == nil and Unit.has_data(dead_chem, "settings_path") == false, "HellBoxBus 全局护盾安全拦截死 Unit.get_data / Unit.has_data")
+
+	-- B) 联机跨端击杀回血：客机角色为远端 slave（无 master health），击杀房主权威敌军时走 rpc_heal_request
+	local saved_guest_master = fake_state.entity_manager.component_name_to_contexts.health.master[guest_unit]
+	local saved_guest_hm = health_master[guest_unit]
+	fake_state.entity_manager.component_name_to_contexts.health.master[guest_unit] = nil
+	health_master[guest_unit] = nil
+	fake_state.entity_manager.component_name_to_contexts.health.slave[guest_unit] = {
+		state = { max_hitpoints = 200, hitpoints = 80, constitution = -100, is_dead = false, is_downed = false }
+	}
+	rpc_heals = {}
+	local enemy4 = { _alive = true, _is_enemy = true, _name = "warrior" }
+	health_master[enemy4] = { max_hitpoints = 100, hitpoints_real = 50, hitpoints = 50, constitution = 0, is_dead = false }
+	now_t = now_t + 1.0
+	HealthComponent:command_master(enemy4, { state = health_master[enemy4] }, "do_damage", { attacker_unit = guest_unit, owner_unit = guest_unit, damage = 100 })
+	check(#rpc_heals == 1 and rpc_heals[1].peer == "guest_peer" and rpc_heals[1].unit == guest_unit and rpc_heals[1].amount == 40,
+		"联机跨端 kill_heal_pct 通过 rpc_heal_request 给远端权威客机回血 (+40)")
+	fake_state.entity_manager.component_name_to_contexts.health.slave[guest_unit] = nil
+	fake_state.entity_manager.component_name_to_contexts.health.master[guest_unit] = saved_guest_master
+	health_master[guest_unit] = saved_guest_hm
+
+	-- C) glass_down 走原版 queue_command_master("set_hitpoints")，过滤已销毁 attacker_unit 且仅触发一次
+	queued_set_hp = {}
+	health_master[host_unit].hitpoints_real = -11
+	health_master[host_unit].hitpoints = -11
+	health_master[host_unit].last_damage_owner_unit = enemy3
+	health_master[host_unit].last_damage_attacker_unit = dead_chem
+	now_t = now_t + 1.0
+	HellBoxBus.tick(0.1)
+	HellBoxBus.tick(0.1)
+	check(#queued_set_hp == 1 and type(queued_set_hp[1].val) == "table"
+		and queued_set_hp[1].val.new_hitpoints == -101
+		and queued_set_hp[1].val.owner_unit == enemy3
+		and queued_set_hp[1].val.attacker_unit == nil,
+		"glass_down 走原版 set_hitpoints 触发死亡统计，过滤已销毁 attacker 且不重复派发")
+	health_master[host_unit].hitpoints_real = 100
+	health_master[host_unit].hitpoints = 100
+	HellBoxBus.tick(0.1)
+end
 
 -- 7. 普通房间门禁 / 关掉还原检查
 active_params.hb_cperks = ""

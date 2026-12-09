@@ -8,6 +8,7 @@ r"""把 mod/src 里改过的 Lua 编译后替换进脚本 bundle，生成新的 
 """
 import functools
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -41,6 +42,9 @@ OUT = os.path.join(HERE, "out", BUNDLE_NAME)
 # 2026-11-20 HD1-036（用户定：和 Obsidian 能同时装）：装进游戏的不再是整份 OUT，而是 OUT 和原版比出来的补丁
 #   （只含改过的脚本），放成 contents\9e13b2414b41b842.patch_N，游戏原文件保持原版。见 patch_files.py。
 OUT_PATCH = OUT + ".patch"
+# 2026-12-09：上次编译所用源码与配置的内容指纹（SHA256），替代 mtime 比较，
+# 避免 GitHub Actions（UTC）打出的 ZIP 在东八区解压后源码 mtime 比本地旧产物早 8 小时导致跳过重编。
+OUT_STAMP = OUT + ".stamp"
 # 所有 HellBox（自用版、发行版、不同文件夹的测试版）共用的原版备份（2026-11-14）：
 # 各自文件夹里的备份别的 HellBox 看不到，换一份 HellBox 就「无法识别」；放这里大家都找得到。只放核对过是原版的文件。
 _LOCAL_LUAJIT = os.path.join(HERE, "..", "tools", "luajit-2.0", "src", "luajit.exe")
@@ -139,6 +143,7 @@ PATCHES = {
         "src/hellbox_custom_perks.lua",  # 话题 C：自定义天赋执行引擎（28 条词条积木按人独立生效）与平台武器改造层
         "src/map_preview.lua",  # 2026-11-14：HellBox 训练模式的地图小方块图（按地图编号生成方块布局写到文件）
         "src/cursor_color.lua",  # 2026-11-03：瞄准指针 mod 的脚本部分（飘回角色的小十字换色，设置在 cursor_settings.json）
+        "src/hellbox_music.lua",  # 2026-12-09：「音乐」页状态回报（独存《雨爱》与机动车车载音乐，music-state.txt）
     ],
 }
 
@@ -1079,6 +1084,7 @@ def build():
     write(OUT_PATCH, patch_files.diff_patch(base, data))
     with open(OUT_BASE, "w", encoding="utf-8", newline="\n") as f:
         f.write(f"{st['bundle']} {st['sha']}\n")
+    _write_stamp()
     print(T('已生成 {0}（原始数据 {1} -> {2} 字节{3}）', OUT, size, len(new_raw), '，含分屏模块' if camera_enabled() else ''))
     return OUT
 
@@ -1199,29 +1205,117 @@ def status():
     return "on"
 
 
-def code_is_stale():
-    """编好的脚本比 MOD 代码旧（新版 HellBox 盖在旧文件夹上、还没重新装过）。不看设置文件。"""
-    if not os.path.exists(OUT):
-        return False
-    t = os.path.getmtime(OUT)
-    srcs = [s for paths in patches().values() for s in source_files(paths)] + EIGHT_FILES
-    srcs.append(os.path.join(HERE, "better_icons.py"))
+_STAMP_VERSION = 1
+_FILE_SHA_CACHE = {}
+
+
+def _file_sha256(path):
+    """计算文件 SHA256，按 (path, size, mtime_ns) 做进程内缓存，轮询时零重复读盘。"""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    key = os.path.normcase(os.path.abspath(path))
+    sig = (st.st_size, st.st_mtime_ns)
+    hit = _FILE_SHA_CACHE.get(key)
+    if hit is not None and hit[0] == sig:
+        return hit[1]
+    try:
+        h = hashlib.sha256()
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(65536), b""):
+                h.update(chunk)
+        digest = h.hexdigest()
+    except OSError:
+        return None
+    _FILE_SHA_CACHE[key] = (sig, digest)
+    return digest
+
+
+def _code_source_paths():
+    """参与核心脚本编译的全部代码文件（不含指针颜色等可热改的用户设置文件）。"""
+    srcs = [s for paths in patches().values() for s in source_files(paths)]
+    srcs += [
+        os.path.abspath(__file__),
+        os.path.join(HERE, "better_icons.py"),
+        hellbox_options.__file__,
+        hellbox_hop.__file__,
+        hellbox_perf.__file__,
+    ] + list(EIGHT_FILES)
     # 2026-11-19：分屏换了新的（作者新版 / 我们改镜头；2026-11-21 起看 runtime.luac 和 camera_stack.py）也算旧版，否则一直显示已装好、游戏里还是旧分屏
     if camera_enabled():
         srcs += [CAMERA_LUAC, camera_stack.__file__]
-    return any(os.path.isfile(s) and os.path.getmtime(s) > t for s in srcs)
+    return srcs
+
+
+def _hash_paths(h, paths):
+    seen = set()
+    for p in paths:
+        if not p:
+            continue
+        ap = os.path.abspath(p)
+        k = os.path.normcase(ap)
+        if k in seen:
+            continue
+        seen.add(k)
+        digest = _file_sha256(ap)
+        try:
+            label = os.path.relpath(ap, HERE).replace("\\", "/").lower()
+        except ValueError:
+            label = k
+        h.update(f"{label}={digest or 'MISSING'}\n".encode("utf-8"))
+
+
+def _code_fingerprint():
+    h = hashlib.sha256()
+    h.update(f"v={_STAMP_VERSION}\npublic={int(is_public())}\ncamera={int(camera_enabled())}\n".encode("utf-8"))
+    for res, plist in sorted(patches().items()):
+        h.update(f"patch:{res}={'|'.join(plist)}\n".encode("utf-8"))
+    _hash_paths(h, _code_source_paths())
+    return h.hexdigest()
+
+
+def _full_fingerprint(code_fp=None):
+    h = hashlib.sha256()
+    h.update(f"code={code_fp or _code_fingerprint()}\n".encode("utf-8"))
+    _hash_paths(h, config_paths())
+    return h.hexdigest()
+
+
+def _read_stamp():
+    try:
+        with open(OUT_STAMP, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _write_stamp():
+    code_fp = _code_fingerprint()
+    full_fp = _full_fingerprint(code_fp)
+    payload = json.dumps({"v": _STAMP_VERSION, "code": code_fp, "full": full_fp}, indent=2) + "\n"
+    safe_write.write_text(OUT_STAMP, payload)
+
+
+def code_is_stale():
+    """编好的脚本比 MOD 代码旧（新版 HellBox 盖在旧文件夹上、还没重新装过）。不看设置文件。
+    2026-12-09：改按内容指纹（OUT_STAMP）比对，避免 UTC 打包 ZIP 解压后源码 mtime 早于本地旧产物而漏判。"""
+    if not os.path.exists(OUT):
+        return False
+    stamp = _read_stamp()
+    if not stamp or stamp.get("v") != _STAMP_VERSION:
+        return True
+    return stamp.get("code") != _code_fingerprint()
 
 
 def out_is_stale():
     if not os.path.exists(OUT) or not os.path.exists(OUT_PATCH) or not base_matches():
         return True
-    t = os.path.getmtime(OUT)
-    srcs = [s for paths in patches().values() for s in source_files(paths)] + [os.path.abspath(__file__)] + EIGHT_FILES
-    srcs.append(os.path.join(HERE, "better_icons.py"))
-    if camera_enabled():
-        srcs += [CAMERA_LUAC, camera_stack.__file__]
-    srcs += config_paths()
-    return any(os.path.getmtime(s) > t for s in srcs)
+    stamp = _read_stamp()
+    if not stamp or stamp.get("v") != _STAMP_VERSION:
+        return True
+    return stamp.get("full") != _full_fingerprint()
 
 
 # 2026-11-19 发行抢先版（用户定）：第一次开核心时弹窗选要不要备份 45 个原版地图包（约 1.3GB）。

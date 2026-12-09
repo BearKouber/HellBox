@@ -113,7 +113,7 @@ do
 	end
 
 	local function unit_path_of(unit)
-		if not unit then
+		if not unit or not Unit.alive(unit) then
 			return ""
 		end
 

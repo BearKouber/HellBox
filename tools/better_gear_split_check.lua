@@ -1271,6 +1271,10 @@ do
 	local smg2 = { unit_path = "equipment/wep_submachinegun_02", weapon_info = { power = 60, power_crit = 70, magazines = 6, magazines_max = 12, range = 13, reload_duration = 2.0, reload_duration_fast = 1.0, move_speed_reload = 1 } }
 	local smg3 = { unit_path = "equipment/wep_submachinegun_03", weapon_info = { power = 70, power_crit = 80, range = 13, reload_duration = 2.0, reload_duration_fast = 1.0, move_speed_reload = 1, attributes = { armorpiercing = true } } }
 	local camper = { unit_path = "equipment/wep_marksmanrifle_01", weapon_info = { power = 200, power_crit = 300, range = 30 } }
+	local mg94 = {
+		unit_path = "equipment/wep_mg_01",
+		weapon_info = { magazine_capacity = 150, reload_duration = 5.0, reload_duration_fast = 5.0, attributes = { armorpiercing = false } },
+	}
 	local orb = { unit_path = "gameobjects/orbital_strike", explosive_info = { center_power = 400, blast_power = 200 }, homing_info = { untargetable_units = { "tank" } } }
 	local hd_char = { unit_path = "characters/helldiver", character_info = { move_speed_sprint_max = 7, move_speed_sprint_min = 5 } }
 
@@ -1281,6 +1285,7 @@ do
 		["equipment/wep_submachinegun_02"] = smg2,
 		["equipment/wep_submachinegun_03"] = smg3,
 		["equipment/wep_marksmanrifle_01"] = camper,
+		["equipment/wep_mg_01"] = mg94,
 		["gameobjects/orbital_strike"] = orb,
 		["characters/helldiver"] = hd_char,
 	}) do
@@ -1334,6 +1339,11 @@ do
 		"7A: SMG ranges tuned to 15/15/16m")
 	check(camper.weapon_info.power == 325 and camper.weapon_info.power_crit == 900,
 		"7A: Camper tuned to 325 base / 900 crit")
+	check(mg94.weapon_info.magazine_capacity == 200
+		and approx(mg94.weapon_info.reload_duration, 2.5)
+		and approx(mg94.weapon_info.reload_duration_fast, 2.5)
+		and mg94.weapon_info.attributes.armorpiercing == true,
+		"7A: MG-94 tuned to cap +50 (150->200), reload 2.5s + armorpiercing")
 	check(orb.explosive_info.center_power == 2000 and orb.explosive_info.blast_power == 1000 and orb.explosive_info.ignore_armor == true,
 		"7A: Orbital Laser scaled x5 (400->2000 / 200->1000)")
 
@@ -1501,8 +1511,9 @@ do
 	check(sg02.weapon_info.power == 80 and sg02.weapon_info.power_crit == 80 and sg02.weapon_info.attributes.armorpiercing == false
 		and sg03.weapon_info.reload_duration == 1.5 and sg03.weapon_info.move_speed_reload == 1
 		and smg1.weapon_info.range == 13 and smg2.weapon_info.range == 13 and smg3.weapon_info.range == 13
+		and mg94.weapon_info.magazine_capacity == 150 and mg94.weapon_info.reload_duration == 5.0 and mg94.weapon_info.attributes.armorpiercing == false
 		and orb.explosive_info.center_power == 400 and orb.explosive_info.blast_power == 200,
-		"7G: disabling better_gear_balance restores 100% vanilla shotguns, SMGs, and Orbital Laser")
+		"7G: disabling better_gear_balance restores 100% vanilla shotguns, SMGs, MG-94, and Orbital Laser")
 end
 
 print(string.format("BETTER_GEAR_SPLIT_CHECK: PASS=%d FAIL=%d", pass, fail))

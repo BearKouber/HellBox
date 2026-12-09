@@ -117,7 +117,7 @@ do
 	end
 
 	local function unit_path_of(unit)
-		if not unit then
+		if not unit or not Unit.alive(unit) then
 			return ""
 		end
 
@@ -643,11 +643,12 @@ do
 		end)
 
 		-- ============ B. 支援武器 & 背包 ============
-		-- 12) MG-94 机枪：弹容量 150 -> 200（+50，MK2 250 -> 300），换弹时间 5s -> 2.5s
+		-- 12) MG-94 机枪：弹容量 150 -> 200（+50，MK2 250 -> 300），换弹时间 5s -> 2.5s，新增小穿甲（armorpiercing，护甲 -15）
 		for_unit_tables("equipment/wep_mg_01", function(t)
 			add_val(t, "weapon_info.magazine_capacity", 50, true, 1)
 			save_and_set(t, "weapon_info.reload_duration", 2.5)
 			save_and_set(t, "weapon_info.reload_duration_fast", 2.5)
+			save_and_set(t, "weapon_info.attributes.armorpiercing", true)
 		end)
 
 		-- 13) LAS-98 激光大炮：出伤速度 +25%（Hook delta_time x1.25，不改转向速度）；不附带火焰附伤
@@ -1171,13 +1172,13 @@ do
 		ic._hb_bg_gren3 = true
 	end
 
-	-- 3) 真·隐身系统（烟雾弹 + 「我很神秘」统一入口）& 手持烟雾手雷 3 秒持续时间（到期同步销毁烟雾粒子特效与隐藏区域模型）
+	-- 3) 真·隐身系统（烟雾弹 + 「我很神秘」统一入口）& 手持烟雾手雷 3 秒持续时间（到期同步停止烟雾粒子特效与隐藏区域模型）
 	local GRENADE_SMOKE_DUR = 3.0
-	local GRENADE_SMOKE_REEMIT_INTERVAL = 1.0
 	local GRENADE_SMOKE_FADE_TAIL = 1.4
+	local GRENADE_SMOKE_CLOUD_EFFECT = "effects/hb_grenade_smoke_cloud"
 	local smoke_areas = setmetatable({}, { __mode = "k" }) -- smoke_unit -> radius
 	local grenade_smoke_ttl = setmetatable({}, { __mode = "k" }) -- 手持烟雾雷生成的 smoke_unit -> { rem = 秒, stopped = bool }（兜底）
-	local grenade_smoke_vfx = {} -- { { world, effect, x, y, z, pids = {}, elapsed, next_emit, active_end, cleanup_end, stopped } }
+	local grenade_smoke_vfx = {} -- { { world, pids = {}, elapsed, active_end, cleanup_end, stopped } }
 	local recent_smoke_grenades = {} -- { x, y, t }（仅用于区分手持烟雾雷与烟雾炮击）
 
 	local function get_smoke_radius(sunit)
@@ -1315,9 +1316,9 @@ do
 		local wp = type(state) == "table" and state.world_proxy
 		local cur_world = wp and type(wp.get_world) == "function" and wp:get_world() or nil
 
-		-- 驱动手持烟雾手雷 3 秒全程浓烟视觉：
-		--   0 ~ 3.1s 有效期内按间隔分段续播 wep_handgrenade_smoke 维持浓烟不提前变淡；
-		--   3.1s 有效期满后停止续播并调用 stop_spawning_particles，让消散阶段发生在 3s 之后自然淡出（最晚 4.5s 兜底销毁）
+		-- 驱动手持烟雾手雷 3 秒持续浓烟视觉：
+		--   起爆瞬间仅播 1 次 wep_handgrenade_smoke 爆烟 + 1 次 3 秒定制持续烟云 effects/hb_grenade_smoke_cloud（不再反复炸三下）；
+		--   3.1s 有效期满后调用 stop_spawning_particles 让浓烟自然淡出，最晚 4.5s 兜底销毁粒子句柄。
 		if type(dt) == "number" and dt > 0 and #grenade_smoke_vfx > 0 then
 			for i = #grenade_smoke_vfx, 1, -1 do
 				local rec = grenade_smoke_vfx[i]
@@ -1325,21 +1326,6 @@ do
 				rec.elapsed = (rec.elapsed or 0) + dt
 
 				if cur_world and rec.world == cur_world then
-					if not rec.stopped and rec.elapsed < (rec.active_end - 0.35) and rec.elapsed >= rec.next_emit then
-						rec.next_emit = rec.next_emit + GRENADE_SMOKE_REEMIT_INTERVAL
-
-						pcall(function()
-							local ang = math.random() * math.pi * 2
-							local pos = Vector3(rec.x, rec.y, rec.z)
-							local rot = Quaternion(Vector3.up(), ang)
-							local pid = World.create_particles(cur_world, rec.effect, pos, rot)
-
-							if pid then
-								rec.pids[#rec.pids + 1] = pid
-							end
-						end)
-					end
-
 					if not rec.stopped and rec.elapsed >= rec.active_end then
 						rec.stopped = true
 
@@ -1716,18 +1702,29 @@ do
 							rot = Quaternion.look(Vector3.forward())
 						end
 
-						local pid = World.create_particles(world, arg.effect, pos, rot)
+						local pids = {}
+						local pid_burst = World.create_particles(world, arg.effect, pos, rot)
 
-						if pid then
+						if pid_burst then
+							pids[#pids + 1] = pid_burst
+						end
+
+						-- 叠加 1 次 3 秒持续浓烟云团（与原版烟雾区同源，仅缩短寿命为 3s，彻底避免重复引爆）
+						local app = rawget(_G, "Application")
+						local can_cloud = (type(app) == "table" and type(app.can_get) == "function"
+							and select(2, pcall(app.can_get, "particles", GRENADE_SMOKE_CLOUD_EFFECT)) == true)
+						if can_cloud then
+							local ok_c, pid_cloud = pcall(World.create_particles, world, GRENADE_SMOKE_CLOUD_EFFECT, pos, rot)
+							if ok_c and pid_cloud then
+								pids[#pids + 1] = pid_cloud
+							end
+						end
+
+						if #pids > 0 then
 							grenade_smoke_vfx[#grenade_smoke_vfx + 1] = {
 								world = world,
-								effect = arg.effect,
-								x = pos.x,
-								y = pos.y,
-								z = pos.z,
-								pids = { pid },
+								pids = pids,
 								elapsed = 0,
-								next_emit = GRENADE_SMOKE_REEMIT_INTERVAL,
 								active_end = 0.1 + GRENADE_SMOKE_DUR,
 								cleanup_end = 0.1 + GRENADE_SMOKE_DUR + GRENADE_SMOKE_FADE_TAIL,
 								stopped = false,

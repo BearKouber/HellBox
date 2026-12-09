@@ -58,7 +58,7 @@ PRESETS = {
 
 DEFAULTS = {
     "on": False,
-    "color": [60, 255, 60],
+    "color": [255, 40, 40],
     "opacity": 100,     # 30~100（%）
     "mode": "keep",     # cross = 全部用瞄准十字（没有渐变）；keep = 保留原来的光斑和过渡帧（发行版固定 keep，界面不给选）
     "outline": False,   # 黑描边（2026-11-14 用户定：默认关）

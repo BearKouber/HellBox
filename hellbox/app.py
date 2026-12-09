@@ -30,10 +30,11 @@ import alive  # noqa: E402
 import hub_telemetry  # noqa: E402
 import i18n  # noqa: E402
 import logbook  # noqa: E402
+import music_engine  # noqa: E402
 import netrec_index  # noqa: E402
 import ui  # noqa: E402
 
-VERSION = "V1.20.5"  # 2026-12-08 V1.20.5：彻底修复联机体型缩放（Unit.is_a 空指针与远端缩放/布娃娃）闪退；修复敌人光圈换色无效（v5 灰度贴图与全关键帧着色）；战绩页保留返回滚动位置并按底色区分模式/分享/玩法/多人；指针与光圈新增已应用置灰检测；开发者数据页滑条支持点击手输数值；军刀开放友伤与全无刺刀武器近战默认军刀；Tab 任务计时与自动更新优化。
+VERSION = "V1.20.6"  # 2026-12-09 V1.20.6：新增音乐页（独存音乐默认《雨爱》+ 车载音乐）；彻底修复体型缩放波及军团士兵手榴弹/敌军炸弹/炮台/机甲/地雷/空袭等非设定对象，实现潜兵与敌军严格双向目标隔离；修复存活潜兵披风动态刚体误拦截缩放并新增体型声线变调；手持烟雾雷升级为 3 秒单次爆烟平滑持续浓烟；扩展 Unit.get_data/has_data 全局存活护盾与自定义天赋/战绩防崩；支持新架构开发者全数据版自动更新。
 VERSION_NOTE = ""
 POLL_MS = 2000
 GC_INTERVAL_MS = 30000
@@ -825,10 +826,12 @@ def main():
     gc_timer.start()
     # 2026-11-25 用户定：HellBox 关了，游戏里影响平衡的东西马上按原版（心跳见 alive.py / mod/src/hellbox_alive.lua）
     alive.start()
+    music_engine.start()
     try:
         code = qapp.exec()
     finally:
         gc_timer.stop()
+        music_engine.stop()
         alive.stop()
         if app.pages and "--check-ui" not in sys.argv:
             clear_split_session()

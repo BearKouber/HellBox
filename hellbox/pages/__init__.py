@@ -10,15 +10,16 @@ from pages.display import DisplayPage
 from pages.logs import LogsPage
 from pages.mod import ModPage
 from pages.multi import MultiPage
+from pages.music import MusicPage
 from pages.names import NamesPage
 from pages.play import PlayPage
 from pages.quick import QuickPage
 from pages.results import ResultsPage
 
-PAGES = [QuickPage, PlayPage, MultiPage, ModPage, DisplayPage, CursorPage, NamesPage, CharacterPage, ResultsPage, DataPage, LogsPage, AboutPage]
+PAGES = [QuickPage, PlayPage, MultiPage, ModPage, DisplayPage, CursorPage, MusicPage, NamesPage, CharacterPage, ResultsPage, DataPage, LogsPage, AboutPage]
 NAV = [
     ("出发前", ["quick", "play", "multi"]),
-    ("常驻", ["mod", "display", "cursor"]),
+    ("常驻", ["mod", "display", "cursor", "music"]),
     ("我的", ["names", "character", "results", "data", "logs"]),
 ]
 NAV_BOTTOM = ["about"]

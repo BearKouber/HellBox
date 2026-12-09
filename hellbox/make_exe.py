@@ -78,6 +78,21 @@ def copy_public_support(target, compiler, app=None):
         for fn in os.listdir(icons_src):
             if fn.endswith(".dds"):
                 shutil.copy2(os.path.join(icons_src, fn), os.path.join(icons_dst, fn))
+    music_src = os.path.join(ROOT, "mod", "assets", "music")
+    if os.path.isdir(music_src):
+        music_dst = os.path.join(mod, "assets", "music")
+        os.makedirs(music_dst, exist_ok=True)
+        for fn in os.listdir(music_src):
+            full = os.path.join(music_src, fn)
+            if os.path.isfile(full):
+                shutil.copy2(full, os.path.join(music_dst, fn))
+    # 顶层 music/ 目录（放在 HellBox.exe 同级：music/solo 自带默认曲目，music/car 默认为空）
+    top_music_src = os.path.join(ROOT, "music")
+    top_music_dst = os.path.join(target, "music")
+    os.makedirs(os.path.join(top_music_dst, "solo"), exist_ok=True)
+    os.makedirs(os.path.join(top_music_dst, "car"), exist_ok=True)
+    if os.path.isdir(top_music_src):
+        shutil.copytree(top_music_src, top_music_dst, dirs_exist_ok=True)
     data = os.path.join(app, "ai")
     os.makedirs(data, exist_ok=True)
     for name in PUBLIC_DATA:

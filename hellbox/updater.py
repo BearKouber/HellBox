@@ -6,7 +6,8 @@
   → 写一个 PowerShell 小脚本，HellBox 退出后把新文件盖到程序目录（只覆盖包里有的文件：
   设置、mod/backup 原版备份、mod/out 都不在包里，原样保留）→ 重新打开 HellBox。
 - 结果写进 %APPDATA%/Arrowhead/Helldivers/hellbox/update-result.txt，下次打开时告诉玩家成没成。
-- 只有打包好的 HellBox.exe 能自动更新；源码运行、全数据版不自动更新（全数据版的私有文件会被公开版盖掉）。
+- 只有打包好的 HellBox.exe 能自动更新（含带 private/ 叠加目录的新架构开发者全数据版：
+  只覆写公开程序主体，自动保留 mod/dev_build、mod/data_full 与 private/）；源码运行和缺少 private/ 的老全数据版不自动更新。
 """
 import hashlib
 import json
@@ -232,12 +233,31 @@ def unpack(zip_path):
     raise UpdateError(tr("安装包里没找到 HellBox.exe。"))
 
 
+def _has_private_overlay(app_dir):
+    """新架构开发者全数据版：私有文件隔离在 app_dir/private/ 下，公开包覆写不会破坏它。"""
+    pdir = os.path.join(app_dir, "private")
+    if not os.path.isdir(pdir):
+        return False
+    for rel in (
+        ("ai", "strat_fields.json"),
+        ("hellbox", "pages", "strat_editor.py"),
+        ("mod", "src", "strat_params.lua"),
+    ):
+        if os.path.isfile(os.path.join(pdir, *rel)):
+            return True
+    return False
+
+
 def can_self_update(app_dir):
     """能不能自动更新；不能时返回原因。"""
     if not getattr(sys, "frozen", False):
         return tr("现在是源码运行，不能自动更新。")
-    if os.path.isfile(os.path.join(app_dir, "mod", "data_full")):
-        return tr("全数据版不自动更新（会被公开版覆盖），请手动换新版。")
+    is_full = (
+        os.path.isfile(os.path.join(app_dir, "mod", "data_full"))
+        or os.path.isfile(os.path.join(app_dir, "mod", "dev_build"))
+    )
+    if is_full and not _has_private_overlay(app_dir):
+        return tr("旧版全数据版没有 private 叠加目录（会被公开版覆盖），请手动换新版。")
     probe = os.path.join(app_dir, ".hellbox-write-test")
     try:
         with open(probe, "w") as f:
@@ -264,11 +284,15 @@ try { Wait-Process -Id @PID@ -Timeout 60 -ErrorAction SilentlyContinue } catch {
 Start-Sleep -Milliseconds 800
 $ok = $false
 for ($i = 0; $i -lt 5 -and -not $ok; $i++) {
-    robocopy $src $dst /E /R:3 /W:1 /NP /NFL /NDL /LOG:$log | Out-Null
+    robocopy $src $dst /E /XD private /XF dev_build data_full /R:3 /W:1 /NP /NFL /NDL /LOG:$log | Out-Null
     $ok = $LASTEXITCODE -lt 8
     if (-not $ok) { Start-Sleep -Seconds 2 }
 }
 if ($ok) {
+    $stamp = Join-Path $dst 'mod\out\9e13b2414b41b842.stamp'
+    if (Test-Path -LiteralPath $stamp) {
+        Remove-Item -LiteralPath $stamp -Force -ErrorAction SilentlyContinue
+    }
     [IO.File]::WriteAllText($result, "ok`n$version`n", (New-Object Text.UTF8Encoding $false))
 } else {
     [IO.File]::WriteAllText($result, "fail`n$version`nrobocopy $LASTEXITCODE`n", (New-Object Text.UTF8Encoding $false))

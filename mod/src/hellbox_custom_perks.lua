@@ -191,26 +191,41 @@ do
 			return def.affixes, pk
 		end
 
-		-- 安全回血工具（走 set_protected，倒地/死亡绝不拉血）
+		-- 安全回血工具（本机走 set_protected，远端权威角色走原版 rpc_heal_request，倒地/死亡绝不拉血）
 		local function safe_heal_unit(state, u, amount)
-			if not u or type(amount) ~= "number" or amount <= 0 then return false end
+			if not u or not C.unit_alive(u) or type(amount) ~= "number" or amount <= 0 then return false end
 			if C.is_unit_downed(state, u) or C.is_unit_dead(state, u) then return false end
-			local m_hs = C.health_master_state(state, u)
-			if type(m_hs) ~= "table" then return false end
-			local cur = tonumber(m_hs.hitpoints_real) or tonumber(m_hs.hitpoints)
-			local mx = tonumber(m_hs.max_hitpoints) or 100
-			if not cur or cur <= 0 or cur >= mx - 0.5 then return false end
-			local new_hp = math.min(mx, cur + amount)
 			local em = type(state) == "table" and state.entity_manager or nil
 			local hcomp = type(em) == "table" and type(em.components) == "table" and em.components.health or nil
-			if type(hcomp) == "table" and type(hcomp.set_protected) == "function" then
-				pcall(hcomp.set_protected, hcomp, m_hs, "hitpoints_real", new_hp)
-			else
-				m_hs.hitpoints_real = new_hp
+			local m_hs = C.health_master_state(state, u)
+			if type(m_hs) == "table" then
+				local cur = tonumber(m_hs.hitpoints_real) or tonumber(m_hs.hitpoints)
+				local mx = tonumber(m_hs.max_hitpoints) or 100
+				if not cur or cur <= 0 or cur >= mx - 0.5 then return false end
+				local new_hp = math.min(mx, cur + amount)
+				if type(hcomp) == "table" and type(hcomp.set_protected) == "function" then
+					pcall(hcomp.set_protected, hcomp, m_hs, "hitpoints_real", new_hp)
+				else
+					m_hs.hitpoints_real = new_hp
+				end
+				m_hs.hitpoints = math.ceil(new_hp)
+				m_hs.dirty = true
+				return true
 			end
-			m_hs.hitpoints = math.ceil(new_hp)
-			m_hs.dirty = true
-			return true
+			-- 联机跨端兜底：敌军权威端在队友机器上、攻击者角色是远端 slave 时，通过原版 rpc_heal_request 给角色权威端增量回血
+			local cur, mx, dead, downed = C.get_hp_numbers(state, u)
+			if dead or downed or not cur or cur <= 0 or not mx or cur >= mx - 0.5 then return false end
+			local ea = rawget(_G, "EntityAux")
+			if type(hcomp) == "table" and type(hcomp.trigger_rpc_event_to) == "function"
+				and type(ea) == "table" and type(ea.owner) == "function" then
+				local ok_o, owner_peer = pcall(ea.owner, u)
+				if ok_o and owner_peer ~= nil then
+					local heal_int = clamp(math.floor(amount + 0.5), 1, 30000)
+					local ok_r = pcall(hcomp.trigger_rpc_event_to, hcomp, owner_peer, "rpc_heal_request", u, heal_int)
+					return ok_r == true
+				end
+			end
+			return false
 		end
 
 		-- 解析伤害来源的真实潜兵拥有者 + 伤害分类（weapon / melee / red_strat / green_strat）
@@ -218,21 +233,22 @@ do
 			if type(data) ~= "table" then return nil, nil end
 			local atk = data.attacker_unit or data.owner_unit or data.unit
 			if not atk then return nil, nil end
+			local atk_alive = C.unit_alive(atk)
 
 			-- 1) 直接是玩家单位（如近战 / 自身）
-			if C.is_player(atk) then
+			if atk_alive and C.is_player(atk) then
 				local kind = (data.damage_type == "melee" or data.is_melee == true) and "melee" or "weapon"
 				return atk, kind
 			end
 
-			-- 2) 优先从组件状态查 owner_unit / attacker_unit
+			-- 2) 优先从组件状态查 owner_unit / attacker_unit（仅在 atk 仍存活时查，防止已销毁的毒枪/投掷物遗留 DoT 读死指针）
 			local owner = nil
 			local kind = "weapon"
 			local ea = rawget(_G, "EntityAux")
-			if type(ea) == "table" and type(ea.state) == "function" then
+			if atk_alive and type(ea) == "table" and type(ea.state) == "function" then
 				for _, comp in ipairs({ "weapon", "firearm", "beamweapon", "arcweapon", "flameweapon", "launcher", "melee" }) do
 					local ok, ws = pcall(ea.state, atk, comp)
-					if ok and type(ws) == "table" and ws.owner_unit and C.is_player(ws.owner_unit) then
+					if ok and type(ws) == "table" and ws.owner_unit and C.unit_alive(ws.owner_unit) and C.is_player(ws.owner_unit) then
 						owner = ws.owner_unit
 						kind = (comp == "melee" or data.damage_type == "melee") and "melee" or "weapon"
 						break
@@ -243,7 +259,7 @@ do
 						local ok, st = pcall(ea.state, atk, comp)
 						if ok and type(st) == "table" then
 							local o = st.owner_unit or st.attacker_unit
-							if o and C.is_player(o) then
+							if o and C.unit_alive(o) and C.is_player(o) then
 								owner = o
 								if comp == "turret" or comp == "tesla" or comp == "mine" then
 									kind = "green_strat"
@@ -263,11 +279,12 @@ do
 				end
 			end
 
-			-- 3) 兜底：若 data.owner_unit 直接是玩家，按单位设置路径分辨红/绿战备
-			if not owner and data.owner_unit and C.is_player(data.owner_unit) then
+			-- 3) 兜底：若 data.owner_unit 直接是玩家，按单位设置路径分辨红/绿战备（严禁对已销毁 atk 调用 C++ Unit.get_data）
+			if not owner and data.owner_unit and C.unit_alive(data.owner_unit) and C.is_player(data.owner_unit) then
 				owner = data.owner_unit
 				local U = rawget(_G, "Unit")
-				local sp = (type(U) == "table" and type(U.get_data) == "function") and select(2, pcall(U.get_data, atk, "settings_path")) or ""
+				local sp = (atk_alive and type(U) == "table" and type(U.get_data) == "function")
+					and select(2, pcall(U.get_data, atk, "settings_path")) or ""
 				if type(sp) == "string" then
 					if sp:find("turret") or sp:find("tesla") or sp:find("mine") then
 						kind = "green_strat"
@@ -278,7 +295,7 @@ do
 			end
 
 			-- 严判阵营：绝不把敌军单位误认为玩家炮台/武器
-			if owner and C.is_enemy(atk) then
+			if owner and atk_alive and C.is_enemy(atk) then
 				return nil, nil
 			end
 			return owner, kind
@@ -884,6 +901,7 @@ do
 
 			-- 3.8 按持枪人独立射速 / 散布 / 弹匣容量 / 实弹穿透（FirearmComponent + LauncherComponent，不污染共享表）
 			local function weapon_short_key(wu)
+				if not wu or not C.unit_alive(wu) then return "" end
 				local U = rawget(_G, "Unit")
 				if type(U) == "table" and type(U.get_data) == "function" then
 					local ok, sp = pcall(U.get_data, wu, "settings_path")
@@ -1162,16 +1180,33 @@ do
 					-- 5.3 倒地流血速度倍率 & 倒地即阵亡（glass_down）
 					if type(m_hs) == "table" and C.is_unit_downed(state, u) and not C.is_unit_dead(state, u) and type(aff) == "table" then
 						if aff.drawback_flag == "glass_down" then
-							local cons = tonumber(m_hs.constitution) or -100
-							local em = state.entity_manager
-							local hcomp = type(em) == "table" and type(em.components) == "table" and em.components.health or nil
-							if type(hcomp) == "table" and type(hcomp.set_protected) == "function" then
-								pcall(hcomp.set_protected, hcomp, m_hs, "hitpoints_real", cons - 1)
-							else
-								m_hs.hitpoints_real = cons - 1
+							if not m_hs._hb_cp_glass_sent then
+								m_hs._hb_cp_glass_sent = true
+								local cons = tonumber(m_hs.constitution) or -100
+								local last_own = (m_hs.last_damage_owner_unit and C.unit_alive(m_hs.last_damage_owner_unit)) and m_hs.last_damage_owner_unit or nil
+								local last_atk = (m_hs.last_damage_attacker_unit and C.unit_alive(m_hs.last_damage_attacker_unit)) and m_hs.last_damage_attacker_unit or nil
+								-- 优先走原版 HealthComponent.command_master("set_hitpoints")，完整触发 update_stats 与 on_killed 事件
+								local queued = false
+								if type(ea) == "table" and type(ea.queue_command_master) == "function" then
+									local ok_q = pcall(ea.queue_command_master, u, "health", "set_hitpoints", {
+										new_hitpoints = cons - 1,
+										owner_unit = last_own,
+										attacker_unit = last_atk,
+									})
+									queued = (ok_q == true)
+								end
+								if not queued then
+									local em = state.entity_manager
+									local hcomp = type(em) == "table" and type(em.components) == "table" and em.components.health or nil
+									if type(hcomp) == "table" and type(hcomp.set_protected) == "function" then
+										pcall(hcomp.set_protected, hcomp, m_hs, "hitpoints_real", cons - 1)
+									else
+										m_hs.hitpoints_real = cons - 1
+									end
+									m_hs.hitpoints = math.floor(cons - 1)
+									m_hs.dirty = true
+								end
 							end
-							m_hs.hitpoints = math.floor(cons - 1)
-							m_hs.dirty = true
 						elseif type(aff.bleedout_mult) == "number" and math.abs(aff.bleedout_mult - 1.0) > 1e-4 then
 							local bm = clamp(aff.bleedout_mult, 0.25, 3.0)
 							if m_hs._hb_cp_bleed_orig == nil then
@@ -1179,9 +1214,12 @@ do
 							end
 							m_hs.constitution_decay = math.max(0.5, m_hs._hb_cp_bleed_orig * bm)
 						end
-					elseif type(m_hs) == "table" and m_hs._hb_cp_bleed_orig ~= nil then
-						m_hs.constitution_decay = m_hs._hb_cp_bleed_orig
-						m_hs._hb_cp_bleed_orig = nil
+					elseif type(m_hs) == "table" then
+						m_hs._hb_cp_glass_sent = nil
+						if m_hs._hb_cp_bleed_orig ~= nil then
+							m_hs.constitution_decay = m_hs._hb_cp_bleed_orig
+							m_hs._hb_cp_bleed_orig = nil
+						end
 					end
 
 					-- 5.4 按人独立战备冷却倍率（InventoryComponent.stratagem_cooldown_multiplier）

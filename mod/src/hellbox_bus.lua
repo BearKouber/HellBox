@@ -6,19 +6,41 @@ do
 	local B = HellBoxBus or {}
 	HellBoxBus = B
 
-	-- 全局引擎护盾：helldivers.exe+0x12005e (Unit.is_a) 对已销毁/非存活 Unit 会直接解引用 NULL+0x28 引发 C++ 闪退（pcall 无法捕获）
+	-- 全局引擎护盾：Stingray C++ 的 Unit.is_a / Unit.get_data / Unit.has_data 对已销毁/非存活 Unit 会直接解引用 NULL 引发 C++ 闪退（pcall 无法捕获）
 	pcall(function()
 		local U = rawget(_G, "Unit")
-		if type(U) == "table" and type(U.is_a) == "function" and type(U.alive) == "function" and not rawget(U, "_hb_safe_is_a") then
-			local orig_is_a = U.is_a
+		if type(U) == "table" and type(U.alive) == "function" then
 			local u_alive = U.alive
-			U.is_a = function(u, name)
-				if not u or not u_alive(u) then
-					return false
+			if type(U.is_a) == "function" and not rawget(U, "_hb_safe_is_a") then
+				local orig_is_a = U.is_a
+				U.is_a = function(u, name)
+					if not u or not u_alive(u) then
+						return false
+					end
+					return orig_is_a(u, name)
 				end
-				return orig_is_a(u, name)
+				U._hb_safe_is_a = true
 			end
-			U._hb_safe_is_a = true
+			if type(U.get_data) == "function" and not rawget(U, "_hb_safe_get_data") then
+				local orig_get_data = U.get_data
+				U.get_data = function(u, ...)
+					if not u or not u_alive(u) then
+						return nil
+					end
+					return orig_get_data(u, ...)
+				end
+				U._hb_safe_get_data = true
+			end
+			if type(U.has_data) == "function" and not rawget(U, "_hb_safe_has_data") then
+				local orig_has_data = U.has_data
+				U.has_data = function(u, ...)
+					if not u or not u_alive(u) then
+						return false
+					end
+					return orig_has_data(u, ...)
+				end
+				U._hb_safe_has_data = true
+			end
 		end
 	end)
 
@@ -131,7 +153,7 @@ do
 	end
 
 	local function is_boss_unit(u)
-		if not u then return false end
+		if not u or not unit_alive(u) then return false end
 		local U = rawget(_G, "Unit")
 		if type(U) == "table" and type(U.get_data) == "function" then
 			local ok_d, sp = pcall(U.get_data, u, "settings_path")

@@ -22,7 +22,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def repo_files():
-    r = subprocess.run(["git", "-C", ROOT, "ls-files", "-co", "--exclude-standard", "--", "hellbox", "mod", "ai"],
+    r = subprocess.run(["git", "-C", ROOT, "-c", "core.quotepath=false", "ls-files", "-co", "--exclude-standard", "--", "hellbox", "mod", "ai", "music"],
                        capture_output=True, text=True, encoding="utf-8", check=True)
     return [f for f in r.stdout.splitlines()
             if f and not f.startswith(("mod/out/", "mod/backup/")) and os.path.isfile(os.path.join(ROOT, f))]

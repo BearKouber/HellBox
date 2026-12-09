@@ -614,13 +614,15 @@ do
         if (tonumber(st.hitpoints_real) or 1) > (tonumber(st.constitution) or 0) then return end
         local owner_u = killer_info.owner_unit
         if not owner_u then return end
-        local ea = rawget(_G, "EntityAux")
-        if type(ea) ~= "table" or type(ea.has_component) ~= "function" or type(ea.owned) ~= "function" then return end
-        if not ea.has_component(owner_u, "character") then return end
-        if ea.owned(owner_u) then return end  -- 本机玩家直接读 entry.stats，不重复记
         local rec = M.av_to_rec[owner_u]
-        if not rec then return end
-        if ea.has_component(victim_unit, "character") then
+        if not rec or rec.is_me then return end
+        local ea = rawget(_G, "EntityAux")
+        if type(ea) ~= "table" or type(ea.has_component) ~= "function" then return end
+        local U = rawget(_G, "Unit")
+        local owner_alive = (type(U) ~= "table" or type(U.alive) ~= "function") or U.alive(owner_u) == true
+        if owner_alive and type(ea.owned) == "function" and ea.owned(owner_u) then return end  -- 本机玩家直接读 entry.stats，不重复记
+        local victim_alive = victim_unit ~= nil and ((type(U) ~= "table" or type(U.alive) ~= "function") or U.alive(victim_unit) == true)
+        if victim_alive and ea.has_component(victim_unit, "character") then
             rec.teamkills = (rec.teamkills or 0) + 1
         else
             rec.kills = (rec.kills or 0) + 1
