@@ -183,3 +183,9 @@ jobs:
           } | ConvertTo-Json -Depth 4
           $latRes = Invoke-RestMethod -Method Post -Uri "https://hellbox-r2-sync.bearkouber007.workers.dev/latest" -Headers $headers -ContentType "application/json; charset=utf-8" -Body ([Text.Encoding]::UTF8.GetBytes($meta)) -TimeoutSec 60
           Write-Host "R2 latest.json OK: $($latRes.latest.download_url)"
+          try {
+            $hubRes = Invoke-RestMethod -Method Get -Uri "https://hellbox.auroraascent.cyou/api/release/latest?refresh=1" -TimeoutSec 20
+            Write-Host "Hub release cache refreshed: $($hubRes.version)"
+          } catch {
+            Write-Warning "Hub release refresh skipped: $_"
+          }
