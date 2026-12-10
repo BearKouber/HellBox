@@ -882,7 +882,7 @@ do
 			return
 		end
 
-		-- ============ 「更好的怪物平衡」敌军数值增强（生化人/光能者；三族 N12～N15 巡逻与多人敌军移速 +25% 在机制 Hook 里动态管理） ============
+		-- ============ 「更好的怪物平衡」敌军数值增强（生化人/光能者；三族 N12～N15 精锐巡逻协同在机制 Hook 里动态管理） ============
 		-- 1) 生化人·军团士兵（带盾）：投掷力气 +50%，并同步扩展投掷距离至 15m、压平抛射仰角确保飞得更远更准
 		for_unit_tables("characters/cyborg_soldier_shield/cyborg_soldier_shield", function(t)
 			enemy_mul_val(t, "enemy_info.power", 1.5)
@@ -1881,68 +1881,100 @@ do
 			return
 		end
 
-		local orig = hc.command_master
+		BG._bg_hc_pre = function(self, unit, ctx, command_name, data)
+			if type(data) ~= "table" or not unit or not Unit.alive(unit) then
+				return nil
+			end
+			local atk = data.attacker_unit or data.weapon_unit
+			local up = (atk and Unit.alive(atk)) and unit_path_of(atk) or ""
+			local replaced = false
 
-		hc.command_master = function(self, unit, ctx, command_name, data, ...)
-			if active() and command_name == "do_damage" and type(data) == "table" and unit and Unit.alive(unit) then
-				local atk = data.attacker_unit or data.weapon_unit
-				local up = (atk and Unit.alive(atk)) and unit_path_of(atk) or ""
+			-- A) 长柄镰：随热量线性增伤 1.15x -> 1.85x（0% 热量 316/633 DPS -> 100% 满热 509/1018 DPS，与短刀/镰刀形成梯度分工）
+			--    激光大炮：出伤速度 +25%（delta_time x 1.25）
+			if up:find("wep_laserrifle_01") then
+				data = shallow_copy(data)
+				replaced = true
 
-				-- A) 长柄镰：随热量线性增伤 1.15x -> 1.85x（0% 热量 316/633 DPS -> 100% 满热 509/1018 DPS，与短刀/镰刀形成梯度分工）
-				--    激光大炮：出伤速度 +25%（delta_time x 1.25）
-				if up:find("wep_laserrifle_01") then
-					data = shallow_copy(data)
-
-					local heat = 0
-
-					if atk and Unit.alive(atk) and EntityAux.has_component(atk, "beamweapon") then
-						local bst = EntityAux.state_master(atk, "beamweapon") or EntityAux.state(atk, "beamweapon")
-
-						if type(bst) == "table" and type(bst.heat) == "number" then
-							heat = math.max(0, math.min(1, bst.heat))
-						end
-					end
-
-					local mult = 1.15 + 0.7 * heat
-
-					if type(data.delta_time) == "number" and data.delta_time > 0 then
-						data.delta_time = data.delta_time * mult
-					elseif type(data.power) == "number" then
-						data.power = data.power * mult
-					end
-				elseif up:find("wep_lasercannon_01") then
-					data = shallow_copy(data)
-
-					if type(data.delta_time) == "number" and data.delta_time > 0 then
-						data.delta_time = data.delta_time * 1.25
-					elseif type(data.power) == "number" then
-						data.power = data.power * 1.25
+				local heat = 0
+				if atk and Unit.alive(atk) and EntityAux.has_component(atk, "beamweapon") then
+					local bst = EntityAux.state_master(atk, "beamweapon") or EntityAux.state(atk, "beamweapon")
+					if type(bst) == "table" and type(bst.heat) == "number" then
+						heat = math.max(0, math.min(1, bst.heat))
 					end
 				end
 
-				-- B) 电弧发射器 / 电弧霰弹枪：打拿盾军团士兵时绕过正面盾牌判定（angle_hit = math.pi 避开正面 140° 盾区）
-				if up:find("wep_arcrifle_01") or up:find("wep_arcshotgun_01") then
-					local tp = unit_path_of(unit)
-
-					if tp:find("cyborg_soldier_shield") then
-						data = shallow_copy(data)
-						data.angle_hit = math.pi
-					end
+				local mult = 1.15 + 0.7 * heat
+				if type(data.delta_time) == "number" and data.delta_time > 0 then
+					data.delta_time = data.delta_time * mult
+				elseif type(data.power) == "number" then
+					data.power = data.power * mult
 				end
+			elseif up:find("wep_lasercannon_01") then
+				data = shallow_copy(data)
+				replaced = true
 
-				local res = { orig(self, unit, ctx, command_name, data, ...) }
-
-				-- C) 命中附加状态兜底（仅对敌军单位；激光大炮不再附带火焰附伤）
-				if Unit.alive(unit) and EntityAux.has_component(unit, "enemy") then
-					if up:find("wep_arcrifle_01") or up:find("wep_bolt_action_01") then
-						add_status_safe(unit, "bullet_stun", atk, data.owner_unit)
-					end
+				if type(data.delta_time) == "number" and data.delta_time > 0 then
+					data.delta_time = data.delta_time * 1.25
+				elseif type(data.power) == "number" then
+					data.power = data.power * 1.25
 				end
-
-				return unpack(res)
 			end
 
-			return orig(self, unit, ctx, command_name, data, ...)
+			-- B) 电弧发射器 / 电弧霰弹枪：打拿盾军团士兵时绕过正面盾牌判定（angle_hit = math.pi 避开正面 140° 盾区）
+			local is_arc_rifle = up:find("wep_arcrifle_01") ~= nil
+			if is_arc_rifle or up:find("wep_arcshotgun_01") then
+				local tp = unit_path_of(unit)
+				if tp:find("cyborg_soldier_shield") then
+					if not replaced then
+						data = shallow_copy(data)
+						replaced = true
+					end
+					data.angle_hit = math.pi
+				end
+			end
+
+			local stun_tok = (is_arc_rifle or up:find("wep_bolt_action_01")) and (atk or true) or nil
+			if replaced then
+				return "data", data, stun_tok
+			end
+			if stun_tok ~= nil then
+				return nil, nil, stun_tok
+			end
+			return nil
+		end
+
+		BG._bg_hc_post = function(self, unit, ctx, command_name, data, a6, orig_cm, stun_tok, ok)
+			if not ok then return end
+			-- C) 命中附加状态兜底（仅对敌军单位；激光大炮不再附带火焰附伤）
+			if unit and Unit.alive(unit) and EntityAux.has_component(unit, "enemy") then
+				local atk = stun_tok ~= true and stun_tok or nil
+				add_status_safe(unit, "bullet_stun", atk, type(data) == "table" and data.owner_unit or nil)
+			end
+		end
+
+		local bus = rawget(_G, "HellBoxBus")
+		if type(bus) == "table" and type(bus.on_health_cmd) == "function" then
+			bus.on_health_cmd("better_gear_hit", {
+				order = 420,
+				cmds = { do_damage = true },
+				active = active,
+				pre = BG._bg_hc_pre,
+				post = BG._bg_hc_post,
+			}, hc)
+		else
+			local orig = hc.command_master
+			hc.command_master = function(self, unit, ctx, command_name, data, a6)
+				if active() and command_name == "do_damage" then
+					local act, nd, tok = BG._bg_hc_pre(self, unit, ctx, command_name, data)
+					if act == "data" then data = nd end
+					if tok ~= nil then
+						local r1, r2, r3 = orig(self, unit, ctx, command_name, data, a6)
+						BG._bg_hc_post(self, unit, ctx, command_name, data, a6, orig, tok, true)
+						return r1, r2, r3
+					end
+				end
+				return orig(self, unit, ctx, command_name, data, a6)
+			end
 		end
 		hc._hb_bg_hit = true
 	end
@@ -3341,47 +3373,99 @@ do
 		ec._hb_bg_ninja = true
 	end
 
-	-- 14) 「更好的怪物平衡」全三族 N12～N15 精锐巡逻队增强 + 复用 SpawnRulesMod/HellBoxControls 协同防卡重甲：
-	--     - 梯次编组（并行附加在原巡逻队基础上，不覆盖原巡逻内容）：
-	--         N12: 1 头目 + 0 护卫；N13: 1 头目 + 1 护卫；N14: 1 头目 + 2 护卫；N15: 1 头目 + 3 护卫
-	--         • 虫族：1 虫族指挥官 + 0～3 精英部队
-	--         • 生化人：1 巨型者 + 0～3 屠夫
-	--         • 光能者：1 幻光大师 + 0～3 光弃者
+	-- 14) 「更好的怪物平衡」全三族 N12～N15 精锐巡逻队增强（固定头目 + N15重甲 + 重甲以下全兵种等概率随机池）+ 同刷协同 + 防卡重甲：
+	--     - 梯次编组（并行附加在原巡逻队基础上，不覆盖原巡逻内容；随机池自动排除原巡逻已有兵种不重复）：
+	--         N12: 1 头目 + 1 随机非重型（+2）
+	--         N13: 1 头目 + 2 随机非重型（+3）
+	--         N14: 1 头目 + 4 随机非重型（+5）
+	--         N15: 1 头目 + 1 重甲 + 4 随机非重型（+6）
+	--         • 虫族：头目=虫族指挥官 / N15重甲=巨兽 / 随机池=除指挥官、坦克虫、巨兽外全部 7 种（侦查虫/先驱虫/追踪虫/黑暗影者/武斗虫/精英部队/刺钉虫，等概率）
+	--         • 生化人：头目=巨型者 / N15重甲=首领 / 随机池=除巨型者、首领、步兵战车外全部 9 种（初始者/畸形人/生化兵/榴弹班长/加农复合人/带盾军团/猎犬/狂暴者/屠夫，等概率）
+	--         • 光能者：头目=幻光大师 / N15重甲=光能决策者 / 随机池=决策者与幻光大师以下全部 9 种（观测者/看守者/黑曜石/学徒/三脚电械/精英步行者/光猎者/护盾光猎/光弃者，等概率）
+	--     - 编组同刷协同 & 相互掩护（解决单怪/快侦察与新增精锐脱节、巨型者原地罚站等问题）：
+	--         1) 反转 SpawnManager.get_spawn_points 射线队列并收紧采样半径至 1.0~1.15m，让整支巡逻队优先从中心与内环同点刷出；
+	--         2) 增强巡逻由房主本地持有 AI（不迁移到未装 Mod 客机），保证联机全员看到一致的紧密巡逻与掩护阵型；
+	--         3) 修复原版 CyborgHulkStateWander.update 忽略 target_patrol 导致巨型者不随巡逻队移动的缺陷；
+	--         4) 巡逻阶段全队同步起步行进、统一编队移速与共享路点，并带弹性队列牵引（领跑减速等候 / 掉队加速归队）；
+	--         5) 任意成员真实发现可见目标或拉起警报时（兼容忍者真消音与烟雾隐身），立即解限并同步全队仇恨，实现紧密相互掩护。
 	--     - 防卡重甲双保险：
-	--         1) 复用 HellBoxControls.add_spawn_layer_contrib -> SpawnRulesMod 同步抬高全局与警报上限（N12=27 / N13=30 / N14=33 / N15=36），
+	--         1) 复用 HellBoxControls.add_spawn_layer_contrib -> SpawnRulesMod 同步抬高全局与警报上限（N12=30 / N13=33 / N14=38 / N15=42），
 	--            使警报与重甲恒定享有 15～18 个净空位（高于原版 7～10），且不覆盖 K19/数据页更高上限；
 	--         2) 在 PatrolManager.spawn_patrol 内临时替换 EnemyGroupSettings[info]（零污染警报波次），
 	--            且当 EncounterManager 存在活跃/排队警报波次且场上敌军已逼近上限（>= cap - 10）时主动让路跳过巡逻刷新。
 	local PATROL_ELITE_SPEC = {
 		bugs = {
 			leader = "characters/bug_warrior/bug_warrior_commander",
-			escort = "characters/bug_warrior/bug_warrior_elite",
+			heavy = "characters/bug_tank/bug_tank_heavy",
+			pool = {
+				"characters/bug_scout/bug_scout",
+				"characters/bug_scout_jumping/bug_scout_jumping",
+				"characters/bug_stalker/bug_stalker",
+				"characters/bug_hls/bug_hls",
+				"characters/bug_warrior/bug_warrior",
+				"characters/bug_warrior/bug_warrior_elite",
+				"characters/bug_impaler/bug_impaler",
+			},
 		},
 		cyborgs = {
 			leader = "characters/cyborg_hulk/cyborg_hulk",
-			escort = "characters/cyborg_berserker/cyborg_berserker_elite",
+			heavy = "characters/cyborg_hulk_assassinate/cyborg_hulk_assassinate",
+			pool = {
+				"characters/cyborg_initiate/cyborg_initiate",
+				"characters/cyborg_initiate/cyborg_initiate_elite",
+				"characters/cyborg_soldier/cyborg_soldier",
+				"characters/cyborg_soldier_grenadelauncher/cyborg_soldier_grenadelauncher",
+				"characters/cyborg_soldier_cannon/cyborg_soldier_cannon",
+				"characters/cyborg_soldier_shield/cyborg_soldier_shield",
+				"characters/cyborg_dog/cyborg_dog_01",
+				"characters/cyborg_berserker/cyborg_berserker",
+				"characters/cyborg_berserker/cyborg_berserker_elite",
+			},
 		},
 		illuminates = {
 			leader = "characters/illuminate_illusionist/illuminate_illusionist",
-			escort = "characters/illuminate_trickster/illuminate_trickster",
+			heavy = "characters/illuminate_illusionist_assassinate/illuminate_illusionist_assassinate",
+			pool = {
+				"characters/illuminate_observer/illuminate_observer",
+				"characters/illuminate_observer/illuminate_observer_elite",
+				"characters/illuminate_observer/illuminate_observer_obsidian",
+				"characters/illuminate_apprentice/illuminate_apprentice",
+				"characters/illuminate_tripod/illuminate_tripod",
+				"characters/illuminate_tripod/illuminate_tripod_elite",
+				"characters/illuminate_hunter/illuminate_hunter",
+				"characters/illuminate_hunter/illuminate_hunter_elite",
+				"characters/illuminate_trickster/illuminate_trickster",
+			},
 		},
 	}
 
 	BG.PATROL_ELITE_SPEC = PATROL_ELITE_SPEC
 
+	local eb_patrol_cohorts = {}
+	local eb_unit_cohort = {}
+	local _coh_ux = {}
+	local _coh_uy = {}
+	local _coh_st = {}
+	local _coh_ei = {}
+	local _coh_ok = {}
+
 	local function enemy_patrol_tier(diff)
-		local d = tonumber(diff) or 0
+		local d = math.floor(tonumber(diff) or 0)
 
 		if d < 12 then
 			return nil
 		end
 
-		local escort_n = math.max(0, math.min(3, math.floor(d) - 12))
-		local extra = 1 + escort_n
-		local patrol_bonus = extra * 3
-		local want_global_cap = math.min(48, 16 + patrol_bonus + 8)
+		if d == 12 then
+			return 1, 2, 6, 30, 1, 0
+		elseif d == 13 then
+			return 2, 3, 9, 33, 1, 0
+		elseif d == 14 then
+			return 4, 5, 12, 38, 1, 0
+		end
 
-		return escort_n, extra, patrol_bonus, want_global_cap
+		-- N15+: 1 固定头目 + 1 重甲 + 4 随机非重型（+6）
+		return 4, 6, 15, 42, 1, 1
 	end
 
 	BG.patrol_tier = enemy_patrol_tier
@@ -3603,12 +3687,23 @@ do
 
 		local race = pm.mission_enemy
 		local diff = current_mission_difficulty(state, pm)
-		local _, _, patrol_bonus = enemy_patrol_tier(diff)
 		local mix_cap = tonumber(pm._hb_mix_patrol_cap) or 0
 		local want = pm._hb_eb_orig_patrol_cap
 
-		if enemy_active() and patrol_bonus and PATROL_ELITE_SPEC[race] and is_regular_mission_state(state, pm) then
-			want = pm._hb_eb_orig_patrol_cap + patrol_bonus
+		if is_regular_mission_state(state, pm) then
+			local cp, ct = type(BG._custom_patrol_for) == "function" and BG._custom_patrol_for(race, diff) or nil, nil
+
+			if cp then
+				_, ct = BG._custom_patrol_for(race, diff)
+				if ct and (ct.patrol_bonus or 0) > 0 then
+					want = pm._hb_eb_orig_patrol_cap + ct.patrol_bonus
+				end
+			elseif enemy_active() and PATROL_ELITE_SPEC[race] then
+				local _, _, patrol_bonus = enemy_patrol_tier(diff)
+				if patrol_bonus then
+					want = pm._hb_eb_orig_patrol_cap + patrol_bonus
+				end
+			end
 		end
 
 		if mix_cap > want then
@@ -3628,12 +3723,26 @@ do
 		end
 
 		C.add_spawn_layer_contrib("better_enemy_balance_cap", function(layer, state)
-			if not enemy_active() or not C.is_regular_mission(state) then
+			if not C.is_regular_mission(state) then
 				return
 			end
 
-			local diff = current_mission_difficulty(state, type(state) == "table" and state.patrol_manager or nil)
-			local _, _, _, want_cap = enemy_patrol_tier(diff)
+			local pm = type(state) == "table" and state.patrol_manager or nil
+			local diff = current_mission_difficulty(state, pm)
+			local race = type(pm) == "table" and pm.mission_enemy or nil
+			local want_cap = nil
+
+			if type(BG._custom_patrol_for) == "function" then
+				local _, ct = BG._custom_patrol_for(race, diff)
+				if type(ct) == "table" and ct.want_cap then
+					want_cap = ct.want_cap
+				end
+			end
+
+			if not want_cap and enemy_active() then
+				local _, _, _, eb_cap = enemy_patrol_tier(diff)
+				want_cap = eb_cap
+			end
 
 			if want_cap and want_cap > (tonumber(layer.cap) or 0) then
 				layer.cap = want_cap
@@ -3651,8 +3760,569 @@ do
 		end
 	end
 
+	-- 巡逻编组协同辅助：统一读取/写入 Vector3Aux 打包坐标（零额外表分配），兼顾引擎与离线单测环境
+	local function get_boxed_xy(tbl)
+		if type(tbl) ~= "table" then
+			return nil, nil
+		end
+
+		local v3a = rawget(_G, "Vector3Aux")
+
+		if type(v3a) == "table" and type(v3a.unbox) == "function" then
+			local ok, v = pcall(v3a.unbox, tbl)
+
+			if ok and v then
+				return v.x or v[1], v.y or v[2]
+			end
+		end
+
+		if type(tbl[1]) == "number" and type(tbl[2]) == "number" then
+			return tbl[1], tbl[2]
+		end
+
+		if type(tbl.x) == "number" and type(tbl.y) == "number" then
+			return tbl.x, tbl.y
+		end
+
+		return nil, nil
+	end
+
+	local function set_boxed_xy(st, field, x, y)
+		local tbl = st[field]
+
+		if type(tbl) ~= "table" then
+			tbl = { 0, 0, 0 }
+			st[field] = tbl
+		end
+
+		local v3a = rawget(_G, "Vector3Aux")
+		local v3 = rawget(_G, "Vector3")
+
+		if type(v3a) == "table" and type(v3a.box) == "function" and v3 then
+			v3a.box(tbl, v3(x, y, 0))
+		elseif tbl.x ~= nil or tbl.y ~= nil then
+			tbl.x = x
+			tbl.y = y
+			tbl.z = 0
+		else
+			tbl[1] = x
+			tbl[2] = y
+			tbl[3] = 0
+		end
+	end
+
+	local function is_ninja_recently_hit(unit)
+		local rec = ninja_sneak_rec[unit]
+
+		if type(rec) ~= "table" then
+			return false
+		end
+
+		local app = rawget(_G, "Application")
+		local now = (type(app) == "table" and type(app.time_since_launch) == "function") and app.time_since_launch() or 0
+
+		return (now - (rec.last_t or 0)) <= 4.0
+	end
+
+	local function is_target_visible_for_patrol(tgt)
+		if not tgt or not Unit or type(Unit.alive) ~= "function" or not Unit.alive(tgt) then
+			return false
+		end
+
+		local ea = rawget(_G, "EntityAux")
+
+		if type(ea) == "table" and type(ea.has_component) == "function" and ea.has_component(tgt, "enemy_target") then
+			local ets = type(ea.state) == "function" and ea.state(tgt, "enemy_target")
+
+			if type(ets) == "table" and ets.targetable == false then
+				return false
+			end
+		end
+
+		return true
+	end
+
+	local function dissolve_patrol_cohort(ci, entities)
+		local cohort = eb_patrol_cohorts[ci]
+
+		if type(cohort) ~= "table" then
+			return
+		end
+
+		local members = cohort.members
+
+		if type(members) == "table" then
+			for i = 1, #members do
+				local u = members[i]
+
+				if u ~= nil then
+					if eb_unit_cohort[u] == cohort then
+						eb_unit_cohort[u] = nil
+					end
+
+					local ctx = type(entities) == "table" and entities[u]
+					local est = type(ctx) == "table" and ctx.state
+
+					if type(est) == "table" and est._hb_cohort_speed ~= nil then
+						est._hb_cohort_speed = nil
+
+						local ei = type(ctx.settings) == "table" and ctx.settings.enemy_info
+
+						if type(ei) == "table" and not est.target_unit and est.patroling then
+							est.wanted_speed = ei.patrol_speed or (type(ei.movement_speed) == "number" and ei.movement_speed * 0.5) or est.wanted_speed
+						end
+					end
+				end
+			end
+		end
+
+		local last = #eb_patrol_cohorts
+
+		if ci ~= last then
+			eb_patrol_cohorts[ci] = eb_patrol_cohorts[last]
+		end
+
+		eb_patrol_cohorts[last] = nil
+	end
+
+	local function register_eb_patrol_cohort(patrol, group, level)
+		if type(patrol) ~= "table" or type(group) ~= "table" or type(group.members) ~= "table" then
+			return
+		end
+
+		local members = {}
+
+		for i = 1, #group.members do
+			local m = group.members[i]
+			local u = type(m) == "table" and m.unit
+
+			if u and Unit and type(Unit.alive) == "function" and Unit.alive(u) then
+				members[#members + 1] = u
+			end
+		end
+
+		if #members < 2 then
+			return
+		end
+
+		local dx, dy = get_boxed_xy(patrol.direction)
+
+		if type(dx) == "number" and type(dy) == "number" then
+			local len = math.sqrt(dx * dx + dy * dy)
+
+			if len > 1e-4 then
+				dx = dx / len
+				dy = dy / len
+			else
+				dx, dy = 1, 0
+			end
+		else
+			dx, dy = 1, 0
+		end
+
+		local cohort = {
+			patrol = patrol,
+			level = level,
+			members = members,
+			dir_x = dx,
+			dir_y = dy,
+			dest_x = nil,
+			dest_y = nil,
+			base_speed = nil,
+		}
+
+		eb_patrol_cohorts[#eb_patrol_cohorts + 1] = cohort
+
+		for i = 1, #members do
+			eb_unit_cohort[members[i]] = cohort
+		end
+	end
+
+	local function update_eb_patrol_cohorts(entities)
+		local nc = #eb_patrol_cohorts
+
+		if nc == 0 then
+			return
+		end
+
+		if not enemy_active() then
+			for ci = nc, 1, -1 do
+				dissolve_patrol_cohort(ci, entities)
+			end
+
+			return
+		end
+
+		local sc = rawget(_G, "StatusComponent")
+		local sc_has = type(sc) == "table" and type(sc.is_status_enabled) == "function" and sc.is_status_enabled or nil
+		local ea = rawget(_G, "EntityAux")
+		local qcm = type(ea) == "table" and type(ea.queue_command_master) == "function" and ea.queue_command_master or nil
+
+		for ci = nc, 1, -1 do
+			local cohort = eb_patrol_cohorts[ci]
+			local members = cohort.members
+			local alive_n = 0
+			local engage_tgt = nil
+			local alert_triggered = false
+			local any_spawning = false
+
+			-- 1) 压缩存活列表并检查是否已遇敌/警报或仍在出场硬直中
+			for i = 1, #members do
+				local u = members[i]
+				local ctx = u and entities[u]
+				local est = type(ctx) == "table" and ctx.state
+
+				if u and Unit.alive(u) and type(est) == "table"
+						and not (type(est.health_state) == "table" and est.health_state.is_dead) then
+					alive_n = alive_n + 1
+					members[alive_n] = u
+					_coh_st[alive_n] = est
+					_coh_ei[alive_n] = type(ctx.settings) == "table" and ctx.settings.enemy_info or nil
+
+					if (tonumber(est.spawn_timer) or 0) > 0 then
+						any_spawning = true
+					end
+
+					if not engage_tgt and est.target_unit and is_target_visible_for_patrol(est.target_unit)
+							and not is_ninja_recently_hit(u) then
+						engage_tgt = est.target_unit
+					end
+
+					if est.alerted == true then
+						alert_triggered = true
+
+						if not engage_tgt then
+							local cand = est.closest_player_unit or est.closest_target_unit
+
+							if cand and is_target_visible_for_patrol(cand) then
+								engage_tgt = cand
+							end
+						end
+					end
+				else
+					if u ~= nil and eb_unit_cohort[u] == cohort then
+						eb_unit_cohort[u] = nil
+					end
+				end
+			end
+
+			for i = alive_n + 1, #members do
+				members[i] = nil
+			end
+
+			if alive_n < 2 then
+				dissolve_patrol_cohort(ci, entities)
+			elseif engage_tgt or alert_triggered then
+				-- 2) 任意成员真实发现潜兵或拉警报：立刻解除巡逻控速并同步全队仇恨（相互掩护）
+				local aggro_data = engage_tgt and { unit = engage_tgt, owner_unit = engage_tgt, damage = 1 } or nil
+
+				for i = 1, alive_n do
+					local u = members[i]
+					local est = _coh_st[i]
+					local ei = _coh_ei[i]
+
+					est._hb_cohort_speed = nil
+
+					if type(ei) == "table" and not est.target_unit then
+						est.wanted_speed = ei.movement_speed or ei.patrol_speed or est.wanted_speed
+					end
+
+					if aggro_data and qcm and not est.target_unit and not is_ninja_recently_hit(u) then
+						qcm(u, "enemy", "aggro", aggro_data)
+					end
+				end
+
+				dissolve_patrol_cohort(ci, entities)
+			else
+				-- 3) 首次计算全队统一巡逻基速：取原巡逻快兵巡逻速与最慢精锐奔跑速 0.95x 的较小值，兼顾步调一致与动作自然
+				if cohort.base_speed == nil then
+					local max_ps = 0
+					local min_ms = nil
+
+					for i = 1, alive_n do
+						local ei = _coh_ei[i]
+
+						if type(ei) == "table" then
+							local ms = tonumber(ei.movement_speed)
+							local ps = tonumber(ei.patrol_speed) or (ms and ms * 0.5)
+
+							if ps and ps > max_ps then
+								max_ps = ps
+							end
+
+							if ms and (min_ms == nil or ms < min_ms) then
+								min_ms = ms
+							end
+						end
+					end
+
+					if max_ps <= 0 then
+						max_ps = 2.8
+					end
+
+					local spd = min_ms and math.min(max_ps, min_ms * 0.95) or max_ps
+
+					cohort.base_speed = math.max(1.8, spd)
+				end
+
+				if any_spawning then
+					-- 4) 同刷同步起步：等待全部成员结束出场动画再一同迈步
+					for i = 1, alive_n do
+						local est = _coh_st[i]
+
+						if (tonumber(est.spawn_timer) or 0) <= 0 then
+							est.wanted_speed = 0
+							est._hb_cohort_speed = 0
+						end
+					end
+				else
+					-- 5) 计算全队质心与共享巡逻路点，避免任意成员提前清掉 target_patrol 各自乱走
+					local cx, cy = 0, 0
+					local valid_pos = 0
+
+					for i = 1, alive_n do
+						local p = Unit.world_position(members[i], 0)
+						local px = p and (p.x or p[1])
+						local py = p and (p.y or p[2])
+
+						if type(px) == "number" and type(py) == "number" then
+							_coh_ux[i] = px
+							_coh_uy[i] = py
+							_coh_ok[i] = true
+							cx = cx + px
+							cy = cy + py
+							valid_pos = valid_pos + 1
+						else
+							_coh_ok[i] = false
+						end
+					end
+
+					if valid_pos >= 2 then
+						cx = cx / valid_pos
+						cy = cy / valid_pos
+
+						if cohort.dest_x == nil then
+							for i = 1, alive_n do
+								local tx, ty = get_boxed_xy(_coh_st[i].target_patrol)
+
+								if type(tx) == "number" and type(ty) == "number" and (tx ~= 0 or ty ~= 0) then
+									cohort.dest_x = tx
+									cohort.dest_y = ty
+									break
+								end
+							end
+
+							if cohort.dest_x == nil then
+								cohort.dest_x = cx + cohort.dir_x * 40
+								cohort.dest_y = cy + cohort.dir_y * 40
+							end
+						end
+
+						local ddx = cohort.dest_x - cx
+						local ddy = cohort.dest_y - cy
+						local ddist2 = ddx * ddx + ddy * ddy
+
+						-- 在距路点 12m 时提前续推下一点（早于原版 EnemyUtility.wander 的 10m 清空阈值）
+						if ddist2 < 144 then
+							local nx = cx + cohort.dir_x * 35
+							local ny = cy + cohort.dir_y * 35
+							local lvl = cohort.level
+							local v3 = rawget(_G, "Vector3")
+
+							if type(lvl) == "table" and type(lvl.get_closest_position_on_level) == "function" and v3 then
+								local ok_cl, cl = pcall(lvl.get_closest_position_on_level, lvl, v3(nx, ny, 0))
+
+								if ok_cl and cl then
+									local clx = cl.x or cl[1]
+									local cly = cl.y or cl[2]
+
+									if type(clx) == "number" and type(cly) == "number" then
+										local rdx = clx - cx
+										local rdy = cly - cy
+
+										if (rdx * rdx + rdy * rdy) < 196 then
+											-- 贴近地图边缘：全队同步转向 135° 折返地图内侧
+											local odx, ody = cohort.dir_x, cohort.dir_y
+
+											cohort.dir_x = odx * -0.7071 - ody * 0.7071
+											cohort.dir_y = odx * 0.7071 + ody * -0.7071
+											nx = cx + cohort.dir_x * 35
+											ny = cy + cohort.dir_y * 35
+
+											local ok_cl2, cl2 = pcall(lvl.get_closest_position_on_level, lvl, v3(nx, ny, 0))
+
+											if ok_cl2 and cl2 then
+												nx = cl2.x or cl2[1] or nx
+												ny = cl2.y or cl2[2] or ny
+											end
+										else
+											nx, ny = clx, cly
+										end
+									end
+								end
+							end
+
+							cohort.dest_x = nx
+							cohort.dest_y = ny
+							ddx = nx - cx
+							ddy = ny - cy
+							ddist2 = ddx * ddx + ddy * ddy
+						end
+
+						local ddist = math.sqrt(ddist2)
+						local hx, hy = cohort.dir_x, cohort.dir_y
+
+						if ddist > 1e-4 then
+							hx = ddx / ddist
+							hy = ddy / ddist
+							cohort.dir_x = hx
+							cohort.dir_y = hy
+						end
+
+						local base_spd = cohort.base_speed
+
+						-- 6) 弹性队形速度与共享转向：领跑减速等队友，掉队加速归队并向质心靠拢
+						for i = 1, alive_n do
+							if _coh_ok[i] then
+								local u = members[i]
+								local est = _coh_st[i]
+								local ei = _coh_ei[i]
+								local downed = type(est.health_state) == "table" and est.health_state.is_downed == true
+								local stunned = sc_has and sc_has(u, "stun") == true
+
+								if not downed and not stunned then
+									local rx = _coh_ux[i] - cx
+									local ry = _coh_uy[i] - cy
+									local along = rx * hx + ry * hy
+									local dist_c = math.sqrt(rx * rx + ry * ry)
+									local member_ms = (type(ei) == "table" and tonumber(ei.movement_speed)) or (base_spd * 1.45)
+									local spd = base_spd
+
+									if along > 5.0 or (dist_c > 7.0 and along > 2.0) then
+										spd = base_spd * 0.20
+									elseif along > 2.2 then
+										spd = base_spd * 0.55
+									elseif along < -2.5 or dist_c > 5.5 then
+										spd = math.min(member_ms, base_spd * 1.45)
+									end
+
+									est.patroling = true
+									est.wanted_speed = spd
+									est._hb_cohort_speed = spd
+									est.target_radius = 10
+
+									if dist_c > 4.5 or along < -2.5 then
+										set_boxed_xy(est, "target_patrol", cx + hx * 4.0, cy + hy * 4.0)
+									else
+										set_boxed_xy(est, "target_patrol", cohort.dest_x, cohort.dest_y)
+									end
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+
 	local function hook_enemy_balance_patrols()
 		register_enemy_balance_spawn_cap()
+
+		-- 1) 修复原版 CyborgHulkStateWander 忽略 target_patrol 导致巨型者原地不动的问题
+		local hw = rawget(_G, "CyborgHulkStateWander")
+
+		if type(hw) == "table" and type(hw.update) == "function" and not rawget(hw, "_hb_bg_eb_hw") then
+			local orig_hw = hw.update
+
+			hw.update = function(unit, context, dt, enemy_comp)
+				orig_hw(unit, context, dt, enemy_comp)
+
+				if (not enemy_active() and not (type(BG._has_custom_patrol) == "function" and BG._has_custom_patrol())) or type(context) ~= "table" then
+					return
+				end
+
+				local st = context.state
+
+				if type(st) == "table" and st.current_state == hw and st.patroling and not st.target_unit then
+					local eu = rawget(_G, "EnemyUtility")
+
+					if type(eu) == "table" and type(eu.wander) == "function" then
+						eu.wander(unit, dt, enemy_comp, st, context.settings)
+					end
+
+					if type(st._hb_cohort_speed) == "number" then
+						st.wanted_speed = st._hb_cohort_speed
+					end
+				end
+			end
+
+			hw._hb_bg_eb_hw = true
+		end
+
+		-- 2) SpawnManager 紧密同点刷出（反转射线队列优先用中心与内环）+ 增强巡逻由房主本地持有 AI
+		local sm = rawget(_G, "SpawnManager")
+
+		if type(sm) == "table" then
+			if type(sm.queue_group_spawn) == "function" and not rawget(sm, "_hb_bg_eb_qgs") then
+				local orig_qgs = sm.queue_group_spawn
+
+				sm.queue_group_spawn = function(self, pos, group_info, cb_obj, cb_param, setup_info, spawn_delay, migrate_peer)
+					if (enemy_active() or (type(BG._has_custom_patrol) == "function" and BG._has_custom_patrol())) and type(cb_param) == "table" and cb_param._hb_eb_enhanced == true then
+						migrate_peer = nil
+					end
+
+					return orig_qgs(self, pos, group_info, cb_obj, cb_param, setup_info, spawn_delay, migrate_peer)
+				end
+
+				sm._hb_bg_eb_qgs = true
+			end
+
+			if type(sm.get_spawn_points) == "function" and not rawget(sm, "_hb_bg_eb_gsp") then
+				local orig_gsp = sm.get_spawn_points
+
+				sm.get_spawn_points = function(self, pos, radius, group)
+					local cb_p = type(group) == "table" and group.callback_param
+					local is_eb = (enemy_active() or (type(BG._has_custom_patrol) == "function" and BG._has_custom_patrol())) and type(cb_p) == "table" and cb_p._hb_eb_enhanced == true
+					local max_r = (is_eb and cb_p._hb_eb_has_heavy) and 1.15 or 1.0
+					local use_r = (is_eb and type(radius) == "number" and radius > max_r) and max_r or radius
+					local r1, r2 = orig_gsp(self, pos, use_r, group)
+
+					if is_eb and type(group.queued_raycasts) == "table" then
+						-- group_raycast_queued 用 remove_end 从队尾取点；反转后先取中心与内环，让全队紧密同点出生
+						local qr = group.queued_raycasts
+						local n = #qr
+						local i, j = 1, n
+
+						while i < j do
+							qr[i], qr[j] = qr[j], qr[i]
+							i = i + 1
+							j = j - 1
+						end
+					end
+
+					return r1, r2
+				end
+
+				sm._hb_bg_eb_gsp = true
+			end
+		end
+
+		-- 3) EnemyComponent.update_masters 协同巡逻队列更新（无增强巡逻时 O(1) 零开销直通）
+		local ec = rawget(_G, "EnemyComponent")
+
+		if type(ec) == "table" and type(ec.update_masters) == "function" and not rawget(ec, "_hb_bg_eb_um") then
+			local orig_um = ec.update_masters
+
+			ec.update_masters = function(self, entities, dt)
+				if #eb_patrol_cohorts > 0 and type(entities) == "table" then
+					update_eb_patrol_cohorts(entities)
+				end
+
+				return orig_um(self, entities, dt)
+			end
+
+			ec._hb_bg_eb_um = true
+		end
 
 		local pm = rawget(_G, "PatrolManager")
 
@@ -3678,10 +4348,12 @@ do
 					if enemy_active() and PATROL_ELITE_SPEC[enemy_race] and (tonumber(difficulty) or 0) >= 12 then
 						sync_enemy_spawn_layer_now(st)
 
-						local escort_n, _, _, want_cap = enemy_patrol_tier(difficulty)
+						local rand_n, _, _, want_cap, leader_n, heavy_n = enemy_patrol_tier(difficulty)
 
 						log("enemy_balance_patrols: armed N" .. tostring(difficulty) .. " " .. tostring(enemy_race)
-							.. " patrols (+1 leader +" .. tostring(escort_n) .. " escorts, patrol_cap="
+							.. " patrols (+" .. tostring(leader_n or 1) .. " leader"
+							.. ((heavy_n or 0) > 0 and (" +" .. tostring(heavy_n) .. " heavy") or "")
+							.. " +" .. tostring(rand_n) .. " rand, patrol_cap="
 							.. tostring(self.max_num_patrol_units) .. ", global_cap>=" .. tostring(want_cap) .. ")")
 					end
 				end)
@@ -3704,20 +4376,36 @@ do
 			pm._hb_bg_eb_patrol_uh = true
 		end
 
+		if type(pm.on_group_done) == "function" and not rawget(pm, "_hb_bg_eb_patrol_ogd") then
+			local orig_ogd = pm.on_group_done
+
+			pm.on_group_done = function(self, group, patrol)
+				local r1, r2 = orig_ogd(self, group, patrol)
+
+				if (enemy_active() or (type(BG._has_custom_patrol) == "function" and BG._has_custom_patrol())) and type(patrol) == "table" and patrol._hb_eb_enhanced == true then
+					register_eb_patrol_cohort(patrol, group, type(self) == "table" and self.level or nil)
+				end
+
+				return r1, r2
+			end
+
+			pm._hb_bg_eb_patrol_ogd = true
+		end
+
 		if type(pm.spawn_patrol) == "function" and not rawget(pm, "_hb_bg_eb_patrol_sp") then
 			local orig_sp = pm.spawn_patrol
 
 			pm.spawn_patrol = function(self, patrol, ...)
 				local st = game_state()
+				local has_cp = type(BG._has_custom_patrol) == "function" and BG._has_custom_patrol()
 
-				if not enemy_active() or type(self) ~= "table" or not is_regular_mission_state(st, self) then
+				if (not enemy_active() and not has_cp) or type(self) ~= "table" or not is_regular_mission_state(st, self) then
 					return orig_sp(self, patrol, ...)
 				end
 
 				local diff = current_mission_difficulty(st, self)
-				local escort_n = enemy_patrol_tier(diff)
 
-				if escort_n == nil then
+				if diff < 12 then
 					return orig_sp(self, patrol, ...)
 				end
 
@@ -3735,7 +4423,7 @@ do
 					return orig_sp(self, patrol, ...)
 				end
 
-				-- 三族混编兼容：优先按当前巡逻组首个单位路径识别实际阵营，确保外族巡逻队刷对应阵营精英领队
+				-- 三族混编兼容：优先按当前巡逻组首个单位路径识别实际阵营，确保外族巡逻队刷对应阵营精英领队与随机池
 				local race = self.mission_enemy
 				local first_u = old.units[1]
 				local up = type(first_u) == "table" and first_u.unit_path or nil
@@ -3750,28 +4438,146 @@ do
 					end
 				end
 
-				local spec = PATROL_ELITE_SPEC[race]
-
-				if not spec then
-					return orig_sp(self, patrol, ...)
+				local cp, ct = nil, nil
+				if has_cp and type(BG._custom_patrol_for) == "function" then
+					cp, ct = BG._custom_patrol_for(race, diff)
 				end
 
 				local new_units = {}
+				local existing_paths = {}
 
 				for i, u in ipairs(old.units) do
 					new_units[i] = u
+
+					if type(u) == "table" and type(u.unit_path) == "string" then
+						existing_paths[u.unit_path] = true
+					end
 				end
 
 				local added = false
+				local has_heavy = false
+				local want_cohesion = true
 
-				if can_get_unit_path(spec.leader) then
-					new_units[#new_units + 1] = { unit_path = spec.leader, amount = 1 }
-					added = true
-				end
+				if cp and ct then
+					want_cohesion = (cp.cohesion ~= false)
 
-				if escort_n > 0 and can_get_unit_path(spec.escort) then
-					new_units[#new_units + 1] = { unit_path = spec.escort, amount = escort_n }
-					added = true
+					for i = 1, #(ct.fixed or {}) do
+						local fx = ct.fixed[i]
+
+						if fx and fx.amount > 0 and can_get_unit_path(fx.path) then
+							new_units[#new_units + 1] = { unit_path = fx.path, amount = fx.amount }
+							added = true
+							if fx.heavy then
+								has_heavy = true
+							end
+						end
+					end
+
+					local rand_n = ct.rand or 0
+					if rand_n > 0 and type(cp.pool) == "table" and #cp.pool > 0 then
+						local candidates = {}
+						local no_dup = (cp.no_dup ~= false)
+
+						for i = 1, #cp.pool do
+							local pe = cp.pool[i]
+							if pe and (not no_dup or not existing_paths[pe.path]) and can_get_unit_path(pe.path) then
+								candidates[#candidates + 1] = pe
+							end
+						end
+
+						if #candidates == 0 then
+							for i = 1, #cp.pool do
+								local pe = cp.pool[i]
+								if pe and can_get_unit_path(pe.path) then
+									candidates[#candidates + 1] = pe
+								end
+							end
+						end
+
+						if #candidates > 0 then
+							local picked_order = {}
+							local picked_counts = {}
+
+							for _ = 1, rand_n do
+								local pe = candidates[math.random(1, #candidates)]
+								local p = pe.path
+
+								if pe.heavy then
+									has_heavy = true
+								end
+
+								if not picked_counts[p] then
+									picked_counts[p] = 1
+									picked_order[#picked_order + 1] = p
+								else
+									picked_counts[p] = picked_counts[p] + 1
+								end
+							end
+
+							for i = 1, #picked_order do
+								local p = picked_order[i]
+
+								new_units[#new_units + 1] = { unit_path = p, amount = picked_counts[p] }
+								added = true
+							end
+						end
+					end
+				elseif enemy_active() then
+					local rand_n, _, _, _, leader_n, heavy_n = enemy_patrol_tier(diff)
+					local spec = rand_n ~= nil and PATROL_ELITE_SPEC[race] or nil
+
+					if not spec then
+						return orig_sp(self, patrol, ...)
+					end
+
+					if (leader_n or 1) > 0 and can_get_unit_path(spec.leader) then
+						new_units[#new_units + 1] = { unit_path = spec.leader, amount = leader_n or 1 }
+						added = true
+					end
+
+					if (heavy_n or 0) > 0 and can_get_unit_path(spec.heavy) then
+						new_units[#new_units + 1] = { unit_path = spec.heavy, amount = heavy_n }
+						added = true
+						has_heavy = true
+					end
+
+					if rand_n > 0 and type(spec.pool) == "table" then
+						-- 构造排除原巡逻已有兵种的等概率随机候选池
+						local candidates = {}
+
+						for i = 1, #spec.pool do
+							local p = spec.pool[i]
+
+							if not existing_paths[p] and can_get_unit_path(p) then
+								candidates[#candidates + 1] = p
+							end
+						end
+
+						if #candidates > 0 then
+							local picked_order = {}
+							local picked_counts = {}
+
+							for _ = 1, rand_n do
+								local p = candidates[math.random(1, #candidates)]
+
+								if not picked_counts[p] then
+									picked_counts[p] = 1
+									picked_order[#picked_order + 1] = p
+								else
+									picked_counts[p] = picked_counts[p] + 1
+								end
+							end
+
+							for i = 1, #picked_order do
+								local p = picked_order[i]
+
+								new_units[#new_units + 1] = { unit_path = p, amount = picked_counts[p] }
+								added = true
+							end
+						end
+					end
+				else
+					return orig_sp(self, patrol, ...)
 				end
 
 				if not added then
@@ -3782,148 +4588,30 @@ do
 
 				aug.units = new_units
 				groups[info] = aug
+				patrol._hb_eb_enhanced = want_cohesion
+				patrol._hb_eb_has_heavy = has_heavy
 
-				local r = { pcall(orig_sp, self, patrol, ...) }
+				local ok, res = pcall(orig_sp, self, patrol, ...)
 
 				groups[info] = old
 
-				if not r[1] then
-					log("enemy_balance_patrols spawn err: " .. tostring(r[2]))
+				if not ok then
+					patrol._hb_eb_enhanced = nil
+					patrol._hb_eb_has_heavy = nil
+					log("enemy_balance_patrols spawn err: " .. tostring(res))
 
 					return false
 				end
 
-				return unpack(r, 2, table.maxn(r))
+				if not res then
+					patrol._hb_eb_enhanced = nil
+					patrol._hb_eb_has_heavy = nil
+				end
+
+				return res
 			end
 
 			pm._hb_bg_eb_patrol_sp = true
-		end
-	end
-
-	-- 15) 多人（玩家数 >= 2）敌军移速 +25%（x1.25），单人或关闭「更好的战略配备」时自动无损还原
-	local ALL_ENEMY_PATHS = {
-		"characters/bug_hls/bug_hls",
-		"characters/bug_impaler/bug_impaler",
-		"characters/bug_scout/bug_scout",
-		"characters/bug_scout_jumping/bug_scout_jumping",
-		"characters/bug_stalker/bug_stalker",
-		"characters/bug_tank/bug_tank",
-		"characters/bug_tank/bug_tank_heavy",
-		"characters/bug_warrior/bug_warrior",
-		"characters/bug_warrior/bug_warrior_commander",
-		"characters/bug_warrior/bug_warrior_elite",
-		"characters/bug_boss/bug_boss",
-		"characters/cyborg_berserker/cyborg_berserker",
-		"characters/cyborg_berserker/cyborg_berserker_elite",
-		"characters/cyborg_dog/cyborg_dog_01",
-		"characters/cyborg_hulk/cyborg_hulk",
-		"characters/cyborg_hulk_assassinate/cyborg_hulk_assassinate",
-		"characters/cyborg_ifv/cyborg_ifv",
-		"characters/cyborg_initiate/cyborg_initiate",
-		"characters/cyborg_initiate/cyborg_initiate_elite",
-		"characters/cyborg_soldier/cyborg_soldier",
-		"characters/cyborg_soldier/cyborg_soldier_squadleader",
-		"characters/cyborg_soldier_cannon/cyborg_soldier_cannon",
-		"characters/cyborg_soldier_grenadelauncher/cyborg_soldier_grenadelauncher",
-		"characters/cyborg_soldier_machinegun/cyborg_soldier_machinegun",
-		"characters/cyborg_soldier_shield/cyborg_soldier_shield",
-		"characters/cyborg_boss/cyborg_boss",
-		"characters/illuminate_apprentice/illuminate_apprentice",
-		"characters/illuminate_hunter/illuminate_hunter",
-		"characters/illuminate_hunter/illuminate_hunter_elite",
-		"characters/illuminate_illusionist/illuminate_illusionist",
-		"characters/illuminate_illusionist_assassinate/illuminate_illusionist_assassinate",
-		"characters/illuminate_obelisk/illuminate_obelisk",
-		"characters/illuminate_observer/illuminate_observer",
-		"characters/illuminate_observer/illuminate_observer_elite",
-		"characters/illuminate_observer/illuminate_observer_obsidian",
-		"characters/illuminate_trickster/illuminate_trickster",
-		"characters/illuminate_tripod/illuminate_tripod",
-		"characters/illuminate_tripod/illuminate_tripod_elite",
-		"characters/illuminate_boss/illuminate_boss",
-	}
-
-	local mp_speed_saved = setmetatable({}, { __mode = "k" }) -- enemy_info_tbl -> { movement_speed=..., patrol_speed=..., wounded_movement_speed=... }
-	local mp_speed_applied = false
-
-	local function count_active_players(state)
-		local n = 0
-
-		for _, p in pairs(type(state) == "table" and state.players or {}) do
-			if type(p) == "table" and p.player_go then
-				local ok, ex = pcall(function()
-					return p.player_go:exists()
-				end)
-
-				if ok and ex then
-					n = n + 1
-				end
-			end
-		end
-
-		return n
-	end
-
-	local function sync_multiplayer_enemy_speed(state, gear_on)
-		local want = (gear_on == true) and (count_active_players(state) >= 2)
-
-		if want == mp_speed_applied then
-			return
-		end
-
-		if want then
-			for _, epath in ipairs(ALL_ENEMY_PATHS) do
-				for_unit_tables(epath, function(t)
-					local ei = type(t) == "table" and inner(t.enemy_info)
-
-					if type(ei) == "table" then
-						local rec = mp_speed_saved[ei]
-
-						if not rec then
-							rec = {
-								movement_speed = ei.movement_speed,
-								patrol_speed = ei.patrol_speed,
-								wounded_movement_speed = ei.wounded_movement_speed,
-							}
-							mp_speed_saved[ei] = rec
-						end
-
-						if type(rec.movement_speed) == "number" then
-							ei.movement_speed = rec.movement_speed * 1.25
-						end
-
-						if type(rec.patrol_speed) == "number" then
-							ei.patrol_speed = rec.patrol_speed * 1.25
-						end
-
-						if type(rec.wounded_movement_speed) == "number" then
-							ei.wounded_movement_speed = rec.wounded_movement_speed * 1.25
-						end
-					end
-				end)
-			end
-
-			mp_speed_applied = true
-			log("mp_enemy_speed: enabled +25% enemy speed for multiplayer")
-		else
-			for ei, rec in pairs(mp_speed_saved) do
-				if type(ei) == "table" and type(rec) == "table" then
-					if rec.movement_speed ~= nil then
-						ei.movement_speed = rec.movement_speed
-					end
-
-					if rec.patrol_speed ~= nil then
-						ei.patrol_speed = rec.patrol_speed
-					end
-
-					if rec.wounded_movement_speed ~= nil then
-						ei.wounded_movement_speed = rec.wounded_movement_speed
-					end
-				end
-			end
-
-			mp_speed_applied = false
-			log("mp_enemy_speed: restored vanilla enemy speed")
 		end
 	end
 
@@ -3953,6 +4641,13 @@ do
 		clear_table(dz_saved)
 		clear_table(tesla_ring_cd)
 		clear_table(ninja_sneak_rec)
+		clear_table(eb_patrol_cohorts)
+		clear_table(eb_unit_cohort)
+		clear_table(_coh_ux)
+		clear_table(_coh_uy)
+		clear_table(_coh_st)
+		clear_table(_coh_ei)
+		clear_table(_coh_ok)
 
 		if type(BG._clear_smg_quick_saber) == "function" then
 			BG._clear_smg_quick_saber()
@@ -4134,7 +4829,8 @@ do
 		local st_changed = (st ~= BG._last_game_state)
 
 		BG._hook_acc = (BG._hook_acc or 1.0) + d
-		if st_changed or BG._hook_acc >= 1.0 then
+		local did_hook = st_changed or BG._hook_acc >= 1.0
+		if did_hook then
 			BG._hook_acc = 0
 			hook_state_game_exit()
 			hook_burn_priority()
@@ -4150,13 +4846,15 @@ do
 			hook_guard_dog_fix()
 			hook_ninja_stealth()
 			hook_enemy_balance_patrols()
+			if type(BG._hook_enemy_waves) == "function" then
+				BG._hook_enemy_waves()
+			end
 			hook_hellbomb_armed_explode()
 		end
 
 		if st_changed then
 			BG.clear_match_state()
 			BG._sh32_acc = 0.25
-			BG._mpspd_acc = 0.5
 
 			local bp = rawget(_G, "BetterPerks")
 
@@ -4178,19 +4876,34 @@ do
 
 		if enemy_on and not BG.enemy_applied then
 			apply_enemy_tables()
+			if type(BG._sync_enemy_waves) == "function" then
+				BG._sync_enemy_waves(true)
+			end
 			sync_enemy_spawn_layer_now(st)
 		elseif not enemy_on and BG.enemy_applied then
 			restore_enemy_tables()
+			if type(BG._sync_enemy_waves) == "function" then
+				BG._sync_enemy_waves(false)
+			end
 			sync_enemy_spawn_layer_now(st)
 		end
 
-		if st_changed and enemy_on then
-			sync_enemy_spawn_layer_now(st)
+		if did_hook then
+			if type(BG._sync_enemy_waves) == "function" then
+				BG._sync_enemy_waves(enemy_on)
+			end
+			if type(BG._has_custom_patrol) == "function" and BG._has_custom_patrol() then
+				sync_enemy_spawn_layer_now(st)
+			end
+		end
+
+		if st_changed then
+			if enemy_on then
+				sync_enemy_spawn_layer_now(st)
+			end
 		end
 
 		if not st then
-			sync_multiplayer_enemy_speed(nil, false)
-
 			return
 		end
 
@@ -4198,7 +4911,6 @@ do
 			if BG._last_on_pg ~= false then
 				BG._last_on_pg = false
 				sync_sh32_damage_zones(st, false)
-				sync_multiplayer_enemy_speed(st, false)
 			end
 			update_tesla_range_rings(st, d, false)
 
@@ -4211,12 +4923,6 @@ do
 			BG._sh32_acc = 0
 			BG._last_sh32_on = on
 			sync_sh32_damage_zones(st, on)
-		end
-		BG._mpspd_acc = (BG._mpspd_acc or 0.5) + d
-		if BG._mpspd_acc >= 0.5 or BG._last_mpspd_on ~= enemy_on then
-			BG._mpspd_acc = 0
-			BG._last_mpspd_on = enemy_on
-			sync_multiplayer_enemy_speed(st, enemy_on)
 		end
 
 		if not on then
@@ -4252,5 +4958,904 @@ do
 			return orig(self, dt, ...)
 		end
 		wm._hb_better_gear = true
+	end
+end
+
+-- ==========================================================================
+-- 独立作用域：「更好的怪物平衡」N12～N15 大图警报（EncounterSettings）与
+-- 报复关（ObjectiveGenocideComponent.objective_info.groups）立体递进波次表
+--   - 100% 保留 N1～N11 原版波次不动，从 N12 起与 N11 明显拉开差距并逐级递进至 N15；
+--   - 找回原版 N13+ 被砍掉的全部常规远程/中坚火力兵种，拆散 4 纯首领 / 10 纯屠夫 /
+--     10 纯指挥官 / 4 纯巨兽 / 5 纯决策者 / 3 墙死封，改作「递增重甲核 + 全系混编」；
+--   - 关开关、进试炼场或玩家在「出怪页」启用自定义警报/报复规则时自动 100% 无损让位/还原；
+--   - 独立 do..end 作用域零占用主块 local/upvalue 名额，纯表替换零每帧开销。
+-- ==========================================================================
+do
+	local BG = BetterGear
+
+	if type(BG) ~= "table" then
+		return
+	end
+
+	local function eb_on()
+		return type(BG.is_enemy_active) == "function" and BG.is_enemy_active() == true
+	end
+
+	local function wlog(msg)
+		if rawget(_G, "HellBoxLog") then
+			pcall(HellBoxLog, "better_gear", tostring(msg))
+		end
+	end
+
+	local function spawn_rules_overrides_src(src)
+		local sr = rawget(_G, "SpawnRulesMod")
+
+		if type(sr) ~= "table" or type(sr.active) ~= "function" then
+			return false
+		end
+
+		local ok, cfg = pcall(sr.active)
+
+		if not ok or type(cfg) ~= "table" then
+			return false
+		end
+
+		if src == "a" then
+			if cfg.a and cfg.a ~= "vanilla" then
+				return true
+			end
+
+			if type(sr.amap) == "table" and next(sr.amap) ~= nil then
+				return true
+			end
+
+			if type(sr.alogic) == "table" and next(sr.alogic) ~= nil then
+				return true
+			end
+		elseif src == "g" then
+			if cfg.g and cfg.g ~= "vanilla" then
+				return true
+			end
+
+			if type(sr.gmap) == "table" and next(sr.gmap) ~= nil then
+				return true
+			end
+
+			if type(sr.glogic) == "table" and next(sr.glogic) ~= nil then
+				return true
+			end
+		end
+
+		return false
+	end
+
+	-- 全部经原版 EnemyGroupSettings 核对的真实服役单位路径
+	local U = {
+		-- Bugs
+		b_sct = "characters/bug_scout/bug_scout",
+		b_jmp = "characters/bug_scout_jumping/bug_scout_jumping",
+		b_stk = "characters/bug_stalker/bug_stalker",
+		b_hls = "characters/bug_hls/bug_hls",
+		b_war = "characters/bug_warrior/bug_warrior",
+		b_elt = "characters/bug_warrior/bug_warrior_elite",
+		b_cmd = "characters/bug_warrior/bug_warrior_commander",
+		b_imp = "characters/bug_impaler/bug_impaler",
+		b_tnk = "characters/bug_tank/bug_tank",
+		b_beh = "characters/bug_tank/bug_tank_heavy",
+		-- Cyborgs
+		c_ini = "characters/cyborg_initiate/cyborg_initiate",
+		c_gro = "characters/cyborg_initiate/cyborg_initiate_elite",
+		c_sol = "characters/cyborg_soldier/cyborg_soldier",
+		c_grn = "characters/cyborg_soldier_grenadelauncher/cyborg_soldier_grenadelauncher",
+		c_can = "characters/cyborg_soldier_cannon/cyborg_soldier_cannon",
+		c_shd = "characters/cyborg_soldier_shield/cyborg_soldier_shield",
+		c_dog = "characters/cyborg_dog/cyborg_dog_01",
+		c_brk = "characters/cyborg_berserker/cyborg_berserker",
+		c_but = "characters/cyborg_berserker/cyborg_berserker_elite",
+		c_hlk = "characters/cyborg_hulk/cyborg_hulk",
+		c_wrl = "characters/cyborg_hulk_assassinate/cyborg_hulk_assassinate",
+		c_ifv = "characters/cyborg_ifv/cyborg_ifv",
+		-- Illuminates
+		i_app = "characters/illuminate_apprentice/illuminate_apprentice",
+		i_tri = "characters/illuminate_tripod/illuminate_tripod",
+		i_tre = "characters/illuminate_tripod/illuminate_tripod_elite",
+		i_hnt = "characters/illuminate_hunter/illuminate_hunter",
+		i_hne = "characters/illuminate_hunter/illuminate_hunter_elite",
+		i_trk = "characters/illuminate_trickster/illuminate_trickster",
+		i_ill = "characters/illuminate_illusionist/illuminate_illusionist",
+		i_cnc = "characters/illuminate_illusionist_assassinate/illuminate_illusionist_assassinate",
+		i_obe = "characters/illuminate_obelisk/illuminate_obelisk",
+	}
+
+	-- 构建波次与对应 Group 表（每组名以 "__hb_eb_" 为前缀，还原时零残留）
+	local EB_GROUPS = {}
+	local _gid = 0
+
+	local function make_wave(name, dmin, dmax, cost, packs, gen_start, gen_limit)
+		local refs = {}
+
+		for i = 1, #packs do
+			local pk = packs[i]
+			local delay = pk.delay or 0
+			local units = {}
+
+			for j = 1, #pk, 2 do
+				units[#units + 1] = { unit_path = pk[j], amount = pk[j + 1] }
+			end
+
+			_gid = _gid + 1
+			local gkey = "__hb_eb_g_" .. tostring(_gid)
+
+			EB_GROUPS[gkey] = { units = units }
+			refs[#refs + 1] = { group = gkey, delay = delay }
+		end
+
+		local w = {
+			name = name,
+			cost = cost,
+			difficulty_range = { min = dmin, max = dmax },
+			events = {
+				{
+					duration = 4,
+					groups = refs,
+				},
+			},
+			_hb_eb_wave = true,
+		}
+
+		if gen_start then
+			w.wave_start = gen_start
+		end
+
+		if gen_limit then
+			w.wave_amount_limit = gen_limit
+		end
+
+		return w
+	end
+
+	-- 三族 N12～N15 警报/报复共用立体递进波次蓝图（每个难度 7 条，覆盖易/中/难三档 cost 桶）
+	local EB_WAVES = {
+		bugs = {
+			-- N12（与 N11 单巨兽拉开差距：常态 1~2 巨兽 + 刺钉 + 2 指挥官 + 影者混编）
+			make_wave("eb_b12_elt", 12, 12, 4, { { U.b_elt, 3, U.b_war, 2 } }, 1),
+			make_wave("eb_b12_stk", 12, 12, 6, { { U.b_hls, 2, U.b_elt, 2 } }, 1),
+			make_wave("eb_b12_imp", 12, 12, 8, { { U.b_imp, 1, U.b_cmd, 1, U.b_elt, 3 } }, 1, 2),
+			make_wave("eb_b12_cmd", 12, 12, 10, { { U.b_cmd, 2, U.b_elt, 3, U.b_hls, 1 } }, 1, 2),
+			make_wave("eb_b12_beh1", 12, 12, 13, { { U.b_beh, 1, U.b_cmd, 1, U.b_elt, 3 } }, 2, 1),
+			make_wave("eb_b12_beh_imp", 12, 12, 16, { { U.b_beh, 1, U.b_imp, 1 }, { U.b_elt, 3, delay = 0.5 } }, 2, 1),
+			make_wave("eb_b12_beh2", 12, 12, 19, { { U.b_beh, 1, U.b_elt, 2 }, { U.b_beh, 1, U.b_elt, 2, delay = 1.0 } }, 3, 1),
+			-- N13（2 巨兽 / 双刺钉 / 3 指挥官 + 暗影侧翼）
+			make_wave("eb_b13_elt", 13, 13, 4, { { U.b_elt, 4, U.b_hls, 1 } }, 1),
+			make_wave("eb_b13_flk", 13, 13, 6, { { U.b_hls, 2, U.b_jmp, 2, U.b_elt, 2 } }, 1),
+			make_wave("eb_b13_imp", 13, 13, 8, { { U.b_imp, 1, U.b_cmd, 2, U.b_elt, 3 } }, 1, 2),
+			make_wave("eb_b13_cmd", 13, 13, 10, { { U.b_cmd, 3, U.b_elt, 3, U.b_hls, 1 } }, 1, 2),
+			make_wave("eb_b13_beh2", 13, 13, 13, { { U.b_beh, 1, U.b_cmd, 1 }, { U.b_beh, 1, U.b_elt, 3, delay = 0.8 } }, 2, 1),
+			make_wave("eb_b13_imp2", 13, 13, 16, { { U.b_beh, 1, U.b_imp, 2 }, { U.b_elt, 4, delay = 0.8 } }, 2, 1),
+			make_wave("eb_b13_mix", 13, 13, 19, { { U.b_beh, 2, U.b_imp, 1 }, { U.b_cmd, 2, U.b_elt, 3, delay = 1.0 } }, 3, 1),
+			-- N14（2~3 巨兽 + 双刺钉 + 4 指挥官 + 双暗影）
+			make_wave("eb_b14_elt", 14, 14, 4, { { U.b_elt, 5, U.b_hls, 2 } }, 1),
+			make_wave("eb_b14_cmd3", 14, 14, 6, { { U.b_cmd, 3, U.b_elt, 4 } }, 1, 2),
+			make_wave("eb_b14_imp2", 14, 14, 8, { { U.b_imp, 2, U.b_cmd, 2, U.b_elt, 3 } }, 1, 2),
+			make_wave("eb_b14_cmd4", 14, 14, 11, { { U.b_cmd, 4, U.b_elt, 3, U.b_hls, 2 } }, 1, 2),
+			make_wave("eb_b14_beh2", 14, 14, 14, { { U.b_beh, 2, U.b_cmd, 2 }, { U.b_elt, 4, delay = 0.8 } }, 2, 1),
+			make_wave("eb_b14_beh_imp2", 14, 14, 17, { { U.b_beh, 2, U.b_imp, 2 }, { U.b_elt, 4, delay = 1.0 } }, 2, 1),
+			make_wave("eb_b14_beh3", 14, 14, 20, { { U.b_beh, 2, U.b_elt, 2 }, { U.b_beh, 1, U.b_imp, 1, U.b_elt, 2, delay = 1.2 } }, 3, 1),
+			-- N15（3 巨兽 / 2 巨兽 + 2 刺钉 + 4~5 指挥官 + 多暗影围剿，告别 10 指挥官 / 4 纯巨兽）
+			make_wave("eb_b15_elt", 15, 15, 5, { { U.b_elt, 5, U.b_hls, 3 } }, 1),
+			make_wave("eb_b15_cmd4", 15, 15, 7, { { U.b_cmd, 4, U.b_elt, 4, U.b_hls, 2 } }, 1, 2),
+			make_wave("eb_b15_imp2", 15, 15, 9, { { U.b_imp, 2, U.b_cmd, 3, U.b_elt, 4 } }, 1, 2),
+			make_wave("eb_b15_cmd5", 15, 15, 12, { { U.b_cmd, 5, U.b_elt, 4, U.b_hls, 2 } }, 1, 1),
+			make_wave("eb_b15_beh2_imp2", 15, 15, 15, { { U.b_beh, 2, U.b_imp, 2 }, { U.b_cmd, 2, U.b_elt, 3, delay = 1.0 } }, 2, 1),
+			make_wave("eb_b15_beh3", 15, 15, 18, { { U.b_beh, 2, U.b_cmd, 2 }, { U.b_beh, 1, U.b_elt, 4, delay = 1.2 } }, 2, 1),
+			make_wave("eb_b15_apex", 15, 15, 21, { { U.b_beh, 2, U.b_imp, 1 }, { U.b_beh, 1, U.b_imp, 1, U.b_elt, 3, delay = 1.4 } }, 3, 1),
+		},
+		cyborgs = {
+			-- N12（带盾/榴弹/复合/猎犬全面入池 + 1~2 首领 / 步战车，明显强于 N11）
+			make_wave("eb_c12_fire", 12, 12, 4, { { U.c_shd, 2, U.c_grn, 2, U.c_can, 1 } }, 1),
+			make_wave("eb_c12_dog", 12, 12, 6, { { U.c_dog, 3, U.c_brk, 2, U.c_grn, 2 } }, 1),
+			make_wave("eb_c12_hlk", 12, 12, 8, { { U.c_hlk, 2, U.c_shd, 2, U.c_can, 2 } }, 1, 2),
+			make_wave("eb_c12_but", 12, 12, 10, { { U.c_but, 2, U.c_shd, 2, U.c_grn, 2, U.c_dog, 2 } }, 1, 2),
+			make_wave("eb_c12_wrl1", 12, 12, 13, { { U.c_wrl, 1, U.c_shd, 2, U.c_can, 2 }, { U.c_dog, 2, delay = 0.6 } }, 2, 1),
+			make_wave("eb_c12_ifv", 12, 12, 16, { { U.c_ifv, 1, U.c_hlk, 1 }, { U.c_shd, 2, U.c_grn, 2, delay = 0.8 } }, 2, 1),
+			make_wave("eb_c12_wrl2", 12, 12, 19, { { U.c_wrl, 1, U.c_brk, 2 }, { U.c_wrl, 1, U.c_can, 2, delay = 1.0 } }, 3, 1),
+			-- N13（2 首领 / 步战车+首领 + 全系远程/猎犬/屠夫）
+			make_wave("eb_c13_fire", 13, 13, 4, { { U.c_shd, 3, U.c_grn, 2, U.c_can, 2 } }, 1),
+			make_wave("eb_c13_dog", 13, 13, 6, { { U.c_dog, 4, U.c_but, 2, U.c_grn, 2 } }, 1),
+			make_wave("eb_c13_hlk", 13, 13, 8, { { U.c_hlk, 2, U.c_but, 2, U.c_can, 2, U.c_dog, 2 } }, 1, 2),
+			make_wave("eb_c13_wrl1", 13, 13, 11, { { U.c_wrl, 1, U.c_hlk, 1, U.c_shd, 2 }, { U.c_can, 2, U.c_dog, 2, delay = 0.6 } }, 1, 2),
+			make_wave("eb_c13_wrl2", 13, 13, 14, { { U.c_wrl, 1, U.c_but, 2 }, { U.c_wrl, 1, U.c_grn, 2, U.c_shd, 2, delay = 0.8 } }, 2, 1),
+			make_wave("eb_c13_ifv", 13, 13, 17, { { U.c_ifv, 1, U.c_wrl, 1 }, { U.c_shd, 2, U.c_can, 2, delay = 1.0 } }, 2, 1),
+			make_wave("eb_c13_mix", 13, 13, 20, { { U.c_wrl, 2, U.c_hlk, 2 }, { U.c_dog, 3, U.c_can, 2, delay = 1.0 } }, 3, 1),
+			-- N14（2~3 首领 + 步战车 + 高密度交叉火力与屠夫猎犬）
+			make_wave("eb_c14_fire", 14, 14, 4, { { U.c_shd, 3, U.c_grn, 3, U.c_can, 2 } }, 1),
+			make_wave("eb_c14_dog", 14, 14, 6, { { U.c_dog, 5, U.c_but, 3, U.c_can, 2 } }, 1),
+			make_wave("eb_c14_hlk", 14, 14, 9, { { U.c_hlk, 2, U.c_but, 3 }, { U.c_shd, 2, U.c_grn, 2, delay = 0.6 } }, 1, 2),
+			make_wave("eb_c14_wrl2", 14, 14, 12, { { U.c_wrl, 2, U.c_shd, 2 }, { U.c_can, 2, U.c_dog, 3, delay = 0.8 } }, 2, 1),
+			make_wave("eb_c14_wrl_hlk", 14, 14, 15, { { U.c_wrl, 2, U.c_hlk, 2 }, { U.c_but, 3, U.c_grn, 2, delay = 1.0 } }, 2, 1),
+			make_wave("eb_c14_ifv", 14, 14, 18, { { U.c_ifv, 1, U.c_wrl, 1 }, { U.c_wrl, 1, U.c_shd, 2, U.c_can, 2, delay = 1.0 } }, 2, 1),
+			make_wave("eb_c14_wrl3", 14, 14, 21, { { U.c_wrl, 2, U.c_hlk, 2 }, { U.c_wrl, 1, U.c_can, 2, U.c_dog, 2, delay = 1.2 } }, 3, 1),
+			-- N15（3 首领 / 步战车+2首领 + 全系远程/屠夫/猎犬立体火力，告别 4 纯首领 / 10 纯屠夫）
+			make_wave("eb_c15_fire", 15, 15, 5, { { U.c_shd, 4, U.c_grn, 3, U.c_can, 3 } }, 1),
+			make_wave("eb_c15_dog", 15, 15, 7, { { U.c_dog, 6, U.c_but, 4, U.c_can, 2 } }, 1),
+			make_wave("eb_c15_hlk", 15, 15, 10, { { U.c_hlk, 2, U.c_but, 4 }, { U.c_shd, 3, U.c_can, 2, delay = 0.8 } }, 1, 2),
+			make_wave("eb_c15_wrl2", 15, 15, 13, { { U.c_wrl, 2, U.c_hlk, 2 }, { U.c_but, 3, U.c_dog, 3, delay = 0.8 } }, 2, 1),
+			make_wave("eb_c15_ifv", 15, 15, 16, { { U.c_ifv, 1, U.c_wrl, 1, U.c_hlk, 1 }, { U.c_wrl, 1, U.c_hlk, 1, U.c_can, 2, U.c_shd, 2, delay = 1.2 } }, 2, 1),
+			make_wave("eb_c15_wrl3", 15, 15, 19, { { U.c_wrl, 2, U.c_hlk, 2 }, { U.c_wrl, 1, U.c_but, 3, U.c_grn, 2, delay = 1.2 } }, 2, 1),
+			make_wave("eb_c15_apex", 15, 15, 22, { { U.c_wrl, 2, U.c_shd, 2 }, { U.c_wrl, 1, U.c_dog, 4, U.c_can, 2, delay = 1.4 } }, 3, 1),
+		},
+		illuminates = {
+			-- N12（彻底告别与 N11 100% 同池：引入 1~2 决策者 + 奥贝利斯 + 幻光 + 护盾光猎立体混编）
+			make_wave("eb_i12_tri", 12, 12, 4, { { U.i_tre, 3, U.i_app, 2 } }, 1),
+			make_wave("eb_i12_trk", 12, 12, 6, { { U.i_trk, 2, U.i_tre, 2, U.i_hnt, 1 } }, 1),
+			make_wave("eb_i12_ill", 12, 12, 8, { { U.i_ill, 1, U.i_tre, 3, U.i_hne, 1 } }, 1, 2),
+			make_wave("eb_i12_obe", 12, 12, 10, { { U.i_obe, 1, U.i_ill, 1, U.i_tre, 3, U.i_trk, 2 } }, 1, 2),
+			make_wave("eb_i12_cnc1", 12, 12, 13, { { U.i_cnc, 1, U.i_tre, 3 }, { U.i_trk, 2, U.i_hne, 1, delay = 0.6 } }, 2, 1),
+			make_wave("eb_i12_cnc_obe", 12, 12, 16, { { U.i_cnc, 1, U.i_obe, 1 }, { U.i_tre, 2, U.i_trk, 2, delay = 0.8 } }, 2, 1),
+			make_wave("eb_i12_cnc2", 12, 12, 19, { { U.i_cnc, 1, U.i_tre, 2 }, { U.i_cnc, 1, U.i_tre, 1, U.i_app, 2, delay = 1.0 } }, 3, 1),
+			-- N13（2 决策者 / 双奥贝利斯 + 幻光 + 4 步行者 + 护盾光猎狙击）
+			make_wave("eb_i13_tri", 13, 13, 4, { { U.i_tre, 4, U.i_app, 2, U.i_hnt, 1 } }, 1),
+			make_wave("eb_i13_trk", 13, 13, 6, { { U.i_trk, 3, U.i_tre, 3, U.i_hne, 1 } }, 1),
+			make_wave("eb_i13_ill", 13, 13, 9, { { U.i_ill, 1, U.i_tre, 4 }, { U.i_trk, 2, U.i_hne, 1, delay = 0.6 } }, 1, 2),
+			make_wave("eb_i13_cnc_obe", 13, 13, 12, { { U.i_cnc, 1, U.i_obe, 1 }, { U.i_tre, 3, U.i_trk, 2, delay = 0.8 } }, 1, 2),
+			make_wave("eb_i13_cnc2", 13, 13, 15, { { U.i_cnc, 2, U.i_tre, 3 }, { U.i_trk, 2, U.i_hne, 1, delay = 0.8 } }, 2, 1),
+			make_wave("eb_i13_obe2", 13, 13, 18, { { U.i_cnc, 1, U.i_obe, 2 }, { U.i_tre, 3, U.i_trk, 2, delay = 1.0 } }, 2, 1),
+			make_wave("eb_i13_mix", 13, 13, 20, { { U.i_cnc, 2, U.i_ill, 1 }, { U.i_tre, 4, U.i_hne, 2, delay = 1.0 } }, 3, 1),
+			-- N14（2~3 决策者 + 双奥贝利斯 + 双幻光 + 5 步行者 + 4 光弃 + 2 护盾光猎）
+			make_wave("eb_i14_tri", 14, 14, 5, { { U.i_tre, 5, U.i_app, 2, U.i_hne, 2 } }, 1),
+			make_wave("eb_i14_trk", 14, 14, 7, { { U.i_trk, 4, U.i_tre, 4, U.i_hne, 1 } }, 1),
+			make_wave("eb_i14_ill2", 14, 14, 10, { { U.i_ill, 2, U.i_tre, 4 }, { U.i_trk, 3, U.i_hne, 1, delay = 0.6 } }, 1, 2),
+			make_wave("eb_i14_cnc2_obe", 14, 14, 13, { { U.i_cnc, 2, U.i_obe, 1 }, { U.i_tre, 4, U.i_trk, 2, delay = 0.8 } }, 2, 1),
+			make_wave("eb_i14_cnc2_obe2", 14, 14, 16, { { U.i_cnc, 2, U.i_obe, 2 }, { U.i_tre, 3, U.i_trk, 2, U.i_hne, 1, delay = 1.0 } }, 2, 1),
+			make_wave("eb_i14_cnc3", 14, 14, 19, { { U.i_cnc, 2, U.i_tre, 2 }, { U.i_cnc, 1, U.i_tre, 2, U.i_trk, 2, delay = 1.2 } }, 2, 1),
+			make_wave("eb_i14_mix", 14, 14, 21, { { U.i_cnc, 2, U.i_ill, 1, U.i_obe, 1 }, { U.i_tre, 4, U.i_hne, 2, delay = 1.2 } }, 3, 1),
+			-- N15（3 决策者 + 2 奥贝利斯 + 幻光 + 5~6 步行者 + 4~5 光弃 + 2~3 护盾光猎，告别 5 纯决策 / 3 墙死封）
+			make_wave("eb_i15_tri", 15, 15, 5, { { U.i_tre, 6, U.i_hne, 2, U.i_trk, 2 } }, 1),
+			make_wave("eb_i15_trk", 15, 15, 8, { { U.i_trk, 5, U.i_tre, 4, U.i_hne, 2 } }, 1),
+			make_wave("eb_i15_ill2", 15, 15, 11, { { U.i_ill, 2, U.i_tre, 5 }, { U.i_trk, 3, U.i_hne, 2, delay = 0.8 } }, 1, 2),
+			make_wave("eb_i15_cnc2_obe2", 15, 15, 14, { { U.i_cnc, 2, U.i_obe, 2 }, { U.i_tre, 4, U.i_trk, 3, delay = 0.8 } }, 2, 1),
+			make_wave("eb_i15_cnc3_obe1", 15, 15, 17, { { U.i_cnc, 2, U.i_obe, 1 }, { U.i_cnc, 1, U.i_tre, 4, U.i_hne, 2, delay = 1.2 } }, 2, 1),
+			make_wave("eb_i15_cnc3_obe2", 15, 15, 20, { { U.i_cnc, 2, U.i_obe, 1 }, { U.i_cnc, 1, U.i_obe, 1, U.i_tre, 3, U.i_trk, 3, delay = 1.2 } }, 2, 1),
+			make_wave("eb_i15_apex", 15, 15, 22, { { U.i_cnc, 2, U.i_ill, 1, U.i_tre, 2 }, { U.i_cnc, 1, U.i_tre, 2, U.i_trk, 3, U.i_hne, 2, delay = 1.4 } }, 3, 1),
+		},
+	}
+
+	BG.EB_WAVES = EB_WAVES
+	BG.EB_GROUPS = EB_GROUPS
+
+	-- ---------------------------------------------------------------------------
+	-- 工坊 N12～N15 快捷配怪（hb_epacks=）解析与动态驱动（与 n12_packs_spec.py 索引严格一致）
+	-- ---------------------------------------------------------------------------
+	local EP_UNITS = {
+		bugs = {
+			[0] = { path = U.b_sct, heavy = false },
+			[1] = { path = U.b_jmp, heavy = false },
+			[2] = { path = U.b_stk, heavy = false },
+			[3] = { path = U.b_hls, heavy = false },
+			[4] = { path = U.b_war, heavy = false },
+			[5] = { path = U.b_elt, heavy = false },
+			[6] = { path = U.b_cmd, heavy = false },
+			[7] = { path = U.b_imp, heavy = false },
+			[8] = { path = U.b_tnk, heavy = true },
+			[9] = { path = U.b_beh, heavy = true },
+		},
+		cyborgs = {
+			[0] = { path = U.c_ini, heavy = false },
+			[1] = { path = U.c_gro, heavy = false },
+			[2] = { path = U.c_sol, heavy = false },
+			[3] = { path = U.c_grn, heavy = false },
+			[4] = { path = U.c_can, heavy = false },
+			[5] = { path = U.c_shd, heavy = false },
+			[6] = { path = U.c_dog, heavy = false },
+			[7] = { path = U.c_brk, heavy = false },
+			[8] = { path = U.c_but, heavy = false },
+			[9] = { path = U.c_hlk, heavy = false },
+			[10] = { path = U.c_wrl, heavy = true },
+			[11] = { path = U.c_ifv, heavy = true },
+		},
+		illuminates = {
+			[0] = { path = "characters/illuminate_observer/illuminate_observer", heavy = false },
+			[1] = { path = "characters/illuminate_observer/illuminate_observer_elite", heavy = false },
+			[2] = { path = "characters/illuminate_observer/illuminate_observer_obsidian", heavy = false },
+			[3] = { path = U.i_app, heavy = false },
+			[4] = { path = U.i_tri, heavy = false },
+			[5] = { path = U.i_tre, heavy = false },
+			[6] = { path = U.i_hnt, heavy = false },
+			[7] = { path = U.i_hne, heavy = false },
+			[8] = { path = U.i_trk, heavy = false },
+			[9] = { path = U.i_ill, heavy = false },
+			[10] = { path = U.i_cnc, heavy = true },
+			[11] = { path = U.i_obe, heavy = true },
+		},
+	}
+
+	local EP_RACE_MAP = { b = "bugs", c = "cyborgs", i = "illuminates" }
+	local EP_SCOPE_MAP = { b = "both", a = "a", g = "g" }
+	local EP_TIER_BASE_COST = { [0] = 4, [1] = 10, [2] = 17 }
+
+	local ep_cache_raw = ""
+	local ep_cache_parsed = nil
+
+	local function ep_split(str, sep)
+		local out = {}
+		if type(str) ~= "string" or str == "" then
+			return out
+		end
+		local pos = 1
+		while true do
+			local s, e = str:find(sep, pos, true)
+			if not s then
+				out[#out + 1] = str:sub(pos)
+				break
+			end
+			out[#out + 1] = str:sub(pos, s - 1)
+			pos = e + 1
+		end
+		return out
+	end
+
+	local function parse_epacks_str(raw)
+		if type(raw) ~= "string" or raw == "" then
+			return nil
+		end
+		local res = { raw = raw, races = {}, groups = {}, has_patrol = false, has_waves = false }
+		local gid = 0
+		local rchunks = ep_split(raw, "|")
+
+		for ri = 1, #rchunks do
+			local rparts = ep_split(rchunks[ri], "~")
+			local race = EP_RACE_MAP[rparts[1] or ""]
+			local umap = race and EP_UNITS[race] or nil
+
+			if race and umap then
+				local rcfg = {}
+
+				-- Patrol: flags@pool_csv@diff:u*n+u*n:rand/...
+				local p_str = rparts[2] or ""
+				if p_str ~= "" then
+					local pseg = ep_split(p_str, "@")
+					local flags = tonumber(pseg[1]) or 3
+					local cohesion = (flags % 2) == 1
+					local no_dup = (math.floor(flags / 2) % 2) == 1
+					local pool = {}
+					if (pseg[2] or "") ~= "" then
+						local pids = ep_split(pseg[2], ",")
+						for pi = 1, #pids do
+							local ue = umap[tonumber(pids[pi])]
+							if ue then
+								pool[#pool + 1] = ue
+							end
+						end
+					end
+					local tiers = {}
+					local t_any = false
+					if (pseg[3] or "") ~= "" then
+						local tlist = ep_split(pseg[3], "/")
+						for ti = 1, #tlist do
+							local tp = ep_split(tlist[ti], ":")
+							local d = tonumber(tp[1])
+							if d and d >= 12 and d <= 15 then
+								local fixed = {}
+								local fixed_total = 0
+								if (tp[2] or "") ~= "" then
+									local fitems = ep_split(tp[2], "+")
+									for fi = 1, #fitems do
+										local uid_s, cnt_s = fitems[fi]:match("^(%d+)%*(%d+)$")
+										local ue = uid_s and umap[tonumber(uid_s)] or nil
+										local cnt = tonumber(cnt_s) or 0
+										if ue and cnt >= 1 then
+											if cnt > 10 then cnt = 10 end
+											fixed[#fixed + 1] = { path = ue.path, amount = cnt, heavy = ue.heavy }
+											fixed_total = fixed_total + cnt
+										end
+									end
+								end
+								local rn = math.max(0, math.min(12, tonumber(tp[3]) or 0))
+								if #pool == 0 then
+									rn = 0
+								end
+								local extra = fixed_total + rn
+								if extra > 0 then
+									local pbonus = math.min(24, extra * 3)
+									local wcap = math.min(64, math.max(28, 24 + extra * 3))
+									tiers[d] = {
+										fixed = fixed,
+										rand = rn,
+										extra = extra,
+										patrol_bonus = pbonus,
+										want_cap = wcap,
+									}
+									t_any = true
+								end
+							end
+						end
+					end
+					if t_any then
+						rcfg.patrol = {
+							cohesion = cohesion,
+							no_dup = no_dup,
+							pool = pool,
+							tiers = tiers,
+						}
+						res.has_patrol = true
+					end
+				end
+
+				-- Waves: scope@diff:tier,ws,lim,u*n+u*n.tier,ws,lim,u*n+u*n/...
+				local w_str = rparts[3] or ""
+				if w_str ~= "" then
+					local wseg = ep_split(w_str, "@")
+					local scope = EP_SCOPE_MAP[wseg[1] or ""] or "both"
+					local diffs = {}
+					local w_any = false
+					if (wseg[2] or "") ~= "" then
+						local dlist = ep_split(wseg[2], "/")
+						for di = 1, #dlist do
+							local colon = dlist[di]:find(":", 1, true)
+							if colon then
+								local d = tonumber(dlist[di]:sub(1, colon - 1))
+								local wbody = dlist[di]:sub(colon + 1)
+								if d and d >= 12 and d <= 15 and wbody ~= "" then
+									local witems = ep_split(wbody, ".")
+									local wlist = {}
+									local tier_seq = { [0] = 0, [1] = 0, [2] = 0 }
+									for wi = 1, #witems do
+										local wp = ep_split(witems[wi], ",")
+										local tier = math.max(0, math.min(2, tonumber(wp[1]) or 1))
+										local ws = math.max(1, math.min(5, tonumber(wp[2]) or 1))
+										local lim = math.max(0, math.min(5, tonumber(wp[3]) or 0))
+										local ustr = wp[4] or ""
+										local units = {}
+										if ustr ~= "" then
+											local uitems = ep_split(ustr, "+")
+											for ui = 1, #uitems do
+												local uid_s, cnt_s = uitems[ui]:match("^(%d+)%*(%d+)$")
+												local ue = uid_s and umap[tonumber(uid_s)] or nil
+												local cnt = tonumber(cnt_s) or 0
+												if ue and cnt >= 1 then
+													if cnt > 15 then cnt = 15 end
+													units[#units + 1] = { unit_path = ue.path, amount = cnt }
+												end
+											end
+										end
+										if #units > 0 then
+											gid = gid + 1
+											local gkey = "__hb_ep_g_" .. tostring(gid)
+											res.groups[gkey] = { units = units }
+											tier_seq[tier] = tier_seq[tier] + 1
+											local cost = (EP_TIER_BASE_COST[tier] or 10) + (tier_seq[tier] - 1) * 0.5
+											local wobj = {
+												name = string.format("ep_%s%d_%d", rparts[1], d, wi),
+												cost = cost,
+												difficulty_range = { min = d, max = d },
+												events = { { duration = 4, groups = { { group = gkey, delay = 0 } } } },
+												_hb_ep_wave = true,
+											}
+											if ws > 1 then
+												wobj.wave_start = ws
+											end
+											if lim > 0 then
+												wobj.wave_amount_limit = lim
+											end
+											wlist[#wlist + 1] = wobj
+										end
+									end
+									if #wlist > 0 then
+										diffs[d] = wlist
+										w_any = true
+									end
+								end
+							end
+						end
+					end
+					if w_any then
+						rcfg.waves = { scope = scope, diffs = diffs }
+						res.has_waves = true
+					end
+				end
+
+				if rcfg.patrol or rcfg.waves then
+					res.races[race] = rcfg
+				end
+			end
+		end
+
+		if not res.has_patrol and not res.has_waves then
+			return nil
+		end
+		return res
+	end
+
+	local function get_epacks()
+		if rawget(_G, "HELLBOX_OFF") == true then
+			return nil
+		end
+		local boot = rawget(_G, "Boot")
+		local sm = type(boot) == "table" and boot.state_machine
+		local st = sm and sm:get_current_state_name() == "game" and sm:get_current_state() or nil
+		if type(st) == "table" and st.provinggrounds_seed and st.provinggrounds_seed ~= 0 then
+			return nil
+		end
+		local cm = rawget(_G, "CustomModifiersMod")
+		if type(cm) ~= "table" or type(cm.param) ~= "function" then
+			return nil
+		end
+		local ok, raw = pcall(cm.param, "hb_epacks", "")
+		local s = (ok and type(raw) == "string") and raw or ""
+		if s ~= ep_cache_raw then
+			ep_cache_raw = s
+			ep_cache_parsed = parse_epacks_str(s)
+		end
+		return ep_cache_parsed
+	end
+
+	function BG._get_epacks()
+		return get_epacks()
+	end
+
+	function BG._has_custom_patrol()
+		local ep = get_epacks()
+		return ep ~= nil and ep.has_patrol == true
+	end
+
+	function BG._custom_patrol_for(race, diff)
+		local ep = get_epacks()
+		if not ep or not ep.has_patrol then
+			return nil, nil
+		end
+		local d = math.floor(tonumber(diff) or 0)
+		if d < 12 or d > 15 then
+			return nil, nil
+		end
+		local rcfg = race and ep.races[race] or nil
+		local pr = rcfg and rcfg.patrol or nil
+		local td = pr and pr.tiers[d] or nil
+		if pr and td then
+			return pr, td
+		end
+		return nil, nil
+	end
+
+	local RACES = { "bugs", "cyborgs", "illuminates" }
+	local enc_saved = {} -- race -> { orig_list = {...}, clamped = { [entry] = orig_max } }
+	local enc_sig = "off"
+	local enc_ep_keys = {}
+	local gen_saved = setmetatable({}, { __mode = "k" }) -- oi_groups_tbl -> { sig = "...", races = {...}, ep_keys = {...} }
+
+	local function register_groups_map(gtbl, gmap, on)
+		if type(gtbl) ~= "table" or type(gmap) ~= "table" then
+			return
+		end
+		if on then
+			for k, v in pairs(gmap) do
+				gtbl[k] = v
+			end
+		else
+			for k in pairs(gmap) do
+				gtbl[k] = nil
+			end
+		end
+	end
+
+	local function clear_keys_from(gtbl, keys)
+		if type(gtbl) ~= "table" or type(keys) ~= "table" then
+			return
+		end
+		for i = 1, #keys do
+			gtbl[keys[i]] = nil
+		end
+	end
+
+	local function clone_wave_for_diff(w, d)
+		local c = {}
+		for k, v in pairs(w) do
+			c[k] = v
+		end
+		c.difficulty_range = { min = d, max = d }
+		return c
+	end
+
+	-- 按 N12..N15 逐档组装波次：ov_by_diff[d] 为该档替换的波次列表（可来自 hb_epacks 或 EB_WAVES）
+	local function patch_wave_list_ex(list, ov_by_diff, save_rec, race)
+		local orig_list = {}
+		local clamped = {}
+
+		for i = 1, #list do
+			orig_list[i] = list[i]
+		end
+
+		local any_ov = false
+		for d = 12, 15 do
+			if ov_by_diff[d] then
+				any_ov = true
+				break
+			end
+		end
+
+		if not any_ov then
+			return
+		end
+
+		local kept = {}
+		local all_12_15 = ov_by_diff[12] and ov_by_diff[13] and ov_by_diff[14] and ov_by_diff[15]
+
+		for i = 1, #orig_list do
+			local w = orig_list[i]
+			local dr = type(w) == "table" and w.difficulty_range
+
+			if type(dr) == "table" then
+				local mn = tonumber(dr.min) or 0
+				local mx = tonumber(dr.max) or 99
+
+				if mx < 12 then
+					kept[#kept + 1] = w
+				elseif all_12_15 then
+					if mn <= 11 then
+						clamped[w] = mx
+						dr.max = 11
+						kept[#kept + 1] = w
+					end
+				else
+					-- 部分 N12..N15 覆写：保留 N1..N11 原样 + 仅克隆未被覆写的 N12..N15 档位
+					if mn <= 11 then
+						clamped[w] = mx
+						dr.max = 11
+						kept[#kept + 1] = w
+					end
+					for d = math.max(12, mn), math.min(15, mx) do
+						if not ov_by_diff[d] then
+							kept[#kept + 1] = clone_wave_for_diff(w, d)
+						end
+					end
+				end
+			else
+				kept[#kept + 1] = w
+			end
+		end
+
+		for d = 12, 15 do
+			local add = ov_by_diff[d]
+			if type(add) == "table" then
+				for i = 1, #add do
+					kept[#kept + 1] = add[i]
+				end
+			end
+		end
+
+		-- 原地重写数组内容，保持已有表引用不变
+		for i = 1, #kept do
+			list[i] = kept[i]
+		end
+
+		for i = #kept + 1, #list do
+			list[i] = nil
+		end
+
+		save_rec[race] = { orig_list = orig_list, clamped = clamped }
+	end
+
+	local function restore_wave_list(list, rec)
+		if type(list) ~= "table" or type(rec) ~= "table" then
+			return
+		end
+
+		for w, orig_max in pairs(rec.clamped or {}) do
+			if type(w) == "table" and type(w.difficulty_range) == "table" then
+				w.difficulty_range.max = orig_max
+			end
+		end
+
+		local orig_list = rec.orig_list or {}
+
+		for i = 1, #orig_list do
+			list[i] = orig_list[i]
+		end
+
+		for i = #orig_list + 1, #list do
+			list[i] = nil
+		end
+	end
+
+	local function collect_eb_diffs(race)
+		local out = {}
+		local src = EB_WAVES[race] or {}
+		for i = 1, #src do
+			local w = src[i]
+			local d = type(w.difficulty_range) == "table" and w.difficulty_range.min or nil
+			if d and d >= 12 and d <= 15 then
+				out[d] = out[d] or {}
+				out[d][#out[d] + 1] = w
+			end
+		end
+		return out
+	end
+
+	local function build_effective_wave_plan(src_key, eb_want, ep)
+		if spawn_rules_overrides_src(src_key) then
+			return "off", nil, false, false
+		end
+		local use_eb = (eb_want == true)
+		local use_ep = false
+		local by_race = {}
+
+		for i = 1, #RACES do
+			local r = RACES[i]
+			local ov = use_eb and collect_eb_diffs(r) or {}
+			local rcfg = ep and ep.races and ep.races[r] or nil
+			local cw = rcfg and rcfg.waves or nil
+			if cw and (cw.scope == "both" or cw.scope == src_key) then
+				for d = 12, 15 do
+					if cw.diffs[d] then
+						ov[d] = cw.diffs[d]
+						use_ep = true
+					end
+				end
+			end
+			by_race[r] = ov
+		end
+
+		if not use_eb and not use_ep then
+			return "off", nil, false, false
+		end
+
+		local sig = (use_eb and "eb:1" or "eb:0") .. "|" .. (use_ep and (ep and ep.raw or "") or "")
+		return sig, by_race, use_eb, use_ep
+	end
+
+	local function sync_encounter_waves(want)
+		local es = rawget(_G, "EncounterSettings")
+
+		if type(es) ~= "table" then
+			return
+		end
+
+		local ep = get_epacks()
+		local sig, by_race, use_eb, use_ep = build_effective_wave_plan("a", want, ep)
+
+		if sig == enc_sig then
+			return
+		end
+
+		local egs = rawget(_G, "EnemyGroupSettings")
+
+		-- 先无损还原旧状态再按新方案打补丁（支持热切换与自定义波次实时更新）
+		if enc_sig ~= "off" then
+			for i = 1, #RACES do
+				local r = RACES[i]
+				if type(es[r]) == "table" and enc_saved[r] then
+					restore_wave_list(es[r], enc_saved[r])
+					enc_saved[r] = nil
+				end
+			end
+			register_groups_map(egs, EB_GROUPS, false)
+			clear_keys_from(egs, enc_ep_keys)
+			enc_ep_keys = {}
+		end
+
+		if sig ~= "off" and by_race then
+			if use_eb then
+				register_groups_map(egs, EB_GROUPS, true)
+			end
+			if use_ep and ep and ep.groups then
+				register_groups_map(egs, ep.groups, true)
+				for k in pairs(ep.groups) do
+					enc_ep_keys[#enc_ep_keys + 1] = k
+				end
+			end
+			for i = 1, #RACES do
+				local r = RACES[i]
+				if type(es[r]) == "table" then
+					patch_wave_list_ex(es[r], by_race[r], enc_saved, r)
+				end
+			end
+			enc_sig = sig
+			wlog("enemy_balance_waves: synced N12-N15 EncounterSettings waves (eb=" .. tostring(use_eb) .. ", custom=" .. tostring(use_ep) .. ")")
+		else
+			enc_sig = "off"
+			wlog("enemy_balance_waves: restored vanilla EncounterSettings waves")
+		end
+	end
+
+	local function sync_genocide_groups_tbl(oi_groups, want)
+		if type(oi_groups) ~= "table" then
+			return
+		end
+
+		local ep = get_epacks()
+		local sig, by_race, use_eb, use_ep = build_effective_wave_plan("g", want, ep)
+		local rec = gen_saved[oi_groups]
+		local cur_sig = rec and rec.sig or "off"
+
+		if sig == cur_sig then
+			return
+		end
+
+		local ggs = rawget(_G, "GenocideGroupSettings")
+
+		if rec then
+			for i = 1, #RACES do
+				local r = RACES[i]
+				if type(oi_groups[r]) == "table" and rec.races[r] then
+					restore_wave_list(oi_groups[r], rec.races[r])
+				end
+			end
+			register_groups_map(ggs, EB_GROUPS, false)
+			clear_keys_from(ggs, rec.ep_keys)
+			gen_saved[oi_groups] = nil
+		end
+
+		if sig ~= "off" and by_race then
+			local new_rec = { sig = sig, races = {}, ep_keys = {} }
+			if use_eb then
+				register_groups_map(ggs, EB_GROUPS, true)
+			end
+			if use_ep and ep and ep.groups then
+				register_groups_map(ggs, ep.groups, true)
+				for k in pairs(ep.groups) do
+					new_rec.ep_keys[#new_rec.ep_keys + 1] = k
+				end
+			end
+			for i = 1, #RACES do
+				local r = RACES[i]
+				if type(oi_groups[r]) == "table" then
+					patch_wave_list_ex(oi_groups[r], by_race[r], new_rec.races, r)
+				end
+			end
+			gen_saved[oi_groups] = new_rec
+			wlog("enemy_balance_waves: synced N12-N15 Genocide waves (eb=" .. tostring(use_eb) .. ", custom=" .. tostring(use_ep) .. ")")
+		else
+			wlog("enemy_balance_waves: restored vanilla Genocide waves")
+		end
+	end
+
+	function BG._sync_enemy_waves(want)
+		sync_encounter_waves(want)
+
+		for oi_groups in pairs(gen_saved) do
+			sync_genocide_groups_tbl(oi_groups, want)
+		end
+	end
+
+	function BG._hook_enemy_waves()
+		local em = rawget(_G, "EncounterManager")
+
+		if type(em) == "table" and type(em.init_host) == "function" and not rawget(em, "_hb_bg_eb_w_ih") then
+			local orig_ih = em.init_host
+
+			em.init_host = function(self, difficulty, enemy_race, ...)
+				sync_encounter_waves(eb_on())
+
+				return orig_ih(self, difficulty, enemy_race, ...)
+			end
+
+			em._hb_bg_eb_w_ih = true
+		end
+
+		local og = rawget(_G, "ObjectiveGenocideComponent")
+
+		if type(og) == "table" and type(og.update_masters) == "function" and not rawget(og, "_hb_bg_eb_w_og") then
+			local orig_um = og.update_masters
+
+			og.update_masters = function(self, entities, dt)
+				if type(entities) == "table" then
+					local want = eb_on()
+
+					for _, inst in pairs(entities) do
+						local s = type(inst) == "table" and inst.settings
+						local oi = type(s) == "table" and s.objective_info
+						local g = type(oi) == "table" and oi.groups
+
+						if type(g) == "table" then
+							sync_genocide_groups_tbl(g, want)
+							break
+						end
+					end
+				end
+
+				return orig_um(self, entities, dt)
+			end
+
+			og._hb_bg_eb_w_og = true
+		end
 	end
 end

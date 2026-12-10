@@ -241,14 +241,16 @@ do
 		return nil
 	end
 
+	local function read_avatar_unit(go)
+		return go and go:exists() and go:get("avatar_unit") or nil
+	end
+
 	local function all_alive_avatars(state)
 		local out = {}
 		if type(state) ~= "table" then return out end
 		for _, p in ipairs(state.players or {}) do
 			local go = p.player_go
-			local ok, av = pcall(function()
-				return go and go:exists() and go:get("avatar_unit") or nil
-			end)
+			local ok, av = pcall(read_avatar_unit, go)
 			if ok and av and unit_alive(av) then
 				out[#out + 1] = av
 			end
@@ -280,6 +282,7 @@ do
 			active_fn = type(active_fn) == "function" and active_fn or nil,
 		}
 		rebuild_contrib_list(bus)
+		B._hc_cache_frame = -1
 		if bus == "hp" then
 			B._hp_scan_acc = 1.0
 		end
@@ -291,6 +294,7 @@ do
 		if type(bucket) ~= "table" or id == nil then return false end
 		bucket[id] = nil
 		rebuild_contrib_list(bus)
+		B._hc_cache_frame = -1
 		if bus == "hp" then
 			B._hp_scan_acc = 1.0
 		end
@@ -924,6 +928,7 @@ do
 			list[#list + 1] = g
 		end
 		B._dmg_obs_list = list
+		B._hc_cache_frame = -1
 		return true
 	end
 
@@ -948,6 +953,253 @@ do
 			error((...), 0)
 		end
 		return ...
+	end
+
+	-- ============================================================ 3.7 HealthComponent.command_master 单层分发总线
+	-- 把散落在 10+ 个模块的 HealthComponent.command_master 叠层合并为单层定参分发：
+	--   - 按 cmd 分桶：未监听命令 O(1) 直通原函数；
+	--   - 监听器提供 active() 快速门控：未启用时零分配、零 pcall 跳过；
+	--   - order 大的在外层（pre 先跑、post 后跑），与原加载洋葱顺序一致；
+	--   - 伤害栈（原 wrap_dmg_entry）紧贴 orig 最内层，外层对 data 的修改可被伤害总线正确看到；
+	--   - 深度池 hc_frames[depth] 支持任意重入且零堆表分配。
+	B._hc_listeners = B._hc_listeners or {}
+	B._hc_buckets = B._hc_buckets or {}
+	B._hc_active_buckets = B._hc_active_buckets or {}
+	B._hc_cache_frame = -1
+	B._hc_need_dmg = false
+	local HC_ALL_CMDS = { "do_damage", "request_do_damage", "set_hitpoints", "do_heal", "damage" }
+	local hc_frames = {}
+	local hc_depth = 0
+
+	local function hc_listener_cmp(a, b)
+		if a.order ~= b.order then return a.order > b.order end
+		return tostring(a.id) < tostring(b.id)
+	end
+
+	local function rebuild_hc_buckets()
+		local buckets = {}
+		local all = {}
+		for _, item in pairs(B._hc_listeners) do
+			all[#all + 1] = item
+		end
+		table.sort(all, hc_listener_cmp)
+		for i = 1, #all do
+			local item = all[i]
+			local cmds = item.cmds
+			if type(cmds) == "table" then
+				for cmd, on in pairs(cmds) do
+					if on then
+						local b = buckets[cmd]
+						if not b then
+							b = {}
+							buckets[cmd] = b
+						end
+						b[#b + 1] = item
+					end
+				end
+			else
+				for j = 1, #HC_ALL_CMDS do
+					local cmd = HC_ALL_CMDS[j]
+					local b = buckets[cmd]
+					if not b then
+						b = {}
+						buckets[cmd] = b
+					end
+					b[#b + 1] = item
+				end
+			end
+		end
+		B._hc_buckets = buckets
+		B._hc_cache_frame = -1
+	end
+
+	local function refresh_hc_frame_cache(fn)
+		local ab = B._hc_active_buckets
+		for cmd, list in pairs(B._hc_buckets) do
+			local dst = ab[cmd]
+			if not dst then
+				dst = { n = 0 }
+				ab[cmd] = dst
+			end
+			local cnt = 0
+			for i = 1, #list do
+				local item = list[i]
+				local afn = item.active
+				if not afn or afn() then
+					cnt = cnt + 1
+					dst[cnt] = item
+				end
+			end
+			for i = cnt + 1, dst.n do
+				dst[i] = nil
+			end
+			dst.n = cnt
+		end
+		B._hc_need_dmg = need_dmg_stack()
+		B._hc_cache_frame = fn
+	end
+
+	function B.ensure_health_cmd_hook(hc)
+		hc = hc or rawget(_G, "HealthComponent")
+		if type(hc) ~= "table" or type(hc.command_master) ~= "function" then return false end
+		if rawget(hc, "_hb_bus_hc_cm") and hc.command_master == B._hc_cm_wrapped then
+			return true
+		end
+		local orig = hc.command_master
+		if orig == B._hc_cm_wrapped then
+			hc._hb_bus_hc_cm = true
+			return true
+		end
+		local wrapped = function(self, unit, ctx, cmd, data, a6)
+			local fn = B._frame or 0
+			local list, n, want_dmg, pre_filtered
+			if fn > 0 then
+				if B._hc_cache_frame ~= fn then
+					refresh_hc_frame_cache(fn)
+				end
+				list = B._hc_active_buckets[cmd]
+				n = list and list.n or 0
+				want_dmg = (cmd == "do_damage" and B._hc_need_dmg and type(data) == "table")
+				pre_filtered = true
+			else
+				list = B._hc_buckets[cmd]
+				n = list and #list or 0
+				want_dmg = (cmd == "do_damage" and type(data) == "table" and need_dmg_stack())
+				pre_filtered = false
+			end
+			if n == 0 and not want_dmg then
+				return orig(self, unit, ctx, cmd, data, a6)
+			end
+
+			hc_depth = hc_depth + 1
+			local depth = hc_depth
+			local frame = hc_frames[depth]
+			if not frame then
+				frame = { pl = {}, pt = {} }
+				hc_frames[depth] = frame
+			end
+			local pl = frame.pl
+			local pt = frame.pt
+			local n_post = 0
+			local aborted = false
+
+			for i = 1, n do
+				local item = list[i]
+				local afn = (not pre_filtered) and item.active or nil
+				if not afn or afn() then
+					local pre = item.pre
+					if pre then
+						local act, new_data, token = pre(self, unit, ctx, cmd, data, a6, orig)
+						if act == "abort" then
+							aborted = true
+							break
+						elseif act == "data" then
+							data = new_data
+						end
+						if token ~= nil and item.post then
+							n_post = n_post + 1
+							pl[n_post] = item
+							pt[n_post] = token
+						end
+					elseif item.post then
+						n_post = n_post + 1
+						pl[n_post] = item
+						pt[n_post] = true
+					end
+				end
+			end
+
+			if aborted then
+				for i = n_post, 1, -1 do
+					local item = pl[i]
+					local tok = pt[i]
+					pl[i] = nil
+					pt[i] = nil
+					if item.need_finally then
+						pcall(item.post, self, unit, ctx, cmd, data, a6, orig, tok, false)
+					end
+				end
+				hc_depth = depth - 1
+				return
+			end
+
+			if want_dmg and type(data) ~= "table" then
+				want_dmg = false
+			end
+			if n_post == 0 and not want_dmg then
+				hc_depth = depth - 1
+				return orig(self, unit, ctx, cmd, data, a6)
+			end
+
+			local dmg_stack, dmg_d, dmg_slot
+			if want_dmg then
+				dmg_stack = B._dmg_stack
+				dmg_d = #dmg_stack + 1
+				dmg_slot = dmg_pool[dmg_d]
+				if not dmg_slot then
+					dmg_slot = {}
+					dmg_pool[dmg_d] = dmg_slot
+				end
+				dmg_slot.victim = unit
+				dmg_slot.data = data
+				dmg_slot.comp = "health"
+				dmg_slot.state = current_game_state()
+				dmg_stack[dmg_d] = dmg_slot
+			end
+
+			local ok, r1, r2, r3 = pcall(orig, self, unit, ctx, cmd, data, a6)
+
+			if want_dmg then
+				dmg_slot.victim = nil
+				dmg_slot.data = nil
+				dmg_slot.comp = nil
+				dmg_slot.state = nil
+				dmg_stack[dmg_d] = nil
+			end
+
+			for i = n_post, 1, -1 do
+				local item = pl[i]
+				local tok = pt[i]
+				pl[i] = nil
+				pt[i] = nil
+				if ok or item.need_finally then
+					item.post(self, unit, ctx, cmd, data, a6, orig, tok, ok)
+				end
+			end
+
+			hc_depth = depth - 1
+			if not ok then
+				error(r1, 0)
+			end
+			return r1, r2, r3
+		end
+		B._hc_cm_wrapped = wrapped
+		hc.command_master = wrapped
+		hc._hb_bus_hc_cm = true
+		bus_log("装上了：HealthComponent.command_master (unified bus)", "INFO")
+		return true
+	end
+
+	function B.on_health_cmd(id, spec, hc)
+		if id == nil then return false end
+		if spec == nil then
+			B._hc_listeners[id] = nil
+			rebuild_hc_buckets()
+			return true
+		end
+		if type(spec) ~= "table" then return false end
+		B._hc_listeners[id] = {
+			id = id,
+			order = tonumber(spec.order) or 300,
+			cmds = spec.cmds,
+			active = type(spec.active) == "function" and spec.active or nil,
+			pre = type(spec.pre) == "function" and spec.pre or nil,
+			post = type(spec.post) == "function" and spec.post or nil,
+			need_finally = spec.need_finally == true,
+		}
+		rebuild_hc_buckets()
+		B.ensure_health_cmd_hook(hc)
+		return true
 	end
 
 	local function wrap_dmg_entry(cls, method, mark, comp_name, label)
@@ -1058,10 +1310,10 @@ do
 			end
 		end
 
-		-- 2) HealthComponent：主/预测/从端伤害栈 + calculate_damage 护甲后乘算与致死重算
+		-- 2) HealthComponent：单层分发总线 + 预测/从端伤害栈 + calculate_damage 护甲后乘算与致死重算
 		local hc = rawget(_G, "HealthComponent")
 		if type(hc) == "table" then
-			wrap_dmg_entry(hc, "command_master", "_hb_bus_hc_cm", "health", "HealthComponent.command_master")
+			B.ensure_health_cmd_hook(hc)
 			wrap_dmg_entry(hc, "filter_slave_command", "_hb_bus_hc_fsc", "health", "HealthComponent.filter_slave_command")
 			wrap_dmg_entry(hc, "command_slave", "_hb_bus_hc_cs", "health", "HealthComponent.command_slave")
 			if type(hc.calculate_damage) == "function" and not rawget(hc, "_hb_bus_calc") then

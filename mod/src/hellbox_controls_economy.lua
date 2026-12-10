@@ -349,8 +349,8 @@ do
 							end
 						end
 					end
-					local r = { pcall(orig_ap, self, unit, ctx, pickup_unit, ...) }
-					if not r[1] then error(r[2], 0) end
+					local ok, r1, r2, r3 = pcall(orig_ap, self, unit, ctx, pickup_unit, ...)
+					if not ok then error(r1, 0) end
 					pcall(function()
 						if pre and type(st) == "table" then
 							local frac = refill_pct / 100.0
@@ -385,7 +385,7 @@ do
 							end
 						end
 					end)
-					return unpack(r, 2, table.maxn(r))
+					return r1, r2, r3
 				end
 				hooked = true
 			end
@@ -394,8 +394,8 @@ do
 			if type(inv.throw_stratagem) == "function" then
 				local orig_ts = inv.throw_stratagem
 				inv.throw_stratagem = function(self, unit, ctx, slot_idx, ...)
-					local r = { pcall(orig_ts, self, unit, ctx, slot_idx, ...) }
-					if not r[1] then error(r[2], 0) end
+					local ok, r1, r2, r3 = pcall(orig_ts, self, unit, ctx, slot_idx, ...)
+					if not ok then error(r1, 0) end
 					pcall(function()
 						local mode = tostring(C.p("k28_reinf_mode", "vanilla"))
 						if mode == "vanilla" then return end
@@ -411,7 +411,7 @@ do
 						slot.cooldown_timer = new_cd
 						slot.cooldown_time = math.max(tonumber(slot.cooldown_time) or 1, new_cd)
 					end)
-					return unpack(r, 2, table.maxn(r))
+					return r1, r2, r3
 				end
 				hooked = true
 			end
@@ -543,9 +543,9 @@ do
 							end
 						end
 					end
-					local r = { pcall(orig_sm, self, unit, ctx, init_data, ...) }
+					local ok, r1, r2, r3 = pcall(orig_sm, self, unit, ctx, init_data, ...)
 					if sci and orig_content then sci.content = orig_content end
-					if not r[1] then error(r[2], 0) end
+					if not ok then error(r1, 0) end
 					if is_ammo and type(ctx) == "table" and type(ctx.state) == "table" then
 						ctx.state._hb_is_ammo_crate = true
 						if math.abs(delay - 3.5) > 1e-3 then
@@ -559,51 +559,60 @@ do
 							end
 						end
 					end
-					return unpack(r, 2, table.maxn(r))
+					return r1, r2, r3
 				end
 				hooked = true
 			end
 
 			if type(scc.update_masters) == "function" then
 				local orig_um = scc.update_masters
-				scc.update_masters = function(self, entities, dt, ...)
-					local pending = {}
+				C._k27_mimic_step = function(state, pending)
+					for u, st in pairs(pending) do
+						if type(st.open_timer) == "number" and st.open_timer <= 0 then
+							C._k27_trigger_mimic(state, u, st)
+						end
+					end
+				end
+				scc.update_masters = function(self, entities, dt, a1)
+					if not C.has_active_params() or C.num("k27_mimic_pct", 0, 0, 100) <= 0 then
+						return orig_um(self, entities, dt, a1)
+					end
+					local pending = nil
 					if type(entities) == "table" then
 						for u, ctx in pairs(entities) do
 							local st = type(ctx) == "table" and ctx.state or nil
 							if type(st) == "table" and not st.is_empty
 								and type(st.open_timer) == "number" and st.open_timer > 0
 								and (st._hb_is_ammo_crate == true or C._k27_is_ammo_crate(u)) then
+								pending = pending or {}
 								pending[u] = st
 							end
 						end
 					end
-					local r = { pcall(orig_um, self, entities, dt, ...) }
-					if not r[1] then error(r[2], 0) end
-					if next(pending) ~= nil then
-						local state = C.current_game_state()
-						pcall(function()
-							for u, st in pairs(pending) do
-								if type(st.open_timer) == "number" and st.open_timer <= 0 then
-									C._k27_trigger_mimic(state, u, st)
-								end
-							end
-						end)
+					if not pending then
+						return orig_um(self, entities, dt, a1)
 					end
-					return unpack(r, 2, table.maxn(r))
+					local ok, r1, r2, r3 = pcall(orig_um, self, entities, dt, a1)
+					if not ok then error(r1, 0) end
+					local state = C.current_game_state()
+					pcall(C._k27_mimic_step, state, pending)
+					return r1, r2, r3
 				end
 				hooked = true
 			end
 
 			if type(scc.command_master) == "function" then
 				local orig_cm = scc.command_master
-				scc.command_master = function(self, unit, ctx, cmd, ...)
+				scc.command_master = function(self, unit, ctx, cmd, a5)
+					if cmd ~= "time_to_die" or not C.has_active_params() then
+						return orig_cm(self, unit, ctx, cmd, a5)
+					end
 					local st = type(ctx) == "table" and ctx.state or nil
 					local was_not_empty = type(st) == "table" and not st.is_empty
-					local r = { pcall(orig_cm, self, unit, ctx, cmd, ...) }
-					if not r[1] then error(r[2], 0) end
+					local ok, r1, r2, r3 = pcall(orig_cm, self, unit, ctx, cmd, a5)
+					if not ok then error(r1, 0) end
 					-- 弹药补给箱塌陷：即使开启了配给制（is_limited_use=true）也强制清理残留弹药盒
-					if cmd == "time_to_die" and was_not_empty and type(st) == "table"
+					if was_not_empty and type(st) == "table"
 						and (st._hb_is_ammo_crate == true or C._k27_is_ammo_crate(unit)) then
 						local ttl = math.floor(C.num("k27_crate_ttl", 180, 15, 180) + 0.5)
 						if ttl ~= 180 and type(st.content_units) == "table" and type(self.entity_spawner) == "table"
@@ -615,7 +624,7 @@ do
 							end
 						end
 					end
-					return unpack(r, 2, table.maxn(r))
+					return r1, r2, r3
 				end
 				hooked = true
 			end
@@ -636,15 +645,13 @@ do
 				if type(ttl_cls[mname]) == "function" then
 					local orig = ttl_cls[mname]
 					ttl_cls[mname] = function(self, unit, ctx, init_data, ...)
-						local r = { pcall(orig, self, unit, ctx, init_data, ...) }
-						if not r[1] then error(r[2], 0) end
-						pcall(function()
-							local ttl = math.floor(C.num("k27_crate_ttl", 180, 15, 180) + 0.5)
-							if ttl ~= 180 and C._k27_is_ammo_crate(unit) and type(ctx) == "table" and type(ctx.state) == "table" then
-								ctx.state.time_until_dead = ttl
-							end
-						end)
-						return unpack(r, 2, table.maxn(r))
+						local ok, r1, r2, r3 = pcall(orig, self, unit, ctx, init_data, ...)
+						if not ok then error(r1, 0) end
+						local ttl = math.floor(C.num("k27_crate_ttl", 180, 15, 180) + 0.5)
+						if ttl ~= 180 and C._k27_is_ammo_crate(unit) and type(ctx) == "table" and type(ctx.state) == "table" then
+							ctx.state.time_until_dead = ttl
+						end
+						return r1, r2, r3
 					end
 					hooked = true
 				end
@@ -720,8 +727,8 @@ do
 							end
 						end
 					end
-					local r = { pcall(orig_pu, self, sample_u, ...) }
-					if not r[1] then error(r[2], 0) end
+					local ok, r1, r2, r3 = pcall(orig_pu, self, sample_u, ...)
+					if not ok then error(r1, 0) end
 					if pre then
 						pcall(function()
 							for go, old_v in pairs(pre) do
@@ -735,7 +742,7 @@ do
 							end
 						end)
 					end
-					return unpack(r, 2, table.maxn(r))
+					return r1, r2, r3
 				end
 				hooked = true
 			end
@@ -744,8 +751,8 @@ do
 			if type(sg.rpc_on_respawn) == "function" then
 				local orig_rr = sg.rpc_on_respawn
 				sg.rpc_on_respawn = function(self, sender, pos, spawner_u, strat_u, indices, ...)
-					local r = { pcall(orig_rr, self, sender, pos, spawner_u, strat_u, indices, ...) }
-					if not r[1] then error(r[2], 0) end
+					local ok, r1, r2, r3 = pcall(orig_rr, self, sender, pos, spawner_u, strat_u, indices, ...)
+					if not ok then error(r1, 0) end
 					pcall(function()
 						if not C.on("k28_reinf_salvo_on", false) then return end
 						if type(self) ~= "table" or type(self.players) ~= "table" or type(indices) ~= "table" then return end
@@ -778,7 +785,7 @@ do
 							C.k28_apply_salvo_drop(matched, min_t, pos_tbl)
 						end
 					end)
-					return unpack(r, 2, table.maxn(r))
+					return r1, r2, r3
 				end
 				hooked = true
 			end
@@ -826,10 +833,10 @@ do
 							end
 							return orig_qcm(s, u, comp, cmd, val, ...)
 						end
-						local r = { pcall(orig_vm, self, entities, dt, ...) }
+						local ok, r1, r2, r3 = pcall(orig_vm, self, entities, dt, ...)
 						self.queue_command_master = own_qcm
-						if not r[1] then error(r[2], 0) end
-						return unpack(r, 2, table.maxn(r))
+						if not ok then error(r1, 0) end
+						return r1, r2, r3
 					end
 				end
 				return orig_vm(self, entities, dt, ...)

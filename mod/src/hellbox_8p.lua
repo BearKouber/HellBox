@@ -539,15 +539,15 @@ do
 					return send(rr, name, a, b, c, list, ...)
 				end
 
-				local res = { pcall(orig, self, strat, ...) }
+				local ok, r1, r2, r3 = pcall(orig, self, strat, ...)
 
 				rawset(r, "transmit_to_all", own)
 
-				if not res[1] then
-					error(res[2], 0)
+				if not ok then
+					error(r1, 0)
 				end
 
-				return unpack(res, 2)
+				return r1, r2, r3
 			end
 			sg._hb8_respawn = true
 		end
@@ -564,6 +564,10 @@ do
 		G.pod = G.pod or { cap = 1, safe_cap = 1, close_all = false, extra_busy = false, max_seat_busy = 0, t = -math.huge, kick_t = -math.huge }
 
 		-- 设置表可能套了一层保护（loadout_settings.lua:4420 / strat_params.lua:90-104），写的时候写里面那份
+		local function read_protected_tbl(tbl)
+			return tbl.__protected_table
+		end
+
 		local function inner(t)
 			if type(t) ~= "table" then
 				return t
@@ -575,9 +579,7 @@ do
 				return type(p) == "table" and p or t
 			end
 
-			local ok, p = pcall(function()
-				return t.__protected_table
-			end)
+			local ok, p = pcall(read_protected_tbl, t)
 
 			if ok and type(p) == "table" then
 				return p
@@ -744,17 +746,17 @@ do
 				end
 			end
 
-			local res = { pcall(fn, ...) }
+			local ok, r1, r2, r3 = pcall(fn, ...)
 
 			for k, v in pairs(saved) do
 				map[k] = v
 			end
 
-			if not res[1] then
-				error(res[2], 0)
+			if not ok then
+				error(r1, 0)
 			end
 
-			return unpack(res, 2)
+			return r1, r2, r3
 		end
 
 		local function update_pod_rules(self)
@@ -1010,15 +1012,15 @@ do
 					st.seat_info = { seats[j] }
 					st.seated_units = POD_EMPTY
 
-					local res = { pcall(orig_draw, self, data, ...) }
+					local ok, r1, r2, r3 = pcall(orig_draw, self, data, ...)
 
 					st.seat_info, st.seated_units = old_info, old_units
 
-					if not res[1] then
-						error(res[2], 0)
+					if not ok then
+						error(r1, 0)
 					end
 
-					return unpack(res, 2)
+					return r1, r2, r3
 				end
 				cls._hb8_pod_draw = true
 			end
@@ -1226,6 +1228,16 @@ do
 		end
 
 		-- 判断远端队友在任务中是否处于死亡/待复活状态（供右上角排列使用）
+		local function go_has_extracted(go_obj)
+			return go_obj:has("has_extracted") and go_obj:get("has_extracted")
+		end
+		local function go_avatar_unit(go_obj)
+			return go_obj:has("avatar_unit") and go_obj:get("avatar_unit")
+		end
+		local function unit_health_st(ea_tbl, u_obj)
+			return ea_tbl.has_component(u_obj, "health") and ea_tbl.state(u_obj, "health")
+		end
+
 		local function is_player_dead_or_respawning(self, idx, pl)
 			local go = type(pl) == "table" and pl.player_go
 
@@ -1233,9 +1245,7 @@ do
 				return false, false
 			end
 
-			local ok_ex, extracted = pcall(function()
-				return go:has("has_extracted") and go:get("has_extracted")
-			end)
+			local ok_ex, extracted = pcall(go_has_extracted, go)
 
 			if ok_ex and extracted then
 				return false, false
@@ -1249,9 +1259,7 @@ do
 				return true, true
 			end
 
-			local ok_u, unit = pcall(function()
-				return go:has("avatar_unit") and go:get("avatar_unit")
-			end)
+			local ok_u, unit = pcall(go_avatar_unit, go)
 			local u = rawget(_G, "Unit")
 
 			if ok_u and unit and type(u) == "table" and type(u.alive) == "function" then
@@ -1261,9 +1269,7 @@ do
 					local ea = rawget(_G, "EntityAux")
 
 					if type(ea) == "table" and type(ea.has_component) == "function" and type(ea.state) == "function" then
-						local ok_h, hst = pcall(function()
-							return ea.has_component(unit, "health") and ea.state(unit, "health")
-						end)
+						local ok_h, hst = pcall(unit_health_st, ea, unit)
 
 						if ok_h and type(hst) == "table" and hst.is_dead then
 							return true, false
@@ -1518,16 +1524,16 @@ do
 				return orig_rot(g, mat, pos, size, angle, color, ...)
 			end
 
-			local res = { pcall(fn, ...) }
+			local ok, r1, r2, r3 = pcall(fn, ...)
 
 			rawset(map_gui, "image", own_img)
 			rawset(map_gui, "rotated_image", own_rot)
 
-			if not res[1] then
-				error(res[2], 0)
+			if not ok then
+				error(r1, 0)
 			end
 
-			return unpack(res, 2)
+			return r1, r2, r3
 		end
 
 		G.compute_slots = compute_slots
@@ -2153,15 +2159,15 @@ do
 
 				room.num_players = n - (cap - OLD_MAX)
 
-				local res = { pcall(f_join, self, ...) }
+				local ok, r1, r2, r3 = pcall(f_join, self, ...)
 
 				room.num_players = n
 
-				if not res[1] then
-					error(res[2], 0)
+				if not ok then
+					error(r1, 0)
 				end
 
-				return unpack(res, 2)
+				return r1, r2, r3
 			end
 			cls._hb8_rooms = true
 		end
@@ -2716,16 +2722,16 @@ do
 				gm:begin_scale(k, k)
 				gm:begin_group(dx, dy)
 
-				local res = { pcall(orig, self, idx, player, a, b, c, col, ...) }
+				local ok, r1, r2, r3 = pcall(orig, self, idx, player, a, b, c, col, ...)
 
 				gm:end_group()
 				gm.scale_horizontal, gm.scale_vertical = old_h, old_v
 
-				if not res[1] then
-					error(res[2], 0)
+				if not ok then
+					error(r1, 0)
 				end
 
-				return unpack(res, 2)
+				return r1, r2, r3
 			end
 			cls._hb8_results = true
 		end
@@ -2816,16 +2822,16 @@ do
 				gm:begin_scale(k, k)
 				gm:begin_group(dx, dy)
 
-				local res = { pcall(orig, self, col, info, ...) }
+				local ok, r1, r2, r3 = pcall(orig, self, col, info, ...)
 
 				pcall(gm.end_group, gm)
 				gm.scale_horizontal, gm.scale_vertical = old_h, old_v
 
-				if not res[1] then
-					error(res[2], 0)
+				if not ok then
+					error(r1, 0)
 				end
 
-				return unpack(res, 2)
+				return r1, r2, r3
 			end
 			cls._hb8_loading = true
 		end

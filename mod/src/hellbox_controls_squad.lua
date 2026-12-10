@@ -260,32 +260,36 @@ do
 			if type(hc) ~= "table" or type(hc.update_masters) ~= "function" then return false end
 			if rawget(hc, "_hb_ctl_k23_bleed") then return true end
 			local orig_um = hc.update_masters
-			hc.update_masters = function(self, entities, dt, ...)
+			C._k23_bleed_step = function(entities, mult, changed)
+				for u, ctx in pairs(entities) do
+					local st = type(ctx) == "table" and ctx.state or nil
+					if type(st) == "table" and C.is_player(u) then
+						if changed then
+							if C._k23_orig_bleed[u] == nil and type(st.constitution_decay) == "number" then
+								C._k23_orig_bleed[u] = st.constitution_decay
+							end
+							local base = C._k23_orig_bleed[u]
+							if type(base) == "number" then
+								st.constitution_decay = base * mult
+							end
+						elseif C._k23_orig_bleed[u] ~= nil then
+							st.constitution_decay = C._k23_orig_bleed[u]
+							C._k23_orig_bleed[u] = nil
+						end
+					end
+				end
+			end
+			hc.update_masters = function(self, entities, dt, a1)
+				if not C.has_active_params() and next(C._k23_orig_bleed) == nil then
+					return orig_um(self, entities, dt, a1)
+				end
 				local active = (not C.on("no_downed", false))
 				local mult = active and C.num("k23_bleed_mult", 1.0, 0.2, 10.0) or 1.0
 				local changed = math.abs(mult - 1.0) > 1e-4
-				if type(entities) == "table" then
-					pcall(function()
-						for u, ctx in pairs(entities) do
-							local st = type(ctx) == "table" and ctx.state or nil
-							if type(st) == "table" and C.is_player(u) then
-								if changed then
-									if C._k23_orig_bleed[u] == nil and type(st.constitution_decay) == "number" then
-										C._k23_orig_bleed[u] = st.constitution_decay
-									end
-									local base = C._k23_orig_bleed[u]
-									if type(base) == "number" then
-										st.constitution_decay = base * mult
-									end
-								elseif C._k23_orig_bleed[u] ~= nil then
-									st.constitution_decay = C._k23_orig_bleed[u]
-									C._k23_orig_bleed[u] = nil
-								end
-							end
-						end
-					end)
+				if (changed or next(C._k23_orig_bleed) ~= nil) and type(entities) == "table" then
+					pcall(C._k23_bleed_step, entities, mult, changed)
 				end
-				return orig_um(self, entities, dt, ...)
+				return orig_um(self, entities, dt, a1)
 			end
 			hc._hb_ctl_k23_bleed = true
 			C.log("装上了：HealthComponent.update_masters (k23_bleed_mult)", "INFO")
@@ -338,23 +342,23 @@ do
 			if rawget(cls, "_hb_ctl_k23_scar") then return true end
 			local orig_oe = cls.on_enter
 			cls.on_enter = function(unit_or_self, ctx, ...)
-				local r = { pcall(orig_oe, unit_or_self, ctx, ...) }
-				if not r[1] then error(r[2], 0) end
-				pcall(function()
-					if C.on("no_downed", false) or not C.on("k23_scar_on", false) then return end
+				local ok, r1, r2, r3 = pcall(orig_oe, unit_or_self, ctx, ...)
+				if not ok then error(r1, 0) end
+				if not C.on("no_downed", false) and C.on("k23_scar_on", false) then
 					local u = (C.is_player(unit_or_self) and unit_or_self)
 						or (type(ctx) == "table" and ctx.unit)
 						or (type(unit_or_self) == "table" and unit_or_self.unit)
 						or nil
-					if not u or not C.is_player(u) then return end
-					local state = C.current_game_state()
-					local slot = C._squad_slot_of_unit(state, u) or u
-					C._k23_scar_stacks[slot] = (C._k23_scar_stacks[slot] or 0) + 1
-					if type(bus.apply_unit_hp) == "function" and type(bus.hp_mult) == "function" then
-						pcall(bus.apply_unit_hp, state, u, bus.hp_mult(state, u))
+					if u and C.is_player(u) then
+						local state = C.current_game_state()
+						local slot = C._squad_slot_of_unit(state, u) or u
+						C._k23_scar_stacks[slot] = (C._k23_scar_stacks[slot] or 0) + 1
+						if type(bus.apply_unit_hp) == "function" and type(bus.hp_mult) == "function" then
+							pcall(bus.apply_unit_hp, state, u, bus.hp_mult(state, u))
+						end
 					end
-				end)
-				return unpack(r, 2, table.maxn(r))
+				end
+				return r1, r2, r3
 			end
 			cls._hb_ctl_k23_scar = true
 			C.log("装上了：CharacterStateDownedGetUp.on_enter (k23_scar)", "INFO")
@@ -422,8 +426,8 @@ do
 			if rawget(icc, "_hb_ctl_k23_rescue") then return true end
 			local orig_ss = icc.setup_slave
 			icc.setup_slave = function(self, target_unit, ctx, ...)
-				local r = { pcall(orig_ss, self, target_unit, ctx, ...) }
-				if not r[1] then error(r[2], 0) end
+				local ok, r1, r2, r3 = pcall(orig_ss, self, target_unit, ctx, ...)
+				if not ok then error(r1, 0) end
 				local st = type(ctx) == "table" and ctx.state or nil
 				if type(st) == "table" and type(st.on_interact) == "function" and not rawget(st, "_hb_k23_oi_wrapped") then
 					local orig_oi = st.on_interact
@@ -434,17 +438,17 @@ do
 						if was_downed and type(res) == "table" and type(res.interact_action) == "function" then
 							local orig_act = res.interact_action
 							res.interact_action = function(...)
-								local ar = { pcall(orig_act, ...) }
-								if not ar[1] then error(ar[2], 0) end
+								local ok_a, a1, a2, a3 = pcall(orig_act, ...)
+								if not ok_a then error(a1, 0) end
 								pcall(C._apply_k23_rescuer_effects, C.current_game_state(), interactor_unit, target_unit)
-								return unpack(ar, 2, table.maxn(ar))
+								return a1, a2, a3
 							end
 						end
 						return res
 					end
 					st._hb_k23_oi_wrapped = true
 				end
-				return unpack(r, 2, table.maxn(r))
+				return r1, r2, r3
 			end
 			icc._hb_ctl_k23_rescue = true
 			C.log("装上了：InteractableCharacterComponent.setup_slave (k23_rescue)", "INFO")
@@ -524,8 +528,8 @@ do
 			if rawget(cust, "_hb_ctl_k23_shout") then return true end
 			local orig_cm = cust.command_master
 			cust.command_master = function(self, unit, ctx, cmd, arg1, ...)
-				local r = { pcall(orig_cm, self, unit, ctx, cmd, arg1, ...) }
-				if not r[1] then error(r[2], 0) end
+				local ok, r1, r2, r3 = pcall(orig_cm, self, unit, ctx, cmd, arg1, ...)
+				if not ok then error(r1, 0) end
 				local ev = (type(arg1) == "table") and arg1.event or arg1
 				if cmd == "communication_event" and ev == "move" and not C.on("no_downed", false) then
 					pcall(function()
@@ -561,7 +565,7 @@ do
 						end
 					end)
 				end
-				return unpack(r, 2, table.maxn(r))
+				return r1, r2, r3
 			end
 			cust._hb_ctl_k23_shout = true
 			C.log("装上了：CustomizationComponent.command_master (k23_shout)", "INFO")
@@ -617,17 +621,15 @@ do
 					end
 				end)
 
-				local r = { pcall(orig_um, self, entities, dt, ...) }
+				local ok, r1, r2, r3 = pcall(orig_um, self, entities, dt, ...)
 
-				pcall(function()
-					for u, orig_n in pairs(saved_needed) do
-						local ctx = entities[u]
-						if type(ctx) == "table" and type(ctx.state) == "table" then
-							ctx.state.get_up_presses_needed = orig_n
-						end
+				for u, orig_n in pairs(saved_needed) do
+					local ctx = entities[u]
+					if type(ctx) == "table" and type(ctx.state) == "table" then
+						ctx.state.get_up_presses_needed = orig_n
 					end
-				end)
-				if not r[1] then error(r[2], 0) end
+				end
+				if not ok then error(r1, 0) end
 
 				pcall(function()
 					if vanilla_hp_active then
@@ -664,7 +666,7 @@ do
 						end
 					end
 				end)
-				return unpack(r, 2, table.maxn(r))
+				return r1, r2, r3
 			end
 			cc._hb_ctl_k23_offscreen = true
 			C.log("装上了：CharacterComponent.update_masters (k23_self_revive/offscreen)", "INFO")
@@ -923,43 +925,46 @@ do
 			if type(inv) ~= "table" or type(inv.update_masters) ~= "function" then return false end
 			if rawget(inv, "_hb_ctl_k24_cd") then return true end
 			local orig_um = inv.update_masters
-			inv.update_masters = function(self, entities, dt, ...)
-				local r = { pcall(orig_um, self, entities, dt, ...) }
-				if not r[1] then error(r[2], 0) end
-				if type(entities) ~= "table" or type(dt) ~= "number" or dt <= 0 then
-					return unpack(r, 2, table.maxn(r))
-				end
-				pcall(function()
-					local state = C.current_game_state()
-					if not C._k24_ready_after_grace(state) then return end
-					local down_cd = math.floor(C.num("k24_down_cd", 0, 0, 25) + 0.5)
-					local ud_mode = tostring(C.p("k24_underdog", "off"))
-					local ud_cd = (ud_mode ~= "off") and math.floor(C.num("k24_underdog_cd", 30, 0, 50) + 0.5) or 0
-					if down_cd <= 0 and ud_cd <= 0 then return end
-					local _tot, _st, down_dead = C._k24_squad_counts(state)
-					local ud_slot = (ud_cd > 0) and C.k24_underdog_slot(state) or nil
-					for u, ctx in pairs(entities) do
-						local st = type(ctx) == "table" and ctx.state or nil
-						if type(st) == "table" and C.is_player(u) then
-							local bonus = 0
-							if down_cd > 0 and down_dead > 0 then
-								bonus = bonus + down_dead * (down_cd / 100.0)
-							end
-							if ud_slot ~= nil and C._squad_slot_of_unit(state, u) == ud_slot then
-								bonus = bonus + (ud_cd / 100.0)
-							end
-							if bonus > 0 and type(st.stratagems) == "table" then
-								local extra = dt * math.min(2.0, bonus)
-								for _, sslot in ipairs(st.stratagems) do
-									if type(sslot) == "table" and type(sslot.cooldown_timer) == "number" and sslot.cooldown_timer > 0 then
-										sslot.cooldown_timer = math.max(0, sslot.cooldown_timer - extra)
-									end
+			C._k24_inv_cd_step = function(entities, dt)
+				local state = C.current_game_state()
+				if not C._k24_ready_after_grace(state) then return end
+				local down_cd = math.floor(C.num("k24_down_cd", 0, 0, 25) + 0.5)
+				local ud_mode = tostring(C.p("k24_underdog", "off"))
+				local ud_cd = (ud_mode ~= "off") and math.floor(C.num("k24_underdog_cd", 30, 0, 50) + 0.5) or 0
+				if down_cd <= 0 and ud_cd <= 0 then return end
+				local _tot, _st, down_dead = C._k24_squad_counts(state)
+				local ud_slot = (ud_cd > 0) and C.k24_underdog_slot(state) or nil
+				for u, ctx in pairs(entities) do
+					local st = type(ctx) == "table" and ctx.state or nil
+					if type(st) == "table" and C.is_player(u) then
+						local bonus = 0
+						if down_cd > 0 and down_dead > 0 then
+							bonus = bonus + down_dead * (down_cd / 100.0)
+						end
+						if ud_slot ~= nil and C._squad_slot_of_unit(state, u) == ud_slot then
+							bonus = bonus + (ud_cd / 100.0)
+						end
+						if bonus > 0 and type(st.stratagems) == "table" then
+							local extra = dt * math.min(2.0, bonus)
+							for _, sslot in ipairs(st.stratagems) do
+								if type(sslot) == "table" and type(sslot.cooldown_timer) == "number" and sslot.cooldown_timer > 0 then
+									sslot.cooldown_timer = math.max(0, sslot.cooldown_timer - extra)
 								end
 							end
 						end
 					end
-				end)
-				return unpack(r, 2, table.maxn(r))
+				end
+			end
+			inv.update_masters = function(self, entities, dt, a1)
+				if not C.has_active_params() then
+					return orig_um(self, entities, dt, a1)
+				end
+				local ok, r1, r2, r3 = pcall(orig_um, self, entities, dt, a1)
+				if not ok then error(r1, 0) end
+				if type(entities) == "table" and type(dt) == "number" and dt > 0 then
+					pcall(C._k24_inv_cd_step, entities, dt)
+				end
+				return r1, r2, r3
 			end
 			inv._hb_ctl_k24_cd = true
 			C.log("装上了：InventoryComponent.update_masters (k24_cd)", "INFO")
@@ -1066,83 +1071,90 @@ do
 			end
 		end
 
+		C._k24_ff_pre = function(self, unit, ctx, cmd, dmg_info)
+			if type(dmg_info) ~= "table" or dmg_info._hb_internal or not C.is_player(unit) then
+				return nil
+			end
+			local ea = rawget(_G, "EntityAux")
+			local state = C.current_game_state()
+			if cmd == "request_do_damage" then
+				local att = dmg_info.owner_unit or dmg_info.attacker_unit
+				if att and att ~= unit and C.is_player(att) then
+					if C.on("k24_medic_on", false) then
+						local mslot = C.k24_ensure_medic(state)
+						if mslot ~= nil and C._squad_slot_of_unit(state, att) == mslot then
+							local guns_only = C.on("k24_medic_guns_on", true)
+							local seated = type(C.is_unit_seated) == "function" and C.is_unit_seated(state, att)
+							local ok_gun = (not guns_only) or (C._k24_medic_remote_ok[att] ~= false and not seated)
+							if ok_gun then
+								local raw_dmg = tonumber(dmg_info.damage_hitpoints) or 0
+								local pct = math.floor(C.num("k24_medic_pct", 65, 30, 100) + 0.5)
+								local hs = (type(ctx) == "table" and ctx.state) or C.health_master_state(state, unit)
+								if type(hs) == "table" and type(hs.requested_damage) == "table" then
+									hs.requested_damage[att] = nil
+								end
+								if raw_dmg > 0 then
+									local max_hp = C._squad_max_hp(state, unit)
+									local cur = (type(hs) == "table" and (tonumber(hs.hitpoints_real) or tonumber(hs.hitpoints))) or 0
+									C._squad_set_hp_any(state, unit, math.min(max_hp, cur + raw_dmg * (pct / 100.0)))
+								end
+								return "abort"
+							end
+						end
+					end
+					C._apply_k24_ff_push(state, att, unit)
+				end
+			elseif cmd == "do_damage" or cmd == "damage" then
+				local att = dmg_info.owner_unit or dmg_info.attacker_unit or dmg_info.attacker or dmg_info.damage_dealer or dmg_info.instigator
+				if att and att ~= unit and C.is_player(att) then
+					-- E174 唯一医生：医生枪械打队友转回血
+					if C.on("k24_medic_on", false) then
+						local mslot = C.k24_ensure_medic(state)
+						if mslot ~= nil and C._squad_slot_of_unit(state, att) == mslot then
+							local guns_only = C.on("k24_medic_guns_on", true)
+							local is_exp = C._squad_is_explosive_damage(dmg_info)
+							local seated = type(C.is_unit_seated) == "function" and C.is_unit_seated(state, att)
+							local is_remote_att = (not dmg_info.ignore_authoritative)
+								and type(ea) == "table" and type(ea.owned) == "function"
+								and (select(2, pcall(ea.owned, att)) == false)
+							if (not guns_only) or (not is_exp and not seated) then
+								if is_remote_att then
+									-- 远端医生在 request_do_damage 权威结算统一回血，此处跳过预测避免双倍回血与误扣血
+									C._k24_medic_remote_ok[att] = true
+									return "abort"
+								end
+								local base_dmg = tonumber(dmg_info.power) or tonumber(dmg_info.damage) or tonumber(dmg_info.amount) or 0
+								local dt_mul = (type(dmg_info.delta_time) == "number" and dmg_info.delta_time > 0) and dmg_info.delta_time or 1.0
+								local raw_dmg = base_dmg * dt_mul
+								local pct = math.floor(C.num("k24_medic_pct", 65, 30, 100) + 0.5)
+								if raw_dmg > 0 then
+									local max_hp = C._squad_max_hp(state, unit)
+									local m_hs = C.health_master_state(state, unit)
+									local cur = (type(m_hs) == "table" and (tonumber(m_hs.hitpoints_real) or tonumber(m_hs.hitpoints))) or 0
+									C._squad_set_hp_any(state, unit, math.min(max_hp, cur + raw_dmg * (pct / 100.0)))
+								end
+								return "abort"
+							elseif is_remote_att then
+								C._k24_medic_remote_ok[att] = false
+							end
+						end
+					end
+					-- E172 友伤击飞与击倒（判未坐车/危险状态 + 单目标冷却防激光 60Hz 定墙）
+					C._apply_k24_ff_push(state, att, unit)
+				end
+			end
+			return nil
+		end
+
 		C._wrap_k24_ff_hooks = function(hc)
 			if type(hc) ~= "table" or type(hc.command_master) ~= "function" then return false end
 			if rawget(hc, "_hb_ctl_k24_ff") then return true end
-			local orig_cm = hc.command_master
-			hc.command_master = function(self, unit, ctx, cmd, dmg_info, ...)
-				if type(dmg_info) == "table" and not dmg_info._hb_internal and C.is_player(unit) then
-					local ea = rawget(_G, "EntityAux")
-					local state = C.current_game_state()
-					if cmd == "request_do_damage" then
-						local att = dmg_info.owner_unit or dmg_info.attacker_unit
-						if att and att ~= unit and C.is_player(att) then
-							if C.on("k24_medic_on", false) then
-								local mslot = C.k24_ensure_medic(state)
-								if mslot ~= nil and C._squad_slot_of_unit(state, att) == mslot then
-									local guns_only = C.on("k24_medic_guns_on", true)
-									local seated = type(C.is_unit_seated) == "function" and C.is_unit_seated(state, att)
-									local ok_gun = (not guns_only) or (C._k24_medic_remote_ok[att] ~= false and not seated)
-									if ok_gun then
-										local raw_dmg = tonumber(dmg_info.damage_hitpoints) or 0
-										local pct = math.floor(C.num("k24_medic_pct", 65, 30, 100) + 0.5)
-										local hs = (type(ctx) == "table" and ctx.state) or C.health_master_state(state, unit)
-										if type(hs) == "table" and type(hs.requested_damage) == "table" then
-											hs.requested_damage[att] = nil
-										end
-										if raw_dmg > 0 then
-											local max_hp = C._squad_max_hp(state, unit)
-											local cur = (type(hs) == "table" and (tonumber(hs.hitpoints_real) or tonumber(hs.hitpoints))) or 0
-											C._squad_set_hp_any(state, unit, math.min(max_hp, cur + raw_dmg * (pct / 100.0)))
-										end
-										return
-									end
-								end
-							end
-							C._apply_k24_ff_push(state, att, unit)
-						end
-					elseif cmd == "do_damage" or cmd == "damage" then
-						local att = dmg_info.owner_unit or dmg_info.attacker_unit or dmg_info.attacker or dmg_info.damage_dealer or dmg_info.instigator
-						if att and att ~= unit and C.is_player(att) then
-							-- E174 唯一医生：医生枪械打队友转回血
-							if C.on("k24_medic_on", false) then
-								local mslot = C.k24_ensure_medic(state)
-								if mslot ~= nil and C._squad_slot_of_unit(state, att) == mslot then
-									local guns_only = C.on("k24_medic_guns_on", true)
-									local is_exp = C._squad_is_explosive_damage(dmg_info)
-									local seated = type(C.is_unit_seated) == "function" and C.is_unit_seated(state, att)
-									local is_remote_att = (not dmg_info.ignore_authoritative)
-										and type(ea) == "table" and type(ea.owned) == "function"
-										and (select(2, pcall(ea.owned, att)) == false)
-									if (not guns_only) or (not is_exp and not seated) then
-										if is_remote_att then
-											-- 远端医生在 request_do_damage 权威结算统一回血，此处跳过预测避免双倍回血与误扣血
-											C._k24_medic_remote_ok[att] = true
-											return
-										end
-										local base_dmg = tonumber(dmg_info.power) or tonumber(dmg_info.damage) or tonumber(dmg_info.amount) or 0
-										local dt_mul = (type(dmg_info.delta_time) == "number" and dmg_info.delta_time > 0) and dmg_info.delta_time or 1.0
-										local raw_dmg = base_dmg * dt_mul
-										local pct = math.floor(C.num("k24_medic_pct", 65, 30, 100) + 0.5)
-										if raw_dmg > 0 then
-											local max_hp = C._squad_max_hp(state, unit)
-											local m_hs = C.health_master_state(state, unit)
-											local cur = (type(m_hs) == "table" and (tonumber(m_hs.hitpoints_real) or tonumber(m_hs.hitpoints))) or 0
-											C._squad_set_hp_any(state, unit, math.min(max_hp, cur + raw_dmg * (pct / 100.0)))
-										end
-										return
-									elseif is_remote_att then
-										C._k24_medic_remote_ok[att] = false
-									end
-								end
-							end
-							-- E172 友伤击飞与击倒（判未坐车/危险状态 + 单目标冷却防激光 60Hz 定墙）
-							C._apply_k24_ff_push(state, att, unit)
-						end
-					end
-				end
-				return orig_cm(self, unit, ctx, cmd, dmg_info, ...)
-			end
+			bus.on_health_cmd("controls_k24_ff", {
+				order = 340,
+				cmds = { do_damage = true, request_do_damage = true, damage = true },
+				active = C.has_active_params,
+				pre = C._k24_ff_pre,
+			}, hc)
 			hc._hb_ctl_k24_ff = true
 			C.log("装上了：HealthComponent.command_master (k24_ff/medic)", "INFO")
 			return true
@@ -1154,8 +1166,8 @@ do
 			if type(cls) ~= "table" or type(cls.on_enter) ~= "function" then return false end
 			if rawget(cls, "_hb_ctl_k24_highfive") then return true end
 			local orig_oe = cls.on_enter
-			cls.on_enter = function(unit_or_self, ctx, ...)
-				pcall(function()
+			cls.on_enter = function(unit_or_self, ctx, a3)
+				if C.has_active_params() then
 					local u = (C.is_player(unit_or_self) and unit_or_self)
 						or (type(ctx) == "table" and ctx.unit)
 						or (type(unit_or_self) == "table" and unit_or_self.unit)
@@ -1163,8 +1175,8 @@ do
 					if u and C.is_player(u) then
 						C._k24_dodge_until[u] = C.now_sec() + 0.45
 					end
-				end)
-				return orig_oe(unit_or_self, ctx, ...)
+				end
+				return orig_oe(unit_or_self, ctx, a3)
 			end
 			cls._hb_ctl_k24_highfive = true
 			C.log("装上了：CharacterStateDodge.on_enter (k24_highfive)", "INFO")
@@ -1175,13 +1187,11 @@ do
 			if type(cc) ~= "table" or type(cc.command_slave) ~= "function" then return false end
 			if rawget(cc, "_hb_ctl_k24_dodge_slave") then return true end
 			local orig_cs = cc.command_slave
-			cc.command_slave = function(self, unit, ctx, cmd, ev, ...)
-				pcall(function()
-					if cmd == "animation_event" and ev == "roll_forward" and unit and C.is_player(unit) then
-						C._k24_dodge_until[unit] = C.now_sec() + 0.45
-					end
-				end)
-				return orig_cs(self, unit, ctx, cmd, ev, ...)
+			cc.command_slave = function(self, unit, ctx, cmd, ev, a6)
+				if cmd == "animation_event" and ev == "roll_forward" and C.has_active_params() and unit and C.is_player(unit) then
+					C._k24_dodge_until[unit] = C.now_sec() + 0.45
+				end
+				return orig_cs(self, unit, ctx, cmd, ev, a6)
 			end
 			cc._hb_ctl_k24_dodge_slave = true
 			C.log("装上了：CharacterComponent.command_slave (k24_highfive)", "INFO")

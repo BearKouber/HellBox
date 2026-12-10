@@ -606,6 +606,43 @@ do
 		return nil
 	end
 
+	-- 判断潜兵是否正处于空投仓出舱演出 / 尚未落地完成态：
+	-- 复活空投仓落地期间若提前把潜兵放大到 1.8x~2.5x，随后出舱启用 c_damage_zone 时会与空投仓静态刚体严重穿模，
+	-- 引发 PhysX 穿透求解尖峰（卡成 1 帧）；等出舱完毕（collision_enabled == true 且退出 Cutscene）后再施加体型缩放。
+	function G._is_in_spawn_cutscene(u)
+		if not unit_alive(u) then return false end
+		local ea = rawget(_G, "EntityAux")
+		if type(ea) ~= "table" then return false end
+		if type(ea.state_master) == "function" then
+			local ok_m, cm = pcall(ea.state_master, u, "character")
+			if ok_m and type(cm) == "table" then
+				local sname = type(cm.current_state) == "table" and cm.current_state.name or nil
+				if sname == "CharacterStateCutscene" then
+					return true
+				end
+			end
+		end
+		if type(ea.state) == "function" then
+			local ok_c, cs = pcall(ea.state, u, "character")
+			if ok_c and type(cs) == "table" then
+				if cs.has_spawned == false then
+					return true
+				end
+				if cs.collision_enabled == false and not cs.is_seated then
+					local hs = cs.health_state
+					if type(hs) ~= "table" then
+						local ok_h, h = pcall(ea.state, u, "health")
+						if ok_h and type(h) == "table" then hs = h end
+					end
+					if type(hs) ~= "table" or (not hs.is_downed and not hs.is_dead and not hs.is_dodging) then
+						return true
+					end
+				end
+			end
+		end
+		return false
+	end
+
 	local function has_dynamic_physx_actor(u)
 		local U = rawget(_G, "Unit")
 		local A = rawget(_G, "Actor")
@@ -616,67 +653,31 @@ do
 		local has_kin = type(A.is_kinematic) == "function"
 		local ok_n, na = pcall(U.num_actors, u)
 		if not (ok_n and type(na) == "number" and na > 0) then return false end
-		-- 潜兵本体（helldiver_private_01）常驻 16 根动态披风物理刚体（l/r[_back]_cape_ragdoll1..5），存活期即为 dynamic+non-kinematic；
-		-- 若不排除披风刚体，存活潜兵会几乎始终被误判为「已进布娃娃」而被 safe_scale 拦截，且阵亡前 reset_scale_for_ragdoll 也会被误拦。
+		-- 潜兵本体（helldiver_private_01）存活期常驻 16 根动态披风物理刚体（dynamic+non-kinematic），
+		-- 躯干布娃娃启用后会再激活 18 根躯干刚体（总计 >= 18 > 16）。
+		-- 严禁调用高危 API Unit.find_actor（见 ai_bridge.lua 历史崩溃记录），且避免全局缓存单皮肤索引导致不同外观误判而跳过阵亡前 1.0x 复位。
 		local ea = rawget(_G, "EntityAux")
 		local is_char = false
 		if type(ea) == "table" and type(ea.has_component) == "function" then
 			local ok_c, has_c = pcall(ea.has_component, u, "character")
 			is_char = ok_c and has_c == true
 		end
-		local cape_idx = nil
-		if is_char and type(U.find_actor) == "function" then
-			local cached = G._cape_actor_idx_cache
-			if cached == false then
-				cape_idx = nil
-			elseif type(cached) == "table" then
-				cape_idx = cached
-			else
-				local ok_p, probe = pcall(U.find_actor, u, "l_cape_ragdoll1")
-				if ok_p and probe ~= nil then
-					cape_idx = {}
-					local names = G._cape_actor_names
-					if type(names) ~= "table" then
-						names = {
-							"l_cape_ragdoll1", "l_cape_ragdoll2", "l_cape_ragdoll3", "l_cape_ragdoll4", "l_cape_ragdoll5",
-							"r_cape_ragdoll1", "r_cape_ragdoll2", "r_cape_ragdoll3", "r_cape_ragdoll4", "r_cape_ragdoll5",
-							"l_back_cape_ragdoll1", "l_back_cape_ragdoll2", "l_back_cape_ragdoll3", "l_back_cape_ragdoll4", "l_back_cape_ragdoll5",
-							"r_back_cape_ragdoll1", "r_back_cape_ragdoll2", "r_back_cape_ragdoll3", "r_back_cape_ragdoll4", "r_back_cape_ragdoll5",
-						}
-						G._cape_actor_names = names
-					end
-					for _, cname in ipairs(names) do
-						local ok_f, idx = pcall(U.find_actor, u, cname)
-						if ok_f and idx ~= nil then
-							cape_idx[idx] = true
-						end
-					end
-					G._cape_actor_idx_cache = cape_idx
-				else
-					G._cape_actor_idx_cache = false
-				end
-			end
-		end
-		-- 若引擎 Unit.find_actor 不索引 ragdoll 刚体，则对完整潜兵（na>=16）允许最多 16 根存活期披风刚体；
-		-- 躯干布娃娃启用后会激活 18 根躯干刚体（总计 >= 18 > 16），仍能精确拦截尸体缩放。
-		local max_allowed = (is_char and cape_idx == nil and na >= 16) and 16 or 0
+		local max_allowed = (is_char and na >= 16) and 16 or 0
 		local dyn_cnt = 0
 		for i = 0, na - 1 do
-			if not (cape_idx and cape_idx[i]) then
-				local ok_a, act = pcall(U.actor, u, i)
-				if ok_a and act ~= nil then
-					local ok_d, is_dyn = pcall(A.is_dynamic, act)
-					if ok_d and is_dyn == true then
-						local is_free = true
-						if has_kin then
-							local ok_k, is_kin = pcall(A.is_kinematic, act)
-							is_free = (ok_k and is_kin == false)
-						end
-						if is_free then
-							dyn_cnt = dyn_cnt + 1
-							if dyn_cnt > max_allowed then
-								return true
-							end
+			local ok_a, act = pcall(U.actor, u, i)
+			if ok_a and act ~= nil then
+				local ok_d, is_dyn = pcall(A.is_dynamic, act)
+				if ok_d and is_dyn == true then
+					local is_free = true
+					if has_kin then
+						local ok_k, is_kin = pcall(A.is_kinematic, act)
+						is_free = (ok_k and is_kin == false)
+					end
+					if is_free then
+						dyn_cnt = dyn_cnt + 1
+						if dyn_cnt > max_allowed then
+							return true
 						end
 					end
 				end
@@ -717,49 +718,56 @@ do
 		if not unit_alive(u) then return false end
 		local sc = clamp(tonumber(s) or 1.0, 0.4, 3.0)
 		local is_non_unit = math.abs(sc - 1.0) >= 0.015
+		local U = rawget(_G, "Unit")
+		local V3 = rawget(_G, "Vector3")
+		if type(U) ~= "table" or type(U.set_local_scale) ~= "function" or (type(V3) ~= "table" and type(V3) ~= "function") then
+			return false
+		end
+		-- 优先检查已进入布娃娃/死亡缓存与当前真实 local_scale：
+		-- 已处于目标缩放的存活单位直接 O(1) 返回，无需每次 1Hz 脉冲都遍历 34 个 PhysX actor！
+		if is_non_unit and G.ragdoll_units and G.ragdoll_units[u] then
+			return false
+		end
+		local cur_x = nil
+		if type(U.local_scale) == "function" then
+			local ok_l, ls = pcall(U.local_scale, u, 0)
+			if ok_l and ls and type(ls.x) == "number" then cur_x = ls.x end
+		end
+		if cur_x ~= nil then
+			if math.abs(cur_x - sc) < 0.02 then
+				G.scaled_units[u] = (not is_non_unit) and nil or sc
+				return true
+			end
+		else
+			local prev = G.scaled_units[u]
+			if prev and math.abs(prev - sc) < 0.02 then return true end
+		end
 		-- 严禁对已进入布娃娃/死亡/带有动态非运动学 PhysX 刚体的单位执行非 1.0 缩放，防止 PhysX 关节约束爆炸导致闪退或卡死
 		if is_non_unit then
-			if G.ragdoll_units and G.ragdoll_units[u] then return false end
 			local ea = rawget(_G, "EntityAux")
 			if type(ea) == "table" and type(ea.has_component) == "function" and type(ea.state) == "function" then
-				local ok_h, is_dead = pcall(function()
-					if not ea.has_component(u, "health") then return false end
-					local hs = ea.state(u, "health")
-					return type(hs) == "table" and hs.is_dead == true
-				end)
-				if ok_h and is_dead then return false end
+				local ok_hc, has_h = pcall(ea.has_component, u, "health")
+				if ok_hc and has_h == true then
+					local ok_hs, hs = pcall(ea.state, u, "health")
+					if ok_hs and type(hs) == "table" then
+						if hs.is_dead == true then return false end
+						if type(hs.constitution) == "number" and type(hs.hitpoints) == "number" and hs.hitpoints <= hs.constitution then
+							return false
+						end
+					end
+				end
 			end
 			if has_dynamic_physx_actor(u) then return false end
 		end
-		local U = rawget(_G, "Unit")
-		local V3 = rawget(_G, "Vector3")
-		if type(U) == "table" and type(U.set_local_scale) == "function" and (type(V3) == "table" or type(V3) == "function") then
-			-- 优先读引擎真实 local_scale，防止上下车/动画重置缩放后被旧缓存欺骗
-			local cur_x = nil
-			if type(U.local_scale) == "function" then
-				local ok_l, ls = pcall(U.local_scale, u, 0)
-				if ok_l and ls and type(ls.x) == "number" then cur_x = ls.x end
-			end
-			if cur_x ~= nil then
-				if math.abs(cur_x - sc) < 0.02 then
-					G.scaled_units[u] = (not is_non_unit) and nil or sc
-					return true
-				end
+		local ok = pcall(U.set_local_scale, u, 0, V3(sc, sc, sc))
+		if ok then
+			if not is_non_unit then
+				G.scaled_units[u] = nil
 			else
-				local prev = G.scaled_units[u]
-				if prev and math.abs(prev - sc) < 0.02 then return true end
+				G.scaled_units[u] = sc
 			end
-			local ok = pcall(U.set_local_scale, u, 0, V3(sc, sc, sc))
-			if ok then
-				if not is_non_unit then
-					G.scaled_units[u] = nil
-				else
-					G.scaled_units[u] = sc
-				end
-			end
-			return ok
 		end
-		return false
+		return ok
 	end
 
 	-- 2026-12-04：潜兵被放大 / 缩小时披风乱飞。查原版 UnitAux.skin_item：披风每根和人同名的骨头都钉在人身上
@@ -1532,6 +1540,8 @@ do
 	function G.apply_mods(cmd)
 		local t, n = parse_kv(cmd)
 		G.mods = t
+		local bus = rawget(_G, "HellBoxBus")
+		if type(bus) == "table" then bus._hc_cache_frame = -1 end
 		if not G.param_on("vip_mode") then
 			G.vip_unit = nil
 			G.vip_slot_idx = nil
@@ -2113,7 +2123,8 @@ do
 		G.held_in_hand = setmetatable({}, { __mode = "k" })
 		G.attached_scaled = setmetatable({}, { __mode = "k" })
 		G.attached_check = setmetatable({}, { __mode = "k" })
-		G._cape_actor_idx_cache = nil
+		G._has_scaled_enemy = false
+		G._unit_prune_tick = 0
 		G.weapon_synced_m = {}
 		G.weapon_synced_s = {}
 		G.weapon_setup_arg = {}
@@ -2146,7 +2157,8 @@ do
 		G.held_in_hand = setmetatable({}, { __mode = "k" })
 		G.attached_scaled = setmetatable({}, { __mode = "k" })
 		G.attached_check = setmetatable({}, { __mode = "k" })
-		G._cape_actor_idx_cache = nil
+		G._has_scaled_enemy = false
+		G._unit_prune_tick = 0
 		G._replay_scale_acc = 1.0
 	end
 
@@ -4622,7 +4634,46 @@ do
 			local owned = owned_avatars(state)
 			local all_av = all_alive_avatars(state)
 
-			-- 潜兵统一应用 Profile（体型缩放；在载具内时临时归 1.0 防车座拉伸变形，下车后自动恢复；血量倍率已迁入 HellBoxBus）
+			-- 定期清理已销毁 Unit lightuserdata 僵尸键（Stingray 引擎会复用已释放 Unit 句柄槽位，
+			-- 若不清理，复活的新潜兵可能命中残留的 ragdoll_units / scaled_units / attached_check，且缓存表会随对局不断膨胀拖慢遍历）
+			G._unit_prune_tick = (G._unit_prune_tick or 0) + 1
+			if G._unit_prune_tick >= 2 then
+				G._unit_prune_tick = 0
+				local has_e_sc = false
+				for su in pairs(G.scaled_units) do
+					if not unit_alive(su) then
+						G.scaled_units[su] = nil
+					elseif not is_player_unit(su) then
+						has_e_sc = true
+					end
+				end
+				G._has_scaled_enemy = has_e_sc
+				for ru in pairs(G.ragdoll_units) do
+					if not unit_alive(ru) then G.ragdoll_units[ru] = nil end
+				end
+				for cu in pairs(G.cape_fix) do
+					if not unit_alive(cu) then G.cape_fix[cu] = nil end
+				end
+				for pu in pairs(G.proj_scale) do
+					if not unit_alive(pu) then G.proj_scale[pu] = nil end
+				end
+				for au in pairs(G.attached_scaled) do
+					if not unit_alive(au) then G.attached_scaled[au] = nil end
+				end
+				if type(G.attached_check) == "table" then
+					for au in pairs(G.attached_check) do
+						if not unit_alive(au) then G.attached_check[au] = nil end
+					end
+				end
+				for hu in pairs(G.held_owner) do
+					if not unit_alive(hu) then G.held_owner[hu] = nil end
+				end
+				for hu in pairs(G.held_in_hand) do
+					if not unit_alive(hu) then G.held_in_hand[hu] = nil end
+				end
+			end
+
+			-- 潜兵统一应用 Profile（体型缩放；在载具内或空投仓出舱演出期间临时保持 1.0 防车座拉伸与空投仓穿模卡顿，出来后自动恢复；血量倍率已迁入 HellBoxBus）
 			local local_u = owned[1]
 			local voice_sc = nil
 			for _, u in ipairs(all_av) do
@@ -4630,7 +4681,9 @@ do
 				if u == local_u then
 					voice_sc = prof.scale
 				end
-				local want_sc = player_seat_unit(u) ~= nil and 1.0 or prof.scale
+				local in_seat = player_seat_unit(u) ~= nil
+				local in_cutscene = (not in_seat) and G._is_in_spawn_cutscene(u)
+				local want_sc = (in_seat or in_cutscene) and 1.0 or prof.scale
 				if math.abs(want_sc - 1.0) > 0.03 or G.scaled_units[u] ~= nil then
 					safe_scale(u, want_sc)
 				end
@@ -4759,7 +4812,7 @@ do
 				local ctl_s = rawget(_G, "HellBoxControls")
 				local need_enemy_scan = math.abs((tonumber(G.param("enemy_scale", 1.0)) or 1.0) - 1.0) > 0.05
 					or (#G.bindings > 0)
-					or next(G.scaled_units) ~= nil
+					or G._has_scaled_enemy == true
 					or (type(ctl_s) == "table" and type(ctl_s.enemy_scale_active) == "function" and ctl_s.enemy_scale_active() == true)
 				if need_enemy_scan then
 					for eu in pairs(enemies) do
@@ -4768,7 +4821,9 @@ do
 							if not (hi_e and hi_e.is_dead) then
 								local eprof = G.resolve_profile(state, eu)
 								if math.abs(eprof.scale - 1.0) > 0.04 or G.scaled_units[eu] ~= nil then
-									safe_scale(eu, eprof.scale)
+									if safe_scale(eu, eprof.scale) and math.abs(eprof.scale - 1.0) > 0.04 then
+										G._has_scaled_enemy = true
+									end
 								end
 							end
 						end
@@ -5055,7 +5110,9 @@ do
 							if unit_alive(eu) then
 								local hi_e = safe_hp_info(eu)
 								if not (hi_e and hi_e.is_dead) then
-									safe_scale(eu, eff_e_sc)
+									if safe_scale(eu, eff_e_sc) and math.abs(eff_e_sc - 1.0) > 0.04 then
+										G._has_scaled_enemy = true
+									end
 								end
 							end
 						end
@@ -5724,6 +5781,14 @@ do
 					death_ragdoll = true,
 					death_no_ragdoll = true,
 				}
+				local function is_ragdoll_ev(ev)
+					if ev == nil then return false end
+					if RAGDOLL_EVENTS[ev] then return true end
+					if type(ev) == "string" and (ev:find("ragdoll", 1, true) ~= nil or ev:find("death", 1, true) ~= nil) then
+						return true
+					end
+					return false
+				end
 				local function reset_scale_for_ragdoll(unit, world_proxy)
 					if not unit or not unit_alive(unit) then return end
 					if type(G.ragdoll_units) == "table" then
@@ -5769,7 +5834,7 @@ do
 				if type(cc.command_slave) == "function" then
 					local orig_cs = cc.command_slave
 					cc.command_slave = function(self, unit, ctx, msg, arg, ...)
-						if msg == "animation_event" and arg ~= nil and RAGDOLL_EVENTS[arg] then
+						if msg == "animation_event" and is_ragdoll_ev(arg) then
 							pcall(reset_scale_for_ragdoll, unit, type(self) == "table" and self.world_proxy or nil)
 						end
 						return orig_cs(self, unit, ctx, msg, arg, ...)
@@ -5779,13 +5844,13 @@ do
 				if type(cc.rpc_animation_event) == "function" then
 					local orig_rpc_ae = cc.rpc_animation_event
 					cc.rpc_animation_event = function(self, sender, unit, ev, ...)
-						if ev ~= nil and RAGDOLL_EVENTS[ev] then
+						if is_ragdoll_ev(ev) then
 							pcall(reset_scale_for_ragdoll, unit, type(self) == "table" and self.world_proxy or nil)
 						end
 						return orig_rpc_ae(self, sender, unit, ev, ...)
 					end
 				end
-				-- 兜底：若从端 is_dead 先于动画事件同步（如热加入/断线迁移），提前复位缩放并标记 ragdoll_units
+				-- 兜底：若从端 is_dead 或血量跌破流血线（constitution）先于动画事件同步，提前复位缩放并标记 ragdoll_units
 				if type(cc.update_slaves) == "function" then
 					local orig_cc_us = cc.update_slaves
 					cc.update_slaves = function(self, entities, dt, a1)
@@ -5795,7 +5860,8 @@ do
 								if G.scaled_units[u] ~= nil then
 									local cst = type(ctx) == "table" and ctx.state or nil
 									local hst = type(cst) == "table" and cst.health_state or nil
-									if type(hst) == "table" and hst.is_dead == true then
+									if type(hst) == "table" and (hst.is_dead == true
+										or (type(hst.constitution) == "number" and type(hst.hitpoints) == "number" and hst.hitpoints <= hst.constitution)) then
 										pcall(reset_scale_for_ragdoll, u, wp)
 									end
 								end
@@ -5816,7 +5882,9 @@ do
 			if not rawget(csm, "_hb_cmod_ragdoll") then
 				local orig_ae = csm.animation_event
 				csm.animation_event = function(unit, ev, ...)
-					if (ev == "ragdoll_die" or ev == "ragdoll" or ev == "death_ragdoll" or ev == "death_no_ragdoll") and type(G._reset_scale_for_ragdoll) == "function" then
+					if type(G._reset_scale_for_ragdoll) == "function" and ev ~= nil
+						and (ev == "ragdoll_die" or ev == "ragdoll" or ev == "death_ragdoll" or ev == "death_no_ragdoll"
+							or (type(ev) == "string" and (ev:find("ragdoll", 1, true) ~= nil or ev:find("death", 1, true) ~= nil))) then
 						pcall(G._reset_scale_for_ragdoll, unit, nil)
 					end
 					return orig_ae(unit, ev, ...)
@@ -5827,13 +5895,46 @@ do
 			all_done = false
 		end
 
+		-- 5.2c CharacterStateDead.on_enter 最早入口复位缩放（在 ragdoll_die 与 Actor.set_velocity 之前确保 1.0x）
+		local csd = rawget(_G, "CharacterStateDead")
+		if type(csd) == "table" and type(csd.on_enter) == "function" then
+			if not rawget(csd, "_hb_cmod_dead_sc") then
+				local orig_de = csd.on_enter
+				csd.on_enter = function(unit, ctx, a1, a2, a3)
+					if unit and type(G._reset_scale_for_ragdoll) == "function" then
+						pcall(G._reset_scale_for_ragdoll, unit, nil)
+					end
+					return orig_de(unit, ctx, a1, a2, a3)
+				end
+				csd._hb_cmod_dead_sc = true
+			end
+		end
+
+		-- 5.2d CharacterStateCutscene.on_exit 空投仓出舱完毕瞬间提速脉冲，让复活潜兵走出舱盖立刻丝滑放大（避免舱内穿模）
+		local cscut = rawget(_G, "CharacterStateCutscene")
+		if type(cscut) == "table" and type(cscut.on_exit) == "function" then
+			if not rawget(cscut, "_hb_cmod_cut_sc") then
+				local orig_ce = cscut.on_exit
+				cscut.on_exit = function(unit, ctx, a1, a2, a3)
+					local r1, r2, r3 = orig_ce(unit, ctx, a1, a2, a3)
+					if not is_off() and (G.param_on("p_scale_on") or G.param_on("vip_mode") or G.param_on("juggernaut_mode")) then
+						if (G.pulse_acc or 0) < 0.85 then
+							G.pulse_acc = 0.85
+						end
+					end
+					return r1, r2, r3
+				end
+				cscut._hb_cmod_cut_sc = true
+			end
+		end
+
 		-- 5.3 CustomizationComponent.update_unit 同步隐藏缩放角色披风（消除 1Hz 脉冲前的可见窗口与下车/重生撕裂披风）
 		local cust = rawget(_G, "CustomizationComponent")
 		if type(cust) == "table" and type(cust.update_unit) == "function" then
 			if not rawget(cust, "_hb_cmod_cape") then
 				local orig_cuu = cust.update_unit
-				cust.update_unit = function(self, st, unit, ...)
-					local r1, r2, r3 = orig_cuu(self, st, unit, ...)
+				cust.update_unit = function(self, st, unit, a1)
+					local r1, r2, r3 = orig_cuu(self, st, unit, a1)
 					if CAPE_MODE == "hide" and unit and next(G.scaled_units) ~= nil then
 						local sc = G.scaled_units[unit]
 						if type(sc) == "number" and math.abs(sc - 1.0) > 0.03
@@ -5841,7 +5942,12 @@ do
 							local U = rawget(_G, "Unit")
 							if type(U) == "table" and type(U.set_unit_visibility) == "function" then
 								pcall(U.set_unit_visibility, st.cape_unit, false)
-								G.cape_fix[unit] = { cu = st.cape_unit, sc = sc, done = true }
+								local cf = G.cape_fix[unit]
+								if type(cf) == "table" then
+									cf.cu, cf.sc, cf.done = st.cape_unit, sc, true
+								else
+									G.cape_fix[unit] = { cu = st.cape_unit, sc = sc, done = true }
+								end
 							end
 						end
 					end
@@ -6036,7 +6142,7 @@ do
 		if type(mlc) == "table" and type(mlc.update_slaves) == "function" then
 			if not rawget(mlc, "_hb_cmod_msc") then
 				local orig_mus = mlc.update_slaves
-				mlc.update_slaves = function(self, contexts, dt, ...)
+				mlc.update_slaves = function(self, contexts, dt, a1)
 					local swapped = nil
 					if not is_off() and type(contexts) == "table" and next(G.scaled_units) ~= nil then
 						for unit, ctx in pairs(contexts) do
@@ -6051,8 +6157,8 @@ do
 							end
 						end
 					end
-					if not swapped then return orig_mus(self, contexts, dt, ...) end
-					local ok, err = pcall(orig_mus, self, contexts, dt, ...)
+					if not swapped then return orig_mus(self, contexts, dt, a1) end
+					local ok, err = pcall(orig_mus, self, contexts, dt, a1)
 					for _, e in ipairs(swapped) do e[1].melee_info = e[2] end
 					if not ok then error(err) end
 				end
@@ -6063,22 +6169,26 @@ do
 		end
 
 		-- 怪什么时候出手：原版「离目标 < 攻击距离 + 两边半径」，放大 / 缩小的怪按体型乘这段距离
+		-- 仅当存在被缩放的敌军（G._has_scaled_enemy == true）时介入，只开玩家巨人时对全图 48 只怪 O(1) 零开销直通！
 		local enu = rawget(_G, "EnemyUtility")
 		if type(enu) == "table" and type(enu.walk_towards_target_and_melee) == "function" then
 			if not rawget(enu, "_hb_cmod_wtm") then
 				local orig_wtm = enu.walk_towards_target_and_melee
-				enu.walk_towards_target_and_melee = function(unit, ctx, dt, ...)
+				enu.walk_towards_target_and_melee = function(unit, ctx, dt, a1)
+					if not G._has_scaled_enemy then
+						return orig_wtm(unit, ctx, dt, a1)
+					end
 					local s = (not is_off()) and unit_scale_of(unit) or nil
 					local st = s and type(ctx) == "table" and ctx.state or nil
 					local ei = st and type(ctx.settings) == "table" and ctx.settings.enemy_info or nil
 					if not (st and type(ei) == "table" and type(st.collision_radius) == "number") then
-						return orig_wtm(unit, ctx, dt, ...)
+						return orig_wtm(unit, ctx, dt, a1)
 					end
 					local base = st.collision_radius
 					local bonus = (s - 1.0) * ((tonumber(ei.attack_range) or 0) + base)
 					local used = math.max(0.1, base + bonus)
 					st.collision_radius = used
-					local ok, err = pcall(orig_wtm, unit, ctx, dt, ...)
+					local ok, err = pcall(orig_wtm, unit, ctx, dt, a1)
 					-- 原版换目标时会重算 collision_radius；没被重算才放回原值
 					if st.collision_radius == used then st.collision_radius = base end
 					if not ok then error(err) end
@@ -6307,6 +6417,13 @@ do
 			non_player_cache = {},
 			player_hand_cache = {},
 			turret_shared_cache = {},
+			owner_comps = {
+				{ "explosive", "owner_unit" },
+				{ "stratagem", "owner_unit" },
+				{ "homing", "homing_owner_unit" },
+				{ "equipment", "wielder" },
+				{ "objective_carry_object", "carrier" },
+			},
 		}
 		for i = 1, #PROJ_CLS.non_player_paths do
 			PROJ_CLS.non_player_path_set[PROJ_CLS.non_player_paths[i]] = true
@@ -6464,17 +6581,16 @@ do
 			local U = rawget(_G, "Unit")
 			local V3 = rawget(_G, "Vector3")
 			if type(ea) == "table" and type(ea.has_component) == "function" and type(ea.state) == "function" then
-				for _, pair in ipairs({
-					{ "explosive", "owner_unit" },
-					{ "stratagem", "owner_unit" },
-					{ "homing", "homing_owner_unit" },
-					{ "equipment", "wielder" },
-					{ "objective_carry_object", "carrier" },
-				}) do
-					local ok_e, est = pcall(function()
-						if ea.has_component(u, pair[1]) then return ea.state(u, pair[1]) end
-					end)
-					local ow = ok_e and type(est) == "table" and est[pair[2]] or nil
+				local ocomps = PROJ_CLS.owner_comps
+				for oi = 1, #ocomps do
+					local pair = ocomps[oi]
+					local ok_hc, has_c = pcall(ea.has_component, u, pair[1])
+					local est = nil
+					if ok_hc and has_c == true then
+						local ok_st, st_v = pcall(ea.state, u, pair[1])
+						if ok_st then est = st_v end
+					end
+					local ow = type(est) == "table" and est[pair[2]] or nil
 					if ow and unit_alive(ow) then
 						-- 仅接受明确归属给存活潜兵的单兵手持/投掷物（潜兵坐载具/机甲内发出的导弹不继承体型）
 						if not is_player_unit(ow) then
@@ -6505,15 +6621,17 @@ do
 			if type(st) ~= "table" then return nil, false end
 			local entries = player_entries(st)
 			if #entries == 0 then return nil, false end
-			-- 查是否正被某名潜兵握在手里（主客机均同步 inventory.held_grenade）
+			-- 查是否正被某名潜兵握在手里（主客机均同步 inventory.held_grenade，零匿名闭包）
 			if type(ea) == "table" and type(ea.has_component) == "function" and type(ea.state) == "function" then
-				for _, e in ipairs(entries) do
-					local ok_i, ist = pcall(function()
-						return ea.has_component(e.unit, "inventory") and ea.state(e.unit, "inventory") or nil
-					end)
-					if ok_i and type(ist) == "table" and ist.held_grenade == u then
-						G.held_owner[u] = e.unit
-						return e.unit, false
+				for ei = 1, #entries do
+					local e = entries[ei]
+					local ok_hi, has_inv = pcall(ea.has_component, e.unit, "inventory")
+					if ok_hi and has_inv == true then
+						local ok_i, ist = pcall(ea.state, e.unit, "inventory")
+						if ok_i and type(ist) == "table" and ist.held_grenade == u then
+							G.held_owner[u] = e.unit
+							return e.unit, false
+						end
 					end
 				end
 			end
@@ -6722,20 +6840,21 @@ do
 
 		-- 统一缩放手持/背负/搬运物件（武器、背包、手持手雷/战备球、腰间手雷、黑匣子）：
 		-- 仅当世界实际尺寸与持有者目标体型不一致时补足 local_scale，已通过 link_unit 继承父缩放的绝不二次放大！
-		-- 性能优化：按单位记录上次核对的目标缩放与时间戳，目标未变时 0.25s 内直接跳过重复的 world_pose / local_scale / PhysX 查询。
-		local function sync_attached_scale(u, target_s)
-			if not unit_alive(u) then return end
+		-- 性能优化：外层 pass 单次取 now_sec() 透传，目标未变时 0.5s 内 O(1) 直接跳过 world_pose / local_scale / PhysX 查询。
+		local function sync_attached_scale(u, target_s, now_in)
+			if not u then return end
 			local want_world = clamp(tonumber(target_s) or 1.0, 0.4, 3.0)
 			local chk_tbl = G.attached_check
 			if type(chk_tbl) ~= "table" then
 				chk_tbl = setmetatable({}, { __mode = "k" })
 				G.attached_check = chk_tbl
 			end
-			local now = now_sec()
+			local now = now_in or now_sec()
 			local ck = chk_tbl[u]
-			if type(ck) == "table" and math.abs((ck.s or 1.0) - want_world) <= 0.015 and (now - (ck.t or -10)) < 0.25 then
+			if type(ck) == "table" and math.abs((ck.s or 1.0) - want_world) <= 0.015 and (now - (ck.t or -10)) < 0.5 then
 				return
 			end
+			if not unit_alive(u) then return end
 			local U = rawget(_G, "Unit")
 			local V3 = rawget(_G, "Vector3")
 			if type(U) ~= "table" or type(U.set_local_scale) ~= "function" or not V3 then return end
@@ -6864,19 +6983,25 @@ do
 		-- 球落地触发 on_activate_* 后，单元 Flow 图会销毁动态刚体 g_grenade 并播放展开动画/显示光柱（动画会覆写子节点 local_scale）；
 		-- 此时刚体已销毁（客机从端从未创建过刚体），无损还原直接子节点并改缩根节点 0 即可让展开模型与光柱在主端/客机/回放中同步按体型缩放。
 		local function sync_deployed_stratagem_scales(contexts)
-			if not can_visual_scale_now() or type(contexts) ~= "table" then return end
+			if not can_visual_scale_now() or type(contexts) ~= "table" or next(contexts) == nil then return end
 			local U = rawget(_G, "Unit")
 			local V3 = rawget(_G, "Vector3")
 			if type(U) ~= "table" or type(U.set_local_scale) ~= "function" or not V3 then return end
 			local has_ls = type(U.local_scale) == "function"
+			local now = now_sec()
 			for u, ctx in pairs(contexts) do
-				if unit_alive(u) and not G.held_in_hand[u] then
+				local rec0 = G.proj_scale[u]
+				if type(rec0) == "table" and rec0.permanent == true then
+					-- 非潜兵物体永久跳过
+				elseif type(rec0) == "table" and rec0.mode == "strat_root" and rec0.root_chk_t and (now - rec0.root_chk_t) < 0.5 then
+					-- 已完成根节点缩放且在 0.5s 节流窗内直接跳过
+				elseif unit_alive(u) and not G.held_in_hand[u] then
 					local s = throwable_scale(u)
 					local rec = G.proj_scale[u]
 					if type(s) == "number" and type(rec) == "table" then
 						local st = type(ctx) == "table" and ctx.state or nil
 						if type(st) == "table" and st.has_been_enabled == true then
-							if not has_live_physx_actor(u) then
+							if rec.mode == "strat_root" or not has_live_physx_actor(u) then
 								if rec.mode ~= "strat_root" then
 									restore_children_scale(u, rec)
 									rec.mode = "strat_root"
@@ -6894,6 +7019,8 @@ do
 								end
 								if need_set then
 									pcall(U.set_local_scale, u, 0, V3(s, s, s))
+								else
+									rec.root_chk_t = now
 								end
 							else
 								-- 极少数首帧刚体尚未销毁前先维持子节点缩放，待 Flow destroy_actor 完成后自动切入 strat_root
@@ -6932,9 +7059,16 @@ do
 		end
 
 		local function scale_throwables(contexts, is_throwable)
-			if not can_visual_scale_now() or type(contexts) ~= "table" then return end
+			if not can_visual_scale_now() or type(contexts) ~= "table" or next(contexts) == nil then return end
+			local ps = G.proj_scale
+			local hih = G.held_in_hand
 			for u, _ in pairs(contexts) do
-				scale_projectile_unit(u, is_throwable)
+				local rec = ps[u]
+				if type(rec) == "table" and (rec.permanent == true or (rec.done == true and not hih[u])) then
+					-- 已完成或永久排除的投射物 O(1) 零开销跳过
+				else
+					scale_projectile_unit(u, is_throwable)
+				end
 			end
 		end
 		local thc = rawget(_G, "ThrowableComponent")
@@ -7032,19 +7166,31 @@ do
 		-- 7.6c 非 ThrowableComponent 的发射/爆炸物视觉缩放（追踪火箭 HomingComponent + C4/地雷 ExplosiveComponent）
 		if type(exc) == "table" and type(exc.update_slaves) == "function" and not rawget(exc, "_hb_cmod_esc") then
 			local function scale_explosives_pass(contexts)
+				if next(contexts) == nil then return end
+				local ps = G.proj_scale
+				local hih = G.held_in_hand
 				local ea = rawget(_G, "EntityAux")
 				local has_c = type(ea) == "table" and type(ea.has_component) == "function" and ea.has_component or nil
 				for u, _ in pairs(contexts) do
-					local is_th = has_c and select(2, pcall(has_c, u, "throwable")) == true
-					if not is_th then
-						scale_projectile_unit(u, false)
+					local rec = ps[u]
+					if type(rec) == "table" and (rec.permanent == true or (rec.done == true and not hih[u])) then
+						-- 已完成或永久排除（敌军手雷/地雷/炮台弹/空袭弹）O(1) 跳过，避免每帧调 has_component
+					else
+						local is_th = false
+						if has_c and unit_alive(u) then
+							local ok_th, yes_th = pcall(has_c, u, "throwable")
+							is_th = (ok_th and yes_th == true)
+						end
+						if not is_th then
+							scale_projectile_unit(u, false)
+						end
 					end
 				end
 			end
 			local orig_eus = exc.update_slaves
 			exc.update_slaves = function(self, contexts, dt, a1)
 				orig_eus(self, contexts, dt, a1)
-				if can_visual_scale_now() and type(contexts) == "table" then
+				if can_visual_scale_now() and type(contexts) == "table" and next(contexts) ~= nil then
 					pcall(scale_explosives_pass, contexts)
 				end
 			end
@@ -7055,15 +7201,18 @@ do
 		local eqc = rawget(_G, "EquipmentComponent")
 		if type(eqc) == "table" and type(eqc.update_slaves) == "function" and not rawget(eqc, "_hb_cmod_eqsc") then
 			local function scale_equipment_pass(contexts)
+				if next(contexts) == nil then return end
+				local now = now_sec()
+				local att_sc = G.attached_scaled
 				for u, ctx in pairs(contexts) do
 					local st = type(ctx) == "table" and ctx.state or nil
 					if type(st) == "table" then
 						local w = st.wielder
-						local s = (w and unit_alive(w)) and unit_scale_of(w) or nil
-						if s then
-							sync_attached_scale(u, s)
-						elseif G.attached_scaled[u] then
-							sync_attached_scale(u, 1.0)
+						local s = w and G.scaled_units[w] or nil
+						if type(s) == "number" and math.abs(s - 1.0) > 0.03 then
+							sync_attached_scale(u, s, now)
+						elseif att_sc[u] then
+							sync_attached_scale(u, 1.0, now)
 						end
 					end
 				end
@@ -7071,7 +7220,7 @@ do
 			local orig_equs = eqc.update_slaves
 			eqc.update_slaves = function(self, contexts, dt, a1)
 				orig_equs(self, contexts, dt, a1)
-				if (can_visual_scale_now() or next(G.attached_scaled) ~= nil) and type(contexts) == "table" then
+				if (can_visual_scale_now() or next(G.attached_scaled) ~= nil) and type(contexts) == "table" and next(contexts) ~= nil then
 					pcall(scale_equipment_pass, contexts)
 				end
 			end
@@ -7081,28 +7230,33 @@ do
 		local invc_s = rawget(_G, "InventoryComponent")
 		if type(invc_s) == "table" and type(invc_s.update_slaves) == "function" and not rawget(invc_s, "_hb_cmod_invsc") then
 			local function scale_inventory_pass(contexts)
+				local now = now_sec()
+				local att_sc = G.attached_scaled
+				local hih = G.held_in_hand
 				for u, ctx in pairs(contexts) do
 					local st = type(ctx) == "table" and ctx.state or nil
 					if type(st) == "table" then
 						local s = unit_scale_of(u)
 						local hg = st.held_grenade
-						if hg and unit_alive(hg) and not st.grenade_thrown then
+						if hg and not st.grenade_thrown and unit_alive(hg) then
 							-- 主客机同步记录手持归属（解决战备球无 owner_unit 同步的根本问题）
 							G.held_owner[hg] = u
-							G.held_in_hand[hg] = true
+							hih[hg] = true
 							if s then
-								sync_attached_scale(hg, s)
-							elseif G.attached_scaled[hg] then
-								sync_attached_scale(hg, 1.0)
+								sync_attached_scale(hg, s, now)
+							elseif att_sc[hg] then
+								sync_attached_scale(hg, 1.0, now)
 							end
 						end
-						if type(st.grenades) == "table" then
-							for _, gu in ipairs(st.grenades) do
-								if unit_alive(gu) then
+						local gs = st.grenades
+						if type(gs) == "table" then
+							for gi = 1, #gs do
+								local gu = gs[gi]
+								if gu then
 									if s then
-										sync_attached_scale(gu, s)
-									elseif G.attached_scaled[gu] then
-										sync_attached_scale(gu, 1.0)
+										sync_attached_scale(gu, s, now)
+									elseif att_sc[gu] then
+										sync_attached_scale(gu, 1.0, now)
 									end
 								end
 							end
@@ -7110,25 +7264,27 @@ do
 					end
 				end
 				-- 清理已脱离手部的 held_in_hand 标记（兼容客机端 held_grenade 置空时的脱手瞬间）
-				for hu in pairs(G.held_in_hand) do
-					local still = false
-					if unit_alive(hu) then
-						local ow = G.held_owner[hu]
-						local ctx = ow and contexts[ow] or nil
-						local st = type(ctx) == "table" and ctx.state or nil
-						if type(st) == "table" and st.held_grenade == hu and not st.grenade_thrown then
-							still = true
+				if next(hih) ~= nil then
+					for hu in pairs(hih) do
+						local still = false
+						if unit_alive(hu) then
+							local ow = G.held_owner[hu]
+							local ctx = ow and contexts[ow] or nil
+							local st = type(ctx) == "table" and ctx.state or nil
+							if type(st) == "table" and st.held_grenade == hu and not st.grenade_thrown then
+								still = true
+							end
 						end
-					end
-					if not still then
-						G.held_in_hand[hu] = nil
-						local rec = G.proj_scale[hu]
-						if type(rec) == "table" and rec.mode ~= "strat_root" then
-							rec.in_hand = false
-							rec.done = false
-							rec.mode = nil
-							rec.verify = 0
-							rec.child_bases = nil
+						if not still then
+							hih[hu] = nil
+							local rec = G.proj_scale[hu]
+							if type(rec) == "table" and rec.mode ~= "strat_root" then
+								rec.in_hand = false
+								rec.done = false
+								rec.mode = nil
+								rec.verify = 0
+								rec.child_bases = nil
+							end
 						end
 					end
 				end
@@ -7146,16 +7302,19 @@ do
 		local oco = rawget(_G, "ObjectiveCarryObjectComponent")
 		if type(oco) == "table" and type(oco.update_slaves) == "function" and not rawget(oco, "_hb_cmod_ocosc") then
 			local function scale_carry_pass(contexts)
+				if next(contexts) == nil then return end
+				local now = now_sec()
+				local att_sc = G.attached_scaled
 				for u, ctx in pairs(contexts) do
 					local st = type(ctx) == "table" and ctx.state or nil
 					if type(st) == "table" then
 						local car = st.carrier
-						local linked = car and unit_alive(car) and (tonumber(st.attach_timer) or 0) <= 0
+						local linked = car and (tonumber(st.attach_timer) or 0) <= 0 and unit_alive(car)
 						local s = linked and unit_scale_of(car) or nil
 						if s then
-							sync_attached_scale(u, s)
-						elseif G.attached_scaled[u] then
-							sync_attached_scale(u, 1.0)
+							sync_attached_scale(u, s, now)
+						elseif att_sc[u] then
+							sync_attached_scale(u, 1.0, now)
 						end
 					end
 				end
@@ -7163,7 +7322,7 @@ do
 			local orig_ocus = oco.update_slaves
 			oco.update_slaves = function(self, contexts, dt, a1)
 				orig_ocus(self, contexts, dt, a1)
-				if (can_visual_scale_now() or next(G.attached_scaled) ~= nil) and type(contexts) == "table" then
+				if (can_visual_scale_now() or next(G.attached_scaled) ~= nil) and type(contexts) == "table" and next(contexts) ~= nil then
 					pcall(scale_carry_pass, contexts)
 				end
 			end
@@ -7177,65 +7336,69 @@ do
 		local hmc = rawget(_G, "HomingComponent")
 		if type(hmc) == "table" and type(hmc.update_masters) == "function" and type(hmc.command_master) == "function" then
 			if not rawget(hmc, "_hb_cmod_hsc") then
-				local orig_hum = hmc.update_masters
-				hmc.update_masters = function(self, contexts, dt, ...)
-					if type(contexts) == "table" and not is_replaying() then
-						pcall(function()
-							local do_scale = (not is_off()) and next(G.scaled_units) ~= nil
-							local U = rawget(_G, "Unit")
-							for u, ctx in pairs(contexts) do
-								local st = type(ctx) == "table" and ctx.state or nil
-								if type(st) == "table" and type(st.homing_info) == "table" then
-									if do_scale and not st._hb_hscaled then
-										local s = throwable_scale(u)
-										st._hb_hscaled = s or false
-										if s then
-											local c = {}
-											for k, v in pairs(st.homing_info) do c[k] = v end
-											for _, k in ipairs(HOMING_KEYS) do
-												if type(c[k]) == "number" then c[k] = c[k] * s end
-											end
-											st.homing_info = c
-										end
+				local function homing_pre_pass(contexts)
+					local do_scale = (not is_off()) and next(G.scaled_units) ~= nil
+					local U = rawget(_G, "Unit")
+					for u, ctx in pairs(contexts) do
+						local st = type(ctx) == "table" and ctx.state or nil
+						if type(st) == "table" and type(st.homing_info) == "table" then
+							if do_scale and not st._hb_hscaled then
+								local s = throwable_scale(u)
+								st._hb_hscaled = s or false
+								if s then
+									local c = {}
+									for k, v in pairs(st.homing_info) do c[k] = v end
+									for hi = 1, #HOMING_KEYS do
+										local hk = HOMING_KEYS[hi]
+										if type(c[hk]) == "number" then c[hk] = c[hk] * s end
 									end
-									-- 纵深防崩：原版 HomingComponent.update_masters 在 rotate_with_velocity=false 时会把方向 z 归零后
-									-- 调 Quaternion.look(dir)，若 velocity 水平分量为 0 或 position 与 target_unit 水平完全重合，
-									-- 会传入 Vector3(0,0,0) 触发 Stingray C++ 断言闪退（如 better_gear 轨道激光追平目标后清零速度）。
-									if not st.homing_info.rotate_with_velocity then
-										local v = st.velocity
-										if type(v) == "table" then
-											local vx, vy = v.x or 0, v.y or 0
-											if vx ~= vx or vy ~= vy or (vx * vx + vy * vy) < 1e-4 then
-												v.x = 0.02
-												v.y = 0
-											end
-										end
-										local tu = st.target_unit
-										local pos = st.position
-										if tu ~= nil and type(pos) == "table" and type(U) == "table"
-											and type(U.alive) == "function" and U.alive(tu)
-											and type(U.world_position) == "function" then
-											local ok_tp, tpos = pcall(U.world_position, tu, 0)
-											if ok_tp and tpos then
-												local dx = (tpos.x or 0) - (pos.x or 0)
-												local dy = (tpos.y or 0) - (pos.y or 0)
-												if (dx * dx + dy * dy) < 4e-4 then
-													pos.x = (pos.x or 0) - 0.03
-												end
-											end
+									st.homing_info = c
+								end
+							end
+							-- 纵深防崩：原版 HomingComponent.update_masters 在 rotate_with_velocity=false 时会把方向 z 归零后
+							-- 调 Quaternion.look(dir)，若 velocity 水平分量为 0 或 position 与 target_unit 水平完全重合，
+							-- 会传入 Vector3(0,0,0) 触发 Stingray C++ 断言闪退（如 better_gear 轨道激光追平目标后清零速度）。
+							if not st.homing_info.rotate_with_velocity then
+								local v = st.velocity
+								if type(v) == "table" then
+									local vx, vy = v.x or 0, v.y or 0
+									if vx ~= vx or vy ~= vy or (vx * vx + vy * vy) < 1e-4 then
+										v.x = 0.02
+										v.y = 0
+									end
+								end
+								local tu = st.target_unit
+								local pos = st.position
+								if tu ~= nil and type(pos) == "table" and type(U) == "table"
+									and type(U.alive) == "function" and U.alive(tu)
+									and type(U.world_position) == "function" then
+									local ok_tp, tpos = pcall(U.world_position, tu, 0)
+									if ok_tp and tpos then
+										local dx = (tpos.x or 0) - (pos.x or 0)
+										local dy = (tpos.y or 0) - (pos.y or 0)
+										if (dx * dx + dy * dy) < 4e-4 then
+											pos.x = (pos.x or 0) - 0.03
 										end
 									end
 								end
 							end
-						end)
+						end
 					end
-					return orig_hum(self, contexts, dt, ...)
+				end
+				local orig_hum = hmc.update_masters
+				hmc.update_masters = function(self, contexts, dt, a1)
+					if type(contexts) == "table" and next(contexts) ~= nil and not is_replaying() then
+						pcall(homing_pre_pass, contexts)
+					end
+					return orig_hum(self, contexts, dt, a1)
 				end
 				if type(hmc.update_slaves) == "function" then
 					local orig_hus = hmc.update_slaves
-					hmc.update_slaves = function(self, contexts, dt, ...)
-						orig_hus(self, contexts, dt, ...)
-						pcall(scale_throwables, contexts, false)
+					hmc.update_slaves = function(self, contexts, dt, a1)
+						orig_hus(self, contexts, dt, a1)
+						if can_visual_scale_now() and type(contexts) == "table" and next(contexts) ~= nil then
+							pcall(scale_throwables, contexts, false)
+						end
 					end
 				end
 				local orig_hcm = hmc.command_master
@@ -7260,12 +7423,21 @@ do
 		--   出枪位置（射线 / 火焰 / 激光 / 电弧起点）、激光枪 / 喷火器射程、电弧枪够得着的距离和跳链距离、
 		--   激光粗细、爆炸范围（含爆炸特效大小）都按拿枪人 / 扔弹人的体型乘；伤害数值一律不动。
 		--   射线回调是物理引擎下一步才调，所以射程这类字段直接常驻改在 state 上（记原值，体型回 1 倍再放回）。
+		-- 2026-12-10 性能：零匿名闭包 + 武器组件按单位 0.25s 节流缓存，消除 4~10 人联机开巨人每帧数十次闭包分配与重算！
 		local function wielder_of(u)
-			local ok, w = pcall(function()
-				if EntityAux.has_component(u, "equipment") then return EntityAux.state(u, "equipment").wielder end
+			if not u or not unit_alive(u) then return nil end
+			local ea = rawget(_G, "EntityAux")
+			if type(ea) ~= "table" or type(ea.has_component) ~= "function" or type(ea.state) ~= "function" then
 				return u
-			end)
-			return ok and w or nil
+			end
+			local ok_h, has_eq = pcall(ea.has_component, u, "equipment")
+			if ok_h and has_eq == true then
+				local ok_s, st = pcall(ea.state, u, "equipment")
+				if ok_s and type(st) == "table" then
+					return st.wielder
+				end
+			end
+			return u
 		end
 		G.hb_instigator_scale = function(u)
 			if not u or is_off() or next(G.scaled_units) == nil then return nil end
@@ -7285,16 +7457,16 @@ do
 				if type(base) ~= "table" or type(V3A) ~= "table" then return nil end
 				-- 只放大水平方向（往前 / 往旁边），高度保持原版：游戏里枪是水平打的，
 				-- 12-04 第一版连高度一起放大，2.2 倍的人从 3 米多高水平开枪，激光从地上的虫子头顶飞过去
-				local ok, b = pcall(function()
-					local o = V3A.unbox(base)
-					return V3A.box({ x = 0, y = 0, z = 0 }, Vector3(o.x * s, o.y * s, o.z))
-				end)
-				return ok and b or nil
+				local ok_u, o = pcall(V3A.unbox, base)
+				if not (ok_u and o) then return nil end
+				local ok_b, b = pcall(V3A.box, { x = 0, y = 0, z = 0 }, Vector3(o.x * s, o.y * s, o.z))
+				return ok_b and b or nil
 			elseif f == "weapon_info" then
 				if type(base) ~= "table" then return nil end
 				local c = {}
 				for k, v in pairs(base) do c[k] = v end
-				for _, k in ipairs(WI_RANGE_KEYS) do
+				for wi = 1, #WI_RANGE_KEYS do
+					local k = WI_RANGE_KEYS[wi]
 					if type(c[k]) == "number" then c[k] = c[k] * s end
 				end
 				return c
@@ -7305,7 +7477,8 @@ do
 			local rec = G.wsc[st]
 			if not s and not rec then return end
 			if not rec then rec = {}; G.wsc[st] = rec end
-			for _, f in ipairs(fields) do
+			for fi = 1, #fields do
+				local f = fields[fi]
 				local cur = st[f]
 				if cur ~= nil then
 					local r = rec[f]
@@ -7327,28 +7500,49 @@ do
 			if type(c) ~= "table" then return false end
 			if rawget(c, flag) then return true end
 			local function pre(contexts)
+				if next(contexts) == nil then return end
 				local off = is_off()
+				local now = now_sec()
+				local wsc_tbl = G.wsc
 				for u, ctx in pairs(contexts) do
 					local st = type(ctx) == "table" and ctx.state or nil
 					if type(st) == "table" then
-						local s = nil
-						if not off then
-							local w = wielder_of(u)
-							s = w and unit_scale_of(w) or nil
+						local rec = wsc_tbl[st]
+						if not off and type(rec) == "table" and rec._chk_t and (now - rec._chk_t) < 0.25 then
+							-- 0.25s 节流窗内校验字段未被游戏覆写即 O(1) 跳过，避免每帧重复查 EntityAux.state("equipment")
+							local f1 = fields[1]
+							local r1 = rec[f1]
+							if r1 and st[f1] == r1.scaled then
+								-- 仍在预期缩放值，直接跳过
+							else
+								local w = wielder_of(u)
+								local s = w and unit_scale_of(w) or nil
+								apply_weapon_scale(st, s, fields)
+								local rec2 = wsc_tbl[st]
+								if type(rec2) == "table" then rec2._chk_t = now end
+							end
+						else
+							local s = nil
+							if not off then
+								local w = wielder_of(u)
+								s = w and unit_scale_of(w) or nil
+							end
+							apply_weapon_scale(st, s, fields)
+							local rec2 = wsc_tbl[st]
+							if type(rec2) == "table" then rec2._chk_t = now end
 						end
-						apply_weapon_scale(st, s, fields)
 					end
 				end
 			end
 			for _, fn in ipairs({ "update_masters", "update_slaves" }) do
 				local orig = c[fn]
 				if type(orig) == "function" then
-					c[fn] = function(self, contexts, dt, ...)
-						if type(contexts) == "table" and (next(G.scaled_units) ~= nil or next(G.wsc) ~= nil) then
+					c[fn] = function(self, contexts, dt, a1)
+						if type(contexts) == "table" and next(contexts) ~= nil and (next(G.scaled_units) ~= nil or next(G.wsc) ~= nil) then
 							local ok, err = pcall(pre, contexts)
 							if not ok then log("weapon scale err " .. name .. ": " .. tostring(err)) end
 						end
-						return orig(self, contexts, dt, ...)
+						return orig(self, contexts, dt, a1)
 					end
 				end
 			end
@@ -8131,244 +8325,297 @@ do
 			all_done = false
 		end
 
-		-- 12. 伤害结算（支持 do_damage + request_do_damage / PlayerParamsMod.god 协同 / marksman 排除爆炸 / 全程异常兜底）
+		-- 12. 伤害结算（走 HellBoxBus 单层 HealthComponent.command_master 总线；支持 do_damage + request_do_damage / PlayerParamsMod.god 协同 / marksman 排除爆炸 / 全程异常兜底）
 		local hc = rawget(_G, "HealthComponent")
 		if type(hc) == "table" and type(hc.command_master) == "function" then
 			if not rawget(hc, "_hb_cmod_wrapped") then
-				local orig_cm = hc.command_master
-				hc.command_master = function(self, unit, ctx, cmd, data, ...)
-					if (cmd ~= "do_damage" and cmd ~= "request_do_damage") or type(data) ~= "table"
-						or (next(G.mods) == nil and next(G.world) == nil and next(G.mech) == nil
-							and #G.bindings == 0 and #G.rules == 0 and next(G.scaled_units) == nil
-							and (G.god_until or 0) <= 0)
-						or is_off() then
-						return orig_cm(self, unit, ctx, cmd, data, ...)
-					end
-					local st = current_game_state()
-					local pre_hs = type(ctx) == "table" and ctx.state or nil
-					local was_alive = type(pre_hs) == "table" and (pre_hs.hitpoints_real or pre_hs.hitpoints or 1) > (pre_hs.constitution or 0)
-					local was_up = type(pre_hs) == "table" and (pre_hs.hitpoints_real or pre_hs.hitpoints or 1) > 0
-					local exp_kill_flag = false
-					local pp_god = nil
+				G._hc_cm_pool = G._hc_cm_pool or {}
+				G._hc_cm_depth = 0
+				G._hc_cm_active = function()
+					if is_off() then return false end
+					return next(G.mods) ~= nil or next(G.world) ~= nil or next(G.mech) ~= nil
+						or #G.bindings > 0 or #G.rules > 0 or next(G.scaled_units) ~= nil
+						or (G.god_until or 0) > 0
+				end
+				G._hc_cm_pre_body = function(slot, unit, cmd, data)
+					if is_off() or type(data) ~= "table" then return false end
+					local st = slot.st
+					local pre_hs = slot.pre_hs
+					if cmd == "request_do_damage" and is_player_unit(unit) then
+						if G.is_brief_god() then return true end
+						if unit_owned(unit) then
+							local ppm = rawget(_G, "PlayerParamsMod")
+							if type(ppm) == "table" and type(ppm.god) == "string" and ppm.god ~= "false" and ppm.god ~= "" then
+								slot.pp_god = ppm.god
+							end
+						end
+						local req_owner = data.owner_unit
+						if req_owner and req_owner ~= unit and is_player_unit(req_owner) then
+							if tostring(G.param("potato_pass_mode", "touch")) == "melee_or_touch" and req_owner == G.potato_holder then
+								G.potato_holder = unit
+							end
+							if G.param_on("heal_bullets") and type(data.damage_hitpoints) == "number" and data.damage_hitpoints > 0 then
+								safe_heal(unit, data.damage_hitpoints * 0.65)
+								return true
+							end
+							local ffm = G.ff_mult()
+							if ffm <= 0 then
+								return true
+							elseif math.abs(ffm - 1.0) > 1e-4 and type(data.damage_hitpoints) == "number" then
+								data.damage_hitpoints = data.damage_hitpoints * ffm
+								local rd = type(pre_hs) == "table" and type(pre_hs.requested_damage) == "table" and pre_hs.requested_damage[req_owner] or nil
+								if type(rd) == "table" and type(rd.predicted_damage_hitpoints) == "number" then
+									rd.predicted_damage_hitpoints = rd.predicted_damage_hitpoints * ffm
+								end
+							end
+						end
+						return false
+					elseif cmd == "do_damage" and not data._hb_internal then
+						local ea = rawget(_G, "EntityAux")
+						local is_p = is_player_unit(unit)
+						local is_e = is_enemy_unit(unit)
+						local attacker = data.owner_unit or data.attacker_unit
+						local dt_scale = (type(data.delta_time) == "number" and data.delta_time > 0) and data.delta_time or 1.0
 
-					local ok_pre, abort_dmg = safe_call("health_pre", function()
-						if is_off() or type(data) ~= "table" then return false end
-						if cmd == "request_do_damage" and is_player_unit(unit) then
+						if is_p then
 							if G.is_brief_god() then return true end
 							if unit_owned(unit) then
 								local ppm = rawget(_G, "PlayerParamsMod")
 								if type(ppm) == "table" and type(ppm.god) == "string" and ppm.god ~= "false" and ppm.god ~= "" then
-									pp_god = ppm.god
+									slot.pp_god = ppm.god
 								end
 							end
-							local req_owner = data.owner_unit
-							if req_owner and req_owner ~= unit and is_player_unit(req_owner) then
-								if tostring(G.param("potato_pass_mode", "touch")) == "melee_or_touch" and req_owner == G.potato_holder then
+
+							-- 炮台智能防误伤（覆盖 turret / launcher_turret / tesla / melee_turret 及炮台发射弹体）/ 地雷不炸队友
+							local att = data.attacker_unit
+							if att then
+								if G.param("turret_mode", "vanilla") == "safe" then
+									if G.turret_projectiles[att] then return true end
+									-- 只管我方炮台：穿刺虫触手（melee_turret）、敌方炮台带 enemy 组件，照常伤人（12-04 用户报触手没伤害）
+									if unit_alive(att) and type(ea) == "table" and not is_enemy_unit(att)
+										and (ea.has_component(att, "turret") or ea.has_component(att, "launcher_turret")
+											or ea.has_component(att, "tesla") or ea.has_component(att, "melee_turret")) then
+										return true
+									end
+								end
+								if G.param_on("mine_safe") and unit_alive(att) and type(ea) == "table" and ea.has_component(att, "mine")
+									and not (HellBoxControls and HellBoxControls.is_wild_mine and HellBoxControls.is_wild_mine(att)) then
+									return true
+								end
+							end
+
+							-- 友军伤害：治疗弹（乘 dt_scale 防激光/火瞬回满）/ 友伤倍率 / 山芋打队友传递
+							if attacker and attacker ~= unit and is_player_unit(attacker) then
+								if tostring(G.param("potato_pass_mode", "touch")) == "melee_or_touch" and attacker == G.potato_holder then
 									G.potato_holder = unit
 								end
-								if G.param_on("heal_bullets") and type(data.damage_hitpoints) == "number" and data.damage_hitpoints > 0 then
-									safe_heal(unit, data.damage_hitpoints * 0.65)
+								if G.param_on("heal_bullets") and type(data.power) == "number" and data.power > 0 then
+									safe_heal(unit, data.power * dt_scale * 0.65)
 									return true
 								end
 								local ffm = G.ff_mult()
-								if ffm <= 0 then
-									return true
-								elseif math.abs(ffm - 1.0) > 1e-4 and type(data.damage_hitpoints) == "number" then
-									data.damage_hitpoints = data.damage_hitpoints * ffm
-									local rd = type(pre_hs) == "table" and type(pre_hs.requested_damage) == "table" and pre_hs.requested_damage[req_owner] or nil
-									if type(rd) == "table" and type(rd.predicted_damage_hitpoints) == "number" then
-										rd.predicted_damage_hitpoints = rd.predicted_damage_hitpoints * ffm
+								if ffm <= 0 then return true
+								elseif math.abs(ffm - 1.0) > 1e-4 and type(data.power) == "number" then
+									data.power = data.power * ffm
+								end
+							end
+
+							-- 角色与绑定配置（纯受击倍率 prof.dmg_taken 与护卫 dr_35 已迁入 HellBoxBus 护甲后伤害总线）
+							local prof = G.resolve_profile(st, unit)
+
+							-- M3-09：PlayerParamsMod 无敌模式（god=="true"）下跳过伤害转嫁、反伤与受击事件，避免无敌者牵连队友
+							local god_immune = (slot.pp_god == "true")
+
+							-- 护卫光环：bodyguard_share 分伤（持续伤害按 dt_scale 换算单帧伤害）
+							local ga_rad = tonumber(G.param("guard_aura_range", 0)) or 0
+							local ga_eff = tostring(G.param("guard_aura_effect", "none"))
+							if G.param_on("vip_mode") and G.vip_unit and unit_alive(G.vip_unit) and ga_rad > 0 and type(data.power) == "number"
+								and ga_eff == "bodyguard_share" and not god_immune and unit == G.vip_unit and not data._hb_guard_redir then
+								local ok_vp, vp = pcall(Unit.world_position, G.vip_unit, 0)
+								if ok_vp and vp then
+									local best_g, best_d = nil, ga_rad
+									for _, av in ipairs(all_alive_avatars(st)) do
+										if av ~= G.vip_unit then
+											local ok_g, gp = pcall(Unit.world_position, av, 0)
+											if ok_g and gp then
+												local d = Vector3.distance(vp, gp)
+												if d <= best_d then best_d, best_g = d, av end
+											end
+										end
+									end
+									if best_g then
+										local half = data.power * 0.5
+										data.power = half
+										safe_damage(best_g, half * dt_scale, { _hb_guard_redir = true })
 									end
 								end
 							end
-							return false
-						elseif cmd == "do_damage" and not data._hb_internal then
-							local ea = rawget(_G, "EntityAux")
-							local is_p = is_player_unit(unit)
-							local is_e = is_enemy_unit(unit)
-							local attacker = data.owner_unit or data.attacker_unit
-							local dt_scale = (type(data.delta_time) == "number" and data.delta_time > 0) and data.delta_time or 1.0
 
-							if is_p then
-								if G.is_brief_god() then return true end
-								if unit_owned(unit) then
-									local ppm = rawget(_G, "PlayerParamsMod")
-									if type(ppm) == "table" and type(ppm.god) == "string" and ppm.god ~= "false" and ppm.god ~= "" then
-										pp_god = ppm.god
-									end
+							if not god_immune then
+								-- 荆棘反伤（乘 dt_scale 防持续伤害 60 倍反伤）
+								if prof.thorns_pct > 0 and not data._hb_thorns and attacker and attacker ~= unit and is_enemy_unit(attacker) and type(data.power) == "number" then
+									safe_damage(attacker, data.power * dt_scale * prof.thorns_pct / 100.0, { owner_unit = unit, attacker_unit = unit, _hb_thorns = true })
 								end
 
-								-- 炮台智能防误伤（覆盖 turret / launcher_turret / tesla / melee_turret 及炮台发射弹体）/ 地雷不炸队友
-								local att = data.attacker_unit
-								if att then
-									if G.param("turret_mode", "vanilla") == "safe" then
-										if G.turret_projectiles[att] then return true end
-										-- 只管我方炮台：穿刺虫触手（melee_turret）、敌方炮台带 enemy 组件，照常伤人（12-04 用户报触手没伤害）
-										if unit_alive(att) and type(ea) == "table" and not is_enemy_unit(att)
-											and (ea.has_component(att, "turret") or ea.has_component(att, "launcher_turret")
-												or ea.has_component(att, "tesla") or ea.has_component(att, "melee_turret")) then
-											return true
-										end
-									end
-									if G.param_on("mine_safe") and unit_alive(att) and type(ea) == "table" and ea.has_component(att, "mine")
-										and not (HellBoxControls and HellBoxControls.is_wild_mine and HellBoxControls.is_wild_mine(att)) then
-										return true
-									end
-								end
-
-								-- 友军伤害：治疗弹（乘 dt_scale 防激光/火瞬回满）/ 友伤倍率 / 山芋打队友传递
-								if attacker and attacker ~= unit and is_player_unit(attacker) then
-									if tostring(G.param("potato_pass_mode", "touch")) == "melee_or_touch" and attacker == G.potato_holder then
-										G.potato_holder = unit
-									end
-									if G.param_on("heal_bullets") and type(data.power) == "number" and data.power > 0 then
-										safe_heal(unit, data.power * dt_scale * 0.65)
-										return true
-									end
-									local ffm = G.ff_mult()
-									if ffm <= 0 then return true
-									elseif math.abs(ffm - 1.0) > 1e-4 and type(data.power) == "number" then
-										data.power = data.power * ffm
-									end
-								end
-
-								-- 角色与绑定配置（纯受击倍率 prof.dmg_taken 与护卫 dr_35 已迁入 HellBoxBus 护甲后伤害总线）
-								local prof = G.resolve_profile(st, unit)
-
-								-- M3-09：PlayerParamsMod 无敌模式（god=="true"）下跳过伤害转嫁、反伤与受击事件，避免无敌者牵连队友
-								local god_immune = (pp_god == "true")
-
-								-- 护卫光环：bodyguard_share 分伤（持续伤害按 dt_scale 换算单帧伤害）
-								local ga_rad = tonumber(G.param("guard_aura_range", 0)) or 0
-								local ga_eff = tostring(G.param("guard_aura_effect", "none"))
-								if G.param_on("vip_mode") and G.vip_unit and unit_alive(G.vip_unit) and ga_rad > 0 and type(data.power) == "number"
-									and ga_eff == "bodyguard_share" and not god_immune and unit == G.vip_unit and not data._hb_guard_redir then
-									local ok_vp, vp = pcall(Unit.world_position, G.vip_unit, 0)
-									if ok_vp and vp then
-										local best_g, best_d = nil, ga_rad
-										for _, av in ipairs(all_alive_avatars(st)) do
-											if av ~= G.vip_unit then
-												local ok_g, gp = pcall(Unit.world_position, av, 0)
-												if ok_g and gp then
-													local d = Vector3.distance(vp, gp)
-													if d <= best_d then best_d, best_g = d, av end
-												end
-											end
-										end
-										if best_g then
-											local half = data.power * 0.5
-											data.power = half
-											safe_damage(best_g, half * dt_scale, { _hb_guard_redir = true })
+								-- 血量链接（伤害均摊，乘 dt_scale 防火焰/毒持续伤害秒杀队友）
+								if G.param("hp_link", "off") == "share" and not data._hb_shared and type(data.power) == "number" and (data.power * dt_scale) > 2 then
+									local avs = all_alive_avatars(st)
+									if #avs > 1 then
+										local split_d = data.power / #avs
+										data.power = split_d
+										for _, other in ipairs(avs) do
+											if other ~= unit then safe_damage(other, split_d * dt_scale, { _hb_shared = true }) end
 										end
 									end
 								end
 
-								if not god_immune then
-									-- 荆棘反伤（乘 dt_scale 防持续伤害 60 倍反伤）
-									if prof.thorns_pct > 0 and not data._hb_thorns and attacker and attacker ~= unit and is_enemy_unit(attacker) and type(data.power) == "number" then
-										safe_damage(attacker, data.power * dt_scale * prof.thorns_pct / 100.0, { owner_unit = unit, attacker_unit = unit, _hb_thorns = true })
-									end
-
-									-- 血量链接（伤害均摊，乘 dt_scale 防火焰/毒持续伤害秒杀队友）
-									if G.param("hp_link", "off") == "share" and not data._hb_shared and type(data.power) == "number" and (data.power * dt_scale) > 2 then
-										local avs = all_alive_avatars(st)
-										if #avs > 1 then
-											local split_d = data.power / #avs
-											data.power = split_d
-											for _, other in ipairs(avs) do
-												if other ~= unit then safe_damage(other, split_d * dt_scale, { _hb_shared = true }) end
-											end
-										end
-									end
-
-									G.hit_counts[unit] = (G.hit_counts[unit] or 0) + 1
-									G.fire_event("take_damage", { state = st, unit = unit })
-									if G.param_on("vip_mode") and G.vip_unit and unit == G.vip_unit then
-										G.fire_event("vip_damaged", { state = st, unit = unit })
-									end
-								end
-							elseif is_e then
-								-- 敌人挨打的纯倍率（dmg_mult / berserk / marksman / backstab / last_round / dmg_taken 等）已迁入 HellBoxBus 护甲后伤害总线
-								exp_kill_flag = is_explosion_damage(unit, data)
-								local eprof = G.resolve_profile(st, unit)
-
-								-- 越打越大（跳过已死尸体/布娃娃，防止对销毁中骨骼频繁 set_local_scale）
 								G.hit_counts[unit] = (G.hit_counts[unit] or 0) + 1
-								if eprof.grow_on_hit > 0 and unit_alive(unit) and not (type(pre_hs) == "table" and pre_hs.is_dead) then
-									safe_scale(unit, eprof.scale)
+								G.fire_event("take_damage", { state = st, unit = unit })
+								if G.param_on("vip_mode") and G.vip_unit and unit == G.vip_unit then
+									G.fire_event("vip_damaged", { state = st, unit = unit })
 								end
+							end
+						elseif is_e then
+							-- 敌人挨打的纯倍率（dmg_mult / berserk / marksman / backstab / last_round / dmg_taken 等）已迁入 HellBoxBus 护甲后伤害总线
+							slot.exp_kill_flag = is_explosion_damage(unit, data)
+							local eprof = G.resolve_profile(st, unit)
 
-								-- 受击闪现（校验碰撞体 mover_fits_at + 同步 Mover 位置，防止穿墙卡死）
-								if eprof.blink_pct > 0 and unit_alive(unit)
-									and ((type(st) == "table" and st.is_server == true) or unit_owned(unit)) then
-									local now = now_sec()
-									if (G.blink_cd[unit] or 0) < now and math.random(1, 100) <= eprof.blink_pct then
-										G.blink_cd[unit] = now + 3.0
-										pcall(function()
-											local p = Unit.world_position(unit, 0)
-											local chosen = nil
-											local has_fit = type(Unit.mover_fits_at) == "function"
-											for _ = 1, 4 do
-												local ang = math.random() * 6.283185
-												local cand = Vector3(p.x + math.cos(ang) * 4.5, p.y + math.sin(ang) * 4.5, p.z)
-												if not has_fit or Unit.mover_fits_at(unit, 0, cand) then
-													chosen = cand
-													break
-												end
-											end
-											if chosen then
-												local mover_cls = rawget(_G, "Mover")
-												if type(Unit.mover) == "function" and type(mover_cls) == "table" and type(mover_cls.set_position) == "function" then
-													local mv = Unit.mover(unit)
-													if mv then mover_cls.set_position(mv, chosen) end
-												end
-												queue_cmd(unit, "mover", "position", Vector3Aux.box({ x = 0, y = 0, z = 0 }, chosen))
-												Unit.set_local_position(unit, 0, chosen)
-											end
-										end)
-									end
+							-- 越打越大（跳过已死尸体/布娃娃，防止对销毁中骨骼频繁 set_local_scale）
+							G.hit_counts[unit] = (G.hit_counts[unit] or 0) + 1
+							if eprof.grow_on_hit > 0 and unit_alive(unit) and not (type(pre_hs) == "table" and pre_hs.is_dead) then
+								safe_scale(unit, eprof.scale)
+							end
+
+							-- 受击闪现（校验碰撞体 mover_fits_at + 同步 Mover 位置，防止穿墙卡死）
+							if eprof.blink_pct > 0 and unit_alive(unit)
+								and ((type(st) == "table" and st.is_server == true) or unit_owned(unit)) then
+								local now = now_sec()
+								if (G.blink_cd[unit] or 0) < now and math.random(1, 100) <= eprof.blink_pct then
+									G.blink_cd[unit] = now + 3.0
+									pcall(G._blink_enemy_unit, unit)
 								end
+							end
 
-								local hit_player = (attacker and is_player_unit(attacker)) and attacker or nil
-								G.fire_event("hit_enemy", { state = st, unit = hit_player })
+							local hit_player = (attacker and is_player_unit(attacker)) and attacker or nil
+							G.fire_event("hit_enemy", { state = st, unit = hit_player })
+						end
+					end
+					return false
+				end
+				G._blink_enemy_unit = function(unit)
+					local p = Unit.world_position(unit, 0)
+					local chosen = nil
+					local has_fit = type(Unit.mover_fits_at) == "function"
+					for _ = 1, 4 do
+						local ang = math.random() * 6.283185
+						local cand = Vector3(p.x + math.cos(ang) * 4.5, p.y + math.sin(ang) * 4.5, p.z)
+						if not has_fit or Unit.mover_fits_at(unit, 0, cand) then
+							chosen = cand
+							break
+						end
+					end
+					if chosen then
+						local mover_cls = rawget(_G, "Mover")
+						if type(Unit.mover) == "function" and type(mover_cls) == "table" and type(mover_cls.set_position) == "function" then
+							local mv = Unit.mover(unit)
+							if mv then mover_cls.set_position(mv, chosen) end
+						end
+						queue_cmd(unit, "mover", "position", Vector3Aux.box({ x = 0, y = 0, z = 0 }, chosen))
+						Unit.set_local_position(unit, 0, chosen)
+					end
+				end
+				G._hc_cm_post_body = function(self, unit, ctx, data, orig_cm, st, pre_hs, was_alive, was_up, exp_kill_flag, pp_god)
+					local hp_now = pre_hs.hitpoints_real or pre_hs.hitpoints or 1
+					local cons = pre_hs.constitution or 0
+					local dmg_owner = (type(data) == "table" and data.owner_unit) or pre_hs.last_damage_owner_unit
+					local dmg_attacker = (type(data) == "table" and data.attacker_unit) or pre_hs.last_damage_attacker_unit
+					if is_player_unit(unit) and was_up and hp_now <= 0 and hp_now > cons then
+						if G.param_on("no_downed") and pp_god ~= "heal" and pp_god ~= "true" then
+							-- 走原版 set_hitpoints 命令通道触发完整的 update_stats + on_killed 死亡流程
+							pcall(orig_cm, self, unit, ctx, "set_hitpoints", {
+								new_hitpoints = cons - 1,
+								owner_unit = dmg_owner,
+								attacker_unit = dmg_attacker,
+							})
+							hp_now = pre_hs.hitpoints_real or (cons - 1)
+						else
+							G.fire_event("downed", { state = st, unit = unit })
+							if G.param_on("vip_mode") and G.vip_unit and unit == G.vip_unit then
+								G.fire_event("vip_downed", { state = st, unit = unit })
 							end
 						end
-						return false
-					end)
-					if ok_pre and abort_dmg == true then return end
-
-					local r1, r2, r3 = orig_cm(self, unit, ctx, cmd, data, ...)
-
-					-- 后置判定（覆盖 do_damage 与 request_do_damage）：一击必杀 / 倒地事件 / 真实击杀事件
-					if (cmd == "do_damage" or cmd == "request_do_damage") and not is_off() and type(pre_hs) == "table" then
-						safe_call("health_post", function()
-							local hp_now = pre_hs.hitpoints_real or pre_hs.hitpoints or 1
-							local cons = pre_hs.constitution or 0
-							local dmg_owner = (type(data) == "table" and data.owner_unit) or pre_hs.last_damage_owner_unit
-							local dmg_attacker = (type(data) == "table" and data.attacker_unit) or pre_hs.last_damage_attacker_unit
-							if is_player_unit(unit) and was_up and hp_now <= 0 and hp_now > cons then
-								if G.param_on("no_downed") and pp_god ~= "heal" and pp_god ~= "true" then
-									-- 走原版 set_hitpoints 命令通道触发完整的 update_stats + on_killed 死亡流程
-									pcall(orig_cm, self, unit, ctx, "set_hitpoints", {
-										new_hitpoints = cons - 1,
-										owner_unit = dmg_owner,
-										attacker_unit = dmg_attacker,
-									})
-									hp_now = pre_hs.hitpoints_real or (cons - 1)
-								else
-									G.fire_event("downed", { state = st, unit = unit })
-									if G.param_on("vip_mode") and G.vip_unit and unit == G.vip_unit then
-										G.fire_event("vip_downed", { state = st, unit = unit })
-									end
-								end
-							end
-							if was_alive and hp_now <= cons then
-								safe_call("on_killed", handle_unit_killed, st, unit, dmg_attacker, dmg_owner, exp_kill_flag)
-							end
-						end)
 					end
-
-					return r1, r2, r3
+					if was_alive and hp_now <= cons then
+						safe_call("on_killed", handle_unit_killed, st, unit, dmg_attacker, dmg_owner, exp_kill_flag)
+					end
+				end
+				G._hc_cm_pre = function(self, unit, ctx, cmd, data)
+					if type(data) ~= "table" then return nil end
+					local st = current_game_state()
+					local pre_hs = type(ctx) == "table" and ctx.state or nil
+					G._hc_cm_depth = G._hc_cm_depth + 1
+					local d = G._hc_cm_depth
+					local slot = G._hc_cm_pool[d]
+					if not slot then
+						slot = {}
+						G._hc_cm_pool[d] = slot
+					end
+					slot.st = st
+					slot.pre_hs = pre_hs
+					slot.was_alive = type(pre_hs) == "table" and (pre_hs.hitpoints_real or pre_hs.hitpoints or 1) > (pre_hs.constitution or 0)
+					slot.was_up = type(pre_hs) == "table" and (pre_hs.hitpoints_real or pre_hs.hitpoints or 1) > 0
+					slot.exp_kill_flag = false
+					slot.pp_god = nil
+					local ok_pre, abort_dmg = safe_call("health_pre", G._hc_cm_pre_body, slot, unit, cmd, data)
+					if ok_pre and abort_dmg == true then
+						slot.st = nil
+						slot.pre_hs = nil
+						G._hc_cm_depth = d - 1
+						return "abort"
+					end
+					return nil, nil, d
+				end
+				G._hc_cm_post = function(self, unit, ctx, cmd, data, a6, orig_cm, d, ok)
+					local slot = G._hc_cm_pool[d]
+					local st = slot and slot.st or nil
+					local pre_hs = slot and slot.pre_hs or nil
+					local was_alive = slot and slot.was_alive or false
+					local was_up = slot and slot.was_up or false
+					local exp_kill_flag = slot and slot.exp_kill_flag or false
+					local pp_god = slot and slot.pp_god or nil
+					if slot then
+						slot.st = nil
+						slot.pre_hs = nil
+					end
+					G._hc_cm_depth = d - 1
+					if ok and not is_off() and type(pre_hs) == "table" then
+						safe_call("health_post", G._hc_cm_post_body, self, unit, ctx, data, orig_cm, st, pre_hs, was_alive, was_up, exp_kill_flag, pp_god)
+					end
+				end
+				local bus = rawget(_G, "HellBoxBus")
+				if type(bus) == "table" and type(bus.on_health_cmd) == "function" then
+					bus.on_health_cmd("custom_modifiers", {
+						order = 200,
+						cmds = { do_damage = true, request_do_damage = true },
+						active = G._hc_cm_active,
+						pre = G._hc_cm_pre,
+						post = G._hc_cm_post,
+						need_finally = true,
+					}, hc)
+				else
+					local orig_cm = hc.command_master
+					hc.command_master = function(self, unit, ctx, cmd, data, a6)
+						if (cmd ~= "do_damage" and cmd ~= "request_do_damage") or not G._hc_cm_active() then
+							return orig_cm(self, unit, ctx, cmd, data, a6)
+						end
+						local act, _, tok = G._hc_cm_pre(self, unit, ctx, cmd, data)
+						if act == "abort" then return end
+						if tok == nil then return orig_cm(self, unit, ctx, cmd, data, a6) end
+						local ok, r1, r2, r3 = pcall(orig_cm, self, unit, ctx, cmd, data, a6)
+						G._hc_cm_post(self, unit, ctx, cmd, data, a6, orig_cm, tok, ok)
+						if not ok then error(r1, 0) end
+						return r1, r2, r3
+					end
 				end
 				if type(hc.update_slaves) == "function" and not rawget(hc, "_hb_cmod_hcs") then
 					local orig_hus = hc.update_slaves

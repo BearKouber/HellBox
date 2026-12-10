@@ -233,6 +233,8 @@ do
 		end
 
 		patch_live()
+		local bus = rawget(_G, "HellBoxBus")
+		if type(bus) == "table" then bus._hc_cache_frame = -1 end
 
 		local n = 0
 
@@ -263,59 +265,78 @@ do
 		cls._player_params_hooked = true
 	end
 
-	-- 挂点 2：挨打（do_damage）
+	-- 挂点 2：挨打（do_damage）— 走 HellBoxBus 单层 HealthComponent.command_master 总线
 	local function own_character(unit)
 		return EntityAux.has_component(unit, "character") and EntityAux.owned(unit)
 	end
 
-	local hc = rawget(_G, "HealthComponent")
-
-	if type(hc) == "table" and type(hc.command_master) == "function" and hc.command_master ~= G.wrapped_health then
-		local orig = hc.command_master
-
-		local function after(ctx, ...)
-			if ctx then
-				pcall(function()
-					local s = ctx.state
-
-					if s.hitpoints_real > s.constitution and s.hitpoints_real < s.max_hitpoints then
-						EntityAux.queue_command_master(ctx.unit, "health", "set_hitpoints", s.max_hitpoints)
-					end
-				end)
-			end
-
-			return ...
+	local function god_heal_after(unit, s)
+		if s.hitpoints_real > s.constitution and s.hitpoints_real < s.max_hitpoints then
+			EntityAux.queue_command_master(unit, "health", "set_hitpoints", s.max_hitpoints)
 		end
+	end
 
-		G.wrapped_health = function(self, unit, ent, cmd, arg, ...)
-			if cmd ~= "do_damage" or G.god == "off" or type(ent) ~= "table" or type(ent.state) ~= "table" then
-				return orig(self, unit, ent, cmd, arg, ...)
+	local function pp_hc_active()
+		return G.god ~= "off"
+	end
+
+	local function pp_hc_pre(self, unit, ent, cmd, arg)
+		if G.god == "off" or type(ent) ~= "table" or type(ent.state) ~= "table" then
+			return nil
+		end
+		local ok, mine = pcall(own_character, unit)
+		if not ok or not mine then
+			return nil
+		end
+		if G.god == "true" then
+			local s = ent.state
+			local prev = s.invincible
+			s.invincible = true
+			return nil, nil, (prev == true and 1 or (prev == false and 2 or 3))
+		end
+		return nil, nil, 0
+	end
+
+	local function pp_hc_post(self, unit, ent, cmd, arg, a6, orig, tok, ok)
+		if tok == 1 then
+			ent.state.invincible = true
+		elseif tok == 2 then
+			ent.state.invincible = false
+		elseif tok == 3 then
+			ent.state.invincible = nil
+		elseif tok == 0 and ok then
+			pcall(god_heal_after, unit, ent.state)
+		end
+	end
+
+	local hc = rawget(_G, "HealthComponent")
+	local bus = rawget(_G, "HellBoxBus")
+	if type(bus) == "table" and type(bus.on_health_cmd) == "function" then
+		bus.on_health_cmd("player_params", {
+			order = 100,
+			cmds = { do_damage = true },
+			active = pp_hc_active,
+			pre = pp_hc_pre,
+			post = pp_hc_post,
+			need_finally = true,
+		}, hc)
+		G.wrapped_health = hc and hc.command_master or G.wrapped_health
+	elseif type(hc) == "table" and type(hc.command_master) == "function" and hc.command_master ~= G.wrapped_health then
+		local orig = hc.command_master
+		G.wrapped_health = function(self, unit, ent, cmd, arg, a6)
+			if cmd ~= "do_damage" or G.god == "off" then
+				return orig(self, unit, ent, cmd, arg, a6)
 			end
-
-			local ok, mine = pcall(own_character, unit)
-
-			if not ok or not mine then
-				return orig(self, unit, ent, cmd, arg, ...)
+			local _, _, tok = pp_hc_pre(self, unit, ent, cmd, arg)
+			if tok == nil then
+				return orig(self, unit, ent, cmd, arg, a6)
 			end
-
-			if G.god == "true" then
-				local s = ent.state
-				local prev = s.invincible
-
-				s.invincible = true
-
-				local res = { pcall(orig, self, unit, ent, cmd, arg, ...) }
-
-				s.invincible = prev
-
-				if not res[1] then
-					error(res[2], 0)
-				end
-
-				return unpack(res, 2)
+			local ok, r1, r2, r3 = pcall(orig, self, unit, ent, cmd, arg, a6)
+			pp_hc_post(self, unit, ent, cmd, arg, a6, orig, tok, ok)
+			if not ok then
+				error(r1, 0)
 			end
-
-			return after({ state = ent.state, unit = unit }, orig(self, unit, ent, cmd, arg, ...))
+			return r1, r2, r3
 		end
 		hc.command_master = G.wrapped_health
 	end

@@ -301,8 +301,8 @@ do
 					end
 				end
 			end
-			local r = { pcall(orig_um, self, entities, dt, ...) }
-			if r[1] and tracked then
+			local ok, r1, r2, r3 = pcall(orig_um, self, entities, dt, ...)
+			if ok and tracked then
 				for i = 1, #tracked do
 					local t = tracked[i]
 					if (tonumber(t.st.rounds) or 0) <= 0 and not t.st.is_reloading then
@@ -310,8 +310,8 @@ do
 					end
 				end
 			end
-			if not r[1] then error(r[2], 0) end
-			return unpack(r, 2, table.maxn(r))
+			if not ok then error(r1, 0) end
+			return r1, r2, r3
 		end
 		cls[mark] = true
 		C.log("装上了：" .. label, "INFO")
@@ -323,17 +323,22 @@ do
 		if type(lc) ~= "table" or type(lc.do_fire) ~= "function" then return false end
 		if rawget(lc, "_hb_ctl_ammo_lc_df") then return true end
 		local orig_df = lc.do_fire
-		lc.do_fire = function(self, unit, st, ...)
-			local on = C.on("k10_empty_swap_on", false)
-			local state = on and C.current_game_state() or nil
-			local pre_pos = on and type(st) == "table" and (tonumber(st.rounds) or 0) > 0 and not st.is_reloading
+		lc.do_fire = function(self, unit, st, a3)
+			if not C.on("k10_empty_swap_on", false) then
+				return orig_df(self, unit, st, a3)
+			end
+			local state = C.current_game_state()
+			local pre_pos = type(st) == "table" and (tonumber(st.rounds) or 0) > 0 and not st.is_reloading
 			local w = pre_pos and C.is_local_primary_weapon(state, unit) or nil
-			local r = { pcall(orig_df, self, unit, st, ...) }
-			if r[1] and w and type(st) == "table" and (tonumber(st.rounds) or 0) <= 0 and not st.is_reloading then
+			if not w then
+				return orig_df(self, unit, st, a3)
+			end
+			local ok, r1, r2, r3 = pcall(orig_df, self, unit, st, a3)
+			if ok and type(st) == "table" and (tonumber(st.rounds) or 0) <= 0 and not st.is_reloading then
 				pcall(C._try_k10_empty_swap, state, w, unit)
 			end
-			if not r[1] then error(r[2], 0) end
-			return unpack(r, 2, table.maxn(r))
+			if not ok then error(r1, 0) end
+			return r1, r2, r3
 		end
 		lc._hb_ctl_ammo_lc_df = true
 		C.log("装上了：LauncherComponent.do_fire (k10_empty_swap)", "INFO")
@@ -367,8 +372,8 @@ do
 					end
 				end
 			end
-			local r = { pcall(orig_um, self, entities, dt, ...) }
-			if r[1] and tracked then
+			local ok, r1, r2, r3 = pcall(orig_um, self, entities, dt, ...)
+			if ok and tracked then
 				for i = 1, #tracked do
 					local t = tracked[i]
 					local post_h = tonumber(t.st.heat) or 0
@@ -380,8 +385,8 @@ do
 					end
 				end
 			end
-			if not r[1] then error(r[2], 0) end
-			return unpack(r, 2, table.maxn(r))
+			if not ok then error(r1, 0) end
+			return r1, r2, r3
 		end
 		bc._hb_ctl_ammo_bc_um = true
 		C.log("装上了：BeamweaponComponent.update_masters (k10_empty_swap)", "INFO")
@@ -415,14 +420,14 @@ do
 					end
 				end
 			end
-			local r = { pcall(orig_um, self, entities, dt, ...) }
-			if r[1] and fired then
+			local ok, r1, r2, r3 = pcall(orig_um, self, entities, dt, ...)
+			if ok and fired then
 				for i = 1, #fired do
 					pcall(C._record_k10_fallback_hit, state, fired[i].w, fired[i].u)
 				end
 			end
-			if not r[1] then error(r[2], 0) end
-			return unpack(r, 2, table.maxn(r))
+			if not ok then error(r1, 0) end
+			return r1, r2, r3
 		end
 		ac._hb_ctl_ammo_ac_um = true
 		C.log("装上了：ArcweaponComponent.update_masters (k10_empty_swap)", "INFO")
@@ -436,17 +441,20 @@ do
 		local orig_cm = mc.command_master
 		mc.command_master = function(self, unit, ctx, cmd, arg, ...)
 			local state = nil
-			local w = nil
-			if cmd == "melee" and C.on("k10_empty_swap_on", false) and C._is_melee_primary_weapon(unit) then
-				state = C.current_game_state()
-				w = C.is_local_primary_weapon(state, unit)
+			if cmd ~= "melee" or not C.on("k10_empty_swap_on", false) or not C._is_melee_primary_weapon(unit) then
+				return orig_cm(self, unit, ctx, cmd, arg, ...)
 			end
-			local r = { pcall(orig_cm, self, unit, ctx, cmd, arg, ...) }
-			if r[1] and w then
+			local state = C.current_game_state()
+			local w = C.is_local_primary_weapon(state, unit)
+			if not w then
+				return orig_cm(self, unit, ctx, cmd, arg, ...)
+			end
+			local ok, r1, r2, r3 = pcall(orig_cm, self, unit, ctx, cmd, arg, ...)
+			if ok then
 				pcall(C._record_k10_fallback_hit, state, w, unit)
 			end
-			if not r[1] then error(r[2], 0) end
-			return unpack(r, 2, table.maxn(r))
+			if not ok then error(r1, 0) end
+			return r1, r2, r3
 		end
 		mc._hb_ctl_ammo_mc_cm = true
 		C.log("装上了：MeleeComponent.command_master (k10_empty_swap)", "INFO")
@@ -486,12 +494,12 @@ do
 						end
 					end
 				end
-				local r = { pcall(orig_exit, unit, ctx, ...) }
-				if r[1] and unit and not was_aborted then
+				local ok, r1, r2, r3 = pcall(orig_exit, unit, ctx, ...)
+				if ok and unit and not was_aborted then
 					C._k10_last_swap_at[unit] = now
 				end
-				if not r[1] then error(r[2], 0) end
-				return unpack(r, 2, table.maxn(r))
+				if not ok then error(r1, 0) end
+				return r1, r2, r3
 			end
 			return orig_exit(unit, ctx, ...)
 		end
@@ -749,25 +757,25 @@ do
 			if type(ic.set_loadout) == "function" then
 				local orig_sl = ic.set_loadout
 				ic.set_loadout = function(self, unit, ctx, ...)
-					local r = { pcall(orig_sl, self, unit, ctx, ...) }
-					if not r[1] then error(r[2], 0) end
+					local ok, r1, r2, r3 = pcall(orig_sl, self, unit, ctx, ...)
+					if not ok then error(r1, 0) end
 					local ov = C.grenade_cap_override()
 					if ov ~= nil and type(ctx) == "table" and type(ctx.state) == "table" and type(self.set_protected) == "function" then
 						pcall(self.set_protected, self, ctx.state, "num_grenades", ov)
 					end
-					return unpack(r, 2, table.maxn(r))
+					return r1, r2, r3
 				end
 			end
 			if type(ic.ammo_pickup) == "function" then
 				local orig_ap = ic.ammo_pickup
 				ic.ammo_pickup = function(self, unit, ctx, ...)
-					local r = { pcall(orig_ap, self, unit, ctx, ...) }
-					if not r[1] then error(r[2], 0) end
+					local ok, r1, r2, r3 = pcall(orig_ap, self, unit, ctx, ...)
+					if not ok then error(r1, 0) end
 					local ov = C.grenade_cap_override()
 					if ov ~= nil and type(ctx) == "table" and type(ctx.state) == "table" and type(self.set_protected) == "function" then
 						pcall(self.set_protected, self, ctx.state, "num_grenades", ov)
 					end
-					return unpack(r, 2, table.maxn(r))
+					return r1, r2, r3
 				end
 			end
 			if type(ic.has_full_ammo) == "function" then
@@ -907,10 +915,12 @@ do
 		if type(ec.setup_master) == "function" and not rawget(ec, "_hb_ctl_k11_exp_sm") then
 			local orig_sm = ec.setup_master
 			ec.setup_master = function(self, unit, ctx, arg, ...)
-				local r = { pcall(orig_sm, self, unit, ctx, arg, ...) }
-				if not r[1] then error(r[2], 0) end
-				if tostring(C.p("k11_fuse_mode", "vanilla")) == "random"
-					and type(ctx) == "table" and type(ctx.state) == "table"
+				if tostring(C.p("k11_fuse_mode", "vanilla")) ~= "random" then
+					return orig_sm(self, unit, ctx, arg, ...)
+				end
+				local ok, r1, r2, r3 = pcall(orig_sm, self, unit, ctx, arg, ...)
+				if not ok then error(r1, 0) end
+				if type(ctx) == "table" and type(ctx.state) == "table"
 					and C._is_player_grenade(unit, ctx.settings) then
 					local fmin = C.num("k11_fuse_min", 0.4, 0.4, 1.5)
 					local fmax = C.num("k11_fuse_max", 5.0, 2.0, 6.0)
@@ -918,7 +928,7 @@ do
 					ctx.state.detonation_timer = fmin + C.wep_rand() * (fmax - fmin)
 					ctx.state._hb_k11_rand_fuse = true
 				end
-				return unpack(r, 2, table.maxn(r))
+				return r1, r2, r3
 			end
 			ec._hb_ctl_k11_exp_sm = true
 			C.log("装上了：ExplosiveComponent.setup_master (k11_fuse)", "INFO")
@@ -926,15 +936,17 @@ do
 		if type(ec.setup_slave) == "function" and not rawget(ec, "_hb_ctl_k11_exp_ss") then
 			local orig_ss = ec.setup_slave
 			ec.setup_slave = function(self, unit, ctx, arg, ...)
-				local r = { pcall(orig_ss, self, unit, ctx, arg, ...) }
-				if not r[1] then error(r[2], 0) end
-				if tostring(C.p("k11_fuse_mode", "vanilla")) == "random"
-					and type(ctx) == "table" and type(ctx.state) == "table"
+				if tostring(C.p("k11_fuse_mode", "vanilla")) ~= "random" then
+					return orig_ss(self, unit, ctx, arg, ...)
+				end
+				local ok, r1, r2, r3 = pcall(orig_ss, self, unit, ctx, arg, ...)
+				if not ok then error(r1, 0) end
+				if type(ctx) == "table" and type(ctx.state) == "table"
 					and C._is_player_grenade(unit, ctx.settings) then
 					ctx.state.vfx_timer = 999
 					ctx.state._hb_k11_rand_slave = true
 				end
-				return unpack(r, 2, table.maxn(r))
+				return r1, r2, r3
 			end
 			ec._hb_ctl_k11_exp_ss = true
 			C.log("装上了：ExplosiveComponent.setup_slave (k11_fuse)", "INFO")
@@ -988,8 +1000,8 @@ do
 				if not watch_cluster then
 					return orig_um(self, entities, dt, ...)
 				end
-				local r = { pcall(orig_um, self, entities, dt, ...) }
-				if r[1] then
+				local ok, r1, r2, r3 = pcall(orig_um, self, entities, dt, ...)
+				if ok then
 					for i = 1, #watch_cluster do
 						local w = watch_cluster[i]
 						if w.st.has_exploded == true and not w.st._hb_k11_cluster_queued then
@@ -998,8 +1010,8 @@ do
 						end
 					end
 				end
-				if not r[1] then error(r[2], 0) end
-				return unpack(r, 2, table.maxn(r))
+				if not ok then error(r1, 0) end
+				return r1, r2, r3
 			end
 			ec._hb_ctl_k11_exp_um = true
 			C.log("装上了：ExplosiveComponent.update_masters (k11_fuse_cluster)", "INFO")

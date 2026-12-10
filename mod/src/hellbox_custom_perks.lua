@@ -786,53 +786,99 @@ do
 				cp_log("装上了：StratagemComponent.setup_master (custom_perks callin)", "INFO")
 			end
 
-			-- 3.6 命中吸血 / 击杀回血 / 按人穿甲与反重甲 / 按人元素弹头（HealthComponent.command_master "do_damage"）
+			-- 3.6 命中吸血 / 击杀回血 / 按人穿甲与反重甲 / 按人元素弹头（走 HellBoxBus 单层 HealthComponent.command_master 总线）
 			local hc = rawget(_G, "HealthComponent")
 			if type(hc) == "table" and type(hc.command_master) == "function" and not rawget(hc, "_hb_cp_vamp") then
-				local orig_hcm = hc.command_master
-				hc.command_master = function(self, unit, ctx, cmd, data, ...)
-					local gs = (cmd == "do_damage" and BL.has_custom_perks_game()) and C.current_game_state() or nil
+				CP._hc_vamp_pool = CP._hc_vamp_pool or {}
+				CP._hc_vamp_depth = 0
+				CP._hc_vamp_active = function()
+					return BL.has_custom_perks_game() == true
+				end
+				CP._hc_vamp_pre = function(self, unit, ctx, cmd, data)
+					if not unit or type(data) ~= "table" then return nil end
+					local gs = C.current_game_state()
+					if not gs then return nil end
+					local owner, kind = resolve_attacker_owner(gs, data)
+					if not owner or owner == unit or not C.unit_alive(owner) then return nil end
+					local aaff = CP.get_unit_affixes(owner, gs)
+					if type(aaff) ~= "table" then return nil end
+
+					local replaced = false
+					local want_elem = nil
 					local track = false
 					local pre_hp = nil
 					local was_dead = false
-					local owner = nil
-					local kind = nil
-					local aaff = nil
-					local want_elem = nil
-					if gs and unit and type(data) == "table" then
-						owner, kind = resolve_attacker_owner(gs, data)
-						if owner and owner ~= unit and C.unit_alive(owner) then
-							aaff = CP.get_unit_affixes(owner, gs)
-							if type(aaff) == "table" then
-								-- 排除燃烧/剧毒 DOT 跳伤，避免循环触发穿甲与元素附魔
-								local is_dot = (data.armorignore == true and data.ignore_authoritative == true)
-								if kind == "weapon" and not is_dot and CP.is_weapon_trigger_active(gs, owner, aaff) then
-									if aaff.wep_ap_tier == "antitank" and not (data.ignore_armor == true and data.armorignore == true) then
-										data = shallow_copy(data)
-										data.armorpiercing = true
-										data.ignore_armor = true
-										data.armorignore = true
-									elseif aaff.wep_ap_tier == "ap" and data.armorpiercing ~= true then
-										data = shallow_copy(data)
-										data.armorpiercing = true
-									end
-									if C.is_enemy(unit) and type(aaff.wep_elem) == "string" and ELEM_TPL[aaff.wep_elem] then
-										local now_e = C.now_sec()
-										if now_e >= (CP._elem_cd[unit] or 0) then
-											want_elem = ELEM_TPL[aaff.wep_elem]
-										end
-									end
-								end
-								if C.is_enemy(unit) and type(ctx) == "table" and type(ctx.state) == "table"
-									and ((tonumber(aaff.vamp_hit_pct) or 0) > 0 or (tonumber(aaff.kill_heal_pct) or 0) > 0) then
-									track = true
-									pre_hp = tonumber(ctx.state.hitpoints_real) or tonumber(ctx.state.hitpoints) or 0
-									was_dead = ctx.state.is_dead == true or pre_hp <= (tonumber(ctx.state.constitution) or 0)
-								end
+
+					-- 排除燃烧/剧毒 DOT 跳伤，避免循环触发穿甲与元素附魔
+					local is_dot = (data.armorignore == true and data.ignore_authoritative == true)
+					if kind == "weapon" and not is_dot and CP.is_weapon_trigger_active(gs, owner, aaff) then
+						if aaff.wep_ap_tier == "antitank" and not (data.ignore_armor == true and data.armorignore == true) then
+							data = shallow_copy(data)
+							data.armorpiercing = true
+							data.ignore_armor = true
+							data.armorignore = true
+							replaced = true
+						elseif aaff.wep_ap_tier == "ap" and data.armorpiercing ~= true then
+							data = shallow_copy(data)
+							data.armorpiercing = true
+							replaced = true
+						end
+						if C.is_enemy(unit) and type(aaff.wep_elem) == "string" and ELEM_TPL[aaff.wep_elem] then
+							local now_e = C.now_sec()
+							if now_e >= (CP._elem_cd[unit] or 0) then
+								want_elem = ELEM_TPL[aaff.wep_elem]
 							end
 						end
 					end
-					local res = { orig_hcm(self, unit, ctx, cmd, data, ...) }
+					if C.is_enemy(unit) and type(ctx) == "table" and type(ctx.state) == "table"
+						and ((tonumber(aaff.vamp_hit_pct) or 0) > 0 or (tonumber(aaff.kill_heal_pct) or 0) > 0) then
+						track = true
+						pre_hp = tonumber(ctx.state.hitpoints_real) or tonumber(ctx.state.hitpoints) or 0
+						was_dead = ctx.state.is_dead == true or pre_hp <= (tonumber(ctx.state.constitution) or 0)
+					end
+
+					if want_elem or track then
+						CP._hc_vamp_depth = CP._hc_vamp_depth + 1
+						local d = CP._hc_vamp_depth
+						local slot = CP._hc_vamp_pool[d]
+						if not slot then
+							slot = {}
+							CP._hc_vamp_pool[d] = slot
+						end
+						slot.gs = gs
+						slot.owner = owner
+						slot.aaff = aaff
+						slot.want_elem = want_elem
+						slot.track = track
+						slot.pre_hp = pre_hp
+						slot.was_dead = was_dead
+						if replaced then
+							return "data", data, d
+						end
+						return nil, nil, d
+					end
+					if replaced then
+						return "data", data
+					end
+					return nil
+				end
+				CP._hc_vamp_post = function(self, unit, ctx, cmd, data, a6, orig_hcm, d, ok)
+					local slot = CP._hc_vamp_pool[d]
+					local gs = slot and slot.gs or nil
+					local owner = slot and slot.owner or nil
+					local aaff = slot and slot.aaff or nil
+					local want_elem = slot and slot.want_elem or nil
+					local track = slot and slot.track or false
+					local pre_hp = slot and slot.pre_hp or nil
+					local was_dead = slot and slot.was_dead or false
+					if slot then
+						slot.gs = nil
+						slot.owner = nil
+						slot.aaff = nil
+						slot.want_elem = nil
+					end
+					CP._hc_vamp_depth = d - 1
+					if not ok then return end
 					if want_elem and owner and C.unit_alive(unit) and not C.is_unit_dead(gs, unit) then
 						if apply_status_safe(gs, unit, want_elem, owner) then
 							CP._elem_cd[unit] = C.now_sec() + 0.35
@@ -862,7 +908,32 @@ do
 							end
 						end
 					end
-					return unpack(res, 1, table.maxn(res))
+				end
+				local bus = rawget(_G, "HellBoxBus")
+				if type(bus) == "table" and type(bus.on_health_cmd) == "function" then
+					bus.on_health_cmd("custom_perks_vamp", {
+						order = 430,
+						cmds = { do_damage = true },
+						active = CP._hc_vamp_active,
+						pre = CP._hc_vamp_pre,
+						post = CP._hc_vamp_post,
+						need_finally = true,
+					}, hc)
+				else
+					local orig_hcm = hc.command_master
+					hc.command_master = function(self, unit, ctx, cmd, data, a6)
+						if cmd == "do_damage" and CP._hc_vamp_active() then
+							local act, nd, tok = CP._hc_vamp_pre(self, unit, ctx, cmd, data)
+							if act == "data" then data = nd end
+							if tok ~= nil then
+								local ok, r1, r2, r3 = pcall(orig_hcm, self, unit, ctx, cmd, data, a6)
+								CP._hc_vamp_post(self, unit, ctx, cmd, data, a6, orig_hcm, tok, ok)
+								if not ok then error(r1, 0) end
+								return r1, r2, r3
+							end
+						end
+						return orig_hcm(self, unit, ctx, cmd, data, a6)
+					end
 				end
 				hc._hb_cp_vamp = true
 				cp_log("装上了：HealthComponent.command_master (custom_perks vamp/kill_heal/ap/elem)", "INFO")

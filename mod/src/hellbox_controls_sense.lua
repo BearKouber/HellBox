@@ -365,24 +365,26 @@ do
 				pcall(C._k29_hud_ref.unregister_plugin, C._k29_hud_ref, C._k29_hud_id)
 			end
 			C._k29_hud_id, C._k29_hud_ref = nil, nil
+			C._k29_draw_hud_body = function(hd_gui, fallback_st)
+				if not C.has_active_params() then return end
+				local cur_st = C.current_game_state() or fallback_st
+				if type(cur_st) == "table" and cur_st.is_paused == true then return end
+				local w, h = 1920, 1080
+				local app = rawget(_G, "Application")
+				if type(app) == "table" and type(app.resolution) == "function" then
+					local ok_r, rw, rh = pcall(app.resolution)
+					if ok_r and type(rw) == "number" and type(rh) == "number" and rw > 0 and rh > 0 then
+						w, h = rw, rh
+					end
+				end
+				local gui = type(hd_gui) == "table" and hd_gui.gui or nil
+				if gui ~= nil then
+					C.draw_k29_overlays(gui, w, h)
+				end
+				C.draw_k29_bounty_marker(cur_st, hd_gui, w, h)
+			end
 			local ok_reg, hid = pcall(hud.register_plugin, hud, function(hd_gui, _hdt)
-				pcall(function()
-					local cur_st = C.current_game_state() or state
-					if type(cur_st) == "table" and cur_st.is_paused == true then return end
-					local w, h = 1920, 1080
-					local app = rawget(_G, "Application")
-					if type(app) == "table" and type(app.resolution) == "function" then
-						local ok_r, rw, rh = pcall(app.resolution)
-						if ok_r and type(rw) == "number" and type(rh) == "number" and rw > 0 and rh > 0 then
-							w, h = rw, rh
-						end
-					end
-					local gui = type(hd_gui) == "table" and hd_gui.gui or nil
-					if gui ~= nil then
-						C.draw_k29_overlays(gui, w, h)
-					end
-					C.draw_k29_bounty_marker(cur_st, hd_gui, w, h)
-				end)
+				pcall(C._k29_draw_hud_body, hd_gui, state)
 			end)
 			if ok_reg and hid ~= nil then
 				C._k29_hud_id = hid
@@ -401,10 +403,10 @@ do
 					if C.on("k29_radar_jam_on", false) then
 						local saved = self.patrols
 						self.patrols = {}
-						local r = { pcall(orig_sp, self, ...) }
+						local ok, r1, r2, r3 = pcall(orig_sp, self, ...)
 						self.patrols = saved
-						if not r[1] then error(r[2], 0) end
-						return unpack(r, 2, table.maxn(r))
+						if not ok then error(r1, 0) end
+						return r1, r2, r3
 					end
 					return orig_sp(self, ...)
 				end
@@ -433,16 +435,16 @@ do
 			if type(hud) ~= "table" or type(hud.draw_map) ~= "function" then return false end
 			if rawget(hud, "_hb_ctl_k29_radar_hud") then return true end
 			local orig_dm = hud.draw_map
-			hud.draw_map = function(self, dt, avatar_unit, hud_info, ...)
+			hud.draw_map = function(self, dt, avatar_unit, hud_info, a4)
 				if C.on("k29_radar_jam_on", false) and type(hud_info) == "table" and hud_info.patrols_info ~= nil then
 					local saved = hud_info.patrols_info
 					hud_info.patrols_info = {}
-					local r = { pcall(orig_dm, self, dt, avatar_unit, hud_info, ...) }
+					local ok, r1, r2, r3 = pcall(orig_dm, self, dt, avatar_unit, hud_info, a4)
 					hud_info.patrols_info = saved
-					if not r[1] then error(r[2], 0) end
-					return unpack(r, 2, table.maxn(r))
+					if not ok then error(r1, 0) end
+					return r1, r2, r3
 				end
-				return orig_dm(self, dt, avatar_unit, hud_info, ...)
+				return orig_dm(self, dt, avatar_unit, hud_info, a4)
 			end
 			hud._hb_ctl_k29_radar_hud = true
 			C.log("装上了：Hud.draw_map (k29_radar_jam)", "INFO")

@@ -1213,14 +1213,14 @@ do
 				end
 			end
 
-			local r
+			local ok, r1, r2, r3
 			if #items > 0 then
-				r = { pcall(C.with_multi_overrides, items, orig_um, self, entities, dt, ...) }
+				ok, r1, r2, r3 = pcall(C.with_multi_overrides, items, orig_um, self, entities, dt, ...)
 			else
-				r = { pcall(orig_um, self, entities, dt, ...) }
+				ok, r1, r2, r3 = pcall(orig_um, self, entities, dt, ...)
 			end
 
-			if semi_fire_units and r[1] then
+			if semi_fire_units and ok then
 				local ea = rawget(_G, "EntityAux")
 				if type(ea) == "table" and type(ea.queue_command_master_interface) == "function" then
 					for i = 1, #semi_fire_units do
@@ -1229,10 +1229,10 @@ do
 				end
 			end
 
-			if not r[1] then
-				error(r[2], 0)
+			if not ok then
+				error(r1, 0)
 			end
-			return unpack(r, 2, table.maxn(r))
+			return r1, r2, r3
 		end
 		cc._hb_ctl_wep_cc = true
 		C.log("装上了：CharacterComponent.update_masters (k08_trigger_lock)", "INFO")
@@ -1351,45 +1351,68 @@ do
 		return true
 	end
 
+	C._k09_hc_pool = C._k09_hc_pool or {}
+	C._k09_hc_depth = 0
+	C._k09_hc_active = function()
+		return C.on("k09_streak_on", false)
+	end
+	C._k09_hc_pre = function(self, unit, ctx, cmd, data)
+		local hs = type(ctx) == "table" and ctx.state or nil
+		if type(hs) ~= "table" then return nil end
+		local pre_hp = tonumber(hs.hitpoints_real) or tonumber(hs.hitpoints)
+		if pre_hp == nil then return nil end
+		local cons = tonumber(hs.constitution) or 0
+		C._k09_hc_depth = C._k09_hc_depth + 1
+		local d = C._k09_hc_depth
+		local slot = C._k09_hc_pool[d]
+		if not slot then
+			slot = {}
+			C._k09_hc_pool[d] = slot
+		end
+		slot.hs = hs
+		slot.pre_hp = pre_hp
+		slot.cons = cons
+		slot.was_alive = (pre_hp > cons)
+		return nil, nil, d
+	end
+	C._k09_hc_post = function(self, unit, ctx, cmd, data, a6, orig_cm, d, ok)
+		local slot = C._k09_hc_pool[d]
+		local hs = slot and slot.hs or nil
+		local pre_hp = slot and slot.pre_hp or nil
+		local cons = slot and slot.cons or 0
+		local was_alive = slot and slot.was_alive or false
+		if slot then slot.hs = nil end
+		C._k09_hc_depth = d - 1
+		if not ok or type(hs) ~= "table" or pre_hp == nil then return end
+		local post_hp = tonumber(hs.hitpoints_real) or tonumber(hs.hitpoints) or pre_hp
+		local state = C.current_game_state()
+		if C.is_player(unit) then
+			-- 潜兵真实掉血即清零连杀
+			if post_hp < pre_hp - 1e-4 and C._k09_streak[unit] ~= nil then
+				C._k09_streak[unit] = nil
+			end
+		elseif was_alive and post_hp <= cons and C.is_enemy(unit) then
+			-- 兜底击杀计数（与 StateGame.on_killed / rpc_add_to_stat 按 victim 5 秒去重）
+			local owner = type(data) == "table" and data.owner_unit or nil
+			local atk = type(data) == "table" and data.attacker_unit or nil
+			local killer = (owner and C.is_player(owner)) and owner or ((atk and C.is_player(atk)) and atk or nil)
+			if killer then
+				pcall(C._on_k09_streak_kill, state, killer, unit)
+			end
+		end
+	end
+
 	C._wrap_k09_health_cm = function(hc)
 		if type(hc) ~= "table" or type(hc.command_master) ~= "function" then return false end
 		if rawget(hc, "_hb_ctl_wep_hc_cm") then return true end
-		local orig_cm = hc.command_master
-		hc.command_master = function(self, unit, ctx, cmd, data, ...)
-			local streak_on = C.on("k09_streak_on", false)
-			local track = streak_on and (cmd == "do_damage" or cmd == "request_do_damage" or cmd == "set_hitpoints")
-			local hs = track and type(ctx) == "table" and ctx.state or nil
-			local pre_hp, cons, was_alive = nil, 0, false
-			if type(hs) == "table" then
-				pre_hp = tonumber(hs.hitpoints_real) or tonumber(hs.hitpoints)
-				cons = tonumber(hs.constitution) or 0
-				was_alive = (pre_hp ~= nil and pre_hp > cons)
-			end
-
-			local r = { pcall(orig_cm, self, unit, ctx, cmd, data, ...) }
-
-			if r[1] and track and type(hs) == "table" and pre_hp ~= nil then
-				local post_hp = tonumber(hs.hitpoints_real) or tonumber(hs.hitpoints) or pre_hp
-				local state = C.current_game_state()
-				if C.is_player(unit) then
-					-- 潜兵真实掉血即清零连杀
-					if post_hp < pre_hp - 1e-4 and C._k09_streak[unit] ~= nil then
-						C._k09_streak[unit] = nil
-					end
-				elseif was_alive and post_hp <= cons and C.is_enemy(unit) then
-					-- 兜底击杀计数（与 StateGame.on_killed / rpc_add_to_stat 按 victim 5 秒去重）
-					local owner = type(data) == "table" and data.owner_unit or nil
-					local atk = type(data) == "table" and data.attacker_unit or nil
-					local killer = (owner and C.is_player(owner)) and owner or ((atk and C.is_player(atk)) and atk or nil)
-					if killer then
-						pcall(C._on_k09_streak_kill, state, killer, unit)
-					end
-				end
-			end
-
-			if not r[1] then error(r[2], 0) end
-			return unpack(r, 2, table.maxn(r))
-		end
+		bus.on_health_cmd("controls_k09_streak", {
+			order = 310,
+			cmds = { do_damage = true, request_do_damage = true, set_hitpoints = true },
+			active = C._k09_hc_active,
+			pre = C._k09_hc_pre,
+			post = C._k09_hc_post,
+			need_finally = true,
+		}, hc)
 		hc._hb_ctl_wep_hc_cm = true
 		C.log("装上了：HealthComponent.command_master (k09_streak)", "INFO")
 		return true
@@ -1399,25 +1422,26 @@ do
 		if type(sc) ~= "table" or type(sc.command_master) ~= "function" then return false end
 		if rawget(sc, "_hb_ctl_wep_sc_cm") then return true end
 		local orig_cm = sc.command_master
-		sc.command_master = function(self, unit, ctx, cmd, data, ...)
-			local check_reset = cmd == "do_damage"
-				and C.on("k09_streak_on", false)
-				and C.on("k09_streak_shield_reset_on", false)
-				and C._k09_streak[unit] ~= nil
-			local ss = check_reset and type(ctx) == "table" and ctx.state or nil
+		sc.command_master = function(self, unit, ctx, cmd, data, a6)
+			if cmd ~= "do_damage"
+				or not C.on("k09_streak_on", false)
+				or not C.on("k09_streak_shield_reset_on", false)
+				or C._k09_streak[unit] == nil then
+				return orig_cm(self, unit, ctx, cmd, data, a6)
+			end
+			local ss = type(ctx) == "table" and ctx.state or nil
 			local pre_sp = type(ss) == "table" and tonumber(ss.shieldpoints) or nil
-
-			local r = { pcall(orig_cm, self, unit, ctx, cmd, data, ...) }
-
-			if r[1] and check_reset and type(ss) == "table" and pre_sp ~= nil then
-				local post_sp = tonumber(ss.shieldpoints) or pre_sp
-				if post_sp < pre_sp - 1e-4 then
-					C._k09_streak[unit] = nil
-				end
+			if pre_sp == nil then
+				return orig_cm(self, unit, ctx, cmd, data, a6)
 			end
 
-			if not r[1] then error(r[2], 0) end
-			return unpack(r, 2, table.maxn(r))
+			local r1, r2, r3 = orig_cm(self, unit, ctx, cmd, data, a6)
+
+			local post_sp = tonumber(ss.shieldpoints) or pre_sp
+			if post_sp < pre_sp - 1e-4 then
+				C._k09_streak[unit] = nil
+			end
+			return r1, r2, r3
 		end
 		sc._hb_ctl_wep_sc_cm = true
 		C.log("装上了：ShieldComponent.command_master (k09_streak_shield)", "INFO")
@@ -1896,14 +1920,14 @@ do
 					end
 				end
 
-				local r
+				local ok, r1, r2, r3
 				if #items > 0 then
-					r = { pcall(C.with_multi_overrides, items, orig_um, self, entities, dt, ...) }
+					ok, r1, r2, r3 = pcall(C.with_multi_overrides, items, orig_um, self, entities, dt, ...)
 				else
-					r = { pcall(orig_um, self, entities, dt, ...) }
+					ok, r1, r2, r3 = pcall(orig_um, self, entities, dt, ...)
 				end
 
-				if r[1] and pre then
+				if ok and pre then
 					for u, info in pairs(pre) do
 						local st = info.st
 						local post_rounds = tonumber(st.rounds) or 0
@@ -1937,10 +1961,10 @@ do
 					end
 				end
 
-				if not r[1] then
-					error(r[2], 0)
+				if not ok then
+					error(r1, 0)
 				end
-				return unpack(r, 2, table.maxn(r))
+				return r1, r2, r3
 			end
 			fc._hb_ctl_wep_fc_um = true
 			C.log("装上了：FirearmComponent.update_masters (k08/k09)", "INFO")
@@ -2050,8 +2074,8 @@ do
 						f_armed = C._update_k09_first_armed(st, pre_r, tonumber(st.magazine_capacity) or 0)
 					end
 				end
-				local r = { pcall(orig_df, self, unit, st, ...) }
-				if r[1] then
+				local ok, r1, r2, r3 = pcall(orig_df, self, unit, st, ...)
+				if ok then
 					if f_armed and type(st) == "table" then
 						local cap = tonumber(st.magazine_capacity) or 0
 						if f_armed.armed and cap >= 1 and pre_r >= cap then
@@ -2067,10 +2091,10 @@ do
 						pcall(C._maybe_roll_jam, state, unit, "launcher", st, 1)
 					end
 				end
-				if not r[1] then
-					error(r[2], 0)
+				if not ok then
+					error(r1, 0)
 				end
-				return unpack(r, 2, table.maxn(r))
+				return r1, r2, r3
 			end
 			lc._hb_ctl_wep_lc_df = true
 			C.log("装上了：LauncherComponent.do_fire (k08/k09)", "INFO")
@@ -2246,20 +2270,20 @@ do
 						end
 					end
 				end
-				local r
+				local ok, r1, r2, r3
 				if #items > 0 then
-					r = { pcall(C.with_multi_overrides, items, orig_um, self, entities, dt, ...) }
+					ok, r1, r2, r3 = pcall(C.with_multi_overrides, items, orig_um, self, entities, dt, ...)
 				else
-					r = { pcall(orig_um, self, entities, dt, ...) }
+					ok, r1, r2, r3 = pcall(orig_um, self, entities, dt, ...)
 				end
-				if r[1] and firing then
+				if ok and firing then
 					for i = 1, #firing do
 						local f = firing[i]
 						pcall(C.apply_k08_recoil, state, f.u, f.st, f.cont, f.cont and dt or 1, "beam")
 					end
 				end
-				if not r[1] then error(r[2], 0) end
-				return unpack(r, 2, table.maxn(r))
+				if not ok then error(r1, 0) end
+				return r1, r2, r3
 			end
 			bc._hb_ctl_wep_bc_um = true
 			C.log("装上了：BeamweaponComponent.update_masters (k08/k09)", "INFO")
@@ -2296,15 +2320,15 @@ do
 		if type(flc) ~= "table" or type(flc.update_masters) ~= "function" then return false end
 		if rawget(flc, "_hb_ctl_wep_flc_um") then return true end
 		local orig_um = flc.update_masters
-		flc.update_masters = function(self, entities, dt, ...)
-			local state = C.current_game_state()
+		flc.update_masters = function(self, entities, dt, a1)
 			local recoil_on = C.num("k08_recoil_force", 0, 0, 20) > 0
 			local first_on = C.num("k09_first_shot_mult", 1.0, 1.0, 6.0) > 1.0 + 1e-4
+			if not (recoil_on or first_on) then
+				return orig_um(self, entities, dt, a1)
+			end
+			local state = C.current_game_state()
 			local firing = nil
 			local f_track = nil
-			if not (recoil_on or first_on) then
-				return orig_um(self, entities, dt, ...)
-			end
 			if type(entities) == "table" then
 				for u, ctx in pairs(entities) do
 					local st = type(ctx) == "table" and ctx.state or nil
@@ -2327,8 +2351,8 @@ do
 					end
 				end
 			end
-			local r = { pcall(orig_um, self, entities, dt, ...) }
-			if r[1] then
+			local ok, r1, r2, r3 = pcall(orig_um, self, entities, dt, a1)
+			if ok then
 				if firing then
 					for i = 1, #firing do
 						pcall(C.apply_k08_recoil, state, firing[i].u, firing[i].st, true, dt, "flame")
@@ -2349,8 +2373,8 @@ do
 					end
 				end
 			end
-			if not r[1] then error(r[2], 0) end
-			return unpack(r, 2, table.maxn(r))
+			if not ok then error(r1, 0) end
+			return r1, r2, r3
 		end
 		flc._hb_ctl_wep_flc_um = true
 		C.log("装上了：FlameweaponComponent.update_masters (k08/k09)", "INFO")
@@ -2416,14 +2440,14 @@ do
 					end
 				end
 
-				local r
+				local ok, r1, r2, r3
 				if #items > 0 then
-					r = { pcall(C.with_multi_overrides, items, orig_um, self, entities, dt, ...) }
+					ok, r1, r2, r3 = pcall(C.with_multi_overrides, items, orig_um, self, entities, dt, ...)
 				else
-					r = { pcall(orig_um, self, entities, dt, ...) }
+					ok, r1, r2, r3 = pcall(orig_um, self, entities, dt, ...)
 				end
 
-				if r[1] then
+				if ok then
 					if firing then
 						for i = 1, #firing do
 							pcall(C.apply_k08_recoil, state, firing[i].u, firing[i].st, false, firing[i].scale, "arc")
@@ -2483,8 +2507,8 @@ do
 					end
 				end
 
-				if not r[1] then error(r[2], 0) end
-				return unpack(r, 2, table.maxn(r))
+				if not ok then error(r1, 0) end
+				return r1, r2, r3
 			end
 			ac._hb_ctl_wep_ac_um = true
 			C.log("装上了：ArcweaponComponent.update_masters (k08/k09)", "INFO")

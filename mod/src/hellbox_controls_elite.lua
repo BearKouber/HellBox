@@ -1348,7 +1348,7 @@ do
 				return { x = x, y = y, z = (ok_z and type(z) == "number") and z or 0 }
 			end
 		end
-		local ok_c, x, y, z = pcall(function() return v.x, v.y, v.z end)
+		local ok_c, x, y, z = pcall(C._k13_read_xyz, v)
 		if ok_c and type(x) == "number" and type(y) == "number" then
 			return { x = x, y = y, z = tonumber(z) or 0 }
 		end
@@ -1493,14 +1493,14 @@ do
 
 		if type(orig_enter) == "function" then
 			cls.on_enter = function(unit, ctx, prev_state, params, comp, ...)
-				local r = { pcall(orig_enter, unit, ctx, prev_state, params, comp, ...) }
+				local ok, r1, r2, r3 = pcall(orig_enter, unit, ctx, prev_state, params, comp, ...)
 				if type(ctx) == "table" and type(ctx.state) == "table" then
 					ctx.state._hb_k18_downed_init = nil
 					ctx.state._hb_k18_downed_left = nil
 					ctx.state._hb_k18_downed_timer = nil
 				end
-				if not r[1] then error(r[2], 0) end
-				return unpack(r, 2, table.maxn(r))
+				if not ok then error(r1, 0) end
+				return r1, r2, r3
 			end
 		end
 
@@ -1611,7 +1611,7 @@ do
 			end
 			local weak_st = setmetatable({ v = type(ctx) == "table" and ctx.state or nil }, { __mode = "v" })
 			return function(hit, pos, dist, norm, actor, ...)
-				local r = { pcall(inner_cb, hit, pos, dist, norm, actor, ...) }
+				local ok, r1, r2, r3 = pcall(inner_cb, hit, pos, dist, norm, actor, ...)
 				if not hit then
 					local st = weak_st.v
 					if type(st) == "table" then
@@ -1619,10 +1619,10 @@ do
 						st.waiting_for_teleport_raycast = false
 					end
 				end
-				if not r[1] then
-					error(r[2], 0)
+				if not ok then
+					error(r1, 0)
 				end
-				return unpack(r, 2, table.maxn(r))
+				return r1, r2, r3
 			end
 		end
 		eu._hb_ctl_elite_eu_gtcb = true
@@ -1687,7 +1687,7 @@ do
 		cls.on_exit = function(unit, ctx, next_state, comp, ...)
 			local st = type(ctx) == "table" and ctx.state or nil
 			local was_active = type(st) == "table" and (st.is_charging_teleport == true or st.is_teleporting == true)
-			local r = { pcall(orig_exit, unit, ctx, next_state, comp, ...) }
+			local ok, r1, r2, r3 = pcall(orig_exit, unit, ctx, next_state, comp, ...)
 
 			if type(st) == "table" then
 				local hs = st.health_state
@@ -1719,10 +1719,10 @@ do
 				st._hb_k18_tp_wait_t = nil
 			end
 
-			if not r[1] then
-				error(r[2], 0)
+			if not ok then
+				error(r1, 0)
 			end
-			return unpack(r, 2, table.maxn(r))
+			return r1, r2, r3
 		end
 
 		cls._hb_ctl_elite_tripod_tp = true

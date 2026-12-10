@@ -1281,6 +1281,12 @@ def normalize_payload(payload):
     if dstrats and drop_active:
         out["drop_strats"] = dstrats
 
+    # 14. N12～N15 快捷配怪（巡逻固定+随机池 & 警报/报复波次分组）
+    from pages import n12_packs_spec as n12s
+    n12p = n12s.clean_n12_packs(p.get("n12_packs"))
+    if n12p:
+        out["n12_packs"] = n12p
+
     return out
 
 
@@ -1383,6 +1389,8 @@ def _pack_body(payload, meta=None):
         mask |= 1 << 18
     if "drop_strats" in p:
         mask |= 1 << 19
+    if "n12_packs" in p:
+        mask |= 1 << 20
 
     _put_varint(body, mask)
 
@@ -1599,6 +1607,13 @@ def _pack_body(payload, meta=None):
         _put_varint(sec, len(dlist))
         for sk in dlist:
             _put_sym(sec, sk, dicts["strat_u"])
+        _put_varint(body, len(sec))
+        body.extend(sec)
+
+    if mask & (1 << 20):
+        # 节位 20：N12～N15 快捷配怪段（长度前缀 + 版本字节，老解码器天然静默忽略）
+        from pages import n12_packs_spec as n12s
+        sec = n12s.pack_n12_packs(p.get("n12_packs"))
         _put_varint(body, len(sec))
         body.extend(sec)
 
@@ -2008,6 +2023,18 @@ def _unpack_body(body):
                 if cleaned_d:
                     p["drop_strats"] = cleaned_d
 
+    if mask & (1 << 20):
+        seg_len, pos = _get_varint(body, pos)
+        seg_end = pos + seg_len
+        if seg_end > len(body):
+            raise ValueError("N12 编队段不完整")
+        seg_bytes = body[pos:seg_end]
+        pos = seg_end
+        from pages import n12_packs_spec as n12s
+        cleaned_n12 = n12s.unpack_n12_packs(seg_bytes)
+        if cleaned_n12:
+            p["n12_packs"] = cleaned_n12
+
     return meta, normalize_payload(p)
 
 
@@ -2210,6 +2237,8 @@ def auto_name(payload):
         tags.append(tr("装备改数"))
     if p.get("enemy") or p.get("spawn"):
         tags.append(tr("敌军改数"))
+    if p.get("n12_packs"):
+        tags.append(tr("N12～N15 配怪"))
     if p.get("player"):
         tags.append(tr("潜兵强化"))
     uniq = list(dict.fromkeys(t for t in tags if t))
@@ -2252,6 +2281,9 @@ def describe_modifier(payload):
         lines.append(tr("机制：") + mech_summary(p["mechanics"]))
     if p.get("drop_strats"):
         lines.append(tr("超级地球支援战备：") + drop_strats_summary(p["drop_strats"]))
+    if p.get("n12_packs"):
+        from pages import n12_packs_spec as n12s
+        lines.append(tr("N12～N15 配怪：") + n12s.n12_packs_summary(p["n12_packs"]))
     if p.get("custom_perks"):
         from pages import custom_perks_spec as cps
         pk_parts = [f"{pk['name']} ({cps.perk_auto_desc(pk)})" for pk in p["custom_perks"]]
@@ -2923,6 +2955,18 @@ def describe_modifier_sections(payload, official_notes=None):
             }],
         })
 
+    # 10.6 N12～N15 快捷配怪（n12_packs）
+    if p.get("n12_packs"):
+        from pages import n12_packs_spec as n12s
+        n12_items = n12s.n12_packs_detail_items(p["n12_packs"])
+        if n12_items:
+            sections.append({
+                "key": "n12_packs",
+                "title": tr("N12～N15 快捷配怪"),
+                "color": "#c3a6e0",
+                "items": n12_items,
+            })
+
     # 11. 自由合体矩阵（bindings）
     if p.get("bindings"):
         b_items = [
@@ -3257,6 +3301,7 @@ def merge_payloads(payloads):
     custom_perks_acc = []
     weapon_mods_acc = {}
     drop_strats_acc = []
+    n12_packs_acc = {}
     for raw in payloads:
         p = normalize_payload(raw)
         if "player" in p:
@@ -3312,6 +3357,9 @@ def merge_payloads(payloads):
                         dst[mk] = mv
         if "drop_strats" in p:
             drop_strats_acc = list(p["drop_strats"])
+        if "n12_packs" in p:
+            from pages import n12_packs_spec as n12s
+            n12_packs_acc = n12s.merge_n12_packs(n12_packs_acc, p["n12_packs"])
 
     md = mech_diff(mech_acc)
     if md:
@@ -3342,6 +3390,11 @@ def merge_payloads(payloads):
         ds2 = clean_drop_strats(drop_strats_acc)
         if ds2:
             out["drop_strats"] = ds2
+    if n12_packs_acc:
+        from pages import n12_packs_spec as n12s
+        n12_2 = n12s.clean_n12_packs(n12_packs_acc)
+        if n12_2:
+            out["n12_packs"] = n12_2
     return out
 
 
@@ -3369,7 +3422,7 @@ OFFICIAL_SPECS = [
      {"mechanics": {"boss_on": True}}, ("event", "boss_invasion")),
     ("off_better_gear_balance", "更好的战备平衡", "重做武器/载具/炮台/战备与天赋，新增 6 项专属天赋", 1,
      {"mods": {"better_gear_balance": True}}, None),
-    ("off_better_enemy_balance", "更好的怪物平衡", "多人敌军提速、军团扔雷、光能加血与三族 N12+ 精锐巡逻", 3,
+    ("off_better_enemy_balance", "更好的怪物平衡", "盾兵远雷、光能加血、N12+ 全池随机协同巡逻与警报报复重做", 3,
      {"mods": {"better_enemy_balance": True}}, None),
 ]
 DEFAULT_ENABLED_OFFICIAL_IDS = {"off_better_gear_balance", "off_better_enemy_balance"}

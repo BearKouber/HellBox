@@ -554,7 +554,7 @@ do
 				end
 			end
 
-			local r = { pcall(orig_icm, self, unit, ctx, cmd, data, ...) }
+			local ok, r1, r2, r3 = pcall(orig_icm, self, unit, ctx, cmd, data, ...)
 
 			-- 无论成败必还原隐藏的 slot.id
 			if hidden_ids and type(slots) == "table" then
@@ -566,8 +566,8 @@ do
 				end
 			end
 
-			if not r[1] then
-				error(r[2], 0)
+			if not ok then
+				error(r1, 0)
 			end
 
 			-- E059 GCD：扔出非豁免战备后，给本机该潜兵其余有冷却的非豁免格子套 min(GCD, 自身 cooldown_time)
@@ -632,7 +632,7 @@ do
 				end
 			end
 
-			return unpack(r, 2, table.maxn(r))
+			return r1, r2, r3
 		end
 		ic._hb_ctl_strat_ic_cm = true
 		C.log("装上了：InventoryComponent.command_master (k12_gcd/k12_block_guard)", "INFO")
@@ -1215,9 +1215,13 @@ do
 	end
 
 	-- ============================================================ K13 通用坐标 / 单位路径辅助
+	C._k13_read_xyz = function(v)
+		return v.x, v.y, v.z
+	end
+
 	C._k13_vec_xyz = function(v)
 		if v == nil then return nil, nil, nil end
-		local ok, x, y, z = pcall(function() return v.x, v.y, v.z end)
+		local ok, x, y, z = pcall(C._k13_read_xyz, v)
 		if ok and type(x) == "number" and type(y) == "number" then
 			return x, y, type(z) == "number" and z or 0
 		end
@@ -1516,9 +1520,9 @@ do
 				end
 			end
 
-			local r = { pcall(orig_um, self, entities, dt, ...) }
-			if not r[1] then
-				error(r[2], 0)
+			local ok, r1, r2, r3 = pcall(orig_um, self, entities, dt, ...)
+			if not ok then
+				error(r1, 0)
 			end
 
 			-- orig 后：确保已粘附球坐标与 dirty 写出，并对飞行中未激活战备球做命中检测
@@ -1578,7 +1582,7 @@ do
 				end
 			end
 
-			return unpack(r, 2, table.maxn(r))
+			return r1, r2, r3
 		end
 		tc._hb_ctl_k13_tc_um = true
 		C.log("装上了：ThrowableComponent.update_masters (k13_sticky_beacon)", "INFO")
@@ -1831,12 +1835,10 @@ do
 				return orig_rpc(s, ev_name, use_pos, use_id, use_upg, owner_unit, ...)
 			end
 
-			local r = {
-				pcall(C.with_overrides, self, {
-					spawn_stratagem_hellpod = wrapped_spawn,
-					trigger_rpc_event = wrapped_rpc,
-				}, orig_um, self, entities, dt, ...)
-			}
+			local ok, r1, r2, r3 = pcall(C.with_overrides, self, {
+				spawn_stratagem_hellpod = wrapped_spawn,
+				trigger_rpc_event = wrapped_rpc,
+			}, orig_um, self, entities, dt, ...)
 
 			-- 若原方法来自类元表，清掉 raw 影子字段保持实例干净
 			if raw_spawn == nil and rawget(self, "spawn_stratagem_hellpod") == orig_spawn then
@@ -1846,10 +1848,10 @@ do
 				rawset(self, "trigger_rpc_event", nil)
 			end
 
-			if not r[1] then
-				error(r[2], 0)
+			if not ok then
+				error(r1, 0)
 			end
-			return unpack(r, 2, table.maxn(r))
+			return r1, r2, r3
 		end
 		sc._hb_ctl_strat_sc_um = true
 		C.log("装上了：StratagemComponent.update_masters (k12_overload/k13_blind_aftershock_stick)", "INFO")
@@ -2013,9 +2015,9 @@ do
 		if type(sg.rpc_on_respawn) == "function" and not rawget(sg, "_hb_ctl_k13_sg_ror") then
 			local orig_ror = sg.rpc_on_respawn
 			sg.rpc_on_respawn = function(self, sender, pos, spawn_owner_unit, flare_unit, player_indices, ...)
-				local r = { pcall(orig_ror, self, sender, pos, spawn_owner_unit, flare_unit, player_indices, ...) }
-				if not r[1] then
-					error(r[2], 0)
+				local ok, r1, r2, r3 = pcall(orig_ror, self, sender, pos, spawn_owner_unit, flare_unit, player_indices, ...)
+				if not ok then
+					error(r1, 0)
 				end
 				if self.is_server == true and pos ~= nil then
 					local summon_n = math.floor(C.num("k13_summon_n", 0, 0, 8) + 0.5)
@@ -2032,7 +2034,7 @@ do
 						end
 					end
 				end
-				return unpack(r, 2, table.maxn(r))
+				return r1, r2, r3
 			end
 			sg._hb_ctl_k13_sg_ror = true
 			C.log("装上了：StateGame.rpc_on_respawn (k13_reinforce_summon)", "INFO")
@@ -2084,15 +2086,14 @@ do
 			local orig_se = fc.spawn_entity_on_position
 			fc.spawn_entity_on_position = function(args, ...)
 				local is_player_toxic = (type(args) == "table" and args.unit_path == C.K13_TOXIC_AREA_UNIT)
-				if is_player_toxic then
-					C._k13_flow_toxic_depth = (C._k13_flow_toxic_depth or 0) + 1
+				if not is_player_toxic then
+					return orig_se(args, ...)
 				end
-				local r = { pcall(orig_se, args, ...) }
-				if is_player_toxic then
-					C._k13_flow_toxic_depth = math.max(0, (C._k13_flow_toxic_depth or 1) - 1)
-				end
-				if not r[1] then error(r[2], 0) end
-				return unpack(r, 2, table.maxn(r))
+				C._k13_flow_toxic_depth = (C._k13_flow_toxic_depth or 0) + 1
+				local ok, r1, r2, r3 = pcall(orig_se, args, ...)
+				C._k13_flow_toxic_depth = math.max(0, (C._k13_flow_toxic_depth or 1) - 1)
+				if not ok then error(r1, 0) end
+				return r1, r2, r3
 			end
 			fc._hb_ctl_k13_fc_spawn = true
 			C.log("装上了：FlowCallbacks.spawn_entity_on_position (k13_player_toxic_area)", "INFO")
@@ -2102,18 +2103,19 @@ do
 		if type(sae) == "table" and type(sae.setup_master) == "function" and not rawget(sae, "_hb_ctl_k13_sae_sm") then
 			local orig_sm = sae.setup_master
 			sae.setup_master = function(self, unit, ctx, data, ...)
-				local r = { pcall(orig_sm, self, unit, ctx, data, ...) }
-				if not r[1] then error(r[2], 0) end
-				if (C._k13_flow_toxic_depth or 0) > 0 then
-					local area_dur = C.num("k13_area_dur", 1.0, 0.5, 4.0)
-					if math.abs(area_dur - 1.0) > 1e-4 and type(ctx) == "table" and type(ctx.state) == "table" then
-						local up = C._k13_unit_path_of(unit)
-						if (up == "" or up == C.K13_TOXIC_AREA_UNIT) and type(ctx.state.time_until_end) == "number" then
-							ctx.state.time_until_end = math.max(0.5, ctx.state.time_until_end * area_dur)
-						end
+				if (C._k13_flow_toxic_depth or 0) <= 0 then
+					return orig_sm(self, unit, ctx, data, ...)
+				end
+				local ok, r1, r2, r3 = pcall(orig_sm, self, unit, ctx, data, ...)
+				if not ok then error(r1, 0) end
+				local area_dur = C.num("k13_area_dur", 1.0, 0.5, 4.0)
+				if math.abs(area_dur - 1.0) > 1e-4 and type(ctx) == "table" and type(ctx.state) == "table" then
+					local up = C._k13_unit_path_of(unit)
+					if (up == "" or up == C.K13_TOXIC_AREA_UNIT) and type(ctx.state.time_until_end) == "number" then
+						ctx.state.time_until_end = math.max(0.5, ctx.state.time_until_end * area_dur)
 					end
 				end
-				return unpack(r, 2, table.maxn(r))
+				return r1, r2, r3
 			end
 			sae._hb_ctl_k13_sae_sm = true
 			C.log("装上了：SpawnAreaEffectComponent.setup_master (k13_player_toxic_area)", "INFO")

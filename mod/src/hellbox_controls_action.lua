@@ -1001,9 +1001,9 @@ do
 				end
 			end
 
-			local r = { pcall(orig_ju, unit, ctx, dt, comp, ...) }
-			if not r[1] then
-				error(r[2], 0)
+			local ok, r1, r2, r3 = pcall(orig_ju, unit, ctx, dt, comp, ...)
+			if not ok then
+				error(r1, 0)
 			end
 
 			if type(st) == "table" and C.is_player(unit) then
@@ -1040,7 +1040,7 @@ do
 				end
 			end
 
-			return unpack(r, 2, table.maxn(r))
+			return r1, r2, r3
 		end
 		C._act_jump_active_fn = my_ju
 		jump.update = my_ju
@@ -1248,6 +1248,13 @@ do
 		return chosen, audio
 	end
 
+	C._k06_norm_diff = function(V3, tp, wp)
+		return V3.normalize(tp - wp)
+	end
+	C._k06_add_scaled = function(wp, dir, dist)
+		return wp + dir * dist
+	end
+
 	C._k06_compute_shock_pos = function(wielder, st, active_info, actual_hits)
 		local U = rawget(_G, "Unit")
 		local Q = rawget(_G, "Quaternion")
@@ -1261,7 +1268,7 @@ do
 				if tu and C.unit_alive(tu) and type(V3) == "table" and type(V3.normalize) == "function" then
 					local ok_tp, tp = pcall(U.world_position, tu, 0)
 					if ok_tp and tp then
-						local ok_d, dv = pcall(function() return V3.normalize(tp - wp) end)
+						local ok_d, dv = pcall(C._k06_norm_diff, V3, tp, wp)
 						if ok_d and dv then dir = dv end
 					end
 				end
@@ -1273,7 +1280,7 @@ do
 					end
 				end
 				if dir then
-					local ok_c, cp = pcall(function() return wp + dir * center_dist end)
+					local ok_c, cp = pcall(C._k06_add_scaled, wp, dir, center_dist)
 					if ok_c and cp then return cp end
 					if type(wp) == "table" and type(dir) == "table" then
 						local x = (tonumber(wp.x) or 0) + (tonumber(dir.x) or 0) * center_dist
@@ -1461,19 +1468,19 @@ do
 				end)
 			end
 
-			local r
+			local ok, r1, r2, r3
 			if sweep_active then
-				r = { pcall(C.with_overrides, active_info, { hit_all = true }, orig_ov, self, ctx_pair, actors, ...) }
+				ok, r1, r2, r3 = pcall(C.with_overrides, active_info, { hit_all = true }, orig_ov, self, ctx_pair, actors, ...)
 			else
-				r = { pcall(orig_ov, self, ctx_pair, actors, ...) }
+				ok, r1, r2, r3 = pcall(orig_ov, self, ctx_pair, actors, ...)
 			end
 
 			if type(orig_dd) == "function" then
 				rawset(self, "do_damage", prev_raw_dd)
 			end
 
-			if not r[1] then
-				error(r[2], 0)
+			if not ok then
+				error(r1, 0)
 			end
 
 			if sweep_active and #actual_hits == 0 then
@@ -1505,7 +1512,7 @@ do
 				end
 			end
 
-			return unpack(r, 2, table.maxn(r))
+			return r1, r2, r3
 		end
 		C._k06_melee_active_fn = my_ov
 		mc.overlap_callback = my_ov

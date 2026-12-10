@@ -465,6 +465,35 @@ do
 		return tbl[key]
 	end
 
+	C._finish_multi_overrides = function(applied, ok, ...)
+		local NIL = C._nil_sentinel
+		-- 逆序逐项还原，确保同表嵌套覆写退出后严格回到真原值
+		for i = #applied, 1, -1 do
+			local a = applied[i]
+			local tbl, k = a.tbl, a.key
+			if a.prev == NIL then
+				tbl[k] = nil
+			else
+				tbl[k] = a.prev
+			end
+			local rec_t = C._orig_stack[tbl]
+			local rec = type(rec_t) == "table" and rec_t[k] or nil
+			if rec then
+				rec.depth = rec.depth - 1
+				if rec.depth <= 0 then
+					rec_t[k] = nil
+					if next(rec_t) == nil then
+						C._orig_stack[tbl] = nil
+					end
+				end
+			end
+		end
+		if not ok then
+			error((...), 0)
+		end
+		return ...
+	end
+
 	C.with_multi_overrides = function(items, fn, ...)
 		if type(items) ~= "table" or #items == 0 then
 			return fn(...)
@@ -500,34 +529,7 @@ do
 			end
 		end
 
-		local r = { pcall(fn, ...) }
-
-		-- 逆序逐项还原，确保同表嵌套覆写退出后严格回到真原值
-		for i = #applied, 1, -1 do
-			local a = applied[i]
-			local tbl, k = a.tbl, a.key
-			if a.prev == NIL then
-				tbl[k] = nil
-			else
-				tbl[k] = a.prev
-			end
-			local rec_t = C._orig_stack[tbl]
-			local rec = type(rec_t) == "table" and rec_t[k] or nil
-			if rec then
-				rec.depth = rec.depth - 1
-				if rec.depth <= 0 then
-					rec_t[k] = nil
-					if next(rec_t) == nil then
-						C._orig_stack[tbl] = nil
-					end
-				end
-			end
-		end
-
-		if not r[1] then
-			error(r[2], 0)
-		end
-		return unpack(r, 2, table.maxn(r))
+		return C._finish_multi_overrides(applied, pcall(fn, ...))
 	end
 
 	C.with_overrides = function(tbl, overrides, fn, ...)
@@ -1241,11 +1243,11 @@ do
 			local cap = { unit = unit, dmg = nil }
 			stack[depth] = cap
 
-			local r = { pcall(orig, self, unit, ctx, cmd, data, ...) }
+			local ok, r1, r2, r3 = pcall(orig, self, unit, ctx, cmd, data, ...)
 			stack[depth] = nil
 
-			if not r[1] then
-				error(r[2], 0)
+			if not ok then
+				error(r1, 0)
 			end
 
 			local new_sp = is_slave_filter and (tonumber(st.predicted_shieldpoints) or tonumber(st.shieldpoints) or 0)
@@ -1280,7 +1282,7 @@ do
 				end
 			end
 
-			return unpack(r, 2, table.maxn(r))
+			return r1, r2, r3
 		end
 		sc[mark] = true
 		C.log("装上了：" .. label, "INFO")
@@ -1745,9 +1747,9 @@ do
 					use_tpl = copy
 					inst._hb_ctl_burn_dur_scaled = true
 				end
-				local r = { pcall(orig_act, unit, status_comp, inst, st, use_tpl, ...) }
-				if not r[1] then
-					error(r[2], 0)
+				local ok, r1, r2, r3 = pcall(orig_act, unit, status_comp, inst, st, use_tpl, ...)
+				if not ok then
+					error(r1, 0)
 				end
 				if flam_on and dur_mult > 1.0 + 1e-4 and type(tpl) == "table" and type(tpl.duration) == "number" then
 					local want_dur = tpl.duration * dur_mult
@@ -1756,7 +1758,7 @@ do
 						inst._hb_ctl_burn_dur_scaled = true
 					end
 				end
-				return unpack(r, 2, table.maxn(r))
+				return r1, r2, r3
 			end
 			burn._hb_ctl_burn_act = true
 			C.log("装上了：StatusSettings.burn.activate_master", "INFO")
@@ -1800,64 +1802,89 @@ do
 		return true
 	end
 
-	-- ============================================================ HealthComponent.command_master 统一包装（E009 / E012 / E015 / E016）
+	-- ============================================================ HealthComponent.command_master 总线监听器（E009 / E012 / E015 / E016）
+	C._hc_k02_pool = C._hc_k02_pool or {}
+	C._hc_k02_depth = 0
+	C._hc_k02_pre = function(self, unit, ctx, cmd, data)
+		if unit == nil or not C.is_player(unit) then return nil end
+		local state = C.current_game_state()
+		local hs = (type(ctx) == "table" and type(ctx.state) == "table" and ctx.state) or C.health_master_state(state, unit)
+		local max_hp = math.max(1, (type(hs) == "table" and tonumber(hs.max_hitpoints)) or 100)
+		local pre_hp = (type(hs) == "table") and (tonumber(hs.hitpoints_real) or tonumber(hs.hitpoints)) or nil
+		local pre_clamped = pre_hp and math.min(max_hp, pre_hp) or nil
+		C._hc_k02_depth = C._hc_k02_depth + 1
+		local d = C._hc_k02_depth
+		local slot = C._hc_k02_pool[d]
+		if not slot then
+			slot = {}
+			C._hc_k02_pool[d] = slot
+		end
+		slot.state = state
+		slot.hs = hs
+		slot.max_hp = max_hp
+		slot.pre_hp = pre_hp
+		slot.pre_clamped = pre_clamped
+		return nil, nil, d
+	end
+	C._hc_k02_post = function(self, unit, ctx, cmd, data, a6, orig_cm, d, ok)
+		local slot = C._hc_k02_pool[d]
+		local state = slot and slot.state or nil
+		local hs = slot and slot.hs or nil
+		local max_hp = slot and slot.max_hp or 100
+		local pre_hp = slot and slot.pre_hp or nil
+		local pre_clamped = slot and slot.pre_clamped or nil
+		if slot then
+			slot.state = nil
+			slot.hs = nil
+		end
+		C._hc_k02_depth = d - 1
+		if not ok then return end
+		if cmd == "do_heal" then
+			if pre_clamped ~= nil and type(data) == "number" and data > 0 then
+				local ok_h, err_h = pcall(C._handle_k02_overheal, state, unit, hs, data, pre_clamped, max_hp)
+				if not ok_h then C.log_limited("k02_overheal", err_h) end
+			end
+		else
+			-- do_damage / request_do_damage：计算实际掉血量，仅对本机主端潜兵触发 E012 / E015 / E016
+			local post_hp = (type(hs) == "table") and (tonumber(hs.hitpoints_real) or tonumber(hs.hitpoints)) or nil
+			local lost = (pre_hp ~= nil and post_hp ~= nil) and (pre_hp - post_hp) or 0
+			if lost > 1e-6 then
+				local cs = C.comp_master_state(state, "character", unit)
+				local still_up = (post_hp > 0) and not C.is_unit_downed(state, unit) and not C.is_unit_dead(state, unit)
+				if still_up and type(cs) == "table" then
+					local ok_k, err_k = pcall(C._handle_k03_knockdown, state, unit, cs, lost, max_hp)
+					if not ok_k then C.log_limited("k03_knockdown", err_k) end
+					local ok_b, err_b = pcall(C._handle_k03_blink, state, unit, cs)
+					if not ok_b then C.log_limited("k03_blink", err_b) end
+				end
+				if type(data) == "table" and type(cs) == "table" then
+					local exp_data = (cmd == "do_damage") and data or nil
+					if not exp_data and type(hs) == "table" and type(hs.requested_damage) == "table" and data.owner_unit then
+						local rd = hs.requested_damage[data.owner_unit]
+						if type(rd) == "table" and type(rd.predicted_damage_data) == "table" then
+							exp_data = rd.predicted_damage_data
+						end
+					end
+					if exp_data then
+						local ok_f, err_f = pcall(C._handle_k03_expl_ignite, state, unit, exp_data)
+						if not ok_f then C.log_limited("k03_flammable", err_f) end
+					end
+				end
+			end
+		end
+	end
+
 	C._wrap_health_cm = function(hc)
 		if type(hc) ~= "table" or type(hc.command_master) ~= "function" then return false end
 		if rawget(hc, "_hb_ctl_hc_cm") then return true end
-		local orig_cm = hc.command_master
-		hc.command_master = function(self, unit, ctx, cmd, data, ...)
-			local is_p = (unit ~= nil) and C.is_player(unit) or false
-			if not is_p or (cmd ~= "do_damage" and cmd ~= "request_do_damage" and cmd ~= "do_heal") then
-				return orig_cm(self, unit, ctx, cmd, data, ...)
-			end
-
-			local state = C.current_game_state()
-			local hs = (type(ctx) == "table" and type(ctx.state) == "table" and ctx.state) or C.health_master_state(state, unit)
-			local max_hp = math.max(1, (type(hs) == "table" and tonumber(hs.max_hitpoints)) or 100)
-			local pre_hp = (type(hs) == "table") and (tonumber(hs.hitpoints_real) or tonumber(hs.hitpoints)) or nil
-			local pre_clamped = pre_hp and math.min(max_hp, pre_hp) or nil
-
-			local r = { pcall(orig_cm, self, unit, ctx, cmd, data, ...) }
-			if not r[1] then
-				error(r[2], 0)
-			end
-
-			if cmd == "do_heal" then
-				if pre_clamped ~= nil and type(data) == "number" and data > 0 then
-					local ok_h, err_h = pcall(C._handle_k02_overheal, state, unit, hs, data, pre_clamped, max_hp)
-					if not ok_h then C.log_limited("k02_overheal", err_h) end
-				end
-			else
-				-- do_damage / request_do_damage：计算实际掉血量，仅对本机主端潜兵触发 E012 / E015 / E016
-				local post_hp = (type(hs) == "table") and (tonumber(hs.hitpoints_real) or tonumber(hs.hitpoints)) or nil
-				local lost = (pre_hp ~= nil and post_hp ~= nil) and (pre_hp - post_hp) or 0
-				if lost > 1e-6 then
-					local cs = C.comp_master_state(state, "character", unit)
-					local still_up = (post_hp > 0) and not C.is_unit_downed(state, unit) and not C.is_unit_dead(state, unit)
-					if still_up and type(cs) == "table" then
-						local ok_k, err_k = pcall(C._handle_k03_knockdown, state, unit, cs, lost, max_hp)
-						if not ok_k then C.log_limited("k03_knockdown", err_k) end
-						local ok_b, err_b = pcall(C._handle_k03_blink, state, unit, cs)
-						if not ok_b then C.log_limited("k03_blink", err_b) end
-					end
-					if type(data) == "table" and type(cs) == "table" then
-						local exp_data = (cmd == "do_damage") and data or nil
-						if not exp_data and type(hs) == "table" and type(hs.requested_damage) == "table" and data.owner_unit then
-							local rd = hs.requested_damage[data.owner_unit]
-							if type(rd) == "table" and type(rd.predicted_damage_data) == "table" then
-								exp_data = rd.predicted_damage_data
-							end
-						end
-						if exp_data then
-							local ok_f, err_f = pcall(C._handle_k03_expl_ignite, state, unit, exp_data)
-							if not ok_f then C.log_limited("k03_flammable", err_f) end
-						end
-					end
-				end
-			end
-
-			return unpack(r, 2, table.maxn(r))
-		end
+		bus.on_health_cmd("controls_k02_k03", {
+			order = 300,
+			cmds = { do_damage = true, request_do_damage = true, do_heal = true },
+			active = C.has_active_params,
+			pre = C._hc_k02_pre,
+			post = C._hc_k02_post,
+			need_finally = true,
+		}, hc)
 		hc._hb_ctl_hc_cm = true
 		C.log("装上了：HealthComponent.command_master", "INFO")
 		return true

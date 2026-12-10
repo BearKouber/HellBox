@@ -356,7 +356,67 @@ _G.EncounterManager = {
 }
 
 _G.ObjectiveGenocideComponent = {
-	update_masters = function(self, entities, dt) return true end,
+	set_protected = function(self, st, k, v)
+		st[k] = v
+	end,
+	setup_master = function(self, unit, inst)
+		local st = inst.state
+		local oi = inst.settings and inst.settings.objective_info
+		local enemy = cur_state.generated_level.enemy
+		local diff = cur_state.generated_level.difficulty or 12
+		if st and oi and oi.enemies_to_kill and oi.enemies_to_kill[enemy] then
+			self:set_protected(st, "enemies_to_kill", oi.enemies_to_kill[enemy][diff])
+		end
+	end,
+	setup_slave = function(self, unit, inst)
+		local st = inst.state
+		local oi = inst.settings and inst.settings.objective_info
+		local enemy = cur_state.generated_level.enemy
+		local diff = cur_state.generated_level.difficulty or 12
+		if st and oi and oi.enemies_to_kill and oi.enemies_to_kill[enemy] then
+			self:set_protected(st, "enemies_to_kill", oi.enemies_to_kill[enemy][diff])
+		end
+	end,
+	entity_manager = {
+		all_slaves_iterator = function(_, comp)
+			if comp ~= "character" then
+				return function() return nil end
+			end
+			local i = 0
+			return function()
+				i = i + 1
+				if i <= 2 then return i end
+				return nil
+			end
+		end,
+	},
+	update_masters = function(self, entities, dt)
+		for _, inst in pairs(entities) do
+			local st = inst.state
+			local oi = inst.settings and inst.settings.objective_info
+			if st and oi and st.trigger_next_wave then
+				st.trigger_next_wave = false
+				st.current_wave = (st.current_wave or 0) + 1
+				local race = cur_state.generated_level.enemy
+				local diff = cur_state.generated_level.difficulty or 12
+				local pts = oi.calculate_wave_points(diff, st.current_wave, 2)
+				local glist = oi.groups[race] or {}
+				local q = {}
+				local tries = 100
+				while pts > 0 and tries > 0 do
+					tries = tries - 1
+					local e = glist[1]
+					if e then
+						pts = pts - (e.cost or 10)
+						q[#q + 1] = e
+					else
+						break
+					end
+				end
+				st.queued_wave_groups = q
+			end
+		end
+	end,
 }
 
 local ok_cs, err_cs = pcall(dofile, SRC .. "hellbox_controls_spawn.lua")
@@ -418,21 +478,125 @@ local g2 = ws2[1].events[1].groups[2].group
 check(g1 == "bug_wave_g1" and g2 == "cyborg_wave_g1", "in_wave mixes multiple races inside single wave: " .. tostring(g1) .. "+" .. tostring(g2))
 check(em_inst.wave_sizes[ws2[1]] == 8, "in_wave registers composite wave_size (4+4=8): " .. tostring(em_inst.wave_sizes[ws2[1]]))
 
--- Test ObjectiveGenocideComponent mixing & restore
-local gen_bug_list = { { difficulty_range = { min = 1, max = 15 }, groups = { "gen_bug" } } }
-local gen_cyb_list = { { difficulty_range = { min = 1, max = 15 }, groups = { "gen_cyb" } } }
-local gen_ill_list = { { difficulty_range = { min = 1, max = 15 }, groups = { "gen_ill" } } }
+-- Test ObjectiveGenocideComponent parallel per-race wave generation (3x vanilla wave logic + interleave + wave_start/limit + cap)
+local gen_bug_w1 = { name = "bug_early", cost = 10, difficulty_range = { min = 1, max = 15 }, events = { { groups = { { group = "gen_bug" } } } } }
+local gen_cyb_w1 = { name = "cyb_early", cost = 10, difficulty_range = { min = 1, max = 15 }, events = { { groups = { { group = "gen_cyb" } } } } }
+local gen_cyb_w4 = { name = "cyb_late", cost = 10, wave_start = 4, wave_amount_limit = 1, difficulty_range = { min = 1, max = 15 }, events = { { groups = { { group = "gen_cyb" } } } } }
+local gen_ill_w1 = { name = "ill_early", cost = 10, difficulty_range = { min = 1, max = 15 }, events = { { groups = { { group = "gen_ill" } } } } }
+local gen_ill_w1_lim = { name = "ill_lim", cost = 10, wave_amount_limit = 1, difficulty_range = { min = 1, max = 15 }, events = { { groups = { { group = "gen_ill" } } } } }
+local gen_bug_list = { gen_bug_w1 }
+local gen_cyb_list = { gen_cyb_w4, gen_cyb_w1 }
+local gen_ill_list = { gen_ill_w1_lim, gen_ill_w1 }
 local gen_groups_map = { bugs = gen_bug_list, cyborgs = gen_cyb_list, illuminates = gen_ill_list }
 gl_solo.mission_type_name = "genocide"
-local gen_entities = { { state = { initial_wait_time = 15, current_wave = 0 }, settings = { objective_info = { groups = gen_groups_map } } } }
+gl_solo.difficulty = 12
+mock_params.mix_ratio = "equal"
+mock_params.mix_genocide_on = true
+rand_seq = { 0.0, 0.9 } -- alternates index 1 and 2 to test wave_start & wave_amount_limit
+rand_i = 0
+local gen_st = { initial_wait_time = 0, current_wave = 0, queued_wave_groups = {}, trigger_next_wave = true }
+local gen_entities = { {
+	state = gen_st,
+	settings = {
+		objective_info = {
+			groups = gen_groups_map,
+			calculate_wave_points = function(diff, wave, nplayers)
+				return diff * 2 + wave * 4 * (nplayers / 2)
+			end,
+		},
+	},
+} }
+-- Wave 1: N12 2p -> 24 + 4 = 28 pts/race -> 3 pkgs (cost 10 each) per race = 9 pkgs total (3x!)
 _G.ObjectiveGenocideComponent:update_masters(gen_entities, 0.016)
-local merged_gen = gen_groups_map.bugs
-check(merged_gen ~= gen_bug_list and #merged_gen > 3, "genocide wave pool replaced with weighted mixed pool: len=" .. tostring(#merged_gen))
-local seen_g = {}
-for i = 1, #merged_gen do seen_g[merged_gen[i].groups[1]] = true end
-check(seen_g.gen_bug and seen_g.gen_cyb and seen_g.gen_ill, "genocide mixed pool contains all 3 races")
+check(gen_groups_map.bugs == gen_bug_list, "genocide parallel wave never mutates original objective_info.groups[home]")
+local q1 = gen_st.queued_wave_groups
+local cnt_b, cnt_c, cnt_c_late, cnt_i, cnt_i_lim = 0, 0, 0, 0, 0
+for i = 1, #q1 do
+	local nm = q1[i].name
+	if nm == "bug_early" then cnt_b = cnt_b + 1
+	elseif nm == "cyb_early" then cnt_c = cnt_c + 1
+	elseif nm == "cyb_late" then cnt_c_late = cnt_c_late + 1
+	elseif nm == "ill_early" then cnt_i = cnt_i + 1
+	elseif nm == "ill_lim" then cnt_i_lim = cnt_i_lim + 1 end
+end
+check(#q1 == 9 and cnt_b == 3 and cnt_c == 3 and (cnt_i + cnt_i_lim) == 3,
+	string.format("genocide wave #1 spawns 3x (3 bugs + 3 cyborgs + 3 illuminates = 9): total=%d b=%d c=%d i=%d", #q1, cnt_b, cnt_c, cnt_i + cnt_i_lim))
+check(cnt_c_late == 0, "genocide wave #1 respects foreign wave_start=4: late=" .. tostring(cnt_c_late))
+check(cnt_i_lim == 1, "genocide wave #1 respects foreign wave_amount_limit=1: lim=" .. tostring(cnt_i_lim))
+-- Tail 3 items (popped first by vanilla LIFO) must cover all 3 races immediately
+local tail_races = {}
+for i = #q1, #q1 - 2, -1 do
+	local nm = q1[i].name
+	if nm:find("^bug") then tail_races.bugs = true
+	elseif nm:find("^cyb") then tail_races.cyborgs = true
+	elseif nm:find("^ill") then tail_races.illuminates = true end
+end
+check(tail_races.bugs and tail_races.cyborgs and tail_races.illuminates,
+	"genocide queue tail interleaves all 3 factions so LIFO pop spawns 3 races immediately")
+
+-- Wave 4: cyb_late (wave_start=4, limit=1) unlocks and appears at most once; wave_points = 24 + 16 = 40 -> 4 pkgs/race = 12 total
+gen_st.current_wave = 3
+gen_st.queued_wave_groups = {}
+gen_st.trigger_next_wave = true
+rand_i = 0
+_G.ObjectiveGenocideComponent:update_masters(gen_entities, 0.016)
+local q4 = gen_st.queued_wave_groups
+local w4_c_late = 0
+for i = 1, #q4 do
+	if q4[i].name == "cyb_late" then w4_c_late = w4_c_late + 1 end
+end
+check(#q4 == 12 and w4_c_late == 1,
+	string.format("genocide wave #4 spawns 12 pkgs (4/race) and unlocks cyb_late once: total=%d late=%d", #q4, w4_c_late))
+
+-- Genocide auto-lifts spawn layer cap: 3 races -> 48, 2 races (foreign_only) -> 32, and foreign_only omits home bugs
+local lg3 = C.build_spawn_layer(cur_state)
+check(lg3.cap == 48, "3-race genocide auto-lifts spawn cap to 48 (3x16): got " .. tostring(lg3.cap))
+mock_params.mix_ratio = "foreign_only"
+local lg2 = C.build_spawn_layer(cur_state)
+check(lg2.cap == 32, "2-race genocide (foreign_only) auto-lifts spawn cap to 32 (2x16): got " .. tostring(lg2.cap))
+gen_st.current_wave = 0
+gen_st.queued_wave_groups = {}
+gen_st.trigger_next_wave = true
+rand_i = 0
+_G.ObjectiveGenocideComponent:update_masters(gen_entities, 0.016)
+local q_fo = gen_st.queued_wave_groups
+local fo_bugs = 0
+for i = 1, #q_fo do
+	if q_fo[i].name:find("^bug") then fo_bugs = fo_bugs + 1 end
+end
+check(#q_fo == 6 and fo_bugs == 0,
+	string.format("foreign_only genocide spawns 2x foreign waves (6 pkgs) with 0 home bugs: total=%d bugs=%d", #q_fo, fo_bugs))
+mock_params.mix_ratio = "equal"
+
+-- Test genocide enemies_to_kill scaling: host 3x (400->1200) idempotent across setup_master+setup_slave, foreign_only 2x (400->800), guest without follow (400->1200)
+local etk_settings = {
+	objective_info = {
+		enemies_to_kill = { bugs = { [12] = 400 }, cyborgs = { [12] = 400 }, illuminates = { [12] = 400 } },
+	},
+}
+local host_gen_inst = { state = {}, settings = etk_settings }
+_G.ObjectiveGenocideComponent:setup_master("u1", host_gen_inst)
+check(host_gen_inst.state.enemies_to_kill == 1200, "3-race genocide setup_master scales enemies_to_kill 400 -> 1200: got " .. tostring(host_gen_inst.state.enemies_to_kill))
+_G.ObjectiveGenocideComponent:setup_slave("u1", host_gen_inst)
+check(host_gen_inst.state.enemies_to_kill == 1200, "3-race genocide setup_slave on same state is idempotent (stays 1200): got " .. tostring(host_gen_inst.state.enemies_to_kill))
+
+mock_params.mix_ratio = "foreign_only"
+local fo_gen_inst = { state = {}, settings = etk_settings }
+_G.ObjectiveGenocideComponent:setup_master("u2", fo_gen_inst)
+check(fo_gen_inst.state.enemies_to_kill == 800, "foreign_only (2 foreign races) scales enemies_to_kill 400 -> 800: got " .. tostring(fo_gen_inst.state.enemies_to_kill))
+
+-- Guest (is_server=false) with local mix_race_on=false still scales slave enemies_to_kill via online_mix_races
+mock_params.mix_ratio = "equal"
+mock_params.mix_race_on = false
+cur_state.is_server = false
+local guest_gen_inst = { state = {}, settings = etk_settings }
+_G.ObjectiveGenocideComponent:setup_slave("u3", guest_gen_inst)
+check(guest_gen_inst.state.enemies_to_kill == 1200, "guest (follow=false) setup_slave scales enemies_to_kill 400 -> 1200 to match host: got " .. tostring(guest_gen_inst.state.enemies_to_kill))
+cur_state.is_server = true
+mock_params.mix_race_on = true
+
 C.reset_spawn(true)
-check(gen_groups_map.bugs == gen_bug_list, "reset_spawn restores original genocide objective_info.groups[home]")
+check(gen_groups_map.bugs == gen_bug_list, "reset_spawn leaves original genocide objective_info.groups[home] untouched")
 
 -- Test HellBox 选图 Autohost (is_training = true with real bugs/cyborgs/illuminates mission) works, while real tutorial is blocked
 gl_solo.mission_type_name = "mission"

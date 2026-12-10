@@ -1119,6 +1119,32 @@ do
 	LuaSettingsManager.settings_by_name["characters/illuminate_observer/illuminate_observer"] = ill_obs_tbl
 
 	local seen_spawn_units = nil
+	local last_qgs_migrate = "unset"
+	local last_gsp_radius = nil
+	SpawnManager = {
+		queue_group_spawn = function(self, pos, group_info, cb_obj, cb_param, setup_info, spawn_delay, migrate_peer)
+			last_qgs_migrate = migrate_peer
+			return 1
+		end,
+		get_spawn_points = function(self, pos, radius, group)
+			last_gsp_radius = radius
+			group.queued_raycasts = { "ring0_center", "ring1_a", "ring1_b", "ring2_outer" }
+		end,
+	}
+	local hulk_wander_called = 0
+	EnemyUtility = {
+		wander = function(unit, dt, enemy_comp, st, settings)
+			hulk_wander_called = hulk_wander_called + 1
+		end,
+	}
+	CyborgHulkStateWander = {
+		update = function(unit, context, dt, enemy_comp)
+			context.state.wanted_speed = context.settings.enemy_info.movement_speed * 0.5
+		end,
+	}
+	EnemyComponent = EnemyComponent or {}
+	EnemyComponent.update_masters = function(self, entities, dt) end
+
 	PatrolManager = {
 		init_host = function(self, diff, race)
 			self.mission_difficulty = diff
@@ -1126,6 +1152,7 @@ do
 			self.max_num_patrol_units = (race == "bugs" and 9) or (race == "cyborgs" and 8) or 6
 		end,
 		update_host = function() end,
+		on_group_done = function(self, group, patrol) end,
 		spawn_patrol = function(self, patrol)
 			local info = patrol.patrol_settings.group_info
 			local g = EnemyGroupSettings[info]
@@ -1172,48 +1199,74 @@ do
 	check(approx(cyb_shield_tbl.enemy_info.movement_speed, 4.5),
 		"6A: multiplayer enemy speed remains vanilla when only gear balance is on")
 
-	-- 6B) 仅开怪物平衡、关战备平衡：敌军表数值 & 多人移速生效，战备表完全还原
+	-- 6B) 仅开怪物平衡、关战备平衡：敌军表数值生效，但全局多人 1.25x 移速已取消（保持原版移速）
 	_cmod_params.better_gear_balance = false
 	_cmod_params.better_enemy_balance = true
-	BG._mpspd_acc = 1.0
 	WorldManager:update(1 / 60)
 	check(BG.applied == false and BG.enemy_applied == true, "6B: enemy balance works independently of gear balance")
 	check(approx(cyb_shield_tbl.enemy_info.power, 1.5) and cyb_shield_tbl.enemy_info.attack_range_shoot_max == 15
 		and approx(cyb_shield_tbl.enemy_info.z_direction, 0.58),
 		"6B: cyborg Legionnaire grenade buff applied")
 	check(ill_obs_tbl.health_info.health == 63, "6B: illuminate HP +25% applied (50 -> 63), got " .. tostring(ill_obs_tbl.health_info.health))
-	check(approx(cyb_shield_tbl.enemy_info.movement_speed, 4.5 * 1.25), "6B: MP enemy speed +25% applied")
+	check(approx(cyb_shield_tbl.enemy_info.movement_speed, 4.5)
+		and approx(cyb_shield_tbl.enemy_info.patrol_speed, 2.0)
+		and approx(ill_obs_tbl.enemy_info.movement_speed, 7.0),
+		"6B: global 1.25x MP enemy speed is removed (vanilla speed preserved in MP)")
 
-	-- 6C) 全三族 N12~N15 1+0 ~ 1+3 并行附加编组（保留原巡逻内容 + 不污染 EnemyGroupSettings + 复用 spawn_layer 抬高上限）
+	-- 6C) 全三族 N12~N15 固定头目 + 全非重型池等概率随机（N15含1重甲）并行附加编组（保留原巡逻 + 不重复原兵种 + 不污染全局表 + 协同抬高上限）
+	local tier_expect = {
+		[12] = { rand_n = 1, extra = 2, patrol_bonus = 6, cap = 30, heavy_n = 0 },
+		[13] = { rand_n = 2, extra = 3, patrol_bonus = 9, cap = 33, heavy_n = 0 },
+		[14] = { rand_n = 4, extra = 5, patrol_bonus = 12, cap = 38, heavy_n = 0 },
+		[15] = { rand_n = 4, extra = 6, patrol_bonus = 15, cap = 42, heavy_n = 1 },
+	}
 	local race_cases = {
-		{ race = "bugs", group = "bug_scout_jumping_x3", orig_patrol = 9, leader = "characters/bug_warrior/bug_warrior_commander", escort = "characters/bug_warrior/bug_warrior_elite" },
-		{ race = "cyborgs", group = "cyborg_soldiers_shield_x4", orig_patrol = 8, leader = "characters/cyborg_hulk/cyborg_hulk", escort = "characters/cyborg_berserker/cyborg_berserker_elite" },
-		{ race = "illuminates", group = "illuminate_observer_obsidian_x1", orig_patrol = 6, leader = "characters/illuminate_illusionist/illuminate_illusionist", escort = "characters/illuminate_trickster/illuminate_trickster" },
+		{ race = "bugs", group = "bug_scout_jumping_x3", orig_patrol = 9, leader = "characters/bug_warrior/bug_warrior_commander", heavy = "characters/bug_tank/bug_tank_heavy" },
+		{ race = "cyborgs", group = "cyborg_soldiers_shield_x4", orig_patrol = 8, leader = "characters/cyborg_hulk/cyborg_hulk", heavy = "characters/cyborg_hulk_assassinate/cyborg_hulk_assassinate" },
+		{ race = "illuminates", group = "illuminate_observer_obsidian_x1", orig_patrol = 6, leader = "characters/illuminate_illusionist/illuminate_illusionist", heavy = "characters/illuminate_illusionist_assassinate/illuminate_illusionist_assassinate" },
 	}
 	for _, rc in ipairs(race_cases) do
+		local spec = BG.PATROL_ELITE_SPEC[rc.race]
+		local pool_set = {}
+		for _, p in ipairs(spec.pool) do pool_set[p] = true end
+		local base_path = EnemyGroupSettings[rc.group].units[1].unit_path
 		for diff = 12, 15 do
-			local want_escort = diff - 12
-			local want_extra = 1 + want_escort
-			local want_cap = 16 + want_extra * 3 + 8
+			local te = tier_expect[diff]
 			local pm = setmetatable({}, { __index = PatrolManager })
 			_cur_game_state.patrol_manager = pm
 			_cur_game_state.encounter_manager = { selected_waves = {}, active_events = {} }
 			_cur_game_state.generated_level = { seed = diff, mission_type_name = "mission" }
 			pm:init_host(diff, rc.race)
-			check(pm.max_num_patrol_units == rc.orig_patrol + want_extra * 3,
-				string.format("6C %s N%d: patrol cap scaled to %d, got %s", rc.race, diff, rc.orig_patrol + want_extra * 3, tostring(pm.max_num_patrol_units)))
+			check(pm.max_num_patrol_units == rc.orig_patrol + te.patrol_bonus,
+				string.format("6C %s N%d: patrol cap scaled to %d, got %s", rc.race, diff, rc.orig_patrol + te.patrol_bonus, tostring(pm.max_num_patrol_units)))
 			local layer = C.build_spawn_layer(_cur_game_state)
-			check(layer.cap == want_cap,
-				string.format("6C %s N%d: spawn_layer.cap=%d (headroom=%d), got %s", rc.race, diff, want_cap, want_cap - pm.max_num_patrol_units, tostring(layer.cap)))
-			seen_spawn_units = nil
-			local ok_sp = pm:spawn_patrol({ patrol_settings = { group_info = rc.group } })
-			check(ok_sp == true and type(seen_spawn_units) == "table", "6C " .. rc.race .. " N" .. diff .. ": spawn_patrol succeeded")
-			local want_len = (want_escort > 0) and 3 or 2
-			check(#seen_spawn_units == want_len
-				and seen_spawn_units[1].unit_path == EnemyGroupSettings[rc.group].units[1].unit_path
-				and seen_spawn_units[2].unit_path == rc.leader and seen_spawn_units[2].amount == 1
-				and (want_escort == 0 or (seen_spawn_units[3].unit_path == rc.escort and seen_spawn_units[3].amount == want_escort)),
-				string.format("6C %s N%d: preserves vanilla patrol + 1 leader + %d escorts", rc.race, diff, want_escort))
+			check(layer.cap == te.cap,
+				string.format("6C %s N%d: spawn_layer.cap=%d (headroom=%d), got %s", rc.race, diff, te.cap, te.cap - pm.max_num_patrol_units, tostring(layer.cap)))
+			for roll = 1, 5 do
+				seen_spawn_units = nil
+				local pat_obj = { patrol_settings = { group_info = rc.group } }
+				local ok_sp = pm:spawn_patrol(pat_obj)
+				check(ok_sp == true and type(seen_spawn_units) == "table", "6C " .. rc.race .. " N" .. diff .. ": spawn_patrol succeeded")
+				check(seen_spawn_units[1].unit_path == base_path and seen_spawn_units[2].unit_path == rc.leader and seen_spawn_units[2].amount == 1,
+					string.format("6C %s N%d: preserves vanilla patrol + 1 leader", rc.race, diff))
+				local idx_rand_start = 3
+				if te.heavy_n > 0 then
+					check(pat_obj._hb_eb_has_heavy == true and seen_spawn_units[3].unit_path == rc.heavy and seen_spawn_units[3].amount == 1,
+						string.format("6C %s N%d: adds 1 heavy (%s) and marks _hb_eb_has_heavy", rc.race, diff, rc.heavy))
+					idx_rand_start = 4
+				else
+					check(not pat_obj._hb_eb_has_heavy, string.format("6C %s N%d: no heavy flag below N15", rc.race, diff))
+				end
+				local rand_total = 0
+				for k = idx_rand_start, #seen_spawn_units do
+					local entry = seen_spawn_units[k]
+					check(pool_set[entry.unit_path] == true and entry.unit_path ~= base_path,
+						string.format("6C %s N%d roll%d: random pick %s is in non-heavy pool and excludes base %s", rc.race, diff, roll, tostring(entry.unit_path), base_path))
+					rand_total = rand_total + (entry.amount or 0)
+				end
+				check(rand_total == te.rand_n,
+					string.format("6C %s N%d: random picks total=%d, got %d", rc.race, diff, te.rand_n, rand_total))
+			end
 			check(#EnemyGroupSettings[rc.group].units == 1,
 				"6C " .. rc.race .. " N" .. diff .. ": global EnemyGroupSettings not mutated")
 		end
@@ -1224,9 +1277,9 @@ do
 	_cur_game_state.patrol_manager = pm_y
 	_cur_game_state.generated_level = { seed = 15, mission_type_name = "mission" }
 	pm_y:init_host(15, "bugs")
-	GameSettings.MAX_NUM_ALLOWED_ENEMIES = 36
+	GameSettings.MAX_NUM_ALLOWED_ENEMIES = 42
 	local fake_enemies = {}
-	for i = 1, 27 do
+	for i = 1, 33 do
 		fake_enemies[make_unit("fe" .. i, i, 0, {})] = true
 	end
 	_cur_game_state.entity_manager.get_slave_entities = function(_, comp)
@@ -1245,8 +1298,279 @@ do
 	_cur_game_state.generated_level = { seed = 999, mission_type_name = "genocide" }
 	check(C.build_spawn_layer(_cur_game_state).cap == 0, "6E: genocide map cap untouched")
 
+	-- 6G) 巡逻同刷协同（内环紧刷 + 房主AI归属 + 巨型者巡逻修复 + 同步起步/弹性编队 + 遇敌相互掩护）
+	do
+		_cmod_params.better_enemy_balance = true
+		_cur_game_state.encounter_manager = { selected_waves = {}, active_events = {} }
+		_cur_game_state.generated_level = { seed = 15, mission_type_name = "mission" }
+
+		local pm_c = setmetatable({}, { __index = PatrolManager })
+		pm_c:init_host(15, "bugs")
+		local pat = { patrol_settings = { group_info = "bug_scout_jumping_x3" }, direction = { 1, 0, 0 } }
+		check(pm_c:spawn_patrol(pat) == true and pat._hb_eb_enhanced == true and pat._hb_eb_has_heavy == true,
+			"6G: enhanced N15 patrol flagged _hb_eb_enhanced & _hb_eb_has_heavy")
+
+		-- 6G-1) SpawnManager: 增强巡逻不迁移客机 + N15含重甲用 1.15m / N14无重甲用 1.0m + 反转射线队列优先中心与内环
+		last_qgs_migrate = "peer_2"
+		SpawnManager:queue_group_spawn({ 0, 0, 0 }, {}, pm_c, pat, { spawn_event = "patrol" }, nil, "peer_2")
+		check(last_qgs_migrate == nil, "6G-1: enhanced patrol stays host-owned (migrate_peer=nil)")
+		local grp_sp = { callback_param = pat }
+		SpawnManager:get_spawn_points({ 0, 0, 0 }, 1.25, grp_sp)
+		check(approx(last_gsp_radius, 1.15) and grp_sp.queued_raycasts[#grp_sp.queued_raycasts] == "ring0_center",
+			"6G-1: N15 heavy patrol uses tight radius 1.15 and pops ring0_center first")
+		local pm_c14 = setmetatable({}, { __index = PatrolManager })
+		pm_c14:init_host(14, "bugs")
+		local pat14 = { patrol_settings = { group_info = "bug_scout_jumping_x3" }, direction = { 1, 0, 0 } }
+		pm_c14:spawn_patrol(pat14)
+		local grp_sp14 = { callback_param = pat14 }
+		SpawnManager:get_spawn_points({ 0, 0, 0 }, 1.25, grp_sp14)
+		check(approx(last_gsp_radius, 1.0) and grp_sp14.queued_raycasts[#grp_sp14.queued_raycasts] == "ring0_center",
+			"6G-1: N14 non-heavy patrol uses tight radius 1.0 and pops ring0_center first")
+
+		-- 6G-2) CyborgHulkStateWander.update 巡逻修复：调 EnemyUtility.wander 并保留编队速度
+		local hulk_u = make_unit("hulk_patrol", 0, 0, {})
+		local hulk_ctx = {
+			state = { current_state = CyborgHulkStateWander, patroling = true, target_unit = nil, _hb_cohort_speed = 2.6 },
+			settings = { enemy_info = { movement_speed = 3.0 } },
+		}
+		hulk_wander_called = 0
+		CyborgHulkStateWander.update(hulk_u, hulk_ctx, 1 / 60, EnemyComponent)
+		check(hulk_wander_called == 1 and approx(hulk_ctx.state.wanted_speed, 2.6),
+			"6G-2: CyborgHulkStateWander calls EnemyUtility.wander and honors cohort speed")
+
+		-- 6G-3) 黑暗影者 + 虫族指挥官 + 精英战士 编队协同：同步起步 -> 弹性限速/追赶 -> 遇敌全队联动仇恨
+		local stalker_u = make_unit("bug_stalker_1", 10, 0, {})
+		local cmdr_u = make_unit("bug_cmdr_1", 0, 0, {})
+		local elite_u = make_unit("bug_elite_1", 5, 0, {})
+		local ent_map = {
+			[stalker_u] = {
+				state = { patroling = true, spawn_timer = 0, wanted_speed = 5.0, target_patrol = { 45, 0, 0 }, health_state = { is_dead = false } },
+				settings = { enemy_info = { patrol_speed = 5.0, movement_speed = 7.0 } },
+			},
+			[cmdr_u] = {
+				state = { patroling = true, spawn_timer = 0.8, wanted_speed = 2.0, target_patrol = { 45, 0, 0 }, health_state = { is_dead = false } },
+				settings = { enemy_info = { patrol_speed = 2.0, movement_speed = 4.0 } },
+			},
+			[elite_u] = {
+				state = { patroling = true, spawn_timer = 0, wanted_speed = 2.2, target_patrol = { 45, 0, 0 }, health_state = { is_dead = false } },
+				settings = { enemy_info = { patrol_speed = 2.2, movement_speed = 4.2 } },
+			},
+		}
+		pm_c:on_group_done({ members = { { unit = stalker_u }, { unit = cmdr_u }, { unit = elite_u } } }, pat)
+
+		-- 出场同步等待：指挥官还在 spawn_timer=0.8 时，已就绪的影者与精英暂缓起步（wanted_speed=0）
+		EnemyComponent:update_masters(ent_map, 1 / 60)
+		check(approx(ent_map[stalker_u].state.wanted_speed, 0) and approx(ent_map[elite_u].state.wanted_speed, 0),
+			"6G-3: ready patrol members wait at speed 0 while another member finishes spawning")
+
+		-- 全部出场完毕：影者在质心(5,0)前方 +5m（领跑减速），指挥官在后方 -5m（加速归队并向质心前方靠拢）
+		ent_map[cmdr_u].state.spawn_timer = 0
+		EnemyComponent:update_masters(ent_map, 1 / 60)
+		local base_spd = math.min(5.0, 4.0 * 0.95) -- 3.8
+		check(ent_map[stalker_u].state.wanted_speed < base_spd * 0.6,
+			"6G-3: fast leading bug_stalker slows down to wait for escorts, got " .. tostring(ent_map[stalker_u].state.wanted_speed))
+		check(ent_map[cmdr_u].state.wanted_speed > base_spd and ent_map[cmdr_u].state.wanted_speed <= 4.0,
+			"6G-3: lagging commander speeds up (capped at movement_speed) to catch up, got " .. tostring(ent_map[cmdr_u].state.wanted_speed))
+		check(ent_map[cmdr_u].state.target_patrol[1] < 20,
+			"6G-3: lagging commander steers toward squad centroid rather than 45m waypoint")
+		check(approx(ent_map[elite_u].state.wanted_speed, base_spd),
+			"6G-3: in-formation elite matches unified squad patrol speed")
+
+		-- 相互掩护：黑暗影者发现可见潜兵 -> 立刻向同队指挥官与精英广播 aggro 并解除巡逻限速
+		local player_u = make_unit("helldiver_p1", 18, 0, { enemy_target = { targetable = true } })
+		local aggro_sent = {}
+		local orig_qcm = EntityAux.queue_command_master
+		EntityAux.queue_command_master = function(u, comp, cmd, data)
+			if comp == "enemy" and cmd == "aggro" then
+				aggro_sent[u] = data
+			end
+			return orig_qcm(u, comp, cmd, data)
+		end
+		ent_map[stalker_u].state.target_unit = player_u
+		EnemyComponent:update_masters(ent_map, 1 / 60)
+		EntityAux.queue_command_master = orig_qcm
+		check(aggro_sent[cmdr_u] ~= nil and aggro_sent[cmdr_u].unit == player_u
+			and aggro_sent[elite_u] ~= nil and aggro_sent[elite_u].unit == player_u,
+			"6G-3: when bug_stalker spots player, commander & elite immediately receive aggro for mutual cover")
+		check(ent_map[stalker_u].state._hb_cohort_speed == nil and ent_map[cmdr_u].state._hb_cohort_speed == nil,
+			"6G-3: patrol cohort dissolves cleanly on combat engagement")
+	end
+
+	-- 6H) N12~N15 正常关卡警报（EncounterSettings）与报复打击（ObjectiveGenocideComponent）波次重做、N1~N11 原版保留、SpawnRulesMod 让路与关闭无损还原
+	do
+		local function make_van_list(prefix)
+			return {
+				{ name = prefix .. "_low", cost = 2, difficulty_range = { min = 1, max = 9 }, events = { { groups = { { group = "van_low" } } } } },
+				{ name = prefix .. "_overlap", cost = 8, difficulty_range = { min = 8, max = 15 }, events = { { groups = { { group = "van_ov" } } } } },
+				{ name = prefix .. "_hi12", cost = 14, difficulty_range = { min = 12, max = 15 }, events = { { groups = { { group = "van_hi" } } } } },
+			}
+		end
+		EncounterSettings = {
+			bugs = make_van_list("eb_van_b"),
+			cyborgs = make_van_list("eb_van_c"),
+			illuminates = make_van_list("eb_van_i"),
+		}
+		EncounterManager = { init_host = function(self, diff, race) end }
+		GenocideGroupSettings = {}
+		local gen_groups = {
+			bugs = make_van_list("gen_van_b"),
+			cyborgs = make_van_list("gen_van_c"),
+			illuminates = make_van_list("gen_van_i"),
+		}
+		ObjectiveGenocideComponent = { update_masters = function(self, entities, dt) end }
+		local gen_entities = { [1] = { settings = { objective_info = { groups = gen_groups } } } }
+
+		local sr_cfg = { p = "vanilla", a = "vanilla", g = "vanilla" }
+		local orig_sr_active = SpawnRulesMod.active
+		SpawnRulesMod.active = function() return sr_cfg end
+
+		_cmod_params.better_enemy_balance = true
+		BG._hook_acc = 2.0
+		WorldManager:update(1 / 60)
+
+		-- 验证 EncounterSettings 全部三族：保留 low & overlap(max截断为11)，移除 hi12，追加 N12~N15 各 7 波（共 28 波）
+		for _, r in ipairs({ "bugs", "cyborgs", "illuminates" }) do
+			local list = EncounterSettings[r]
+			check(#list == 30, string.format("6H enc %s: 2 vanilla (low+clamped) + 28 reworked waves = 30, got %d", r, #list))
+			check(list[1].name:find("_low", 1, true) and list[1].difficulty_range.max == 9, "6H enc " .. r .. ": N1-N9 untouched")
+			check(list[2].name:find("_overlap", 1, true) and list[2].difficulty_range.max == 11, "6H enc " .. r .. ": overlapping wave clamped max->11")
+			local per_diff = { [12] = 0, [13] = 0, [14] = 0, [15] = 0 }
+			for i = 3, #list do
+				local w = list[i]
+				check(w._hb_eb_wave == true, "6H enc " .. r .. ": wave flagged _hb_eb_wave")
+				local d = w.difficulty_range.min
+				check(d == w.difficulty_range.max and per_diff[d] ~= nil, "6H enc " .. r .. ": single-diff wave in N12..N15")
+				per_diff[d] = per_diff[d] + 1
+				for _, ref in ipairs(w.events[1].groups) do
+					local g = EnemyGroupSettings[ref.group]
+					check(type(g) == "table" and type(g.units) == "table" and #g.units >= 1,
+						"6H enc " .. r .. ": group " .. tostring(ref.group) .. " registered in EnemyGroupSettings")
+				end
+			end
+			check(per_diff[12] == 7 and per_diff[13] == 7 and per_diff[14] == 7 and per_diff[15] == 7,
+				string.format("6H enc %s: 7 waves each for N12..N15", r))
+		end
+
+		-- 验证 ObjectiveGenocideComponent 报复打击三族表同步接入 + GenocideGroupSettings 注册 + wave_start/limit 完整
+		ObjectiveGenocideComponent:update_masters(gen_entities, 1 / 60)
+		for _, r in ipairs({ "bugs", "cyborgs", "illuminates" }) do
+			local list = gen_groups[r]
+			check(#list == 30 and list[2].difficulty_range.max == 11,
+				string.format("6H gen %s: 30 waves & overlap clamped to 11, got %d", r, #list))
+			local has_ws2, has_lim1 = false, false
+			for i = 3, #list do
+				local w = list[i]
+				if (w.wave_start or 0) >= 2 then has_ws2 = true end
+				if w.wave_amount_limit == 1 then has_lim1 = true end
+				for _, ref in ipairs(w.events[1].groups) do
+					local g = GenocideGroupSettings[ref.group]
+					check(type(g) == "table" and type(g.units) == "table" and #g.units >= 1,
+						"6H gen " .. r .. ": group " .. tostring(ref.group) .. " registered in GenocideGroupSettings")
+				end
+			end
+			check(has_ws2 and has_lim1, "6H gen " .. r .. ": heavy waves retain wave_start & wave_amount_limit")
+		end
+
+		-- 验证 SpawnRulesMod 自定义规则（a="only" / g="only"）时自动让路还原原版
+		sr_cfg.a = "only"
+		sr_cfg.g = "only"
+		EncounterManager:init_host(15, "bugs")
+		ObjectiveGenocideComponent:update_masters(gen_entities, 1 / 60)
+		check(#EncounterSettings.bugs == 3 and EncounterSettings.bugs[2].difficulty_range.max == 15,
+			"6H: SpawnRulesMod a='only' yields and restores EncounterSettings")
+		check(#gen_groups.bugs == 3 and gen_groups.bugs[2].difficulty_range.max == 15,
+			"6H: SpawnRulesMod g='only' yields and restores Genocide groups")
+
+		-- 重新恢复 vanilla 规则，经 1s hook 周期或 init_host 再次生效，然后关闭 better_enemy_balance 验证 100% 无损还原且无 __hb_eb_g_ 残留
+		sr_cfg.a = "vanilla"
+		sr_cfg.g = "vanilla"
+		BG._hook_acc = 2.0
+		WorldManager:update(1 / 60)
+		ObjectiveGenocideComponent:update_masters(gen_entities, 1 / 60)
+		check(#EncounterSettings.bugs == 30 and #gen_groups.bugs == 30, "6H: re-applies cleanly when SpawnRulesMod returns to vanilla")
+
+		_cmod_params.better_enemy_balance = false
+		WorldManager:update(1 / 60)
+		for _, r in ipairs({ "bugs", "cyborgs", "illuminates" }) do
+			check(#EncounterSettings[r] == 3 and EncounterSettings[r][2].difficulty_range.max == 15,
+				"6H restore enc " .. r .. ": restored 3 vanilla waves & original max=15")
+			check(#gen_groups[r] == 3 and gen_groups[r][2].difficulty_range.max == 15,
+				"6H restore gen " .. r .. ": restored 3 vanilla waves & original max=15")
+		end
+		local leftover_enc, leftover_gen = 0, 0
+		for k in pairs(EnemyGroupSettings) do if tostring(k):sub(1, 10) == "__hb_eb_g_" then leftover_enc = leftover_enc + 1 end end
+		for k in pairs(GenocideGroupSettings) do if tostring(k):sub(1, 10) == "__hb_eb_g_" then leftover_gen = leftover_gen + 1 end end
+		check(leftover_enc == 0 and leftover_gen == 0,
+			string.format("6H restore: zero __hb_eb_g_* leftovers (enc=%d gen=%d)", leftover_enc, leftover_gen))
+
+		SpawnRulesMod.active = orig_sr_active
+		_cmod_params.better_enemy_balance = true
+		WorldManager:update(1 / 60)
+	end
+
+	-- 6I) 工坊自定义 N12~N15 配怪（hb_epacks=）：即便关闭 better_enemy_balance 也能独立驱动巡逻固定+随机池 & 部分难度波次覆写，并无损还原
+	do
+		_cmod_params.better_enemy_balance = false
+		_cmod_params.hb_epacks = "b~3@0,3,7@14:6*2:3/15:6*1+9*2:2~b@15:0,1,0,5*4.2,2,1,9*2+7*1"
+		BG._hook_acc = 2.0
+		WorldManager:update(1 / 60)
+
+		local pm_ep = setmetatable({}, { __index = PatrolManager })
+		_cur_game_state.patrol_manager = pm_ep
+		_cur_game_state.encounter_manager = { selected_waves = {}, active_events = {} }
+		_cur_game_state.generated_level = { seed = 15, mission_type_name = "mission" }
+		pm_ep:init_host(15, "bugs")
+		check(pm_ep.max_num_patrol_units == 9 + 15, "6I: custom N15 patrol (+5 extra -> +15 bonus) lifts patrol cap, got " .. tostring(pm_ep.max_num_patrol_units))
+		local layer_ep = C.build_spawn_layer(_cur_game_state)
+		check(layer_ep.cap == 39, "6I: custom N15 patrol lifts spawn_layer.cap to 39, got " .. tostring(layer_ep.cap))
+
+		seen_spawn_units = nil
+		local pat15 = { patrol_settings = { group_info = "bug_scout_jumping_x3" } }
+		check(pm_ep:spawn_patrol(pat15) == true and pat15._hb_eb_enhanced == true and pat15._hb_eb_has_heavy == true,
+			"6I: custom N15 patrol spawns with cohesion & heavy flag even when better_enemy_balance=false")
+		local c_cmd, c_beh, c_rand = 0, 0, 0
+		local allowed_pool = {
+			["characters/bug_scout/bug_scout"] = true,
+			["characters/bug_hls/bug_hls"] = true,
+			["characters/bug_impaler/bug_impaler"] = true,
+		}
+		for i = 2, #seen_spawn_units do
+			local u = seen_spawn_units[i]
+			if u.unit_path == "characters/bug_warrior/bug_warrior_commander" then c_cmd = c_cmd + u.amount
+			elseif u.unit_path == "characters/bug_tank/bug_tank_heavy" then c_beh = c_beh + u.amount
+			elseif allowed_pool[u.unit_path] then c_rand = c_rand + u.amount end
+		end
+		check(c_cmd == 1 and c_beh == 2 and c_rand == 2,
+			string.format("6I: custom N15 patrol has 1 cmd + 2 beh + 2 rand from pool (got %d/%d/%d)", c_cmd, c_beh, c_rand))
+
+		-- 验证仅覆写 bugs N15 波次：N1~N11 原样、N12~N14 克隆保留、N15 换成 2 条自定义波次
+		local has_ep_15, has_van_14, has_van_15 = 0, 0, 0
+		for _, w in ipairs(EncounterSettings.bugs) do
+			if w._hb_ep_wave and w.difficulty_range.min == 15 then
+				has_ep_15 = has_ep_15 + 1
+				local g = EnemyGroupSettings[w.events[1].groups[1].group]
+				check(type(g) == "table" and #g.units >= 1, "6I: custom wave group registered in EnemyGroupSettings")
+			elseif not w._hb_ep_wave and w.difficulty_range.min == 14 and w.difficulty_range.max == 14 then
+				has_van_14 = has_van_14 + 1
+			elseif not w._hb_ep_wave and w.difficulty_range.max >= 15 then
+				has_van_15 = has_van_15 + 1
+			end
+		end
+		check(has_ep_15 == 2 and has_van_14 >= 1 and has_van_15 == 0,
+			string.format("6I: partial N15 wave override works (ep15=%d van14=%d van15=%d)", has_ep_15, has_van_14, has_van_15))
+
+		-- 清空 hb_epacks 后无损还原且零 __hb_ep_g_ 残留
+		_cmod_params.hb_epacks = ""
+		BG._hook_acc = 2.0
+		WorldManager:update(1 / 60)
+		check(#EncounterSettings.bugs == 3 and EncounterSettings.bugs[2].difficulty_range.max == 15,
+			"6I: clearing hb_epacks restores vanilla EncounterSettings")
+		local ep_left = 0
+		for k in pairs(EnemyGroupSettings) do if tostring(k):sub(1, 10) == "__hb_ep_g_" then ep_left = ep_left + 1 end end
+		check(ep_left == 0, "6I: zero __hb_ep_g_* leftovers after clearing hb_epacks")
+	end
+
 	_cmod_params.better_enemy_balance = false
-	BG._mpspd_acc = 1.0
 	WorldManager:update(1 / 60)
 	check(BG.enemy_applied == false and approx(cyb_shield_tbl.enemy_info.power, 1.0)
 		and ill_obs_tbl.health_info.health == 50 and approx(cyb_shield_tbl.enemy_info.movement_speed, 4.5),

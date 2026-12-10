@@ -520,55 +520,59 @@ do
 			return true
 		end
 		local orig_pre = lz_cls.pre_update
-		lz_cls.pre_update = function(self, dt, ...)
-			local r = { pcall(orig_pre, self, dt, ...) }
-			if not r[1] then
-				error(r[2], 0)
+		C._extract_gate_post = function(self)
+			local state = C.current_game_state()
+			local raw_done = (type(self) == "table" and self.all_objectives_complete == true)
+			C._extract_raw_all_done = raw_done
+			if not raw_done or type(state) ~= "table" then
+				C._extract_gate_hints = {}
+				return
 			end
-			pcall(function()
-				local state = C.current_game_state()
-				local raw_done = (type(self) == "table" and self.all_objectives_complete == true)
-				C._extract_raw_all_done = raw_done
-				if not raw_done or type(state) ~= "table" then
+			-- 撤离已开始（信标已投 / LZ shuttle_state >= 1 / 正在撤离倒计时 / 已撤离结束）后不再拦
+			local phase = C.extract_phase(state)
+			if phase ~= "none" or C._extract_max_shuttle_state(state) >= 1 then
+				C._extract_gate_hints = {}
+				return
+			end
+			-- 也检查场上是否已经存在撤离信标实体
+			local em = state.entity_manager
+			if type(em) == "table" and type(em.get_slave_entities) == "function" then
+				local ok_b, beacons = pcall(em.get_slave_entities, em, "extract_beacon")
+				if ok_b and type(beacons) == "table" and next(beacons) ~= nil then
 					C._extract_gate_hints = {}
 					return
 				end
-				-- 撤离已开始（信标已投 / LZ shuttle_state >= 1 / 正在撤离倒计时 / 已撤离结束）后不再拦
-				local phase = C.extract_phase(state)
-				if phase ~= "none" or C._extract_max_shuttle_state(state) >= 1 then
-					C._extract_gate_hints = {}
-					return
+			end
+			-- E154 做完即凯旋开启时（仅 mission 图）：其余 K21 撤离门槛全部不生效，且 3 秒凯旋期间不投撤离信标
+			if C._mission_is_regular(state) and C.on("k21_instant_win_on", false) then
+				self.all_objectives_complete = false
+				if type(self.objective_data) == "table" then
+					self.objective_data.state = "hidden"
 				end
-				-- 也检查场上是否已经存在撤离信标实体
-				local em = state.entity_manager
-				if type(em) == "table" and type(em.get_slave_entities) == "function" then
-					local ok_b, beacons = pcall(em.get_slave_entities, em, "extract_beacon")
-					if ok_b and type(beacons) == "table" and next(beacons) ~= nil then
-						C._extract_gate_hints = {}
-						return
-					end
+				C._extract_gate_hints = {}
+				return
+			end
+			local allowed, hints = C.eval_extract_gates(state)
+			if not allowed then
+				self.all_objectives_complete = false
+				if type(self.objective_data) == "table" then
+					self.objective_data.state = "hidden"
 				end
-				-- E154 做完即凯旋开启时（仅 mission 图）：其余 K21 撤离门槛全部不生效，且 3 秒凯旋期间不投撤离信标
-				if C._mission_is_regular(state) and C.on("k21_instant_win_on", false) then
-					self.all_objectives_complete = false
-					if type(self.objective_data) == "table" then
-						self.objective_data.state = "hidden"
-					end
-					C._extract_gate_hints = {}
-					return
-				end
-				local allowed, hints = C.eval_extract_gates(state)
-				if not allowed then
-					self.all_objectives_complete = false
-					if type(self.objective_data) == "table" then
-						self.objective_data.state = "hidden"
-					end
-					C._extract_gate_hints = hints
-				else
-					C._extract_gate_hints = {}
-				end
-			end)
-			return unpack(r, 2, table.maxn(r))
+				C._extract_gate_hints = hints
+			else
+				C._extract_gate_hints = {}
+			end
+		end
+		lz_cls.pre_update = function(self, dt, a1)
+			if not C.has_active_params() and next(C._extract_gates) == nil then
+				return orig_pre(self, dt, a1)
+			end
+			local ok, r1, r2, r3 = pcall(orig_pre, self, dt, a1)
+			if not ok then
+				error(r1, 0)
+			end
+			pcall(C._extract_gate_post, self)
+			return r1, r2, r3
 		end
 		lz_cls._hb_ctl_extract_gate = true
 		C.log("装上了：ObjectiveExtractLZComponent.pre_update (extract_gates)", "INFO")
@@ -867,9 +871,9 @@ do
 				end
 			end)
 
-			local r = { pcall(orig_um, self, entities, dt, ...) }
-			if not r[1] then
-				error(r[2], 0)
+			local ok, r1, r2, r3 = pcall(orig_um, self, entities, dt, ...)
+			if not ok then
+				error(r1, 0)
 			end
 
 			if pre then
@@ -892,7 +896,7 @@ do
 				end)
 			end
 
-			return unpack(r, 2, table.maxn(r))
+			return r1, r2, r3
 		end
 		oi_cls._hb_ctl_interact_speed = true
 		C.log("装上了：ObjectiveInteractObjectComponent.update_masters (obj_hold_speed)", "INFO")
@@ -1022,14 +1026,17 @@ do
 		for _, mname in ipairs({ "setup_master", "update_slaves" }) do
 			if type(hs_cls[mname]) == "function" then
 				local orig_fn = hs_cls[mname]
-				hs_cls[mname] = function(self, ...)
-					C._k20_in_sweep_combo = (C._k20_in_sweep_combo or 0) + 1
-					local r = { pcall(orig_fn, self, ...) }
-					C._k20_in_sweep_combo = math.max(0, (C._k20_in_sweep_combo or 1) - 1)
-					if not r[1] then
-						error(r[2], 0)
+				hs_cls[mname] = function(self, a1, a2, a3)
+					if not C.has_active_params() then
+						return orig_fn(self, a1, a2, a3)
 					end
-					return unpack(r, 2, table.maxn(r))
+					C._k20_in_sweep_combo = (C._k20_in_sweep_combo or 0) + 1
+					local ok, r1, r2, r3 = pcall(orig_fn, self, a1, a2, a3)
+					C._k20_in_sweep_combo = math.max(0, (C._k20_in_sweep_combo or 1) - 1)
+					if not ok then
+						error(r1, 0)
+					end
+					return r1, r2, r3
 				end
 				wrapped = true
 			end
@@ -1050,9 +1057,9 @@ do
 		end
 		local orig_mod = iu.modify_random_combo_inputs
 		iu.modify_random_combo_inputs = function(randomizer, combo, ...)
-			local r = { pcall(orig_mod, randomizer, combo, ...) }
-			if not r[1] then
-				error(r[2], 0)
+			local ok, r1, r2, r3 = pcall(orig_mod, randomizer, combo, ...)
+			if not ok then
+				error(r1, 0)
 			end
 			pcall(function()
 				local fc = rawget(_G, "FlowCallbacks")
@@ -1077,7 +1084,7 @@ do
 					combo[i] = C.K20_COMBO_DIRS[idx] or "up"
 				end
 			end)
-			return unpack(r, 2, table.maxn(r))
+			return r1, r2, r3
 		end
 		iu._hb_ctl_code_len = true
 		C.log("装上了：InteractUtility.modify_random_combo_inputs (k20_code_mult)", "INFO")
@@ -1177,9 +1184,9 @@ do
 				end
 			end)
 
-			local r = { pcall(orig_um, self, entities, dt, ...) }
-			if not r[1] then
-				error(r[2], 0)
+			local ok, r1, r2, r3 = pcall(orig_um, self, entities, dt, ...)
+			if not ok then
+				error(r1, 0)
 			end
 
 			if had_before then
@@ -1208,7 +1215,7 @@ do
 				end)
 			end
 
-			return unpack(r, 2, table.maxn(r))
+			return r1, r2, r3
 		end
 		oc_cls._hb_ctl_carry_shock = true
 		C.log("装上了：ObjectiveCarryObjectComponent.update_masters (k20_carry_shock)", "INFO")
@@ -1235,32 +1242,34 @@ do
 		if type(mc_cls.setup_slave) == "function" then
 			local orig_ss = mc_cls.setup_slave
 			mc_cls.setup_slave = function(self, unit, ctx, ...)
-				local r = { pcall(orig_ss, self, unit, ctx, ...) }
-				if not r[1] then error(r[2], 0) end
-				pcall(function()
-					local st = type(ctx) == "table" and ctx.state or nil
-					C._track_mine_unit(unit, st)
-				end)
-				return unpack(r, 2, table.maxn(r))
+				local ok, r1, r2, r3 = pcall(orig_ss, self, unit, ctx, ...)
+				if not ok then error(r1, 0) end
+				local st = type(ctx) == "table" and ctx.state or nil
+				pcall(C._track_mine_unit, unit, st)
+				return r1, r2, r3
 			end
 			wrapped = true
 		end
 		if type(mc_cls.update_slaves) == "function" then
 			local orig_us = mc_cls.update_slaves
-			mc_cls.update_slaves = function(self, entities, dt, ...)
-				local r = { pcall(orig_us, self, entities, dt, ...) }
-				if not r[1] then error(r[2], 0) end
-				if C.num("k20_wild_mines", 0, 0, 60) > 0 and type(entities) == "table" then
-					pcall(function()
-						for u, ctx in pairs(entities) do
-							local st = type(ctx) == "table" and ctx.state or nil
-							if type(st) == "table" and st.owner_unit ~= nil then
-								C._k20_player_mines[u] = true
-							end
-						end
-					end)
+			C._k20_track_player_mines = function(entities)
+				for u, ctx in pairs(entities) do
+					local st = type(ctx) == "table" and ctx.state or nil
+					if type(st) == "table" and st.owner_unit ~= nil then
+						C._k20_player_mines[u] = true
+					end
 				end
-				return unpack(r, 2, table.maxn(r))
+			end
+			mc_cls.update_slaves = function(self, entities, dt, a1)
+				if not C.has_active_params() or C.num("k20_wild_mines", 0, 0, 60) <= 0 then
+					return orig_us(self, entities, dt, a1)
+				end
+				local ok, r1, r2, r3 = pcall(orig_us, self, entities, dt, a1)
+				if not ok then error(r1, 0) end
+				if type(entities) == "table" then
+					pcall(C._k20_track_player_mines, entities)
+				end
+				return r1, r2, r3
 			end
 			wrapped = true
 		end
@@ -1979,7 +1988,7 @@ do
 
 	C._inner_tbl = function(tbl)
 		if type(tbl) ~= "table" then return tbl end
-		local ok, p = pcall(function() return tbl.__protected_table end)
+		local ok, p = pcall(C._read_protected_table, tbl)
 		if ok and type(p) == "table" then return p end
 		return tbl
 	end
@@ -2018,16 +2027,16 @@ do
 		if not saved then
 			return orig_fn(self, entities, dt, ...)
 		end
-		local res = { pcall(orig_fn, self, entities, dt, ...) }
+		local ok, r1, r2, r3 = pcall(orig_fn, self, entities, dt, ...)
 		for i = #saved, 1, -1 do
 			local it = saved[i]
 			if it.has_r then it.tbl.too_far_away_distance = it.old_r end
 			if it.has_t then it.tbl.too_far_away_time = it.old_t end
 		end
-		if not res[1] then
-			error(res[2], 0)
+		if not ok then
+			error(r1, 0)
 		end
-		return unpack(res, 2, table.maxn(res))
+		return r1, r2, r3
 	end
 
 	C._wrap_extract_beacon_zone = function(eb_cls)
@@ -2221,19 +2230,19 @@ do
 				end
 			end)
 
-			local r
+			local ok, r1, r2, r3
 			local mm_target = (type(self) == "table" and self.mission_manager) or state.mission_manager
 			if block_win and type(mm_target) == "table" then
 				local noop = function() end
-				r = { pcall(C.with_overrides, mm_target, {
+				ok, r1, r2, r3 = pcall(C.with_overrides, mm_target, {
 					set_mission_completed = noop,
 					set_extraction_done = noop,
-				}, orig_um, self, entities, dt, ...) }
+				}, orig_um, self, entities, dt, ...)
 			else
-				r = { pcall(orig_um, self, entities, dt, ...) }
+				ok, r1, r2, r3 = pcall(orig_um, self, entities, dt, ...)
 			end
-			if not r[1] then
-				error(r[2], 0)
+			if not ok then
+				error(r1, 0)
 			end
 
 			pcall(function()
@@ -2263,7 +2272,7 @@ do
 				end
 			end)
 
-			return unpack(r, 2, table.maxn(r))
+			return r1, r2, r3
 		end
 		lz_cls._hb_ctl_k21_lz_masters = true
 		C.log("装上了：ObjectiveExtractLZComponent.update_masters (k21_board/all_aboard)", "INFO")
@@ -2737,12 +2746,12 @@ do
 			local prev = C._k20_entering_state
 			C._k20_entering_state = self
 			pcall(C.install_mission_hooks)
-			local r = { pcall(orig_enter, self, ...) }
+			local ok, r1, r2, r3 = pcall(orig_enter, self, ...)
 			C._k20_entering_state = prev
-			if not r[1] then
-				error(r[2], 0)
+			if not ok then
+				error(r1, 0)
 			end
-			return unpack(r, 2, table.maxn(r))
+			return r1, r2, r3
 		end
 		sg._hb_ctl_mission_enter = true
 		C.log("装上了：StateGame.on_enter (mission_pre_hooks)", "INFO")

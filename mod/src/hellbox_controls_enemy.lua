@@ -165,9 +165,13 @@ do
 		return true
 	end
 
+	C._read_protected_table = function(tbl)
+		return tbl.__protected_table
+	end
+
 	C._enemy_inner = function(tbl)
 		if type(tbl) ~= "table" then return tbl end
-		local ok, p = pcall(function() return tbl.__protected_table end)
+		local ok, p = pcall(C._read_protected_table, tbl)
 		if ok and type(p) == "table" then return p end
 		return tbl
 	end
@@ -1784,78 +1788,118 @@ do
 		return true
 	end
 
-	-- ============================================================ HealthComponent.command_master 包装（E099 火花 / E099+E102 记挨打 / E105 附魔）
+	-- ============================================================ HealthComponent.command_master 总线监听器（E099 火花 / E099+E102 记挨打 / E105 附魔）
+	C._k16_hc_pool = C._k16_hc_pool or {}
+	C._k16_hc_depth = 0
+	C._k16_hc_pre = function(self, unit, ctx, cmd, data)
+		if unit == nil then return nil end
+		local is_en = C.is_enemy(unit)
+		local is_pl = (not is_en) and (cmd == "do_damage") and C.is_player(unit)
+		if not is_en and not is_pl then return nil end
+
+		local state = C.current_game_state()
+		local hs = (type(ctx) == "table" and type(ctx.state) == "table" and ctx.state) or C.health_master_state(state, unit)
+
+		if is_en then
+			if not C.enemy_is_owned(state, unit) then return nil end
+			local pre_hp = (type(hs) == "table") and (tonumber(hs.hitpoints_real) or tonumber(hs.hitpoints)) or nil
+			local max_hp = (type(hs) == "table") and tonumber(hs.max_hitpoints) or nil
+			C._k16_hc_depth = C._k16_hc_depth + 1
+			local d = C._k16_hc_depth
+			local slot = C._k16_hc_pool[d]
+			if not slot then
+				slot = {}
+				C._k16_hc_pool[d] = slot
+			end
+			slot.is_en = true
+			slot.state = state
+			slot.hs = hs
+			slot.pre_hp = pre_hp
+			slot.max_hp = max_hp
+			slot.pre_power = nil
+			return nil, nil, d
+		end
+
+		-- 本机主端潜兵 do_damage -> E105 敌军攻击附魔
+		local pre_power = (type(data) == "table") and tonumber(data.power) or nil
+		if pre_power == nil or pre_power <= 0 then return nil end
+		C._k16_hc_depth = C._k16_hc_depth + 1
+		local d = C._k16_hc_depth
+		local slot = C._k16_hc_pool[d]
+		if not slot then
+			slot = {}
+			C._k16_hc_pool[d] = slot
+		end
+		slot.is_en = false
+		slot.state = state
+		slot.hs = hs
+		slot.pre_hp = nil
+		slot.max_hp = nil
+		slot.pre_power = pre_power
+		return nil, nil, d
+	end
+	C._k16_hc_post = function(self, unit, ctx, cmd, data, a6, orig_cm, d, ok)
+		local slot = C._k16_hc_pool[d]
+		local is_en = slot and slot.is_en or false
+		local state = slot and slot.state or nil
+		local hs = slot and slot.hs or nil
+		local pre_hp = slot and slot.pre_hp or nil
+		local max_hp = slot and slot.max_hp or nil
+		local pre_power = slot and slot.pre_power or nil
+		if slot then
+			slot.state = nil
+			slot.hs = nil
+		end
+		C._k16_hc_depth = d - 1
+		if not ok then return end
+		if is_en then
+			local post_hp = (type(hs) == "table") and (tonumber(hs.hitpoints_real) or tonumber(hs.hitpoints)) or nil
+			local took_hp = (pre_hp ~= nil and post_hp ~= nil and post_hp < pre_hp - 1e-6)
+			if took_hp then
+				local now = C.now_sec()
+				local go_id = C.enemy_go_id(unit)
+				local rec = C._k16_last_hit[unit]
+				if rec then
+					rec.t = now
+					rec.go_id = go_id
+				else
+					C._k16_last_hit[unit] = { t = now, go_id = go_id }
+				end
+				-- E099 护盾血层：挨打前仍在护盾层内（pre_hp > ceil_hp - max_sh）则冒蓝色护盾火花（0.3s 限频）
+				local max_sh = math.floor(C.num("k16_vshield", 0, 0, 1000) + 0.5)
+				if max_sh > 0 and type(max_hp) == "number" and max_hp > 0 then
+					local scope = tostring(C.p("k16_vshield_scope", "heavy"))
+					if scope ~= "all" then scope = "heavy" end
+					if C._k16_vshield_eligible(unit, scope) then
+						local cap = (type(bus.hp_cap) == "function") and bus.hp_cap(unit) or 32000
+						local ceil_hp = math.min(max_hp, cap)
+						local shield_floor = math.max(0, ceil_hp - max_sh)
+						if pre_hp > shield_floor + 1e-4 then
+							pcall(C._k16_play_vshield_fx, state, unit, now)
+						end
+					end
+				end
+			end
+		elseif pre_power ~= nil and pre_power > 0 then
+			local ok_e, err_e = pcall(C._handle_k16_enchant, state, unit, data, pre_power, hs)
+			if not ok_e then
+				C.log_limited("k16_enchant", err_e)
+			end
+		end
+	end
+
 	C._wrap_enemy_health_cm = function(hc)
 		if type(hc) ~= "table" or type(hc.command_master) ~= "function" or rawget(hc, "_hb_ctl_enemy_hc_cm") then
 			return false
 		end
-		local orig_cm = hc.command_master
-		hc.command_master = function(self, unit, ctx, cmd, data, ...)
-			if (cmd ~= "do_damage" and cmd ~= "set_hitpoints") or unit == nil then
-				return orig_cm(self, unit, ctx, cmd, data, ...)
-			end
-
-			local is_en = C.is_enemy(unit)
-			local is_pl = (not is_en) and (cmd == "do_damage") and C.is_player(unit)
-			if not is_en and not is_pl then
-				return orig_cm(self, unit, ctx, cmd, data, ...)
-			end
-
-			local state = C.current_game_state()
-			local hs = (type(ctx) == "table" and type(ctx.state) == "table" and ctx.state) or C.health_master_state(state, unit)
-
-			if is_en then
-				local owned = C.enemy_is_owned(state, unit)
-				if not owned then
-					return orig_cm(self, unit, ctx, cmd, data, ...)
-				end
-				local pre_hp = (type(hs) == "table") and (tonumber(hs.hitpoints_real) or tonumber(hs.hitpoints)) or nil
-				local max_hp = (type(hs) == "table") and tonumber(hs.max_hitpoints) or nil
-
-				local r = { pcall(orig_cm, self, unit, ctx, cmd, data, ...) }
-				if not r[1] then
-					error(r[2], 0)
-				end
-
-				local post_hp = (type(hs) == "table") and (tonumber(hs.hitpoints_real) or tonumber(hs.hitpoints)) or nil
-				local took_hp = (pre_hp ~= nil and post_hp ~= nil and post_hp < pre_hp - 1e-6)
-				if took_hp then
-					local now = C.now_sec()
-					local go_id = C.enemy_go_id(unit)
-					C._k16_last_hit[unit] = { t = now, go_id = go_id }
-					-- E099 护盾血层：挨打前仍在护盾层内（pre_hp > ceil_hp - max_sh）则冒蓝色护盾火花（0.3s 限频）
-					local max_sh = math.floor(C.num("k16_vshield", 0, 0, 1000) + 0.5)
-					if max_sh > 0 and type(max_hp) == "number" and max_hp > 0 then
-						local scope = tostring(C.p("k16_vshield_scope", "heavy"))
-						if scope ~= "all" then scope = "heavy" end
-						if C._k16_vshield_eligible(unit, scope) then
-							local cap = (type(bus.hp_cap) == "function") and bus.hp_cap(unit) or 32000
-							local ceil_hp = math.min(max_hp, cap)
-							local shield_floor = math.max(0, ceil_hp - max_sh)
-							if pre_hp > shield_floor + 1e-4 then
-								pcall(C._k16_play_vshield_fx, state, unit, now)
-							end
-						end
-					end
-				end
-
-				return unpack(r, 2, table.maxn(r))
-			end
-
-			-- 本机主端潜兵 do_damage -> E105 敌军攻击附魔
-			local pre_power = (type(data) == "table") and tonumber(data.power) or nil
-			local r = { pcall(orig_cm, self, unit, ctx, cmd, data, ...) }
-			if not r[1] then
-				error(r[2], 0)
-			end
-			if pre_power ~= nil and pre_power > 0 then
-				local ok_e, err_e = pcall(C._handle_k16_enchant, state, unit, data, pre_power, hs)
-				if not ok_e then
-					C.log_limited("k16_enchant", err_e)
-				end
-			end
-			return unpack(r, 2, table.maxn(r))
-		end
+		bus.on_health_cmd("controls_k16_enemy", {
+			order = 330,
+			cmds = { do_damage = true, set_hitpoints = true },
+			active = C.has_active_params,
+			pre = C._k16_hc_pre,
+			post = C._k16_hc_post,
+			need_finally = true,
+		}, hc)
 		hc._hb_ctl_enemy_hc_cm = true
 		C.log("装上了：HealthComponent.command_master (k16_enemy_runtime)", "INFO")
 		return true

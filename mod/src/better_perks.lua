@@ -112,6 +112,22 @@ do
 		return out
 	end
 
+	BP._go_avatar = function(go)
+		return go and go:exists() and go:has("avatar_unit") and go:get("avatar_unit") or nil
+	end
+	BP._go_index = function(go)
+		return go and go:exists() and go:has("index") and go:get("index") or nil
+	end
+	BP._go_owner = function(go)
+		return go and go:owner() or nil
+	end
+	BP._go_samples = function(go)
+		if go and go:exists() and go:has("research_samples") then
+			return go:get("research_samples")
+		end
+		return nil
+	end
+
 	local function unit_path_of(unit)
 		if not unit or not Unit.alive(unit) then
 			return ""
@@ -123,9 +139,11 @@ do
 			return sp
 		end
 
-		local ok2, s = pcall(function()
-			return LuaSettingsManager:get_settings_by_unit(unit)
-		end)
+		local lsm = rawget(_G, "LuaSettingsManager")
+		local ok2, s = false, nil
+		if type(lsm) == "table" and type(lsm.get_settings_by_unit) == "function" then
+			ok2, s = pcall(lsm.get_settings_by_unit, lsm, unit)
+		end
 
 		if ok2 and type(s) == "table" then
 			local p = s.unit_path or s.settings_path or s.name
@@ -181,9 +199,11 @@ do
 		local wi = st.weapon_info or (ctx.settings and ctx.settings.weapon_info)
 
 		if type(wi) ~= "table" then
-			local ok, s = pcall(function()
-				return LuaSettingsManager:get_settings_by_unit(wunit)
-			end)
+			local lsm = rawget(_G, "LuaSettingsManager")
+			local ok, s = false, nil
+			if type(lsm) == "table" and type(lsm.get_settings_by_unit) == "function" then
+				ok, s = pcall(lsm.get_settings_by_unit, lsm, wunit)
+			end
 
 			wi = ok and type(s) == "table" and s.weapon_info or nil
 		end
@@ -487,9 +507,11 @@ do
 						local oke, epos = pcall(Unit.world_position, enemy_u, 0)
 
 						if oke and epos then
-							local ok_s, es = pcall(function()
-								return LuaSettingsManager:get_settings_by_unit(enemy_u)
-							end)
+							local lsm = rawget(_G, "LuaSettingsManager")
+							local ok_s, es = false, nil
+							if type(lsm) == "table" and type(lsm.get_settings_by_unit) == "function" then
+								ok_s, es = pcall(lsm.get_settings_by_unit, lsm, enemy_u)
+							end
 							local erad = (ok_s and type(es) == "table" and tonumber(es.unit_radius)) or 0.5
 							local dist = Vector3.distance(tpos, epos)
 
@@ -712,22 +734,36 @@ do
 		end
 
 		if type(hc) == "table" and type(hc.command_master) == "function" and not rawget(hc, "_hb_bp_dmg") then
-			local orig_cmd = hc.command_master
-
-			hc.command_master = function(self, unit, ctx, command_name, data, ...)
-				if active() and command_name == "request_do_damage" and type(data) == "table"
-						and unit and Unit.alive(unit) and EntityAux.owned(unit)
+			BP._bp_dmg_pre = function(self, unit, ctx, command_name, data)
+				if type(data) == "table" and unit and Unit.alive(unit) and EntityAux.owned(unit)
 						and type(data.damage_hitpoints) == "number"
 						and type(BP.get_incoming_defense_mult) == "function" then
 					local dm = BP.get_incoming_defense_mult(unit)
-
 					if type(dm) == "number" and dm > 1.0 then
 						data = shallow_copy(data)
 						data.damage_hitpoints = data.damage_hitpoints * dm
+						return "data", data
 					end
 				end
-
-				return orig_cmd(self, unit, ctx, command_name, data, ...)
+				return nil
+			end
+			local bus = rawget(_G, "HellBoxBus")
+			if type(bus) == "table" and type(bus.on_health_cmd) == "function" then
+				bus.on_health_cmd("better_perks_def", {
+					order = 400,
+					cmds = { request_do_damage = true },
+					active = active,
+					pre = BP._bp_dmg_pre,
+				}, hc)
+			else
+				local orig_cmd = hc.command_master
+				hc.command_master = function(self, unit, ctx, command_name, data, a6)
+					if active() and command_name == "request_do_damage" then
+						local act, nd = BP._bp_dmg_pre(self, unit, ctx, command_name, data)
+						if act == "data" then data = nd end
+					end
+					return orig_cmd(self, unit, ctx, command_name, data, a6)
+				end
 			end
 			hc._hb_bp_dmg = true
 		end
@@ -802,14 +838,14 @@ do
 						and m_ctx.settings.weapon_info.attributes.sword == true)
 
 				if type(minfo) ~= "table" or minfo.hit_all or is_saber then
-					local r = { pcall(orig_ov, self, ctx_pair, actors) }
+					local ok, r1, r2, r3 = pcall(orig_ov, self, ctx_pair, actors)
 					if patched_cst_emp and type(cst) == "table" then
 						cst.extra_melee_power = prev_cst_emp
 					end
-					if not r[1] then
-						error(r[2], 0)
+					if not ok then
+						error(r1, 0)
 					end
-					return unpack(r, 2, table.maxn(r))
+					return r1, r2, r3
 				end
 
 				if patched_cst_emp and type(cst) == "table" then
@@ -1871,16 +1907,16 @@ do
 							vst.grenade_cooldown_time = math.max(tonumber(vst.grenade_cooldown_time) or 0, 0.25)
 						end
 
-						local res = { pcall(orig_esd, unit, ctx, dt, ...) }
+						local ok, r1, r2, r3 = pcall(orig_esd, unit, ctx, dt, ...)
 
 						inp.fire = saved_fire
 						inp.throw = saved_throw
 
-						if not res[1] then
-							error(res[2])
+						if not ok then
+							error(r1)
 						end
 
-						return unpack(res, 2)
+						return r1, r2, r3
 					end
 				end
 
@@ -1890,39 +1926,40 @@ do
 		end
 	end
 
-	local function read_reload_pressed(player)
-		local ok, pressed = pcall(function()
-			local pad = type(player) == "table" and player.pad_number
+	BP._read_reload_pressed_body = function(player)
+		local pad = type(player) == "table" and player.pad_number
 
-			if pad == _G.KEYBOARD_MOUSE_PAD_NUMBER or pad == 0 then
-				if rawget(_G, "Keyboard") and Keyboard.pressed then
-					local r_idx = Keyboard.button_index and Keyboard.button_index("r")
+		if pad == _G.KEYBOARD_MOUSE_PAD_NUMBER or pad == 0 then
+			if rawget(_G, "Keyboard") and Keyboard.pressed then
+				local r_idx = Keyboard.button_index and Keyboard.button_index("r")
 
-					if r_idx and Keyboard.pressed(r_idx) then
-						return true
-					end
-				end
-
-				return false
-			end
-
-			local pad_obj = (pad == 1 and rawget(_G, "Pad1"))
-				or (pad == 2 and rawget(_G, "Pad2"))
-				or (pad == 3 and rawget(_G, "Pad3"))
-				or (pad == 4 and rawget(_G, "Pad4"))
-				or rawget(_G, "Pad1")
-
-			if pad_obj and pad_obj.pressed then
-				local x_idx = pad_obj.button_index and pad_obj.button_index("x")
-
-				if x_idx and pad_obj.pressed(x_idx) then
+				if r_idx and Keyboard.pressed(r_idx) then
 					return true
 				end
 			end
 
 			return false
-		end)
+		end
 
+		local pad_obj = (pad == 1 and rawget(_G, "Pad1"))
+			or (pad == 2 and rawget(_G, "Pad2"))
+			or (pad == 3 and rawget(_G, "Pad3"))
+			or (pad == 4 and rawget(_G, "Pad4"))
+			or rawget(_G, "Pad1")
+
+		if pad_obj and pad_obj.pressed then
+			local x_idx = pad_obj.button_index and pad_obj.button_index("x")
+
+			if x_idx and pad_obj.pressed(x_idx) then
+				return true
+			end
+		end
+
+		return false
+	end
+
+	local function read_reload_pressed(player)
+		local ok, pressed = pcall(BP._read_reload_pressed_body, player)
 		return ok and pressed == true
 	end
 
@@ -2871,9 +2908,11 @@ do
 								local settings = type(context) == "table" and context.settings
 								local radius = type(settings) == "table" and tonumber(settings.unit_radius)
 								if not radius then
-									local ok_settings, unit_settings = pcall(function()
-										return LuaSettingsManager:get_settings_by_unit(eunit)
-									end)
+									local lsm = rawget(_G, "LuaSettingsManager")
+									local ok_settings, unit_settings = false, nil
+									if type(lsm) == "table" and type(lsm.get_settings_by_unit) == "function" then
+										ok_settings, unit_settings = pcall(lsm.get_settings_by_unit, lsm, eunit)
+									end
 									if ok_settings and type(unit_settings) == "table" then
 										radius = tonumber(unit_settings.unit_radius)
 									end
@@ -3282,71 +3321,110 @@ do
 		local hc = rawget(_G, "HealthComponent")
 
 		if type(hc) == "table" and type(hc.command_master) == "function" and not rawget(hc, "_hb_bp_myst_dmg") then
-			local orig_cm = hc.command_master
-
-			hc.command_master = function(self, unit, ctx, command_name, data, ...)
-				if active() and (command_name == "do_damage" or command_name == "request_do_damage") then
-					if unit and Unit.alive(unit) and BP.mysterious[unit] then
-						BP.break_mysterious(unit, true, true)
-					end
-
-					if command_name == "request_do_damage" and type(data) == "table" then
-						local own = data.owner_unit
-
-						if own and own ~= unit and (tonumber(data.damage_hitpoints) or 0) > 0
-								and BP.is_unit_mysterious_stealthed(own) and is_wielding_ninja_smg(own, nil) then
-							BP.record_ninja_stealth_damage(own)
-						end
-					end
-
-					if command_name == "do_damage" and type(data) == "table" and type(BP.compute_outgoing_damage_mult) == "function" then
-						local atk = data.attacker_unit or data.weapon_unit
-						local own = data.owner_unit
-
-						-- A/RX-34 轨道炮炮台处于阵地核心加成内时，兜底确保反重甲（无视重甲减免）
-						if atk and Unit.alive(atk) and type(BP.is_fortress_railcannon_boosted) == "function"
-								and BP.is_fortress_railcannon_boosted(atk) then
-							data = shallow_copy(data)
-							data.ignore_armor = true
-							data.armorignore = true
-						end
-
-						local om = BP.compute_outgoing_damage_mult(unit, data)
-						local ninja_hit = own and own ~= unit and is_ninja_smg_unit(atk) and BP.is_unit_mysterious_stealthed(own)
-
-						if (type(om) == "number" and om ~= 1.0) or ninja_hit then
-							local prev_t = BP._dmg_mult_target
-							local prev_v = BP._dmg_mult_val
-							local prev_nt = BP._ninja_hit_target
-							local prev_no = BP._ninja_hit_owner
-
-							if type(om) == "number" and om ~= 1.0 then
-								BP._dmg_mult_target = unit
-								BP._dmg_mult_val = om
-							end
-
-							if ninja_hit then
-								BP._ninja_hit_target = unit
-								BP._ninja_hit_owner = own
-							end
-
-							local res = { pcall(orig_cm, self, unit, ctx, command_name, data, ...) }
-
-							BP._dmg_mult_target = prev_t
-							BP._dmg_mult_val = prev_v
-							BP._ninja_hit_target = prev_nt
-							BP._ninja_hit_owner = prev_no
-
-							if not res[1] then
-								error(res[2])
-							end
-
-							return unpack(res, 2)
-						end
-					end
+			BP._myst_hc_pool = BP._myst_hc_pool or {}
+			BP._myst_hc_depth = 0
+			BP._myst_hc_pre = function(self, unit, ctx, command_name, data)
+				if unit and Unit.alive(unit) and BP.mysterious[unit] then
+					BP.break_mysterious(unit, true, true)
 				end
 
-				return orig_cm(self, unit, ctx, command_name, data, ...)
+				if command_name == "request_do_damage" and type(data) == "table" then
+					local own = data.owner_unit
+					if own and own ~= unit and (tonumber(data.damage_hitpoints) or 0) > 0
+							and BP.is_unit_mysterious_stealthed(own) and is_wielding_ninja_smg(own, nil) then
+						BP.record_ninja_stealth_damage(own)
+					end
+					return nil
+				end
+
+				if command_name == "do_damage" and type(data) == "table" and type(BP.compute_outgoing_damage_mult) == "function" then
+					local atk = data.attacker_unit or data.weapon_unit
+					local own = data.owner_unit
+					local replaced = false
+
+					-- A/RX-34 轨道炮炮台处于阵地核心加成内时，兜底确保反重甲（无视重甲减免）
+					if atk and Unit.alive(atk) and type(BP.is_fortress_railcannon_boosted) == "function"
+							and BP.is_fortress_railcannon_boosted(atk) then
+						data = shallow_copy(data)
+						data.ignore_armor = true
+						data.armorignore = true
+						replaced = true
+					end
+
+					local om = BP.compute_outgoing_damage_mult(unit, data)
+					local ninja_hit = own and own ~= unit and is_ninja_smg_unit(atk) and BP.is_unit_mysterious_stealthed(own)
+
+					if (type(om) == "number" and om ~= 1.0) or ninja_hit then
+						BP._myst_hc_depth = BP._myst_hc_depth + 1
+						local d = BP._myst_hc_depth
+						local slot = BP._myst_hc_pool[d]
+						if not slot then
+							slot = {}
+							BP._myst_hc_pool[d] = slot
+						end
+						slot.prev_t = BP._dmg_mult_target
+						slot.prev_v = BP._dmg_mult_val
+						slot.prev_nt = BP._ninja_hit_target
+						slot.prev_no = BP._ninja_hit_owner
+
+						if type(om) == "number" and om ~= 1.0 then
+							BP._dmg_mult_target = unit
+							BP._dmg_mult_val = om
+						end
+						if ninja_hit then
+							BP._ninja_hit_target = unit
+							BP._ninja_hit_owner = own
+						end
+						if replaced then
+							return "data", data, d
+						end
+						return nil, nil, d
+					end
+					if replaced then
+						return "data", data
+					end
+				end
+				return nil
+			end
+			BP._myst_hc_post = function(self, unit, ctx, command_name, data, a6, orig_cm, d)
+				local slot = BP._myst_hc_pool[d]
+				if slot then
+					BP._dmg_mult_target = slot.prev_t
+					BP._dmg_mult_val = slot.prev_v
+					BP._ninja_hit_target = slot.prev_nt
+					BP._ninja_hit_owner = slot.prev_no
+					slot.prev_t = nil
+					slot.prev_nt = nil
+					slot.prev_no = nil
+				end
+				BP._myst_hc_depth = d - 1
+			end
+			local bus = rawget(_G, "HellBoxBus")
+			if type(bus) == "table" and type(bus.on_health_cmd) == "function" then
+				bus.on_health_cmd("better_perks_myst", {
+					order = 410,
+					cmds = { do_damage = true, request_do_damage = true },
+					active = active,
+					pre = BP._myst_hc_pre,
+					post = BP._myst_hc_post,
+					need_finally = true,
+				}, hc)
+			else
+				local orig_cm = hc.command_master
+				hc.command_master = function(self, unit, ctx, command_name, data, a6)
+					if not active() or (command_name ~= "do_damage" and command_name ~= "request_do_damage") then
+						return orig_cm(self, unit, ctx, command_name, data, a6)
+					end
+					local act, nd, tok = BP._myst_hc_pre(self, unit, ctx, command_name, data)
+					if act == "data" then data = nd end
+					if tok == nil then
+						return orig_cm(self, unit, ctx, command_name, data, a6)
+					end
+					local ok, r1, r2, r3 = pcall(orig_cm, self, unit, ctx, command_name, data, a6)
+					BP._myst_hc_post(self, unit, ctx, command_name, data, a6, orig_cm, tok)
+					if not ok then error(r1) end
+					return r1, r2, r3
+				end
 			end
 			hc._hb_bp_myst_dmg = true
 		end
@@ -3386,18 +3464,18 @@ do
 							BP._ninja_hit_owner = own
 						end
 
-						local res = { pcall(orig_fsc, self, unit, ctx, command_name, data, ...) }
+						local ok, r1, r2, r3 = pcall(orig_fsc, self, unit, ctx, command_name, data, ...)
 
 						BP._dmg_mult_target = prev_t
 						BP._dmg_mult_val = prev_v
 						BP._ninja_hit_target = prev_nt
 						BP._ninja_hit_owner = prev_no
 
-						if not res[1] then
-							error(res[2])
+						if not ok then
+							error(r1)
 						end
 
-						return unpack(res, 2)
+						return r1, r2, r3
 					end
 				end
 
@@ -3595,17 +3673,11 @@ do
 			if type(gs) == "table" and type(gs.players) == "table" then
 				for _, p in pairs(gs.players) do
 					local go = type(p) == "table" and p.player_go or nil
-					local ok_a, av = pcall(function()
-						return go and go:exists() and go:has("avatar_unit") and go:get("avatar_unit")
-					end)
+					local ok_a, av = pcall(BP._go_avatar, go)
 
 					if ok_a and av == unit then
-						local ok_i, si = pcall(function()
-							return go:has("index") and go:get("index")
-						end)
-						local ok_o, po = pcall(function()
-							return go:owner()
-						end)
+						local ok_i, si = pcall(BP._go_index, go)
+						local ok_o, po = pcall(BP._go_owner, go)
 
 						if ok_i and tonumber(si) then
 							slot_n = tonumber(si)
@@ -3635,15 +3707,8 @@ do
 		if type(hud_cls.draw_stratagem_cooldown_list) == "function" then
 			local orig_dcl = hud_cls.draw_stratagem_cooldown_list
 
-			hud_cls.draw_stratagem_cooldown_list = function(self, hud_player, hud_w, y_height, inv_state, char_state, is_local, is_first, ...)
-				local res = { orig_dcl(self, hud_player, hud_w, y_height, inv_state, char_state, is_local, is_first, ...) }
-
-				local is_live = active()
-				local is_rep = (not is_live) and replay_visual_active()
-
-				if (is_live or is_rep) and type(hud_player) == "table" and self.hd_gui then
-					pcall(function()
-						local unit = hud_player._hb_avatar_unit
+			BP._draw_perk_hud_badge = function(self, hud_player, y_height, inv_state, is_live, is_rep)
+				local unit = hud_player._hb_avatar_unit
 
 						if not unit or not Unit.alive(unit) then
 							return
@@ -3794,10 +3859,19 @@ do
 							gui:image("stratagem_uav", Vector3(px, py, pz + 1), icon_sz, img_col)
 							draw_centered_text(tostring(pct) .. "%", "body", 9, txt_col)
 						end
-					end)
-				end
+			end
 
-				return unpack(res)
+			hud_cls.draw_stratagem_cooldown_list = function(self, hud_player, hud_w, y_height, inv_state, char_state, is_local, is_first, a8)
+				local is_live = active()
+				local is_rep = (not is_live) and replay_visual_active()
+				if not is_live and not is_rep then
+					return orig_dcl(self, hud_player, hud_w, y_height, inv_state, char_state, is_local, is_first, a8)
+				end
+				local r1, r2, r3 = orig_dcl(self, hud_player, hud_w, y_height, inv_state, char_state, is_local, is_first, a8)
+				if type(hud_player) == "table" and self.hd_gui then
+					pcall(BP._draw_perk_hud_badge, self, hud_player, y_height, inv_state, is_live, is_rep)
+				end
+				return r1, r2, r3
 			end
 		end
 
@@ -4442,9 +4516,7 @@ do
 				local go = type(p) == "table" and p.player_go
 
 				if go then
-					local ok, av = pcall(function()
-						return go:exists() and go:has("avatar_unit") and go:get("avatar_unit")
-					end)
+					local ok, av = pcall(BP._go_avatar, go)
 
 					if ok and av == avatar_unit then
 						return go
@@ -4980,18 +5052,10 @@ do
 					local go = type(p) == "table" and p.player_go
 
 					if go then
-						local ok_s, smp = pcall(function()
-							if go:exists() and go:has("research_samples") then
-								return go:get("research_samples")
-							end
-
-							return nil
-						end)
+						local ok_s, smp = pcall(BP._go_samples, go)
 
 						if ok_s and type(smp) == "number" then
-							local ok_av, av = pcall(function()
-								return go:has("avatar_unit") and go:get("avatar_unit")
-							end)
+							local ok_av, av = pcall(BP._go_avatar, go)
 
 							if ok_av and av == owner_unit then
 								return math.max(0, math.floor(math.max(smp, best)))
@@ -5026,9 +5090,7 @@ do
 					local go = type(p) == "table" and p.player_go
 
 					if go then
-						local ok_s, smp = pcall(function()
-							return go:exists() and go:has("research_samples") and go:get("research_samples") or 0
-						end)
+						local ok_s, smp = pcall(BP._go_samples, go)
 
 						if ok_s and type(smp) == "number" and smp > 0 then
 							return false
@@ -5299,9 +5361,11 @@ do
 				if BP.support_weapon_units[atk] ~= nil then
 					is_sup = BP.support_weapon_units[atk] == true
 				else
-					local ok_s, s = pcall(function()
-						return LuaSettingsManager:get_settings_by_unit(atk)
-					end)
+					local lsm = rawget(_G, "LuaSettingsManager")
+					local ok_s, s = false, nil
+					if type(lsm) == "table" and type(lsm.get_settings_by_unit) == "function" then
+						ok_s, s = pcall(lsm.get_settings_by_unit, lsm, atk)
+					end
 					is_sup = (ok_s and type(s) == "table" and s.pickup_info ~= nil) or false
 				end
 			end
@@ -5605,15 +5669,15 @@ do
 
 					BP._launching_turret_unit = unit
 
-					local res = { pcall(orig_df, self, unit, state_tbl, ...) }
+					local ok, r1, r2, r3 = pcall(orig_df, self, unit, state_tbl, ...)
 
 					BP._launching_turret_unit = prev
 
-					if not res[1] then
-						error(res[2])
+					if not ok then
+						error(r1)
 					end
 
-					return unpack(res, 2)
+					return r1, r2, r3
 				end
 				ltc._hb_bp_proj = true
 			end
@@ -5631,15 +5695,15 @@ do
 						BP._launching_weapon_unit = unit
 					end
 
-					local res = { pcall(orig_ldf, self, unit, state_tbl, ...) }
+					local ok, r1, r2, r3 = pcall(orig_ldf, self, unit, state_tbl, ...)
 
 					BP._launching_weapon_unit = prev
 
-					if not res[1] then
-						error(res[2])
+					if not ok then
+						error(r1)
 					end
 
-					return unpack(res, 2)
+					return r1, r2, r3
 				end
 				lc._hb_bp_wproj = true
 			end
@@ -5762,15 +5826,15 @@ do
 
 					BP._in_explosion = true
 
-					local res = { pcall(orig_ex, self, src_unit, pos_box, expl_info, attacker_unit, owner_unit, col_filter, ...) }
+					local ok, r1, r2, r3 = pcall(orig_ex, self, src_unit, pos_box, expl_info, attacker_unit, owner_unit, col_filter, ...)
 
 					BP._in_explosion = prev_in_ex
 
-					if not res[1] then
-						error(res[2])
+					if not ok then
+						error(r1)
 					end
 
-					return unpack(res, 2, table.maxn(res))
+					return r1, r2, r3
 				end
 				em._hb_bp_expl = true
 			end
@@ -6098,9 +6162,7 @@ do
 				return nil
 			end
 
-			local ok_i, slot_idx = pcall(function()
-				return player_go:exists() and player_go:has("index") and player_go:get("index")
-			end)
+			local ok_i, slot_idx = pcall(BP._go_index, player_go)
 			local first_val = nil
 
 			for entry in raw:gmatch("[^,]+") do
@@ -6429,9 +6491,7 @@ do
 
 					if player_owned[unit] then
 						local go = avatar_to_go[unit]
-						local ok_i, s_idx = pcall(function()
-							return go and go:exists() and go:has("index") and go:get("index")
-						end)
+						local ok_i, s_idx = pcall(BP._go_index, go)
 
 						local_fc_entries[#local_fc_entries + 1] = tostring((ok_i and tonumber(s_idx)) or 0) .. ":" .. (in_z and "1" or "0")
 					else

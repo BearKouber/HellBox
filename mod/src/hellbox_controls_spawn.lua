@@ -675,9 +675,9 @@ do
 			end
 			local pre_n = (type(self) == "table" and type(self.active_events) == "table") and #self.active_events or 0
 
-			local r = { pcall(orig_ae, self, wave, pos, ...) }
-			if not r[1] then
-				error(r[2], 0)
+			local ok, r1, r2, r3 = pcall(orig_ae, self, wave, pos, ...)
+			if not ok then
+				error(r1, 0)
 			end
 
 			pcall(function()
@@ -754,7 +754,7 @@ do
 				end
 			end)
 
-			return unpack(r, 2, table.maxn(r))
+			return r1, r2, r3
 		end
 		em_cls._hb_ctl_spawn_em_add_events = true
 		C.log("装上了：EncounterManager.add_events (k19_surround/dist)", "INFO")
@@ -1073,18 +1073,18 @@ do
 			local bypass_rem = bumped and (#(type(self.selected_waves) == "table" and self.selected_waves or {}) < 6)
 				and type(self.count_remaining_encounter) == "function"
 
-			local r
+			local ok, r1, r2, r3
 			if bypass_rem then
-				r = { pcall(C.with_overrides, self, { count_remaining_encounter = function() return 0 end }, orig_se, self, pos, ...) }
+				ok, r1, r2, r3 = pcall(C.with_overrides, self, { count_remaining_encounter = function() return 0 end }, orig_se, self, pos, ...)
 			else
-				r = { pcall(orig_se, self, pos, ...) }
+				ok, r1, r2, r3 = pcall(orig_se, self, pos, ...)
 			end
 
-			if not r[1] then
+			if not ok then
 				if bumped then
 					self.time_since_last_encounter_started = prev_t
 				end
-				error(r[2], 0)
+				error(r1, 0)
 			end
 
 			local post_t = tonumber(self.time_since_last_encounter_started)
@@ -1131,7 +1131,7 @@ do
 				end)
 			end
 
-			return unpack(r, 2, table.maxn(r))
+			return r1, r2, r3
 		end
 		em_cls._hb_ctl_spawn_em_start = true
 		C.log("装上了：EncounterManager.start_encounter (k19_alarm_gap/waves)", "INFO")
@@ -1356,25 +1356,102 @@ do
 		return false
 	end
 
+	C._gen_prev_waves = C._gen_prev_waves or {}
+
+	C._gen_pre_step = function(og_self, entities, state, is_reg_gen, gen_wait, gen_skip, strong_on, track_mix)
+		local prev_map = C._gen_prev_waves
+		for k in pairs(prev_map) do
+			prev_map[k] = nil
+		end
+		for _, inst in pairs(entities) do
+			local st = type(inst) == "table" and inst.state or nil
+			if type(st) == "table" then
+				if is_reg_gen and not C._k19_gen_seen[st] then
+					C._k19_gen_seen[st] = true
+					if type(st.initial_wait_time) == "number" and st.initial_wait_time > gen_wait then
+						st.initial_wait_time = gen_wait
+					end
+					if gen_skip > 0 and st.current_wave == 0 and not st._hb_strong and not strong_on then
+						st.current_wave = gen_skip
+						st.dirty = true
+					end
+				end
+				if track_mix then
+					if not st._hb_mix_etk_scaled and C._mix_scale_genocide_kills then
+						C._mix_scale_genocide_kills(og_self, st, inst.settings, state)
+					end
+					prev_map[inst] = tonumber(st.current_wave) or 0
+				end
+			end
+		end
+	end
+
+	C._gen_post_step = function(og_self, entities, state, mix_ctx, strong_on, gen_gap)
+		local prev_map = C._gen_prev_waves
+		local do_mix = (mix_ctx ~= nil and mix_ctx.genocide and not strong_on)
+		local do_gap = (gen_gap < 5.0 - 1e-4)
+		for _, inst in pairs(entities) do
+			local st = type(inst) == "table" and inst.state or nil
+			if type(st) == "table" then
+				if do_mix and not st._hb_strong then
+					local prev_w = prev_map[inst]
+					local cur_w = tonumber(st.current_wave) or 0
+					if prev_w ~= nil and cur_w > prev_w then
+						C._mix_expand_genocide_wave(og_self, inst, state, mix_ctx)
+					end
+				end
+				if do_gap and type(st.check_wave_done_timer) == "number" and st.check_wave_done_timer > gen_gap then
+					st.check_wave_done_timer = gen_gap
+				end
+			end
+		end
+		for k in pairs(prev_map) do
+			prev_map[k] = nil
+		end
+	end
+
 	C._wrap_genocide_update = function(og_cls)
-		if type(og_cls) ~= "table" or type(og_cls.update_masters) ~= "function" then
+		if type(og_cls) ~= "table" then
+			return false
+		end
+		if type(og_cls.setup_master) == "function" and not rawget(og_cls, "_hb_ctl_spawn_genocide_sm") then
+			local orig_sm = og_cls.setup_master
+			og_cls.setup_master = function(self, unit, instance)
+				orig_sm(self, unit, instance)
+				if type(instance) == "table" and type(instance.state) == "table" and C._mix_scale_genocide_kills then
+					pcall(C._mix_scale_genocide_kills, self, instance.state, instance.settings, C.current_game_state())
+				end
+			end
+			og_cls._hb_ctl_spawn_genocide_sm = true
+		end
+		if type(og_cls.setup_slave) == "function" and not rawget(og_cls, "_hb_ctl_spawn_genocide_ss") then
+			local orig_ss = og_cls.setup_slave
+			og_cls.setup_slave = function(self, unit, instance)
+				orig_ss(self, unit, instance)
+				if type(instance) == "table" and type(instance.state) == "table" and C._mix_scale_genocide_kills then
+					pcall(C._mix_scale_genocide_kills, self, instance.state, instance.settings, C.current_game_state())
+				end
+			end
+			og_cls._hb_ctl_spawn_genocide_ss = true
+		end
+		if type(og_cls.update_masters) ~= "function" then
 			return false
 		end
 		if rawget(og_cls, "_hb_ctl_spawn_genocide") then
 			return true
 		end
 		local orig_um = og_cls.update_masters
-		og_cls.update_masters = function(self, entities, dt, ...)
+		og_cls.update_masters = function(self, entities, dt)
 			local state = C.current_game_state()
 			if type(state) ~= "table" or state.is_server ~= true or type(entities) ~= "table" then
-				return orig_um(self, entities, dt, ...)
+				return orig_um(self, entities, dt)
 			end
 
 			local is_reg_gen = (C.mission_type(state) == "genocide")
 			local mix_mt = C._mix_mission_type and C._mix_mission_type(state) or nil
 			local is_mix_gen = (mix_mt == "genocide" or mix_mt == "provinggrounds_genocide_map")
 			if not is_reg_gen and not is_mix_gen then
-				return orig_um(self, entities, dt, ...)
+				return orig_um(self, entities, dt)
 			end
 
 			local gen_skip = is_reg_gen and math.floor(C.num("k19_gen_skip", 0, 0, 3) + 0.5) or 0
@@ -1382,43 +1459,15 @@ do
 			local gen_wait = is_reg_gen and math.floor(C.num("k19_gen_wait", 15, 3, 15) + 0.5) or 15
 			local strong_on = C._strong_active_for(state)
 			local mix_ctx = is_mix_gen and C._mix_context and C._mix_context(state) or nil
+			local track_mix = (mix_ctx ~= nil and mix_ctx.genocide and not strong_on)
 
-			pcall(function()
-				for _, inst in pairs(entities) do
-					local st = type(inst) == "table" and inst.state or nil
-					if is_reg_gen and type(st) == "table" and not C._k19_gen_seen[st] then
-						C._k19_gen_seen[st] = true
-						if type(st.initial_wait_time) == "number" and st.initial_wait_time > gen_wait then
-							st.initial_wait_time = gen_wait
-						end
-						if gen_skip > 0 and st.current_wave == 0 and not st._hb_strong and not strong_on then
-							st.current_wave = gen_skip
-							st.dirty = true
-						end
-					end
-					if mix_ctx and mix_ctx.genocide and not strong_on and type(inst) == "table" then
-						C._mix_apply_genocide(inst, state, mix_ctx)
-					end
-				end
-			end)
+			pcall(C._gen_pre_step, self, entities, state, is_reg_gen, gen_wait, gen_skip, strong_on, track_mix)
 
-			local r = { pcall(orig_um, self, entities, dt, ...) }
-			if not r[1] then
-				error(r[2], 0)
+			orig_um(self, entities, dt)
+
+			if track_mix or gen_gap < 5.0 - 1e-4 then
+				pcall(C._gen_post_step, self, entities, state, mix_ctx, strong_on, gen_gap)
 			end
-
-			if gen_gap < 5.0 - 1e-4 then
-				pcall(function()
-					for _, inst in pairs(entities) do
-						local st = type(inst) == "table" and inst.state or nil
-						if type(st) == "table" and type(st.check_wave_done_timer) == "number" and st.check_wave_done_timer > gen_gap then
-							st.check_wave_done_timer = gen_gap
-						end
-					end
-				end)
-			end
-
-			return unpack(r, 2, table.maxn(r))
 		end
 		og_cls._hb_ctl_spawn_genocide = true
 		C.log("装上了：ObjectiveGenocideComponent.update_masters (k19_genocide)", "INFO")
@@ -1706,17 +1755,30 @@ do
 
 	C.add_spawn_layer_contrib("hb_mix_patrol_cap", function(layer, state)
 		local mt = C._mix_mission_type(state)
-		if mt ~= "mission" and mt ~= "provinggrounds" then
-			return
-		end
-		local ctx = C._mix_context(state)
-		if not ctx or not ctx.patrol then
-			return
-		end
-		local n_act = C._mix_active_race_count(ctx)
-		if n_act >= 2 then
-			local want = (n_act >= 3) and 28 or 24
-			layer.cap = math.max(layer.cap or 0, want)
+		if mt == "mission" or mt == "provinggrounds" then
+			local ctx = C._mix_context(state)
+			if not ctx or not ctx.patrol then
+				return
+			end
+			local n_act = C._mix_active_race_count(ctx)
+			if n_act >= 2 then
+				local want = (n_act >= 3) and 28 or 24
+				layer.cap = math.max(layer.cap or 0, want)
+			end
+		elseif mt == "genocide" or mt == "provinggrounds_genocide_map" then
+			if C._strong_active_for(state) then
+				return
+			end
+			local ctx = C._mix_context(state)
+			if not ctx or not ctx.genocide then
+				return
+			end
+			local n_act = C._mix_active_race_count(ctx)
+			if n_act >= 2 then
+				-- 报复关多族并行按原版波次逻辑出兵（三族即三倍兵力），同屏上限按原版 16 × 阵营数抬升（双族 32 / 三族 48）
+				local want = (n_act >= 3) and 48 or 32
+				layer.cap = math.max(layer.cap or 0, want)
+			end
 		end
 	end)
 
@@ -2103,91 +2165,267 @@ do
 	end
 
 	C._mix_restore_genocide = function()
-		local rec = C._mix_gen_restore
-		if type(rec) == "table" and type(rec.map) == "table" and rec.key ~= nil and rec.orig ~= nil then
-			rec.map[rec.key] = rec.orig
-		end
 		C._mix_gen_restore = nil
 	end
 
-	C._mix_apply_genocide = function(inst, state, ctx)
+	-- 计算报复关总击杀目标倍率（单人 / 房主 / 客机 / 回放统一口径）：
+	-- 按实际并行出兵的阵营数等倍放大（三族全混 ×3，如 N12 400 -> 1200；双族 ×2，如 400 -> 800），
+	-- 确保客机 HUD 与任务完成判定（pre_update 读本地 state.enemies_to_kill）与房主完全一致。
+	C._mix_genocide_kill_mult = function(state, fallback_gl)
+		local gl = (type(state) == "table" and type(state.generated_level) == "table" and state.generated_level) or fallback_gl
+		if type(gl) ~= "table" or not C.MIX_RACE_ZH[gl.enemy] then
+			return 1
+		end
+		local mt = C._mix_mission_type and C._mix_mission_type(state, gl) or nil
+		if mt ~= "genocide" and mt ~= "provinggrounds_genocide_map" then
+			return 1
+		end
+		if C._strong_active_for and C._strong_active_for(state) then
+			return 1
+		end
+		local hp = rawget(_G, "HellBoxPlay")
+		if type(hp) ~= "table" or type(hp.online_mix_races) ~= "function" then
+			return 1
+		end
+		local foreign = hp.online_mix_races(gl)
+		if type(foreign) ~= "table" or #foreign == 0 then
+			return 1
+		end
+		local nf = #foreign
+		local np = rawget(_G, "HellBoxNetPlayState")
+		if type(np) == "table" and np.active == true then
+			local cm = rawget(_G, "CustomModifiersMod")
+			if type(cm) == "table" and type(cm.replay_param_on) == "function" and cm.replay_param_on("mix_race_on") then
+				local rgen = type(cm.replay_param) ~= "function" or (cm.replay_param("mix_genocide_on", true) ~= false)
+				if not rgen then return 1 end
+				local ratio = type(cm.replay_param) == "function" and tostring(cm.replay_param("mix_ratio", "equal")) or "equal"
+				return (ratio == "foreign_only") and math.max(1, nf) or (1 + nf)
+			end
+			return 1 + nf
+		end
+		if C.on("mix_race_on", false) then
+			if C.p("mix_genocide_on", true) == false then
+				return 1
+			end
+			local ratio = tostring(C.p("mix_ratio", "equal"))
+			return (ratio == "foreign_only") and math.max(1, nf) or (1 + nf)
+		end
+		-- 联机客机未启用「跟随房主」时本地 mix_race_on 可能为 false，但房主已广播并预加载外族资源包
+		if type(state) == "table" and state.is_server == false then
+			return 1 + nf
+		end
+		return 1
+	end
+
+	C._mix_scale_genocide_kills = function(og_self, st, settings, state)
+		if type(st) ~= "table" or st._hb_strong then
+			return false
+		end
+		local gl = (type(state) == "table" and type(state.generated_level) == "table" and state.generated_level)
+			or (type(og_self) == "table" and type(og_self.generated_level) == "table" and og_self.generated_level)
+			or nil
+		local mult = C._mix_genocide_kill_mult(state, gl)
+		if mult <= 1 then
+			return false
+		end
+		local base = tonumber(st._hb_mix_etk_base)
+		if not base or base <= 0 then
+			base = tonumber(st.enemies_to_kill)
+		end
+		if not base or base <= 0 then
+			local oi = type(settings) == "table" and settings.objective_info or nil
+			local etbl = type(oi) == "table" and oi.enemies_to_kill or nil
+			local enemy = type(gl) == "table" and gl.enemy or nil
+			local diff = type(gl) == "table" and gl.difficulty or nil
+			if type(etbl) == "table" and enemy and diff and type(etbl[enemy]) == "table" then
+				base = tonumber(etbl[enemy][diff])
+			end
+		end
+		if not base or base <= 0 then
+			return false
+		end
+		local target = math.floor(base * mult + 0.5)
+		if tonumber(st.enemies_to_kill) == target and st._hb_mix_etk_scaled == mult then
+			return true
+		end
+		if type(og_self) == "table" and type(og_self.set_protected) == "function" then
+			og_self:set_protected(st, "enemies_to_kill", target)
+		else
+			st.enemies_to_kill = target
+		end
+		local first_log = (st._hb_mix_etk_scaled ~= mult)
+		st._hb_mix_etk_base = base
+		st._hb_mix_etk_scaled = mult
+		if first_log then
+			C.log(string.format("mix_race: genocide enemies_to_kill %d -> %d (x%d)", base, target, mult), "INFO")
+		end
+		return true
+	end
+
+	-- 校验报复关单条波次配置（genocide_settings_<race> 的每条结构为 entry.events[i].groups[j].group）
+	C._mix_gen_entry_ok = function(entry, ggs)
+		if type(entry) ~= "table" or type(entry.events) ~= "table" or #entry.events == 0 then
+			return false
+		end
+		if type(ggs) ~= "table" then
+			return true
+		end
+		for i = 1, #entry.events do
+			local ev = entry.events[i]
+			if type(ev) == "table" and type(ev.groups) == "table" then
+				for j = 1, #ev.groups do
+					local ref = ev.groups[j]
+					local gn = type(ref) == "table" and ref.group or nil
+					if type(gn) == "string" and not C._mix_group_ok(gn, ggs) then
+						return false
+					end
+				end
+			end
+		end
+		return true
+	end
+
+	-- 精确复刻原版 ObjectiveGenocideComponent.update_masters 的单族单波抽取逻辑：
+	-- 各自拥有一份完整的 wave_points 预算，独立校验 difficulty_range / wave_start / wave_amount_limit / tries=100。
+	C._mix_roll_genocide_wave = function(groups_list, diff, cur_wave, wave_points, ggs)
+		local picked = {}
+		if type(groups_list) ~= "table" or #groups_list == 0 or (tonumber(wave_points) or 0) <= 0 then
+			return picked
+		end
+		local n = #groups_list
+		local pts = wave_points
+		local tries = 100
+		local name_counts = {}
+		while pts > 0 and tries > 0 do
+			tries = tries - 1
+			local idx = math.floor(C._spawn_rand() * n) + 1
+			if idx < 1 then idx = 1 elseif idx > n then idx = n end
+			local e = groups_list[idx]
+			if type(e) == "table" and C._mix_in_range(e, diff) then
+				local ws = tonumber(e.wave_start)
+				if not ws or ws <= cur_wave then
+					local lim = tonumber(e.wave_amount_limit)
+					local nm = e.name
+					local cur_cnt = (lim and nm ~= nil) and (name_counts[nm] or 0) or 0
+					if (not lim or cur_cnt < lim) and C._mix_gen_entry_ok(e, ggs) then
+						local cost = tonumber(e.cost) or 0
+						if cost <= 0 then cost = 1 end
+						pts = pts - cost
+						picked[#picked + 1] = e
+						if nm ~= nil then
+							name_counts[nm] = (name_counts[nm] or 0) + 1
+						end
+					end
+				end
+			end
+		end
+		return picked
+	end
+
+	-- 报复关多族并行波次扩展：
+	-- 原版刚推进到新波次（current_wave 递增）并抽完本族这一波后，为每个参与混编的外族各自独立按原版
+	-- 当前难度（如 N12）+ 当前波次逻辑再抽完整的一波（三族即三倍兵力），再按阵营轮流交错排入队列
+	-- （倒序压入使队尾 LIFO 弹出时第一时间三族齐刷），不篡改原版 objective_info.groups 表。
+	C._mix_expand_genocide_wave = function(og_self, inst, state, ctx)
+		local st = type(inst) == "table" and inst.state or nil
 		local s = type(inst) == "table" and inst.settings or nil
 		local oi = type(s) == "table" and s.objective_info or nil
 		local gmap = type(oi) == "table" and oi.groups or nil
-		if type(gmap) ~= "table" then
+		if type(st) ~= "table" or type(gmap) ~= "table" then
 			return false
 		end
-		local home = ctx.home
-		local gl = state.generated_level
+		local gl = type(state) == "table" and state.generated_level or nil
 		local diff = tonumber(type(gl) == "table" and gl.difficulty) or 1
-		local sig = tostring(diff) .. "|" .. ctx.sig .. "|" .. tostring(ctx.ratio)
-		if type(C._mix_gen_restore) == "table" and C._mix_gen_restore.map == gmap and C._mix_gen_restore.key == home and C._mix_gen_restore.sig == sig then
-			return true
+		local ds = rawget(_G, "DifficultySettings")
+		if type(ds) == "table" and type(ds.get_lookup_mission_params) == "function" and type(gl) == "table" and type(gl.seed) == "number" then
+			local ok_p, params = pcall(ds.get_lookup_mission_params, gl.seed)
+			if ok_p and type(params) == "table" and tonumber(params.difficulty) then
+				diff = tonumber(params.difficulty)
+			end
 		end
-		-- 恢复旧表（若此前替换过）再以原始原生列表为基准构建加权混编列表
-		local orig_home = gmap[home]
-		if type(C._mix_gen_restore) == "table" and C._mix_gen_restore.map == gmap and C._mix_gen_restore.key == home then
-			orig_home = C._mix_gen_restore.orig
-		elseif type(C._mix_gen_restore) == "table" then
-			C._mix_restore_genocide()
+		local cur_wave = tonumber(st.current_wave) or 1
+		local num_players = 0
+		local emgr = type(og_self) == "table" and og_self.entity_manager or (type(state) == "table" and state.entity_manager) or nil
+		if type(emgr) == "table" and type(emgr.all_slaves_iterator) == "function" then
+			local ok_it, fn_it, inv_it, init_it = pcall(emgr.all_slaves_iterator, emgr, "character")
+			if ok_it and type(fn_it) == "function" then
+				for _ in fn_it, inv_it, init_it do
+					num_players = num_players + 1
+				end
+			end
 		end
-		if type(orig_home) ~= "table" then
-			return false
+		if num_players <= 0 and type(C.all_alive_avatars) == "function" then
+			local avs = C.all_alive_avatars(state)
+			if type(avs) == "table" and #avs > 0 then
+				num_players = #avs
+			end
 		end
+		if num_players <= 0 then
+			num_players = 1
+		end
+		local wave_points = nil
+		if type(oi.calculate_wave_points) == "function" then
+			local ok_wp, wp = pcall(oi.calculate_wave_points, diff, cur_wave, num_players)
+			if ok_wp and type(wp) == "number" and wp > 0 then
+				wave_points = wp
+			end
+		end
+		if not wave_points then
+			wave_points = diff * 2 + cur_wave * 4 * (num_players / 2)
+		end
+
 		local ggs = rawget(_G, "GenocideGroupSettings")
-		local per_race = {}
-		for ri = 1, #ctx.races do
+		local race_lists = {}
+		local summary = {}
+		local include_home = ((tonumber(ctx.weights[1]) or 0) > 0)
+		local home_q = type(st.queued_wave_groups) == "table" and st.queued_wave_groups or {}
+		if include_home and #home_q > 0 then
+			local hcopy = {}
+			for i = 1, #home_q do
+				hcopy[i] = home_q[i]
+			end
+			race_lists[#race_lists + 1] = hcopy
+			summary[#summary + 1] = tostring(ctx.home) .. "=" .. tostring(#hcopy)
+		end
+
+		local foreign_added = 0
+		for ri = 2, #ctx.races do
 			local r = ctx.races[ri]
-			local w = ctx.weights[ri] or 0
-			if w > 0 then
-				local src = (r == home) and orig_home or gmap[r]
-				if type(src) == "table" then
-					local valid = {}
-					for i = 1, #src do
-						local ent = src[i]
-						if type(ent) == "table" and C._mix_in_range(ent, diff) then
-							local ok_ent = true
-							if type(ggs) == "table" and type(ent.groups) == "table" then
-								for j = 1, #ent.groups do
-									local gn = ent.groups[j]
-									if type(gn) == "string" and not C._mix_group_ok(gn, ggs) then
-										ok_ent = false
-										break
-									end
-								end
-							end
-							if ok_ent then
-								valid[#valid + 1] = ent
-							end
-						end
-					end
-					if #valid > 0 then
-						per_race[ri] = valid
-					end
+			local w = tonumber(ctx.weights[ri]) or 0
+			if w > 0 and type(gmap[r]) == "table" then
+				local picked = C._mix_roll_genocide_wave(gmap[r], diff, cur_wave, wave_points, ggs)
+				if #picked > 0 then
+					race_lists[#race_lists + 1] = picked
+					foreign_added = foreign_added + #picked
+					summary[#summary + 1] = tostring(r) .. "=" .. tostring(#picked)
 				end
 			end
 		end
-		-- 按目标权重与各族有效条数归一化重复次数，确保三族/双族抽取比例准确
-		local merged = {}
-		for ri = 1, #ctx.races do
-			local list = per_race[ri]
-			local w = ctx.weights[ri] or 0
-			if list and #list > 0 and w > 0 then
-				local share = w / ctx.total_w
-				local rep = math.max(1, math.min(12, math.floor((share * 60.0) / #list + 0.5)))
-				for _ = 1, rep do
-					for i = 1, #list do
-						merged[#merged + 1] = list[i]
-					end
-				end
-			end
-		end
-		if #merged == 0 then
+
+		if foreign_added == 0 or #race_lists == 0 then
 			return false
 		end
-		C._mix_gen_restore = { map = gmap, key = home, orig = orig_home, sig = sig }
-		gmap[home] = merged
-		C.log(string.format("mix_race: armed genocide wave pool (home=%s, N%d, entries=%d, ratio=%s)", tostring(home), diff, #merged, tostring(ctx.ratio)), "INFO")
+
+		-- 倒序轮流交错压入队列：原版从队尾 LIFO 弹出时，最先降落的就是第 1 轮各族各 1 组、第 2 轮各族各 1 组……
+		local max_len = 0
+		for li = 1, #race_lists do
+			local len = #race_lists[li]
+			if len > max_len then
+				max_len = len
+			end
+		end
+		local merged = {}
+		for idx = max_len, 1, -1 do
+			for li = #race_lists, 1, -1 do
+				local item = race_lists[li][idx]
+				if item ~= nil then
+					merged[#merged + 1] = item
+				end
+			end
+		end
+		st.queued_wave_groups = merged
+		C.log(string.format("mix_race: genocide wave #%d (N%d, %dp, pts=%.0f/race): %s (total=%d)",
+			cur_wave, diff, num_players, wave_points, table.concat(summary, " + "), #merged), "INFO")
 		return true
 	end
 
@@ -2215,6 +2453,7 @@ do
 		C._k19_patrol_woke_extract = false
 		C._k19_force_wave_period = nil
 		C._k19_gen_seen = setmetatable({}, { __mode = "k" })
+		C._gen_prev_waves = {}
 		C._mix_logged_patrol = false
 		C._mix_logged_alarm = false
 		C._mix_restore_genocide()

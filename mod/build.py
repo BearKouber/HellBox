@@ -104,8 +104,8 @@ PATCHES = {
         "src/enemy_params.lua",  # 2026-11-10 HD1-032：HellBox「怪物」页，按怪名改血量等设置（信箱表 MAGIC_PARAMS）
         "src/weapon_params.lua",  # 2026-11-14 V0.91：「数据修改」页武器属性块（data_live.lua 调 WeaponParamsMod.apply）
         "src/strat_params.lua",  # 2026-11-14 V0.91：「数据修改」页战备属性块（data_live.lua 调 StratParamsMod.apply）
+        "src/hellbox_bus.lua",  # 2026-12-04 批次 1：公共底层总线（移速/伤害与护盾/HealthComponent单层总线/主从血量安全/样本计数/统一HUD/周期计时预警）
         "src/player_params.lua",  # 2026-11-15：「数据」页「潜兵」（血量、速度、两种无敌；data_live.lua 调 PlayerParamsMod.apply）
-        "src/hellbox_bus.lua",  # 2026-12-04 批次 1：公共底层总线（移速/伤害与护盾/主从血量安全/样本计数/统一HUD/周期计时预警）
         "src/custom_modifiers.lua",  # 2026-12-02 V1.20.0：自定义修正参数（参数化战场机制 + ECA 触发规则引擎）
         "src/hellbox_controls.lua",  # 2026-12-04 批次 2：控件游戏侧公共工具与 K01～K03（身体/回血/护盾/受击）
         "src/hellbox_controls_action.lua",  # 2026-12-04 批次 2：控件游戏侧 K04～K05（冲刺/移动/鱼跃/跳包/操作速度）

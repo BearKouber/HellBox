@@ -2302,19 +2302,7 @@ do
 				S.in_remote_create = S.in_remote_create - 1
 				if active and S then
 					local t0 = now_sec()
-					local ok, err = pcall(function()
-						if S.session and not S.alive_objs[go_id] then
-							local tidx = GameSession.game_object_type(S.session, go_id)
-							local info = S.type_index_lookup[tidx]
-							local go_type = info and info.go_type or ("unknown_type_" .. tostring(tidx))
-							local kind = info and info.kind or GOKIND.DYNAMIC
-							local wfields = read_remote_object_fields(S.session, go_id, info)
-							emit_go_create(go_id, kind, go_type, creator_peer, wfields, true)
-						end
-						if S.in_remote_create == 0 then
-							flush_deferred_rpcs()
-						end
-					end)
+					local ok, err = pcall(G._rec_remote_created, go_id, creator_peer)
 					if S then S.frame_cpu_sec = S.frame_cpu_sec + (now_sec() - t0) end
 					if not ok then abort_recording(err) end
 				end
@@ -2396,26 +2384,197 @@ do
 						local r1, r2 = orig_rpc(r, sender_peer, ...)
 						if is_remote and active and S then
 							local t0 = now_sec()
-							local ok, err = pcall(function()
-								-- 客机热加入收到的已毁关卡 / 已发现隐藏目标补发：缓存供关键帧 Section 2 合并写出
-								if rpc_name == "rpc_sync_deleted_level_entity" and raw_args and raw_type(raw_args[1]) == "number" then
-									S.synced_destroyed_levels[raw_args[1]] = true
-								elseif rpc_name == "rpc_sync_found_hidden_objectives" and raw_args and raw_type(raw_args[1]) == "table" then
-									for i = 1, #raw_args[1] do
-										local hidx = raw_args[1][i]
-										if raw_type(hidx) == "number" then
-											S.synced_found_hidden[hidx] = true
-										end
-									end
-								end
-								record_rpc(1, TMODE.RECEIVED, sender_peer, rpc_name, { S.my_peer_id }, raw_args or {}, n_args)
-							end)
+							local ok, err = pcall(G._rec_remote_rpc, sender_peer, rpc_name, raw_args, n_args)
 							if S then S.frame_cpu_sec = S.frame_cpu_sec + (now_sec() - t0) end
 							if not ok then abort_recording(err) end
 						end
 						return r1, r2
 					end
 				end
+			end
+		end
+	end
+
+	G._tmp_peer1 = G._tmp_peer1 or { nil }
+	G._empty_args = G._empty_args or {}
+
+	G._rec_remote_created = function(go_id, creator_peer)
+		if S.session and not S.alive_objs[go_id] then
+			local tidx = GameSession.game_object_type(S.session, go_id)
+			local info = S.type_index_lookup[tidx]
+			local go_type = info and info.go_type or ("unknown_type_" .. tostring(tidx))
+			local kind = info and info.kind or GOKIND.DYNAMIC
+			local wfields = read_remote_object_fields(S.session, go_id, info)
+			emit_go_create(go_id, kind, go_type, creator_peer, wfields, true)
+		end
+		if S.in_remote_create == 0 then
+			flush_deferred_rpcs()
+		end
+	end
+
+	G._rec_remote_rpc = function(sender_peer, rpc_name, raw_args, n_args)
+		-- 客机热加入收到的已毁关卡 / 已发现隐藏目标补发：缓存供关键帧 Section 2 合并写出
+		if rpc_name == "rpc_sync_deleted_level_entity" and raw_args and raw_type(raw_args[1]) == "number" then
+			S.synced_destroyed_levels[raw_args[1]] = true
+		elseif rpc_name == "rpc_sync_found_hidden_objectives" and raw_args and raw_type(raw_args[1]) == "table" then
+			for i = 1, #raw_args[1] do
+				local hidx = raw_args[1][i]
+				if raw_type(hidx) == "number" then
+					S.synced_found_hidden[hidx] = true
+				end
+			end
+		end
+		local tp = G._tmp_peer1
+		tp[1] = S.my_peer_id
+		record_rpc(1, TMODE.RECEIVED, sender_peer, rpc_name, tp, raw_args or G._empty_args, n_args)
+		tp[1] = nil
+	end
+
+	G._rec_tx_rpc = function(router, mode, msg, targets)
+		local cache = router.message_cache[msg]
+		local n_args = cache and (cache[0] - 1) or 0
+		record_rpc(0, mode, S.my_peer_id, msg, targets, cache, n_args)
+	end
+
+	G._rec_tx_rpc1 = function(router, mode, msg, peer)
+		local cache = router.message_cache[msg]
+		local n_args = cache and (cache[0] - 1) or 0
+		local tp = G._tmp_peer1
+		tp[1] = peer
+		record_rpc(0, mode, S.my_peer_id, msg, tp, cache, n_args)
+		tp[1] = nil
+	end
+
+	G._rec_go_create_ent = function(spawner, go_id, go_type, parent_go_id)
+		local kind = (parent_go_id ~= nil) and GOKIND.PARENTED or GOKIND.DYNAMIC
+		local init_fields = spawner.entity_manager and spawner.entity_manager.initial_go_fields
+		emit_go_create(go_id, kind, go_type, S.my_peer_id, init_fields, false)
+	end
+
+	G._rec_go_create_lvl = function(spawner, go_id, go_type)
+		local init_fields = spawner.entity_manager and spawner.entity_manager.initial_go_fields
+		emit_go_create(go_id, GOKIND.LEVEL, go_type, S.my_peer_id, init_fields, false)
+	end
+
+	G._rec_go_set = function(go_obj, obj, field_name)
+		local cv = clone_wire_val(go_obj.fields[field_name])
+		if not wire_val_equal(obj.fields[field_name], cv) then
+			obj.fields[field_name] = cv
+			S.tmp_names[1] = field_name
+			S.tmp_vals[1] = cv
+			emit_go_update_list(go_obj.go_id, 0, S.tmp_names, S.tmp_vals, 1)
+			if obj.go_type == "player_mission" and (field_name == "name" or field_name == "xp" or field_name == "using_random_loadout" or field_name == "platform" or field_name == "index") then
+				record_player_meta(go_obj.go_id, obj.owner_peer, obj.fields, true)
+			end
+		end
+	end
+
+	G._rec_pred_sync = function(pred)
+		local session = S.session
+		local batched_fn = GameSession.game_object_field_batched
+		local owner_fn = GameSession.game_object_owner
+		local go_id_fn = EntityAux.go_id
+		local go_type_fn = EntityAux.go_type
+		local cnames = S.tmp_names
+		local cvals = S.tmp_vals
+		for unit in pairs(pred) do
+			local go_id = go_id_fn(unit)
+			local obj = go_id and S.alive_objs[go_id]
+			if obj then
+				-- 捕获远端两节点之间互迁（如房主迁给另一客机，receiver 不会收到 migrated_to_me/away）
+				if owner_fn then
+					local ok_ow, cur_owner = pcall(owner_fn, session, go_id)
+					if ok_ow and cur_owner ~= nil then
+						local cur_s = tostring(cur_owner)
+						if cur_s ~= "" and cur_s ~= obj.owner_peer then
+							emit_go_migrate(go_id, cur_s, obj.owner_peer)
+						end
+					end
+				end
+				local go_type = go_type_fn(unit) or obj.go_type
+				local farr = SCHEMA.go_fields_arrays[go_type]
+				if farr then
+					-- 传 false：不干扰 orig_cm_pre 已消费的引擎 only_update_when_changed 标志
+					local vals = batched_fn(session, go_id, false)
+					if vals then
+						local shadow = obj.fields
+						local cn = 0
+						for bidx = 1, #farr do
+							local fname = farr[bidx]
+							if fname then
+								local raw_v = vals[bidx]
+								local old_v = shadow[fname]
+								local tv = raw_type(raw_v)
+								if tv == "number" or tv == "boolean" or tv == "string" or tv == "nil" then
+									if old_v ~= raw_v and not (old_v ~= old_v and raw_v ~= raw_v) then
+										shadow[fname] = raw_v
+										cn = cn + 1
+										cnames[cn] = fname
+										cvals[cn] = raw_v
+									end
+								else
+									local cv = clone_wire_val(raw_v)
+									if not wire_val_equal(old_v, cv) then
+										shadow[fname] = cv
+										cn = cn + 1
+										cnames[cn] = fname
+										cvals[cn] = cv
+									end
+								end
+							end
+						end
+						if cn > 0 then
+							emit_go_update_list(go_id, 1, cnames, cvals, cn)
+						end
+					end
+				end
+			end
+		end
+	end
+
+	G._rec_sg_pre = function(dt)
+		local d = raw_type(dt) == "number" and dt or 0
+		if d < 0 then d = 0 end
+		S.frame = S.frame + 1
+		S.sim_time = S.sim_time + d
+		local new_ms = floor(S.sim_time * 1000 + 0.5)
+		if new_ms < S.t_ms then new_ms = S.t_ms end
+		S.t_ms = new_ms
+		S.dt_ms = floor(d * 1000 + 0.5)
+		S.frame_emitted = false
+		S.frame_cpu_sec = 0
+
+		-- 判断本帧是否触发 33.3Hz 连续字段采样及 10s 关键帧
+		local need_kf = (not S.initial_kf_done) or (S.sim_time - S.last_kf_time >= CFG.KEYFRAME_INTERVAL)
+		S.want_keyframe = need_kf
+		if need_kf or (S.sim_time - S.last_sample_time >= CFG.SAMPLE_INTERVAL) then
+			S.is_sample_frame = true
+			S.last_sample_time = S.sim_time
+		else
+			S.is_sample_frame = false
+		end
+	end
+
+	G._rec_sg_post = function()
+		if S.is_sample_frame then
+			if G.flush_deferred_ctxs then
+				G.flush_deferred_ctxs()
+			end
+			poll_remote_data_objects()
+		end
+		if S.want_keyframe then
+			S.want_keyframe = false
+			S.initial_kf_done = true
+			write_keyframe()
+			S.last_hb_state_t = S.sim_time
+			emit_hb_state(true)
+		else
+			if S.sim_time - (S.last_hb_state_t or -1) >= CFG.HB_STATE_INTERVAL then
+				S.last_hb_state_t = S.sim_time
+				emit_hb_state(false)
+			end
+			if S.buf_bytes >= CFG.FLUSH_BYTES then
+				flush_buffer()
 			end
 		end
 	end
@@ -2455,11 +2614,7 @@ do
 					local r1, r2 = orig_to_all(self, msg, ...)
 					if active and S and self == S.router then
 						local t0 = now_sec()
-						local ok, err = pcall(function()
-							local cache = self.message_cache[msg]
-							local n_args = cache and (cache[0] - 1) or 0
-							record_rpc(0, TMODE.ALL, S.my_peer_id, msg, nil, cache, n_args)
-						end)
+						local ok, err = pcall(G._rec_tx_rpc, self, TMODE.ALL, msg, nil)
 						if S then S.frame_cpu_sec = S.frame_cpu_sec + (now_sec() - t0) end
 						if not ok then abort_recording(err) end
 					end
@@ -2473,11 +2628,7 @@ do
 					local r1, r2 = orig_to_others(self, msg, ...)
 					if active and S and self == S.router then
 						local t0 = now_sec()
-						local ok, err = pcall(function()
-							local cache = self.message_cache[msg]
-							local n_args = cache and (cache[0] - 1) or 0
-							record_rpc(0, TMODE.OTHERS, S.my_peer_id, msg, nil, cache, n_args)
-						end)
+						local ok, err = pcall(G._rec_tx_rpc, self, TMODE.OTHERS, msg, nil)
 						if S then S.frame_cpu_sec = S.frame_cpu_sec + (now_sec() - t0) end
 						if not ok then abort_recording(err) end
 					end
@@ -2491,11 +2642,7 @@ do
 					local r1, r2 = orig_to_except(self, except_peer, msg, ...)
 					if active and S and self == S.router then
 						local t0 = now_sec()
-						local ok, err = pcall(function()
-							local cache = self.message_cache[msg]
-							local n_args = cache and (cache[0] - 1) or 0
-							record_rpc(0, TMODE.OTHERS_EXCEPT, S.my_peer_id, msg, { except_peer }, cache, n_args)
-						end)
+						local ok, err = pcall(G._rec_tx_rpc1, self, TMODE.OTHERS_EXCEPT, msg, except_peer)
 						if S then S.frame_cpu_sec = S.frame_cpu_sec + (now_sec() - t0) end
 						if not ok then abort_recording(err) end
 					end
@@ -2509,11 +2656,7 @@ do
 					local r1, r2 = orig_to(self, target_peer, msg, ...)
 					if active and S and self == S.router then
 						local t0 = now_sec()
-						local ok, err = pcall(function()
-							local cache = self.message_cache[msg]
-							local n_args = cache and (cache[0] - 1) or 0
-							record_rpc(0, TMODE.TO, S.my_peer_id, msg, { target_peer }, cache, n_args)
-						end)
+						local ok, err = pcall(G._rec_tx_rpc1, self, TMODE.TO, msg, target_peer)
 						if S then S.frame_cpu_sec = S.frame_cpu_sec + (now_sec() - t0) end
 						if not ok then abort_recording(err) end
 					end
@@ -2527,11 +2670,7 @@ do
 					local r1, r2 = orig_to_spec(self, peers, msg, ...)
 					if active and S and self == S.router and raw_type(peers) == "table" and #peers > 0 then
 						local t0 = now_sec()
-						local ok, err = pcall(function()
-							local cache = self.message_cache[msg]
-							local n_args = cache and (cache[0] - 1) or 0
-							record_rpc(0, TMODE.SPECIFIED, S.my_peer_id, msg, peers, cache, n_args)
-						end)
+						local ok, err = pcall(G._rec_tx_rpc, self, TMODE.SPECIFIED, msg, peers)
 						if S then S.frame_cpu_sec = S.frame_cpu_sec + (now_sec() - t0) end
 						if not ok then abort_recording(err) end
 					end
@@ -2598,11 +2737,7 @@ do
 					local go_id, go_type = orig_create_ent(self, unit, unit_path, parent_go_id)
 					if active and S and self.network_session == S.session then
 						local t0 = now_sec()
-						local ok, err = pcall(function()
-							local kind = (parent_go_id ~= nil) and GOKIND.PARENTED or GOKIND.DYNAMIC
-							local init_fields = self.entity_manager and self.entity_manager.initial_go_fields
-							emit_go_create(go_id, kind, go_type, S.my_peer_id, init_fields, false)
-						end)
+						local ok, err = pcall(G._rec_go_create_ent, self, go_id, go_type, parent_go_id)
 						if S then S.frame_cpu_sec = S.frame_cpu_sec + (now_sec() - t0) end
 						if not ok then abort_recording(err) end
 					end
@@ -2616,10 +2751,7 @@ do
 					local go_id, go_type = orig_create_lvl(self, unit, unit_path, identifier)
 					if active and S and self.network_session == S.session then
 						local t0 = now_sec()
-						local ok, err = pcall(function()
-							local init_fields = self.entity_manager and self.entity_manager.initial_go_fields
-							emit_go_create(go_id, GOKIND.LEVEL, go_type, S.my_peer_id, init_fields, false)
-						end)
+						local ok, err = pcall(G._rec_go_create_lvl, self, go_id, go_type)
 						if S then S.frame_cpu_sec = S.frame_cpu_sec + (now_sec() - t0) end
 						if not ok then abort_recording(err) end
 					end
@@ -2692,18 +2824,7 @@ do
 						local obj = S.alive_objs[self.go_id]
 						if obj then
 							local t0 = now_sec()
-							local ok, err = pcall(function()
-								local cv = clone_wire_val(self.fields[field_name])
-								if not wire_val_equal(obj.fields[field_name], cv) then
-									obj.fields[field_name] = cv
-									S.tmp_names[1] = field_name
-									S.tmp_vals[1] = cv
-									emit_go_update_list(self.go_id, 0, S.tmp_names, S.tmp_vals, 1)
-									if obj.go_type == "player_mission" and (field_name == "name" or field_name == "xp" or field_name == "using_random_loadout" or field_name == "platform" or field_name == "index") then
-										record_player_meta(self.go_id, obj.owner_peer, obj.fields, true)
-									end
-								end
-							end)
+							local ok, err = pcall(G._rec_go_set, self, obj, field_name)
 							if S then S.frame_cpu_sec = S.frame_cpu_sec + (now_sec() - t0) end
 							if not ok then abort_recording(err) end
 						end
@@ -2840,68 +2961,7 @@ do
 					return r1, r2 -- 单人局 prediction_units 为空，立即返回零开销
 				end
 				local t0 = now_sec()
-				local ok, err = pcall(function()
-					local session = S.session
-					local batched_fn = GameSession.game_object_field_batched
-					local owner_fn = GameSession.game_object_owner
-					local go_id_fn = EntityAux.go_id
-					local go_type_fn = EntityAux.go_type
-					local cnames = S.tmp_names
-					local cvals = S.tmp_vals
-					for unit in pairs(pred) do
-						local go_id = go_id_fn(unit)
-						local obj = go_id and S.alive_objs[go_id]
-						if obj then
-							-- 捕获远端两节点之间互迁（如房主迁给另一客机，receiver 不会收到 migrated_to_me/away）
-							if owner_fn then
-								local ok_ow, cur_owner = pcall(owner_fn, session, go_id)
-								if ok_ow and cur_owner ~= nil then
-									local cur_s = tostring(cur_owner)
-									if cur_s ~= "" and cur_s ~= obj.owner_peer then
-										emit_go_migrate(go_id, cur_s, obj.owner_peer)
-									end
-								end
-							end
-							local go_type = go_type_fn(unit) or obj.go_type
-							local farr = SCHEMA.go_fields_arrays[go_type]
-							if farr then
-								-- 传 false：不干扰 orig_cm_pre 已消费的引擎 only_update_when_changed 标志
-								local vals = batched_fn(session, go_id, false)
-								if vals then
-									local shadow = obj.fields
-									local cn = 0
-									for bidx = 1, #farr do
-										local fname = farr[bidx]
-										if fname then
-											local raw_v = vals[bidx]
-											local old_v = shadow[fname]
-											local tv = raw_type(raw_v)
-											if tv == "number" or tv == "boolean" or tv == "string" or tv == "nil" then
-												if old_v ~= raw_v and not (old_v ~= old_v and raw_v ~= raw_v) then
-													shadow[fname] = raw_v
-													cn = cn + 1
-													cnames[cn] = fname
-													cvals[cn] = raw_v
-												end
-											else
-												local cv = clone_wire_val(raw_v)
-												if not wire_val_equal(old_v, cv) then
-													shadow[fname] = cv
-													cn = cn + 1
-													cnames[cn] = fname
-													cvals[cn] = cv
-												end
-											end
-										end
-									end
-									if cn > 0 then
-										emit_go_update_list(go_id, 1, cnames, cvals, cn)
-									end
-								end
-							end
-						end
-					end
-				end)
+				local ok, err = pcall(G._rec_pred_sync, pred)
 				if S then S.frame_cpu_sec = S.frame_cpu_sec + (now_sec() - t0) end
 				if not ok then abort_recording(err) end
 				return r1, r2
@@ -2968,28 +3028,7 @@ do
 						return orig_pre(self, dt, ...)
 					end
 					local t0 = now_sec()
-					local ok, err = pcall(function()
-						local d = raw_type(dt) == "number" and dt or 0
-						if d < 0 then d = 0 end
-						S.frame = S.frame + 1
-						S.sim_time = S.sim_time + d
-						local new_ms = floor(S.sim_time * 1000 + 0.5)
-						if new_ms < S.t_ms then new_ms = S.t_ms end
-						S.t_ms = new_ms
-						S.dt_ms = floor(d * 1000 + 0.5)
-						S.frame_emitted = false
-						S.frame_cpu_sec = 0
-
-						-- 判断本帧是否触发 33.3Hz 连续字段采样及 10s 关键帧
-						local need_kf = (not S.initial_kf_done) or (S.sim_time - S.last_kf_time >= CFG.KEYFRAME_INTERVAL)
-						S.want_keyframe = need_kf
-						if need_kf or (S.sim_time - S.last_sample_time >= CFG.SAMPLE_INTERVAL) then
-							S.is_sample_frame = true
-							S.last_sample_time = S.sim_time
-						else
-							S.is_sample_frame = false
-						end
-					end)
+					local ok, err = pcall(G._rec_sg_pre, dt)
 					if S then S.frame_cpu_sec = S.frame_cpu_sec + (now_sec() - t0) end
 					if not ok then abort_recording(err) end
 				end
@@ -3003,29 +3042,7 @@ do
 				local r1, r2 = orig_post(self, dt, ...)
 				if active and S and S.state_game == self then
 					local t0 = now_sec()
-					local ok, err = pcall(function()
-						if S.is_sample_frame then
-							if G.flush_deferred_ctxs then
-								G.flush_deferred_ctxs()
-							end
-							poll_remote_data_objects()
-						end
-						if S.want_keyframe then
-							S.want_keyframe = false
-							S.initial_kf_done = true
-							write_keyframe()
-							S.last_hb_state_t = S.sim_time
-							emit_hb_state(true)
-						else
-							if S.sim_time - (S.last_hb_state_t or -1) >= CFG.HB_STATE_INTERVAL then
-								S.last_hb_state_t = S.sim_time
-								emit_hb_state(false)
-							end
-							if S.buf_bytes >= CFG.FLUSH_BYTES then
-								flush_buffer()
-							end
-						end
-					end)
+					local ok, err = pcall(G._rec_sg_post)
 					if S then
 						S.frame_cpu_sec = S.frame_cpu_sec + (now_sec() - t0)
 						local fms = S.frame_cpu_sec * 1000

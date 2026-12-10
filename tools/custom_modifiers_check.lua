@@ -994,4 +994,109 @@ do
 	Boot = orig_boot
 end
 
-print("PASS: custom_modifiers_check.lua (with SafeSpawn/SafeExplosion/VIP+Guards+Bindings/ECA-v3/StratCheck/RemoteRagdollScale/AliveCapeScale/SoulSwapHud/ObjectiveSwap/ScaleIsolation/DownedSyncSwap)")
+-- 15. 巨人死亡/复活防卡 1 帧回归测试：空投仓出舱期暂缓放大 + CharacterStateDead.on_enter 前置复位 + 僵尸 Unit 句柄定期清理 + _has_scaled_enemy
+do
+	local orig_ea_state = EntityAux.state
+	local orig_ea_sm = EntityAux.state_master
+	local orig_ea_has = EntityAux.has_component
+	local orig_u_alive = Unit.alive
+	local orig_u_set = Unit.set_local_scale
+	local orig_u_ls = Unit.local_scale
+	local orig_boot = Boot
+
+	local dead_enter_scale = nil
+	CharacterStateDead = {
+		on_enter = function(u, ctx)
+			dead_enter_scale = u._scale and u._scale.x or nil
+		end,
+	}
+	CharacterStateCutscene = {
+		on_exit = function(u, ctx) end,
+	}
+	CustomModifiersMod._all_hooks_done = false
+
+	Unit.alive = function(u) return type(u) == "table" and u._dead_unit ~= true end
+	Unit.set_local_scale = function(u, idx, v) u._scale = { x = v.x, y = v.y, z = v.z } end
+	Unit.local_scale = function(u, idx) return u._scale or { x = 1.0, y = 1.0, z = 1.0 } end
+	EntityAux.has_component = function(u, c)
+		if c == "character" then return type(u) == "table" and u.is_char == true end
+		if c == "health" then return type(u) == "table" and u.hs ~= nil end
+		return false
+	end
+	EntityAux.state = function(u, c)
+		if c == "character" then return u.cs end
+		if c == "health" then return u.hs end
+		return nil
+	end
+	EntityAux.state_master = function(u, c)
+		if c == "character" then return u.cm end
+		return nil
+	end
+
+	local p_pod = {
+		is_char = true,
+		_scale = { x = 1.0, y = 1.0, z = 1.0 },
+		cs = { has_spawned = false, collision_enabled = false, is_seated = false },
+		cm = { current_state = { name = "CharacterStateCutscene" } },
+		hs = { hitpoints = 100, max_hitpoints = 100, constitution = -50, is_dead = false, is_downed = false },
+	}
+	local zombie_u = { is_char = true, _dead_unit = true }
+	local st_pod = {
+		is_server = true,
+		players = {
+			{
+				name = "07",
+				player_go = {
+					exists = function() return true end,
+					has = function() return true end,
+					get = function(_, k) return k == "avatar_unit" and p_pod or "07" end,
+					owned = function() return true end,
+					owner = function() return "peer_host" end,
+				},
+			},
+		},
+	}
+	Boot = { state_machine = { get_current_state_name = function() return "game" end, get_current_state = function() return st_pod end } }
+	CustomModifiersMod.apply_mods("p_scale_on=1;p_scale=1.8")
+	CustomModifiersMod.ragdoll_units[zombie_u] = true
+	CustomModifiersMod.scaled_units[zombie_u] = 1.8
+
+	-- 15a: 空投仓出舱演出中绝不提前放大到 1.8x
+	CustomModifiersMod.pulse_acc = 1.0
+	CustomModifiersMod.tick(0.016)
+	assert(math.abs(p_pod._scale.x - 1.0) < 1e-4, "respawning player inside hellpod cutscene must stay 1.0x, got " .. tostring(p_pod._scale.x))
+
+	-- 15b: 出舱结束（CharacterStateCutscene.on_exit）后提速脉冲并顺利放大到 1.8x，且仅玩家缩放时 _has_scaled_enemy=false，且清理僵尸句柄
+	p_pod.cs.has_spawned = true
+	p_pod.cs.collision_enabled = true
+	p_pod.cm.current_state.name = "CharacterStateIdle"
+	CustomModifiersMod.pulse_acc = 0.0
+	CharacterStateCutscene.on_exit(p_pod, {})
+	assert(CustomModifiersMod.pulse_acc >= 0.85, "CharacterStateCutscene.on_exit should boost pulse_acc for fast post-pod scaling")
+	CustomModifiersMod.pulse_acc = 1.0
+	CustomModifiersMod.tick(0.016)
+	assert(math.abs(p_pod._scale.x - 1.8) < 1e-4, "player should scale to 1.8x after hellpod cutscene exits, got " .. tostring(p_pod._scale.x))
+	assert(CustomModifiersMod._has_scaled_enemy == false, "player-only giant mode must keep _has_scaled_enemy=false")
+	assert(CustomModifiersMod.ragdoll_units[zombie_u] == nil and CustomModifiersMod.scaled_units[zombie_u] == nil,
+		"2s prune must remove destroyed zombie Unit keys from ragdoll_units & scaled_units")
+
+	-- 15c: CharacterStateDead.on_enter 必须在进入原版死亡函数前复位为 1.0x
+	CharacterStateDead.on_enter(p_pod, {})
+	assert(dead_enter_scale ~= nil and math.abs(dead_enter_scale - 1.0) < 1e-4,
+		"CharacterStateDead.on_enter must reset giant to 1.0x BEFORE original on_enter runs, got " .. tostring(dead_enter_scale))
+	assert(CustomModifiersMod.ragdoll_units[p_pod] == true, "CharacterStateDead.on_enter must mark ragdoll_units")
+
+	CustomModifiersMod.apply_mods("reset")
+	CustomModifiersMod.reset_session()
+	EntityAux.state = orig_ea_state
+	EntityAux.state_master = orig_ea_sm
+	EntityAux.has_component = orig_ea_has
+	Unit.alive = orig_u_alive
+	Unit.set_local_scale = orig_u_set
+	Unit.local_scale = orig_u_ls
+	Boot = orig_boot
+	CharacterStateDead = nil
+	CharacterStateCutscene = nil
+end
+
+print("PASS: custom_modifiers_check.lua (with SafeSpawn/SafeExplosion/VIP+Guards+Bindings/ECA-v3/StratCheck/RemoteRagdollScale/AliveCapeScale/SoulSwapHud/ObjectiveSwap/ScaleIsolation/DownedSyncSwap/GiantDeathRespawn)")

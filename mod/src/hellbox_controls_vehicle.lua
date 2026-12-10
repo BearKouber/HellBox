@@ -1195,61 +1195,97 @@ do
 		end
 	end
 
+	C._k14_hc_pool = C._k14_hc_pool or {}
+	C._k14_hc_stack_pool = C._k14_hc_stack_pool or {}
+	C._k14_hc_depth = 0
+	C._k14_hc_pre = function(self, unit, ctx, cmd, data)
+		if unit == nil then return nil end
+		local is_pveh = C.is_player_vehicle(unit) or false
+		local is_pdef = (not is_pveh) and C.is_player_defense(unit) or false
+		local is_en = (not is_pveh) and (not is_pdef) and C.on("k15_grow_on", false) and C.is_enemy(unit) or false
+		if not is_pveh and not is_pdef and not is_en then return nil end
+
+		local state = C.current_game_state()
+		local hs = (type(ctx) == "table" and type(ctx.state) == "table" and ctx.state) or C.health_master_state(state, unit)
+		local pre_alive = (type(hs) == "table") and (not C.is_unit_dead(state, unit)) or false
+
+		local pushed = false
+		if is_pveh and cmd == "do_damage" and type(data) == "table" then
+			local stack = C._k14_hc_cm_stack
+			local sd = #stack + 1
+			local s_ent = C._k14_hc_stack_pool[sd]
+			if not s_ent then
+				s_ent = {}
+				C._k14_hc_stack_pool[sd] = s_ent
+			end
+			s_ent.unit = unit
+			s_ent.data = data
+			s_ent.consumed = false
+			s_ent.ratio = 1.0
+			stack[sd] = s_ent
+			pushed = true
+		end
+
+		C._k14_hc_depth = C._k14_hc_depth + 1
+		local d = C._k14_hc_depth
+		local slot = C._k14_hc_pool[d]
+		if not slot then
+			slot = {}
+			C._k14_hc_pool[d] = slot
+		end
+		slot.state = state
+		slot.is_pveh = is_pveh
+		slot.is_pdef = is_pdef
+		slot.is_en = is_en
+		slot.pre_alive = pre_alive
+		slot.pushed = pushed
+		return nil, nil, d
+	end
+	C._k14_hc_post = function(self, unit, ctx, cmd, data, a6, orig_cm, d, ok)
+		local slot = C._k14_hc_pool[d]
+		local state = slot and slot.state or nil
+		local is_pveh = slot and slot.is_pveh or false
+		local is_pdef = slot and slot.is_pdef or false
+		local is_en = slot and slot.is_en or false
+		local pre_alive = slot and slot.pre_alive or false
+		local pushed = slot and slot.pushed or false
+		if slot then slot.state = nil end
+		C._k14_hc_depth = d - 1
+		if pushed then
+			local stack = C._k14_hc_cm_stack
+			local top = stack[#stack]
+			if top then
+				top.unit = nil
+				top.data = nil
+			end
+			stack[#stack] = nil
+		end
+		if not ok then return end
+		-- E077 载具直接打死边沿即时触发核融自爆（与 step_k14_nuke 共用 _hb_k14_nuked 防重）
+		if is_pveh and pre_alive and C.is_unit_dead(state, unit) then
+			local vst = C.comp_master_state(state, "vehicle", unit)
+			C._k14_trigger_nuke_once(state, unit, vst, C.now_sec())
+		elseif is_pdef and pre_alive and C.is_unit_dead(state, unit) then
+			-- E077 K15 炮台/电塔被打爆边沿即时触发殉爆（与到期退场共用一次性锁防重）
+			C._k15_trigger_boom_once(state, unit, "destroyed", C.now_sec())
+		elseif is_en and pre_alive and C.is_unit_dead(state, unit) and cmd == "do_damage" and type(data) == "table" and data.attacker_unit then
+			-- E088 炮台成长敌军击杀兜底（按 victim 5s 去重）
+			C._k15_record_turret_kill(state, unit, data.attacker_unit)
+		end
+	end
+
 	C._wrap_k14_health_cm = function(hc)
 		if type(hc) ~= "table" or type(hc.command_master) ~= "function" or rawget(hc, "_hb_ctl_k14_hc_cm") then
 			return false
 		end
-		local orig_cm = hc.command_master
-		hc.command_master = function(self, unit, ctx, cmd, data, ...)
-			if cmd ~= "do_damage" and cmd ~= "set_hitpoints" then
-				return orig_cm(self, unit, ctx, cmd, data, ...)
-			end
-			local is_pveh = (unit ~= nil) and C.is_player_vehicle(unit) or false
-			local is_pdef = (not is_pveh) and (unit ~= nil) and C.is_player_defense(unit) or false
-			local is_en = (not is_pveh) and (not is_pdef) and (unit ~= nil) and C.on("k15_grow_on", false) and C.is_enemy(unit) or false
-			if not is_pveh and not is_pdef and not is_en then
-				return orig_cm(self, unit, ctx, cmd, data, ...)
-			end
-
-			local state = C.current_game_state()
-			local hs = (type(ctx) == "table" and type(ctx.state) == "table" and ctx.state) or C.health_master_state(state, unit)
-			local pre_alive = (type(hs) == "table") and (not C.is_unit_dead(state, unit)) or false
-
-			local pushed = false
-			if is_pveh and cmd == "do_damage" and type(data) == "table" then
-				local stack = C._k14_hc_cm_stack
-				stack[#stack + 1] = {
-					unit = unit,
-					data = data,
-					consumed = false,
-					ratio = 1.0,
-				}
-				pushed = true
-			end
-
-			local r = { pcall(orig_cm, self, unit, ctx, cmd, data, ...) }
-			if pushed then
-				local stack = C._k14_hc_cm_stack
-				stack[#stack] = nil
-			end
-			if not r[1] then
-				error(r[2], 0)
-			end
-
-			-- E077 载具直接打死边沿即时触发核融自爆（与 step_k14_nuke 共用 _hb_k14_nuked 防重）
-			if is_pveh and pre_alive and C.is_unit_dead(state, unit) then
-				local vst = C.comp_master_state(state, "vehicle", unit)
-				C._k14_trigger_nuke_once(state, unit, vst, C.now_sec())
-			elseif is_pdef and pre_alive and C.is_unit_dead(state, unit) then
-				-- E077 K15 炮台/电塔被打爆边沿即时触发殉爆（与到期退场共用一次性锁防重）
-				C._k15_trigger_boom_once(state, unit, "destroyed", C.now_sec())
-			elseif is_en and pre_alive and C.is_unit_dead(state, unit) and cmd == "do_damage" and type(data) == "table" and data.attacker_unit then
-				-- E088 炮台成长敌军击杀兜底（按 victim 5s 去重）
-				C._k15_record_turret_kill(state, unit, data.attacker_unit)
-			end
-
-			return unpack(r, 2, table.maxn(r))
-		end
+		bus.on_health_cmd("controls_k14_veh", {
+			order = 320,
+			cmds = { do_damage = true, set_hitpoints = true },
+			active = C.has_active_params,
+			pre = C._k14_hc_pre,
+			post = C._k14_hc_post,
+			need_finally = true,
+		}, hc)
 		hc._hb_ctl_k14_hc_cm = true
 		C.log("装上了：HealthComponent.command_master (k14_vehicle_shield_nuke)", "INFO")
 		return true
@@ -1842,8 +1878,8 @@ do
 		if type(eic.setup_master) == "function" and not rawget(eic, "_hb_ctl_k14_eic_sm") then
 			local orig_sm = eic.setup_master
 			eic.setup_master = function(self, unit, ctx, data, ...)
-				local r = { pcall(orig_sm, self, unit, ctx, data, ...) }
-				if not r[1] then error(r[2], 0) end
+				local ok, r1, r2, r3 = pcall(orig_sm, self, unit, ctx, data, ...)
+				if not ok then error(r1, 0) end
 				if unit and C.is_walker_mech(unit) then
 					local r_m = C.num("k14_rocket_mult", 1.0, 1.0, 3.0)
 					local extra = C._k14_calc_rocket_extra(r_m)
@@ -1857,7 +1893,7 @@ do
 						ctx.state._hb_k14_rocket_init = true
 					end
 				end
-				return unpack(r, 2, table.maxn(r))
+				return r1, r2, r3
 			end
 			eic._hb_ctl_k14_eic_sm = true
 			C.log("装上了：ExosuitInventoryComponent.setup_master (k14_rocket_reserve)", "INFO")
@@ -1877,8 +1913,8 @@ do
 				end
 				local pre = st.num_grenades
 
-				local r = { pcall(orig_cm, self, unit, ctx, cmd, data, ...) }
-				if not r[1] then error(r[2], 0) end
+				local ok, r1, r2, r3 = pcall(orig_cm, self, unit, ctx, cmd, data, ...)
+				if not ok then error(r1, 0) end
 
 				local r_m = C.num("k14_rocket_mult", 1.0, 1.0, 3.0)
 				if cmd == "launch_grenade" then
@@ -1913,7 +1949,7 @@ do
 				if type(st.num_grenades) == "number" and st.num_grenades > 8 then
 					st.num_grenades = 8
 				end
-				return unpack(r, 2, table.maxn(r))
+				return r1, r2, r3
 			end
 			eic._hb_ctl_k14_eic_cm = true
 			C.log("装上了：ExosuitInventoryComponent.command_master (k14_rocket_reserve)", "INFO")
@@ -2148,18 +2184,20 @@ do
 			return false
 		end
 		local orig_cm = cls.command_master
-		cls.command_master = function(self, unit, ctx, cmd, data, ...)
-			local is_retire = (cmd == cmd_name) and unit ~= nil and C.is_player_defense(unit)
-			local state = is_retire and C.current_game_state() or nil
-			local dead_before = is_retire and C.is_unit_dead(state, unit) or false
+		cls.command_master = function(self, unit, ctx, cmd, data, a6)
+			if cmd ~= cmd_name or not C.has_active_params() or unit == nil or not C.is_player_defense(unit) then
+				return orig_cm(self, unit, ctx, cmd, data, a6)
+			end
+			local state = C.current_game_state()
+			local dead_before = C.is_unit_dead(state, unit) or false
 
-			local r = { pcall(orig_cm, self, unit, ctx, cmd, data, ...) }
-			if not r[1] then error(r[2], 0) end
+			local ok, r1, r2, r3 = pcall(orig_cm, self, unit, ctx, cmd, data, a6)
+			if not ok then error(r1, 0) end
 
-			if is_retire and not dead_before and not C.is_unit_dead(state, unit) then
+			if not dead_before and not C.is_unit_dead(state, unit) then
 				C._k15_trigger_boom_once(state, unit, "expired", C.now_sec())
 			end
-			return unpack(r, 2, table.maxn(r))
+			return r1, r2, r3
 		end
 		cls[flag_key] = true
 		C.log("装上了：" .. comp_name .. ".command_master (k15_turret_boom)", "INFO")
@@ -2342,10 +2380,13 @@ do
 		local installed = false
 		if type(dsc.command_master) == "function" and not rawget(dsc, "_hb_ctl_k15_dsc_cm") then
 			local orig_cm = dsc.command_master
-			dsc.command_master = function(self, unit, ctx, cmd, data, ...)
-				local r = { pcall(orig_cm, self, unit, ctx, cmd, data, ...) }
-				if not r[1] then error(r[2], 0) end
-				if cmd == "drone_reload" and type(ctx) == "table" and type(ctx.state) == "table" then
+			dsc.command_master = function(self, unit, ctx, cmd, data, a6)
+				if cmd ~= "drone_reload" or not C.has_active_params() then
+					return orig_cm(self, unit, ctx, cmd, data, a6)
+				end
+				local ok, r1, r2, r3 = pcall(orig_cm, self, unit, ctx, cmd, data, a6)
+				if not ok then error(r1, 0) end
+				if type(ctx) == "table" and type(ctx.state) == "table" then
 					local st = ctx.state
 					st._hb_k15_dock_applied = nil
 					local dock = math.floor(C.num("k15_drone_dock", 10, 1, 10) + 0.5)
@@ -2354,7 +2395,7 @@ do
 						st._hb_k15_dock_applied = true
 					end
 				end
-				return unpack(r, 2, table.maxn(r))
+				return r1, r2, r3
 			end
 			dsc._hb_ctl_k15_dsc_cm = true
 			C.log("装上了：DroneStationComponent.command_master (k15_drone_dock)", "INFO")
@@ -2741,8 +2782,8 @@ do
 					end
 				end
 
-				local r = { pcall(orig_fn, self, entities, dt, ...) }
-				if not r[1] then error(r[2], 0) end
+				local ok, r1, r2, r3 = pcall(orig_fn, self, entities, dt, ...)
+				if not ok then error(r1, 0) end
 
 				local state = C.current_game_state()
 				local now = C.now_sec()
@@ -2751,7 +2792,7 @@ do
 						pcall(C._k15_on_mine_exploded, state, self, u, now)
 					end
 				end
-				return unpack(r, 2, table.maxn(r))
+				return r1, r2, r3
 			end
 			mc[flag_key] = true
 			C.log("装上了：MineComponent." .. fn_name .. " (k15_mine_chain)", "INFO")

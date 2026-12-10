@@ -937,30 +937,30 @@ do
 			-- 原版签名：DecayManager.decay(self, unit, delay, duration)
 			if type(dm.decay) == "function" then
 				local orig_d = dm.decay
-				dm.decay = function(self, unit, delay, duration, ...)
+				dm.decay = function(self, unit, delay, duration, a4)
 					local keep = C._k26_corpse_should_extend(unit)
 					if keep ~= nil then
-						local r = { pcall(orig_d, self, unit, keep, duration, ...) }
-						if not r[1] then error(r[2], 0) end
+						local ok, r1, r2, r3 = pcall(orig_d, self, unit, keep, duration, a4)
+						if not ok then error(r1, 0) end
 						pcall(C._k26_track_corpse, self, unit)
-						return unpack(r, 2, table.maxn(r))
+						return r1, r2, r3
 					end
-					return orig_d(self, unit, delay, duration, ...)
+					return orig_d(self, unit, delay, duration, a4)
 				end
 				hooked = true
 			end
 			-- 原版签名：DecayManager.predict_decay(self, unit, distance, delay, duration)
 			if type(dm.predict_decay) == "function" then
 				local orig_pd = dm.predict_decay
-				dm.predict_decay = function(self, unit, distance, delay, duration, ...)
+				dm.predict_decay = function(self, unit, distance, delay, duration, a5)
 					local keep = C._k26_corpse_should_extend(unit)
 					if keep ~= nil then
-						local r = { pcall(orig_pd, self, unit, distance, keep, duration, ...) }
-						if not r[1] then error(r[2], 0) end
+						local ok, r1, r2, r3 = pcall(orig_pd, self, unit, distance, keep, duration, a5)
+						if not ok then error(r1, 0) end
 						pcall(C._k26_track_corpse, self, unit)
-						return unpack(r, 2, table.maxn(r))
+						return r1, r2, r3
 					end
-					return orig_pd(self, unit, distance, delay, duration, ...)
+					return orig_pd(self, unit, distance, delay, duration, a5)
 				end
 				hooked = true
 			end

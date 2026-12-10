@@ -682,6 +682,10 @@ def live_text(data, custom_merged=None, custom_sync_code=None, custom_cards_sync
     cweps_cmd = cps.weapon_mods_command(custom_merged.get("weapon_mods"))
     if cweps_cmd:
         extra_parts.append("hb_cweps=" + cweps_cmd)
+    from pages import n12_packs_spec as n12s
+    epacks_cmd = n12s.n12_packs_command(custom_merged.get("n12_packs"))
+    if epacks_cmd:
+        extra_parts.append("hb_epacks=" + epacks_cmd)
     # 超级地球支援自选战备（合并工坊与玩法页启用卡：任一方开启 drop_on 且配置了自选列表即下发，游戏端按房主等级与解锁核对）
     drop_active = bool(mech_base.get("drop_on")) or bool(mods_folded.get("drop_on"))
     if drop_active:
