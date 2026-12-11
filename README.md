@@ -6,19 +6,13 @@ HellBox is created by **07**. **Current version: V1.20.10.**
 
 A free, open-source (MIT) MOD toolbox for **HELLDIVERS™ 1** (Steam / Windows): 200+ gameplay modifier elements, online workshop & share codes, 13-player co-op & split screen, native-engine match replays, mission select, and QoL fixes — all controlled from one window. **Never overwrites original game files**; turn off the **Core** switch at the top to return to vanilla anytime.
 
-> **Official Website & Online Tools:**
-> - Homepage: https://hellbox.auroraascent.cyou
-> - User Guide (Setup / When Active / Importing Codes / FAQ): https://hellbox.auroraascent.cyou/guide
-> - Online Modifier Workshop: https://hellbox.auroraascent.cyou/workshop
-> - Community Mode Leaderboard: https://hellbox.auroraascent.cyou/leaderboard
->
-> **Downloads:** [Official Website](https://hellbox.auroraascent.cyou) | [GitHub Releases](https://github.com/BearKouber/HellBox/releases/latest) | [Nexus Mods](https://www.nexusmods.com/helldivers/mods/63) (this repository holds the source code)
+> Prebuilt binaries are distributed exclusively through the **Releases** section of this GitHub repository, or you can build from source below.
 
 ## Features
 
 - **Gameplay & Custom Modifier Workshop (200+ elements):**
   - Built-in `K01–K29` control cards & feature cards, **Better Gear Balance** (with 6 custom perks and reworked Fortress Core), **Flexible Loadout Slots**, plus official preset cards (Ghost Town, Periodic Blackout, EMP, etc.).
-  - Pair with the [Online Modifier Workshop](https://hellbox.auroraascent.cyou/workshop) to customize four dedicated modules:
+  - Customize four dedicated modifier modules:
     - **Custom Perks** (up to 8 dynamic loadout slots × 35 affix building blocks, including per-player weapon mod affixes with 6 trigger conditions such as Fortress 30m / Bipod / Low HP / Squad Proximity — isolated per player without polluting teammates);
     - **Weapon Mods** (39 public weapons × 12 modifiers);
     - **Stratagem Mods** (all 55 Red / Green / Blue / Vehicle / Yellow stratagems — category multipliers + full per-stratagem tuning);
@@ -32,12 +26,10 @@ A free, open-source (MIT) MOD toolbox for **HELLDIVERS™ 1** (Steam / Windows):
 
 ## Install and remove
 
-1. Download the latest ZIP from the [Official Website](https://hellbox.auroraascent.cyou) or [GitHub Releases](https://github.com/BearKouber/HellBox/releases/latest) and extract it to a writable folder (**not** inside *Program Files*).
+1. Get the latest release package from the **Releases** page of this GitHub repository (or build from source below) and extract it to a writable folder (**not** inside *Program Files*).
 2. **Close the game**, run `HellBox.exe`, and turn on the **Core** toggle in the top-right bar.
 3. **Keep `HellBox.exe` running** while playing with modifiers/modes (closing HellBox reverts active modifiers and gameplay modes to vanilla within ~1 second).
 4. **Uninstall / Restore vanilla:** Close the game → turn **Core** off → delete the HellBox folder.
-
-> For the full manual, activation rules, importing walkthrough and FAQ, see https://hellbox.auroraascent.cyou/guide
 
 HellBox never overwrites game files; it layers numbered `<package>.patch_N` files in the game's `contents` folder and removes them cleanly when Core is turned off. Backups are stored under `<game>\hellbox_backup`.
 

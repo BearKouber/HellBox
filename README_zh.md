@@ -6,19 +6,13 @@ HellBox 作者：**07**。**当前版本：V1.20.10。**
 
 **HELLDIVERS™ 1**（Steam / Windows）的免费开源（MIT）MOD 工具箱：200+ 项玩法修正参数、网页工坊与分享码、13 人联机与分屏、原版引擎对局回放、自由选图、QoL 修复，都在一个窗口里一键开关。**绝不覆盖游戏原文件**，关掉顶部「核心」开关即恢复原版。
 
-> **官网 & 在线工具：**
-> - 官网主页：https://hellbox.auroraascent.cyou
-> - 使用说明（安装 / 何时生效 / 导入教程 / FAQ）：https://hellbox.auroraascent.cyou/guide
-> - 在线自定义参数工坊：https://hellbox.auroraascent.cyou/workshop
-> - 社区玩法排行榜：https://hellbox.auroraascent.cyou/leaderboard
->
-> **成品下载：** [官网发布页](https://hellbox.auroraascent.cyou) ｜ [GitHub Releases](https://github.com/BearKouber/HellBox/releases/latest) ｜ [Nexus Mods](https://www.nexusmods.com/helldivers/mods/63)（本仓库为源码）
+> 预编译成品仅通过本 GitHub 仓库的 **Releases** 页面发布，也可以参考下方步骤从源码自行构建。
 
 ## 核心功能
 
 - **玩法 & 自定义修正参数工坊（200+ 元素）：**
   - 内置 `K01～K29` 控件卡与特性卡、「更好的战备平衡」（含全新 6 项专属天赋与阵地核心重做）、「更自由的战备选择」、鬼城 / 周期停电 / 电磁干扰等官方玩法卡。
-  - 搭配 [在线参数工坊](https://hellbox.auroraascent.cyou/workshop) 自由定制四大扩展模块：
+  - 支持自由定制四大扩展模块：
     - **★ 自定义天赋**（最多 8 槽 × 35 条词条积木，含按人独立生效的武器改造词条与阵地 / 架枪 / 残血 / 编队等 6 种触发条件，不污染队友同款武器）；
     - **⚔ 武器改造**（39 把公开安全武器 × 12 项词条）；
     - **🛰 战备改造**（全部 55 项红 / 绿 / 蓝 / 载具 / 黄战备全局倍率与单战备精调）；
@@ -32,12 +26,10 @@ HellBox 作者：**07**。**当前版本：V1.20.10。**
 
 ## 安装 / 卸载
 
-1. 从 [官网发布页](https://hellbox.auroraascent.cyou) 或 [GitHub Releases](https://github.com/BearKouber/HellBox/releases/latest) 下载最新 ZIP，解压到可写入的普通文件夹（**不要放进 `Program Files`**）。
+1. 在本 GitHub 仓库的 **Releases** 页面获取最新发行包（或按下方说明从源码构建），解压到可写入的普通文件夹（**不要放进 `Program Files`**）。
 2. **先关闭游戏**，运行 `HellBox.exe`，打开窗口顶栏右上角的 **「核心」** 总开关。
 3. 进入游戏游玩时请**保持 `HellBox.exe` 在后台开着**（关掉窗口后所有玩法与修正参数会在约 1 秒内自动退回原版）。
 4. **卸载 / 恢复原版：** 关闭游戏 → 关闭顶栏「核心」开关 → 删除 HellBox 文件夹即可。
-
-> 详细图文教程、各类参数生效时机与常见问答请见官网说明书：https://hellbox.auroraascent.cyou/guide
 
 HellBox 不替换游戏原文件，而是在游戏 `contents` 目录中叠加独立补丁文件（`<包名>.patch_N`），关闭「核心」即撤下补丁，游戏原始文件始终保持原版。原版备份自动存放在游戏目录下的 `hellbox_backup`。
 
