@@ -1145,6 +1145,7 @@ do
 	EnemyComponent = EnemyComponent or {}
 	EnemyComponent.update_masters = function(self, entities, dt) end
 
+	local seen_max_spawned = nil
 	PatrolManager = {
 		init_host = function(self, diff, race)
 			self.mission_difficulty = diff
@@ -1155,6 +1156,7 @@ do
 		on_group_done = function(self, group, patrol) end,
 		spawn_patrol = function(self, patrol)
 			local info = patrol.patrol_settings.group_info
+			seen_max_spawned = patrol.patrol_settings.max_spawned
 			local g = EnemyGroupSettings[info]
 			seen_spawn_units = {}
 			for _, u in ipairs(g.units) do
@@ -1166,6 +1168,8 @@ do
 	EnemyGroupSettings = {
 		bug_scout_jumping_x3 = { units = { { unit_path = "characters/bug_scout_jumping/bug_scout_jumping", amount = 3 } } },
 		cyborg_soldiers_shield_x4 = { units = { { unit_path = "characters/cyborg_soldier_shield/cyborg_soldier_shield", amount = 4 } } },
+		cyborg_ifv_scoutgroup = { units = { { unit_path = "characters/cyborg_ifv/cyborg_ifv", amount = 1 } } },
+		cyborg_dog_x6 = { units = { { unit_path = "characters/cyborg_dog/cyborg_dog_01", amount = 6 } } },
 		illuminate_observer_obsidian_x1 = { units = { { unit_path = "characters/illuminate_observer/illuminate_observer_obsidian", amount = 1 } } },
 	}
 	GameSettings = { MAX_NUM_ALLOWED_ENEMIES = 16 }
@@ -1213,12 +1217,12 @@ do
 		and approx(ill_obs_tbl.enemy_info.movement_speed, 7.0),
 		"6B: global 1.25x MP enemy speed is removed (vanilla speed preserved in MP)")
 
-	-- 6C) 全三族 N12~N15 固定头目 + 全非重型池等概率随机（N15含1重甲）并行附加编组（保留原巡逻 + 不重复原兵种 + 不污染全局表 + 协同抬高上限）
+	-- 6C) 全三族 N12~N15 威胁分预算制整队替换巡逻（随机人数 + 必带随机警报员 + 威胁分窗口 [min_score, max_score] + 概率头目/重型）
 	local tier_expect = {
-		[12] = { rand_n = 1, extra = 2, patrol_bonus = 6, cap = 30, heavy_n = 0 },
-		[13] = { rand_n = 2, extra = 3, patrol_bonus = 9, cap = 33, heavy_n = 0 },
-		[14] = { rand_n = 4, extra = 5, patrol_bonus = 12, cap = 38, heavy_n = 0 },
-		[15] = { rand_n = 4, extra = 6, patrol_bonus = 15, cap = 42, heavy_n = 1 },
+		[12] = { sz_min = 3, sz_max = 5, patrol_bonus = 4, cap = 30, allow_heavy = false, sc_min = 7, sc_max = 12 },
+		[13] = { sz_min = 4, sz_max = 6, patrol_bonus = 6, cap = 33, allow_heavy = false, sc_min = 9, sc_max = 15 },
+		[14] = { sz_min = 4, sz_max = 6, patrol_bonus = 7, cap = 36, allow_heavy = true, sc_min = 10, sc_max = 18 },
+		[15] = { sz_min = 5, sz_max = 7, patrol_bonus = 9, cap = 40, allow_heavy = true, sc_min = 13, sc_max = 21 },
 	}
 	local race_cases = {
 		{ race = "bugs", group = "bug_scout_jumping_x3", orig_patrol = 9, leader = "characters/bug_warrior/bug_warrior_commander", heavy = "characters/bug_tank/bug_tank_heavy" },
@@ -1227,9 +1231,9 @@ do
 	}
 	for _, rc in ipairs(race_cases) do
 		local spec = BG.PATROL_ELITE_SPEC[rc.race]
-		local pool_set = {}
+		local alarmer_set, pool_set = {}, {}
+		for _, p in ipairs(spec.alarmers) do alarmer_set[p] = true end
 		for _, p in ipairs(spec.pool) do pool_set[p] = true end
-		local base_path = EnemyGroupSettings[rc.group].units[1].unit_path
 		for diff = 12, 15 do
 			local te = tier_expect[diff]
 			local pm = setmetatable({}, { __index = PatrolManager })
@@ -1242,31 +1246,45 @@ do
 			local layer = C.build_spawn_layer(_cur_game_state)
 			check(layer.cap == te.cap,
 				string.format("6C %s N%d: spawn_layer.cap=%d (headroom=%d), got %s", rc.race, diff, te.cap, te.cap - pm.max_num_patrol_units, tostring(layer.cap)))
-			for roll = 1, 5 do
+			local seen_sizes = {}
+			for roll = 1, 20 do
+				BG.clear_match_state()
 				seen_spawn_units = nil
 				local pat_obj = { patrol_settings = { group_info = rc.group } }
 				local ok_sp = pm:spawn_patrol(pat_obj)
 				check(ok_sp == true and type(seen_spawn_units) == "table", "6C " .. rc.race .. " N" .. diff .. ": spawn_patrol succeeded")
-				check(seen_spawn_units[1].unit_path == base_path and seen_spawn_units[2].unit_path == rc.leader and seen_spawn_units[2].amount == 1,
-					string.format("6C %s N%d: preserves vanilla patrol + 1 leader", rc.race, diff))
-				local idx_rand_start = 3
-				if te.heavy_n > 0 then
-					check(pat_obj._hb_eb_has_heavy == true and seen_spawn_units[3].unit_path == rc.heavy and seen_spawn_units[3].amount == 1,
-						string.format("6C %s N%d: adds 1 heavy (%s) and marks _hb_eb_has_heavy", rc.race, diff, rc.heavy))
-					idx_rand_start = 4
-				else
-					check(not pat_obj._hb_eb_has_heavy, string.format("6C %s N%d: no heavy flag below N15", rc.race, diff))
-				end
-				local rand_total = 0
-				for k = idx_rand_start, #seen_spawn_units do
+				local squad_total, got_alarmers, got_heavy, got_leader, score_total = 0, 0, 0, 0, 0
+				for k = 1, #seen_spawn_units do
 					local entry = seen_spawn_units[k]
-					check(pool_set[entry.unit_path] == true and entry.unit_path ~= base_path,
-						string.format("6C %s N%d roll%d: random pick %s is in non-heavy pool and excludes base %s", rc.race, diff, roll, tostring(entry.unit_path), base_path))
-					rand_total = rand_total + (entry.amount or 0)
+					local p = entry.unit_path
+					local amt = entry.amount or 0
+					squad_total = squad_total + amt
+					score_total = score_total + (BG.PATROL_UNIT_SCORE[p] or 2) * amt
+					if alarmer_set[p] then
+						got_alarmers = got_alarmers + amt
+					elseif p == rc.heavy then
+						got_heavy = got_heavy + amt
+					elseif p == rc.leader then
+						got_leader = got_leader + amt
+					else
+						check(pool_set[p] == true,
+							string.format("6C %s N%d roll%d: unit %s is in non-heavy pool", rc.race, diff, roll, tostring(p)))
+					end
 				end
-				check(rand_total == te.rand_n,
-					string.format("6C %s N%d: random picks total=%d, got %d", rc.race, diff, te.rand_n, rand_total))
+				seen_sizes[squad_total] = true
+				check(squad_total >= te.sz_min and squad_total <= te.sz_max
+					and got_alarmers >= spec.alarmer_min and got_alarmers <= spec.alarmer_max,
+					string.format("6C %s N%d: squad=%d(%d~%d) alarmers=%d(%d~%d)", rc.race, diff, squad_total, te.sz_min, te.sz_max, got_alarmers, spec.alarmer_min, spec.alarmer_max))
+				check(score_total >= te.sc_min and score_total <= te.sc_max,
+					string.format("6C %s N%d roll%d: threat score=%d within budget [%d, %d]", rc.race, diff, roll, score_total, te.sc_min, te.sc_max))
+				check(got_leader <= 1 and got_heavy <= (te.allow_heavy and 1 or 0),
+					string.format("6C %s N%d: leader=%d heavy=%d within tier rules", rc.race, diff, got_leader, got_heavy))
+				check((pat_obj._hb_eb_has_heavy == true) == (got_heavy > 0),
+					string.format("6C %s N%d: _hb_eb_has_heavy matches heavy spawn", rc.race, diff))
 			end
+			local distinct_sz = 0
+			for _ in pairs(seen_sizes) do distinct_sz = distinct_sz + 1 end
+			check(distinct_sz >= 2, "6C " .. rc.race .. " N" .. diff .. ": squad size varies randomly across rolls")
 			check(#EnemyGroupSettings[rc.group].units == 1,
 				"6C " .. rc.race .. " N" .. diff .. ": global EnemyGroupSettings not mutated")
 		end
@@ -1307,25 +1325,23 @@ do
 		local pm_c = setmetatable({}, { __index = PatrolManager })
 		pm_c:init_host(15, "bugs")
 		local pat = { patrol_settings = { group_info = "bug_scout_jumping_x3" }, direction = { 1, 0, 0 } }
-		check(pm_c:spawn_patrol(pat) == true and pat._hb_eb_enhanced == true and pat._hb_eb_has_heavy == true,
-			"6G: enhanced N15 patrol flagged _hb_eb_enhanced & _hb_eb_has_heavy")
+		check(pm_c:spawn_patrol(pat) == true and pat._hb_eb_enhanced == true,
+			"6G: enhanced N15 patrol flagged _hb_eb_enhanced")
 
-		-- 6G-1) SpawnManager: 增强巡逻不迁移客机 + N15含重甲用 1.15m / N14无重甲用 1.0m + 反转射线队列优先中心与内环
+		-- 6G-1) SpawnManager: 增强巡逻不迁移客机 + 含重甲用 1.15m / 无重甲用 1.0m + 反转射线队列优先中心与内环
 		last_qgs_migrate = "peer_2"
 		SpawnManager:queue_group_spawn({ 0, 0, 0 }, {}, pm_c, pat, { spawn_event = "patrol" }, nil, "peer_2")
 		check(last_qgs_migrate == nil, "6G-1: enhanced patrol stays host-owned (migrate_peer=nil)")
-		local grp_sp = { callback_param = pat }
+		local pat_heavy = { _hb_eb_enhanced = true, _hb_eb_has_heavy = true }
+		local grp_sp = { callback_param = pat_heavy }
 		SpawnManager:get_spawn_points({ 0, 0, 0 }, 1.25, grp_sp)
 		check(approx(last_gsp_radius, 1.15) and grp_sp.queued_raycasts[#grp_sp.queued_raycasts] == "ring0_center",
-			"6G-1: N15 heavy patrol uses tight radius 1.15 and pops ring0_center first")
-		local pm_c14 = setmetatable({}, { __index = PatrolManager })
-		pm_c14:init_host(14, "bugs")
-		local pat14 = { patrol_settings = { group_info = "bug_scout_jumping_x3" }, direction = { 1, 0, 0 } }
-		pm_c14:spawn_patrol(pat14)
-		local grp_sp14 = { callback_param = pat14 }
+			"6G-1: heavy patrol uses tight radius 1.15 and pops ring0_center first")
+		local pat_light = { _hb_eb_enhanced = true, _hb_eb_has_heavy = false }
+		local grp_sp14 = { callback_param = pat_light }
 		SpawnManager:get_spawn_points({ 0, 0, 0 }, 1.25, grp_sp14)
 		check(approx(last_gsp_radius, 1.0) and grp_sp14.queued_raycasts[#grp_sp14.queued_raycasts] == "ring0_center",
-			"6G-1: N14 non-heavy patrol uses tight radius 1.0 and pops ring0_center first")
+			"6G-1: non-heavy patrol uses tight radius 1.0 and pops ring0_center first")
 
 		-- 6G-2) CyborgHulkStateWander.update 巡逻修复：调 EnemyUtility.wander 并保留编队速度
 		local hulk_u = make_unit("hulk_patrol", 0, 0, {})
@@ -1438,6 +1454,10 @@ do
 			for i = 3, #list do
 				local w = list[i]
 				check(w._hb_eb_wave == true, "6H enc " .. r .. ": wave flagged _hb_eb_wave")
+				check(type(w.duration) == "number" and w.duration > 0, "6H enc " .. r .. ": wave.duration is positive number (EncounterManager.update)")
+				local ev1 = w.events and w.events[1]
+				check(type(ev1) == "table" and type(ev1.distance) == "number" and type(ev1.delay) == "number",
+					"6H enc " .. r .. ": event has numeric distance & delay (EncounterManager.add_events)")
 				local d = w.difficulty_range.min
 				check(d == w.difficulty_range.max and per_diff[d] ~= nil, "6H enc " .. r .. ": single-diff wave in N12..N15")
 				per_diff[d] = per_diff[d] + 1
@@ -1548,6 +1568,10 @@ do
 		for _, w in ipairs(EncounterSettings.bugs) do
 			if w._hb_ep_wave and w.difficulty_range.min == 15 then
 				has_ep_15 = has_ep_15 + 1
+				local ev1 = w.events and w.events[1]
+				check(type(w.duration) == "number" and w.duration > 0 and type(ev1) == "table"
+					and type(ev1.distance) == "number" and type(ev1.delay) == "number",
+					"6I: custom ep wave has numeric duration/distance/delay")
 				local g = EnemyGroupSettings[w.events[1].groups[1].group]
 				check(type(g) == "table" and #g.units >= 1, "6I: custom wave group registered in EnemyGroupSettings")
 			elseif not w._hb_ep_wave and w.difficulty_range.min == 14 and w.difficulty_range.max == 14 then
@@ -1568,6 +1592,158 @@ do
 		local ep_left = 0
 		for k in pairs(EnemyGroupSettings) do if tostring(k):sub(1, 10) == "__hb_ep_g_" then ep_left = ep_left + 1 end end
 		check(ep_left == 0, "6I: zero __hb_ep_g_* leftovers after clearing hb_epacks")
+	end
+
+	-- 6J) HellBox 自由选图（is_training=true, planet_name="Autohost"）下，N12~N15 巡逻增强与上限抬升照常生效；真新兵训练营跳过
+	do
+		_cmod_params.better_enemy_balance = true
+		WorldManager:update(1 / 60)
+		local pm_ah = setmetatable({}, { __index = PatrolManager })
+		_cur_game_state.is_training = true
+		_cur_game_state.planet_name = "Autohost"
+		_cur_game_state.patrol_manager = pm_ah
+		_cur_game_state.encounter_manager = { selected_waves = {}, active_events = {} }
+		_cur_game_state.generated_level = { seed = 15, enemy = "cyborgs", mission_type_name = "mission" }
+		pm_ah:init_host(15, "cyborgs")
+		check(pm_ah.max_num_patrol_units == 8 + 9,
+			"6J: Autohost N15 cyborgs lifts patrol_cap (+9), got " .. tostring(pm_ah.max_num_patrol_units))
+		local layer_ah = C.build_spawn_layer(_cur_game_state)
+		check(layer_ah.cap == 40, "6J: Autohost N15 lifts global spawn_layer.cap to 40, got " .. tostring(layer_ah.cap))
+		seen_spawn_units = nil
+		local pat_ah = { patrol_settings = { group_info = "cyborg_soldiers_shield_x4" } }
+		check(pm_ah:spawn_patrol(pat_ah) == true and pat_ah._hb_eb_enhanced == true,
+			"6J: Autohost N15 spawns enhanced patrol")
+
+		-- 真新兵训练营不生效
+		_cur_game_state.generated_level = { seed = 15, enemy = "tutorial_droids", mission_type_name = "tutorial" }
+		local pm_tut = setmetatable({}, { __index = PatrolManager })
+		_cur_game_state.patrol_manager = pm_tut
+		pm_tut:init_host(15, "cyborgs")
+		check(pm_tut.max_num_patrol_units == 8, "6J: real tutorial keeps vanilla patrol_cap=8")
+
+		_cur_game_state.is_training = false
+		_cur_game_state.planet_name = nil
+		_cur_game_state.generated_level = { seed = 15, mission_type_name = "mission" }
+		_cur_game_state.patrol_manager = pm_y
+	end
+
+	-- 6K) 生化人专项 + 概率分级与同屏安全帽（防10秒连刷多盾哥/多首领/3坦克同屏）
+	do
+		_cmod_params.better_enemy_balance = true
+		WorldManager:update(1 / 60)
+		local spec_c = BG.PATROL_ELITE_SPEC.cyborgs
+		local pool_c = {}
+		for _, p in ipairs(spec_c.pool) do pool_c[p] = true end
+		for _, diff in ipairs({ 12, 13, 14, 15 }) do
+			BG.clear_match_state()
+			local pm_c = setmetatable({}, { __index = PatrolManager })
+			_cur_game_state.patrol_manager = pm_c
+			_cur_game_state.encounter_manager = { selected_waves = {}, active_events = {} }
+			_cur_game_state.generated_level = { seed = diff, enemy = "cyborgs", mission_type_name = "mission" }
+			pm_c:init_host(diff, "cyborgs")
+
+			local min_escort = (diff >= 14) and 1 or 0
+			local max_escort = 2
+			local min_esc_sc = (diff >= 14) and 2 or 1
+			for _ = 1, 10 do
+				seen_spawn_units = nil
+				seen_max_spawned = nil
+				local ps_ifv = { group_info = "cyborg_ifv_scoutgroup", max_spawned = 1 }
+				local pat_ifv = { patrol_settings = ps_ifv }
+				check(pm_c:spawn_patrol(pat_ifv) == true and pat_ifv._hb_eb_enhanced == true and pat_ifv._hb_eb_has_heavy == true,
+					"6K N" .. diff .. ": cyborg_ifv_scoutgroup spawns with cohesion + heavy flag")
+				check(seen_max_spawned == 1 and ps_ifv.max_spawned == 1,
+					"6K N" .. diff .. ": cyborg_ifv_scoutgroup strictly keeps vanilla max_spawned=1 (no multi-tank stack)")
+				local escort_n = 0
+				check(seen_spawn_units[1].unit_path == "characters/cyborg_ifv/cyborg_ifv" and seen_spawn_units[1].amount == 1,
+					"6K N" .. diff .. ": keeps 1 cyborg_ifv")
+				for k = 2, #seen_spawn_units do
+					local u = seen_spawn_units[k]
+					local usc = BG.PATROL_UNIT_SCORE[u.unit_path] or 0
+					check(pool_c[u.unit_path] == true and usc >= min_esc_sc and usc <= 3,
+						string.format("6K N%d: IFV escort %s score=%d in [%d, 3]", diff, tostring(u.unit_path), usc, min_esc_sc))
+					escort_n = escort_n + (u.amount or 0)
+				end
+				check(escort_n >= min_escort and escort_n <= max_escort,
+					string.format("6K N%d: IFV escort count=%d in [%d, %d]", diff, escort_n, min_escort, max_escort))
+			end
+		end
+
+		-- 原版 6 猎犬巡逻同样整队替换为标准 N15 合成小队（5~7 只、1~2 警报员、13~21 威胁分），且不修改原 EnemyGroupSettings.cyborg_dog_x6
+		BG.clear_match_state()
+		local pm_dog = setmetatable({}, { __index = PatrolManager })
+		_cur_game_state.patrol_manager = pm_dog
+		_cur_game_state.generated_level = { seed = 15, enemy = "cyborgs", mission_type_name = "mission" }
+		pm_dog:init_host(15, "cyborgs")
+		seen_spawn_units = nil
+		local pat_dog = { patrol_settings = { group_info = "cyborg_dog_x6", max_spawned = 1 } }
+		check(pm_dog:spawn_patrol(pat_dog) == true, "6K N15: cyborg_dog_x6 spawns as replaced tactical squad")
+		check(EnemyGroupSettings.cyborg_dog_x6.units[1].amount == 6,
+			"6K N15: original EnemyGroupSettings.cyborg_dog_x6 remains 6")
+		local dog_total, dog_alarmers, dog_score = 0, 0, 0
+		local alarmer_c = {}
+		for _, p in ipairs(spec_c.alarmers) do alarmer_c[p] = true end
+		for _, u in ipairs(seen_spawn_units) do
+			dog_total = dog_total + (u.amount or 0)
+			dog_score = dog_score + (BG.PATROL_UNIT_SCORE[u.unit_path] or 2) * (u.amount or 0)
+			if alarmer_c[u.unit_path] then dog_alarmers = dog_alarmers + (u.amount or 0) end
+		end
+		check(dog_total >= 5 and dog_total <= 7 and dog_alarmers >= 1 and dog_alarmers <= 2 and dog_score >= 13 and dog_score <= 21,
+			string.format("6K N15: cyborg_dog_x6 replaced with budgeted squad, got total=%d alarmers=%d score=%d", dog_total, dog_alarmers, dog_score))
+
+		-- 单人连续缓存 30 支巡逻队（模拟原版 state.players 预分配 4 个空槽，但 get_active_players 仅 1 人）：同屏安全帽确保盾哥<=1、首领<=1、绝不抽出额外坦克
+		BG.clear_match_state()
+		_cur_game_state.players = { { joined = true }, {}, {}, {} }
+		_cur_game_state.get_active_players = function() return { { slot = 1 } } end
+		local solo_leaders, solo_heavies, solo_ifvs = 0, 0, 0
+		for _ = 1, 30 do
+			seen_spawn_units = nil
+			local pat_s = { patrol_settings = { group_info = "cyborg_soldiers_shield_x4" } }
+			pm_dog:spawn_patrol(pat_s)
+			for k = 2, #seen_spawn_units do
+				local p = seen_spawn_units[k].unit_path
+				if p == spec_c.leader then solo_leaders = solo_leaders + 1 end
+				if p == spec_c.heavy then solo_heavies = solo_heavies + 1 end
+				if p == "characters/cyborg_ifv/cyborg_ifv" then solo_ifvs = solo_ifvs + 1 end
+			end
+		end
+		check(solo_leaders == 1 and solo_heavies == 1 and solo_ifvs == 0,
+			string.format("6K N15 solo burst cap (4-slot state.players): leaders=%d(want 1) heavies=%d(want 1) extra_ifv=%d(want 0)", solo_leaders, solo_heavies, solo_ifvs))
+
+		-- 多人(>=2人)连续缓存 40 支巡逻队：同屏安全帽放宽至最多 2 盾哥 / 2 首领；前队脱屏(spawned=false)后名额立刻释放
+		BG.clear_match_state()
+		_cur_game_state.players = { { joined = true }, { joined = true }, {}, {} }
+		_cur_game_state.get_active_players = function() return { { slot = 1 }, { slot = 2 } } end
+		local mp_leaders, mp_heavies = 0, 0
+		local mp_pats = {}
+		for _ = 1, 40 do
+			seen_spawn_units = nil
+			local pat_s = { patrol_settings = { group_info = "cyborg_soldiers_shield_x4" } }
+			pm_dog:spawn_patrol(pat_s)
+			mp_pats[#mp_pats + 1] = pat_s
+			for k = 2, #seen_spawn_units do
+				local p = seen_spawn_units[k].unit_path
+				if p == spec_c.leader then mp_leaders = mp_leaders + 1 end
+				if p == spec_c.heavy then mp_heavies = mp_heavies + 1 end
+			end
+		end
+		check(mp_leaders == 2 and mp_heavies == 2,
+			string.format("6K N15 coop burst cap: leaders=%d(want 2) heavies=%d(want 2)", mp_leaders, mp_heavies))
+		for _, pt in ipairs(mp_pats) do pt.spawned = false end
+		local resp_l = 0
+		for _ = 1, 30 do
+			seen_spawn_units = nil
+			local pat_s = { patrol_settings = { group_info = "cyborg_soldiers_shield_x4" } }
+			pm_dog:spawn_patrol(pat_s)
+			for k = 2, #seen_spawn_units do
+				if seen_spawn_units[k].unit_path == spec_c.leader then resp_l = resp_l + 1 end
+			end
+		end
+		check(resp_l == 2, "6K N15: despawned patrols release special cap immediately, got " .. tostring(resp_l))
+
+		_cur_game_state.players = nil
+		_cur_game_state.get_active_players = nil
+		_cur_game_state.patrol_manager = pm_y
 	end
 
 	_cmod_params.better_enemy_balance = false

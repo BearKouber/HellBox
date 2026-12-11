@@ -53,6 +53,7 @@ class MusicPage(Page):
         cfg = self.ctrl.get_config()
         self._syncing = False
         self._rendered_sig = {"solo": None, "car": None}
+        self._last_shown_err = ""
 
         # ---------------- 卡片 1：音乐总控 & 实时状态 ----------------
         ctrl_card = ui.Card(self.view, "MUSIC", "音乐总控", fill=ui.MINT)
@@ -389,6 +390,7 @@ class MusicPage(Page):
         self._refresh_live()
 
     def _preview_track(self, ch, path):
+        self._last_shown_err = ""
         st = self.ctrl.get_status()
         if st["mode"] == "preview" and music_engine._norm(st["track_path"]) == music_engine._norm(path):
             self.ctrl.stop_playback()
@@ -540,10 +542,15 @@ class MusicPage(Page):
         cfg = self.ctrl.get_config()
 
         mode = st["mode"]
-        if st["last_error"]:
+        err_msg = st["last_error"] or ""
+        if err_msg:
             self.status_sq.set_color(ui.SALMON)
-            self.status_lab.config(text=T("播放异常：{0}", st["last_error"]), fg=ui.BAD)
+            self.status_lab.config(text=T("播放异常：{0}", err_msg), fg=ui.BAD)
+            if err_msg != self._last_shown_err:
+                self._last_shown_err = err_msg
+                self.app.say(err_msg, "err")
         elif mode == "preview":
+            self._last_shown_err = ""
             self.status_sq.set_color(ui.SKY)
             self.status_lab.config(text=T("试听中：{0}", st["track_name"]), fg=ui.INK)
         elif mode == "solo":

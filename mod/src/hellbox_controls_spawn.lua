@@ -382,10 +382,18 @@ do
 			return layer
 		end
 		if state.is_training == true then
-			-- 仅在 HellBox 选图（非真训练营）且启用三族混编巡逻时，放行三族巡逻同屏上限自动抬升
-			local cb = C._spawn_layer_contribs["hb_mix_patrol_cap"]
-			if type(cb) == "function" and C._mix_mission_type and C._mix_mission_type(state) ~= nil then
-				pcall(cb, layer, state)
+			-- 在 HellBox 选图（非真训练营）中，放行三族混编与「更好的怪物平衡 / N12～N15 快捷配怪」同屏上限自动抬升
+			local gl = state.generated_level
+			local not_tut = type(gl) == "table" and gl.mission_type_name ~= "tutorial" and gl.enemy ~= "tutorial_droids"
+			if not_tut then
+				local cb_mix = C._spawn_layer_contribs["hb_mix_patrol_cap"]
+				if type(cb_mix) == "function" and C._mix_mission_type and C._mix_mission_type(state) ~= nil then
+					pcall(cb_mix, layer, state)
+				end
+				local cb_eb = C._spawn_layer_contribs["better_enemy_balance_cap"]
+				if type(cb_eb) == "function" then
+					pcall(cb_eb, layer, state)
+				end
 			end
 			local cap_t = tonumber(layer.cap)
 			layer.cap = (C.is_finite(cap_t) and cap_t > 16) and math.min(48, math.floor(cap_t)) or 0

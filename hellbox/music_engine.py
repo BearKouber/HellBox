@@ -9,13 +9,24 @@ HellBox 音乐播放引擎：监听游戏写入的 %APPDATA%\\Arrowhead\\Helldiv
 
 import ctypes
 from ctypes import wintypes
+import hashlib
 import json
 import os
 import random
 import shutil
+import subprocess
 import sys
 import threading
 import time
+
+try:
+    from i18n import T, tr
+except ImportError:
+    def tr(s):
+        return s
+
+    def T(template, *args, **kw):
+        return template.format(*args, **kw)
 
 AUDIO_EXTS = (".mp3", ".wav", ".flac", ".m4a", ".aac", ".wma", ".ogg", ".opus")
 AUDIO_FILTER = "音频文件 (*.mp3 *.wav *.flac *.m4a *.aac *.wma *.ogg *.opus);;所有文件 (*.*)"
@@ -26,6 +37,7 @@ APPDATA = os.environ.get("APPDATA") or os.path.expanduser("~")
 HB_DIR = os.path.join(APPDATA, "Arrowhead", "Helldivers", "hellbox")
 STATE_PATH = os.path.join(HB_DIR, "music-state.txt")
 CONFIG_PATH = os.path.join(HB_DIR, "music", "config.json")
+CACHE_DIR = os.path.join(HB_DIR, "music", "cache")
 
 
 def hellbox_root():
@@ -113,23 +125,261 @@ def _is_preferred_solo(path):
     return low.startswith("yu_ai") or low.startswith("yuai") or ("雨爱" in stem)
 
 
+_ASF_MAGIC = b"\x30\x26\xb2\x75\x8e\x66\xcf\x11\xa6\xd9\x00\xaa\x00\x62\xce\x6c"
+
+
+def sniff_audio_ext(path):
+    """通过文件头魔数识别真实音频封装格式，解决下载器保存的假后缀（如 OggS 伪装成 .m4a）。"""
+    if not path or not os.path.isfile(path):
+        return ""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(96)
+    except OSError:
+        return ""
+    if len(head) < 4:
+        return ""
+    if head.startswith(b"OggS"):
+        if b"OpusHead" in head:
+            return ".opus"
+        return ".ogg"
+    if head.startswith(b"fLaC"):
+        return ".flac"
+    if len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WAVE":
+        return ".wav"
+    if len(head) >= 8 and head[4:8] == b"ftyp":
+        return ".m4a"
+    if len(head) >= 16 and head[:16] == _ASF_MAGIC:
+        return ".wma"
+    if head.startswith(b"ID3"):
+        return ".mp3"
+    # 跳过前导空字节后检查 MPEG / ADTS 同步帧头
+    i = 0
+    n = len(head)
+    while i < n and head[i] == 0:
+        i += 1
+    if i + 2 <= n and head[i] == 0xFF and (head[i + 1] & 0xE0) == 0xE0:
+        if (head[i + 1] & 0x06) == 0x00:
+            return ".aac"
+        return ".mp3"
+    return ""
+
+
+def _find_ffmpeg():
+    """查找本机已安装的 ffmpeg（不捆绑体积，仅在需要兼容转码时按需调用）。"""
+    hit = shutil.which("ffmpeg")
+    if hit and os.path.isfile(hit):
+        return hit
+    if sys.platform == "win32":
+        local_app = os.environ.get("LOCALAPPDATA") or ""
+        user_prof = os.environ.get("USERPROFILE") or ""
+        cands = [
+            os.path.join(local_app, "Microsoft", "WinGet", "Links", "ffmpeg.exe"),
+            os.path.join(user_prof, "scoop", "shims", "ffmpeg.exe"),
+            r"C:\ProgramData\chocolatey\bin\ffmpeg.exe",
+            r"C:\ffmpeg\bin\ffmpeg.exe",
+        ]
+        for p in cands:
+            if p and os.path.isfile(p):
+                return p
+    return ""
+
+
+def _transcode_to_m4a(src, dst):
+    """使用本机 ffmpeg 静默将非原生音频（如 Ogg/Opus 或假后缀文件）转为标准 AAC .m4a。"""
+    ff = _find_ffmpeg()
+    if not ff:
+        return False
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    tmp = f"{dst}.{os.getpid()}.{threading.get_ident()}.tmp.m4a"
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
+    try:
+        res = subprocess.run(
+            [
+                ff, "-y", "-v", "error", "-i", src,
+                "-vn", "-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart",
+                tmp,
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=90,
+            creationflags=flags,
+        )
+        if res.returncode == 0 and os.path.isfile(tmp) and os.path.getsize(tmp) > 0:
+            os.replace(tmp, dst)
+            return True
+    except (OSError, subprocess.SubprocessError):
+        pass
+    try:
+        if os.path.isfile(tmp):
+            os.remove(tmp)
+    except OSError:
+        pass
+    return False
+
+
+def _cache_key(path):
+    try:
+        st = os.stat(path)
+        sig = f"{_norm(path)}|{st.st_size}|{int(st.st_mtime_ns)}"
+    except OSError:
+        sig = _norm(path)
+    return hashlib.sha1(sig.encode("utf-8", errors="ignore")).hexdigest()[:16]
+
+
+def _ensure_ext_alias(path, real_ext):
+    """为假后缀文件创建带真实扩展名的缓存别名（同盘优先硬链接零拷贝），供 Windows 按后缀选解码器。"""
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    alias = os.path.join(CACHE_DIR, _cache_key(path) + real_ext)
+    if os.path.isfile(alias):
+        return alias
+    try:
+        os.link(path, alias)
+        return alias
+    except OSError:
+        pass
+    tmp = f"{alias}.{os.getpid()}.{threading.get_ident()}.tmp"
+    try:
+        shutil.copy2(path, tmp)
+        os.replace(tmp, alias)
+        return alias
+    except OSError:
+        try:
+            if os.path.isfile(tmp):
+                os.remove(tmp)
+        except OSError:
+            pass
+        return ""
+
+
+def _ensure_transcoded_cache(path):
+    """播放兜底：若本机有 ffmpeg，将无法原生解码的音频转成标准 .m4a 缓存，只转一次后续秒播。"""
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    cached = os.path.join(CACHE_DIR, _cache_key(path) + ".m4a")
+    if os.path.isfile(cached) and os.path.getsize(cached) > 0:
+        return cached
+    if _transcode_to_m4a(path, cached):
+        return cached
+    return ""
+
+
+def _probe_mfplay_supported(path):
+    """快速探测当前 Windows 原生 MFPlay 是否支持直接打开该音频文件。"""
+    if sys.platform != "win32":
+        return True
+    res = [False]
+
+    def _check():
+        com_ok = False
+        try:
+            ctypes.windll.ole32.CoInitializeEx(None, 2)
+            com_ok = True
+        except Exception:
+            pass
+        ptr = ctypes.c_void_p()
+        try:
+            mfplay = ctypes.windll.mfplay
+            create = mfplay.MFPCreateMediaPlayer
+            create.argtypes = [
+                wintypes.LPCWSTR, wintypes.BOOL, wintypes.DWORD,
+                ctypes.c_void_p, wintypes.HWND, ctypes.POINTER(ctypes.c_void_p),
+            ]
+            create.restype = ctypes.c_long
+            hr = create(path, False, 1, None, None, ctypes.byref(ptr))
+            if hr >= 0 and ptr.value:
+                res[0] = True
+                vtbl = ctypes.cast(ptr, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+                try:
+                    ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p)(vtbl[38])(ptr)
+                except Exception:
+                    pass
+                try:
+                    ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(vtbl[2])(ptr)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        finally:
+            if com_ok:
+                try:
+                    ctypes.windll.ole32.CoUninitialize()
+                except Exception:
+                    pass
+
+    t = threading.Thread(target=_check, daemon=True)
+    t.start()
+    t.join(timeout=3.0)
+    return res[0]
+
+
+def _friendly_decode_error(path, real_ext, raw_err):
+    orig_ext = os.path.splitext(path)[1].lower()
+    raw_s = str(raw_err or "")
+    real_lbl = (real_ext or orig_ext).lstrip(".").upper() or "AUDIO"
+    orig_lbl = orig_ext.lstrip(".").upper() or "AUDIO"
+    if real_ext and orig_ext and real_ext != orig_ext:
+        if real_ext in (".ogg", ".opus"):
+            return T(
+                "文件实际为 {0} 编码（后缀误标为 .{1}），当前 Windows 缺少 {0} 解码器，请转为 MP3/M4A/WAV 或安装微软商店「Web 媒体扩展」",
+                real_lbl,
+                orig_ext.lstrip("."),
+            )
+        return T(
+            "文件实际为 {0} 编码（后缀误标为 .{1}），当前系统无法直接解码，请转为 MP3/M4A/WAV",
+            real_lbl,
+            orig_ext.lstrip("."),
+        )
+    if (real_ext or orig_ext) in (".ogg", ".opus") or "c00d36c4" in raw_s.lower():
+        return T(
+            "当前 Windows 缺少 {0} 解码器，请安装微软商店「Web 媒体扩展」或将音频转为 MP3/M4A/WAV",
+            real_lbl,
+        )
+    return raw_s or tr("当前系统不支持该音频格式")
+
+
 def _unique_copy(src, dst_dir):
     os.makedirs(dst_dir, exist_ok=True)
     base = os.path.basename(src)
-    stem, ext = os.path.splitext(base)
-    ext = ext.lower()
-    if _norm(os.path.dirname(src)) == _norm(dst_dir):
+    stem, orig_ext = os.path.splitext(base)
+    orig_ext = orig_ext.lower()
+    real_ext = sniff_audio_ext(src)
+    ext = real_ext if real_ext in AUDIO_EXTS else orig_ext
+
+    # 若已在目标目录且后缀与真实编码一致，直接复用
+    if _norm(os.path.dirname(src)) == _norm(dst_dir) and ext == orig_ext:
         return os.path.abspath(src)
+
+    # 若系统原生无法打开（典型如无 Web Media Extensions 的 OGG/OPUS），有本机 ffmpeg 时导入即自动转为标准 .m4a
+    needs_transcode = False
+    if ext in (".ogg", ".opus"):
+        probe_target = src if ext == orig_ext else (_ensure_ext_alias(src, ext) or src)
+        if not _probe_mfplay_supported(probe_target) and _find_ffmpeg():
+            needs_transcode = True
+            ext = ".m4a"
+
     dst = os.path.join(dst_dir, stem + ext)
     idx = 2
     while os.path.exists(dst):
-        try:
-            if os.path.getsize(dst) == os.path.getsize(src):
-                return os.path.abspath(dst)
-        except OSError:
-            pass
+        if not needs_transcode:
+            try:
+                if os.path.getsize(dst) == os.path.getsize(src):
+                    return os.path.abspath(dst)
+            except OSError:
+                pass
         dst = os.path.join(dst_dir, f"{stem}_{idx}{ext}")
         idx += 1
+
+    if needs_transcode:
+        if _transcode_to_m4a(src, dst):
+            return os.path.abspath(dst)
+        # 转码异常时退回按真实后缀直接拷贝
+        ext = real_ext if real_ext in AUDIO_EXTS else orig_ext
+        dst = os.path.join(dst_dir, stem + ext)
+        idx = 2
+        while os.path.exists(dst):
+            dst = os.path.join(dst_dir, f"{stem}_{idx}{ext}")
+            idx += 1
+
     shutil.copy2(src, dst)
     return os.path.abspath(dst)
 
@@ -373,11 +623,24 @@ class _MCIPlayer:
         err = self._winmm.mciSendStringW(cmd, buf, 512, 0)
         return err, buf.value
 
+    @staticmethod
+    def _short_path(path):
+        """MCI 对超长路径/特殊符号敏感，优先转 8.3 短路径避免 error 310。"""
+        try:
+            buf = ctypes.create_unicode_buffer(1024)
+            n = ctypes.windll.kernel32.GetShortPathNameW(path, buf, len(buf))
+            if 0 < n < len(buf):
+                return buf.value
+        except Exception:
+            pass
+        return path
+
     def open_and_play(self, path, volume):
         self.close()
-        err, _ = self._send(f'open "{path}" type mpegvideo alias {self.ALIAS}')
+        mci_path = self._short_path(path)
+        err, _ = self._send(f'open "{mci_path}" type mpegvideo alias {self.ALIAS}')
         if err:
-            err, _ = self._send(f'open "{path}" alias {self.ALIAS}')
+            err, _ = self._send(f'open "{mci_path}" alias {self.ALIAS}')
         if err:
             ebuf = ctypes.create_unicode_buffer(512)
             self._winmm.mciGetErrorStringW(err, ebuf, 512)
@@ -441,24 +704,52 @@ class _DualAudioBackend:
             except Exception:
                 self._mci = None
 
-    def open_and_play(self, path, volume):
-        self.close()
-        if not is_audio_file(path):
-            raise FileNotFoundError(path)
+    def _try_backends(self, target_path, volume):
         last_err = None
         for backend in (self._mf, self._mci):
             if backend is None:
                 continue
             try:
-                backend.open_and_play(path, volume)
+                backend.open_and_play(target_path, volume)
                 self._active = backend
-                self._path = path
-                return
+                return True, None
             except Exception as e:
                 last_err = e
-        if last_err is not None:
-            raise last_err
-        raise OSError("当前系统不支持音频播放")
+        return False, last_err
+
+    def open_and_play(self, path, volume):
+        self.close()
+        if not is_audio_file(path):
+            raise FileNotFoundError(path)
+        orig_ext = os.path.splitext(path)[1].lower()
+        real_ext = sniff_audio_ext(path)
+
+        # 1) 若文件头魔数与后缀不一致（假后缀，如 OggS/FLAC/MP3 误标为 .m4a），优先用真实后缀别名零拷贝打开
+        candidates = []
+        if real_ext and real_ext in AUDIO_EXTS and real_ext != orig_ext:
+            alias = _ensure_ext_alias(path, real_ext)
+            if alias:
+                candidates.append(alias)
+        candidates.append(path)
+
+        last_err = None
+        for cand in candidates:
+            ok, err = self._try_backends(cand, volume)
+            if ok:
+                self._path = path
+                return
+            last_err = err
+
+        # 2) 原生解码均失败（如 Windows 缺 Ogg/Opus 解码器）：若本机有 ffmpeg，自动转码为标准 .m4a 缓存后秒播
+        cached = _ensure_transcoded_cache(path)
+        if cached:
+            ok, err = self._try_backends(cached, volume)
+            if ok:
+                self._path = path
+                return
+            last_err = err
+
+        raise OSError(_friendly_decode_error(path, real_ext, last_err))
 
     def set_volume(self, volume):
         if self._active is not None:
@@ -1218,7 +1509,7 @@ class MusicController:
         com_inited = False
         if sys.platform == "win32":
             try:
-                ctypes.windll.ole32.CoInitializeEx(None, 0)  # COINIT_MULTITHREADED
+                ctypes.windll.ole32.CoInitializeEx(None, 2)  # COINIT_APARTMENTTHREADED（MFPlay 官方推荐）
                 com_inited = True
             except Exception:
                 pass

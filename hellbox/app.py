@@ -34,7 +34,7 @@ import music_engine  # noqa: E402
 import netrec_index  # noqa: E402
 import ui  # noqa: E402
 
-VERSION = "V1.20.9"  # 2026-12-11 V1.20.9：紧急修复 V1.20.8 改定参少传参数导致的进游戏按地图闪退（Hud.draw_map 补齐 6 参），同步补齐 EnemyUtility.walk_towards_target_and_melee（6 参）与 CharacterStateDodge.on_enter（5 参）两处同源丢参隐患。
+VERSION = "V1.20.10"  # 2026-12-11 V1.20.10：修复更好的怪物平衡与工坊配怪拉警报闪退（补齐 distance/delay/duration）、修复自由选图巡逻增强不生效、重构 N12~N15 威胁分预算制整队替换巡逻（随机人数+必带1~2警报员+概率头目/重型+单人1/多人2安全帽+生化坦克轻护卫），并新增音乐引擎真实编码嗅探与 ffmpeg 自动缓存转码。
 VERSION_NOTE = ""
 POLL_MS = 2000
 GC_INTERVAL_MS = 30000

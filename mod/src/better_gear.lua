@@ -3373,15 +3373,18 @@ do
 		ec._hb_bg_ninja = true
 	end
 
-	-- 14) 「更好的怪物平衡」全三族 N12～N15 精锐巡逻队增强（固定头目 + N15重甲 + 重甲以下全兵种等概率随机池）+ 同刷协同 + 防卡重甲：
-	--     - 梯次编组（并行附加在原巡逻队基础上，不覆盖原巡逻内容；随机池自动排除原巡逻已有兵种不重复）：
-	--         N12: 1 头目 + 1 随机非重型（+2）
-	--         N13: 1 头目 + 2 随机非重型（+3）
-	--         N14: 1 头目 + 4 随机非重型（+5）
-	--         N15: 1 头目 + 1 重甲 + 4 随机非重型（+6）
-	--         • 虫族：头目=虫族指挥官 / N15重甲=巨兽 / 随机池=除指挥官、坦克虫、巨兽外全部 7 种（侦查虫/先驱虫/追踪虫/黑暗影者/武斗虫/精英部队/刺钉虫，等概率）
-	--         • 生化人：头目=巨型者 / N15重甲=首领 / 随机池=除巨型者、首领、步兵战车外全部 9 种（初始者/畸形人/生化兵/榴弹班长/加农复合人/带盾军团/猎犬/狂暴者/屠夫，等概率）
-	--         • 光能者：头目=幻光大师 / N15重甲=光能决策者 / 随机池=决策者与幻光大师以下全部 9 种（观测者/看守者/黑曜石/学徒/三脚电械/精英步行者/光猎者/护盾光猎/光弃者，等概率）
+	-- 14) 「更好的怪物平衡」全三族 N12～N15 威胁分预算制整队替换巡逻（随机人数 + 必带随机警报员 + 概率头目/重型 + 战力预算池）+ 同刷协同 + 防卡重甲：
+	--     - 整队编组（人数区间随机 + 最低/最高威胁分预算窗口，既防全抽低级炮灰没压力，又防叠出过分超标肉盾队）：
+	--         N12: 3~5 只 | 预算  7~12 分（中型头目 25% / 重型  0%）
+	--         N13: 4~6 只 | 预算  9~15 分（中型头目 35% / 重型  0%）
+	--         N14: 4~6 只 | 预算 10~18 分（中型头目 45% / 重型 15%）
+	--         N15: 5~7 只 | 预算 13~21 分（中型头目 50% / 重型 25%）
+	--         • 单位威胁分：炮灰/轻侦 1 分 · 常规战力 2 分 · 精锐中坚 3 分 · 刺钉/屠夫 4 分 · 中型头目 5 分 · 重型核 7 分；
+	--         • 同屏安全帽（含排队缓存与在场存活单位）：巡逻中型头目与巡逻重型各自单人最多 1 只、多人(≥2人)最多 2 只，杜绝 10 秒内连刷多队扎堆；
+	--         • 虫族：警报员(1~2只)=侦查虫/先驱虫/黑暗影者；头目=虫族指挥官(5)；重型=巨兽(7)；实战随从池=追踪虫(1)/武斗虫(2)/精英部队(3)/刺钉虫(4)
+	--         • 生化人：警报员(1~2只)=榴弹班长(2)/带盾军团(3)；头目=巨型者(5)；重型=首领(7)；实战随从池=初始者(1)/畸形人(2)/生化兵(2)/复合人(2)/猎犬(2)/狂暴者(2)/屠夫(4)
+	--                   - 步兵战车专属巡逻（cyborg_ifv_scoutgroup）严格保持原版 max_spawned=1，坦克(7)配随机护卫（N12~13 0~2 只 / N14~15 1~2 只中坚步兵）；
+	--         • 光能者：警报员(1~2只)=看守者(2)/黑曜石(2)；头目=幻光大师(5)；重型=光能决策者(7)；实战随从池=学徒(2)/三脚电械(2)/光猎者(2)/精英步行者(3)/护盾光猎(3)/光弃者(3)
 	--     - 编组同刷协同 & 相互掩护（解决单怪/快侦察与新增精锐脱节、巨型者原地罚站等问题）：
 	--         1) 反转 SpawnManager.get_spawn_points 射线队列并收紧采样半径至 1.0~1.15m，让整支巡逻队优先从中心与内环同点刷出；
 	--         2) 增强巡逻由房主本地持有 AI（不迁移到未装 Mod 客机），保证联机全员看到一致的紧密巡逻与掩护阵型；
@@ -3393,42 +3396,93 @@ do
 	--            使警报与重甲恒定享有 15～18 个净空位（高于原版 7～10），且不覆盖 K19/数据页更高上限；
 	--         2) 在 PatrolManager.spawn_patrol 内临时替换 EnemyGroupSettings[info]（零污染警报波次），
 	--            且当 EncounterManager 存在活跃/排队警报波次且场上敌军已逼近上限（>= cap - 10）时主动让路跳过巡逻刷新。
+	local PATROL_UNIT_SCORE = {
+		-- 虫族
+		["characters/bug_scout/bug_scout"] = 1,
+		["characters/bug_scout_jumping/bug_scout_jumping"] = 1,
+		["characters/bug_stalker/bug_stalker"] = 1,
+		["characters/bug_hls/bug_hls"] = 2,
+		["characters/bug_warrior/bug_warrior"] = 2,
+		["characters/bug_warrior/bug_warrior_elite"] = 3,
+		["characters/bug_impaler/bug_impaler"] = 4,
+		["characters/bug_warrior/bug_warrior_commander"] = 5,
+		["characters/bug_tank/bug_tank_heavy"] = 7,
+		-- 生化人
+		["characters/cyborg_initiate/cyborg_initiate"] = 1,
+		["characters/cyborg_initiate/cyborg_initiate_elite"] = 2,
+		["characters/cyborg_soldier/cyborg_soldier"] = 2,
+		["characters/cyborg_soldier_grenadelauncher/cyborg_soldier_grenadelauncher"] = 2,
+		["characters/cyborg_soldier_cannon/cyborg_soldier_cannon"] = 2,
+		["characters/cyborg_dog/cyborg_dog_01"] = 2,
+		["characters/cyborg_berserker/cyborg_berserker"] = 2,
+		["characters/cyborg_soldier_shield/cyborg_soldier_shield"] = 3,
+		["characters/cyborg_berserker/cyborg_berserker_elite"] = 4,
+		["characters/cyborg_hulk/cyborg_hulk"] = 5,
+		["characters/cyborg_hulk_assassinate/cyborg_hulk_assassinate"] = 7,
+		["characters/cyborg_ifv/cyborg_ifv"] = 7,
+		-- 光能者
+		["characters/illuminate_observer/illuminate_observer"] = 1,
+		["characters/illuminate_observer/illuminate_observer_elite"] = 2,
+		["characters/illuminate_observer/illuminate_observer_obsidian"] = 2,
+		["characters/illuminate_apprentice/illuminate_apprentice"] = 2,
+		["characters/illuminate_tripod/illuminate_tripod"] = 2,
+		["characters/illuminate_hunter/illuminate_hunter"] = 2,
+		["characters/illuminate_tripod/illuminate_tripod_elite"] = 3,
+		["characters/illuminate_hunter/illuminate_hunter_elite"] = 3,
+		["characters/illuminate_trickster/illuminate_trickster"] = 3,
+		["characters/illuminate_illusionist/illuminate_illusionist"] = 5,
+		["characters/illuminate_illusionist_assassinate/illuminate_illusionist_assassinate"] = 7,
+	}
+
+	BG.PATROL_UNIT_SCORE = PATROL_UNIT_SCORE
+
 	local PATROL_ELITE_SPEC = {
 		bugs = {
+			alarmer_min = 1,
+			alarmer_max = 2,
+			alarmers = {
+				"characters/bug_scout/bug_scout",
+				"characters/bug_scout_jumping/bug_scout_jumping",
+				"characters/bug_hls/bug_hls",
+			},
 			leader = "characters/bug_warrior/bug_warrior_commander",
 			heavy = "characters/bug_tank/bug_tank_heavy",
 			pool = {
-				"characters/bug_scout/bug_scout",
-				"characters/bug_scout_jumping/bug_scout_jumping",
 				"characters/bug_stalker/bug_stalker",
-				"characters/bug_hls/bug_hls",
 				"characters/bug_warrior/bug_warrior",
 				"characters/bug_warrior/bug_warrior_elite",
 				"characters/bug_impaler/bug_impaler",
 			},
 		},
 		cyborgs = {
+			alarmer_min = 1,
+			alarmer_max = 2,
+			alarmers = {
+				"characters/cyborg_soldier_grenadelauncher/cyborg_soldier_grenadelauncher",
+				"characters/cyborg_soldier_shield/cyborg_soldier_shield",
+			},
 			leader = "characters/cyborg_hulk/cyborg_hulk",
 			heavy = "characters/cyborg_hulk_assassinate/cyborg_hulk_assassinate",
 			pool = {
 				"characters/cyborg_initiate/cyborg_initiate",
 				"characters/cyborg_initiate/cyborg_initiate_elite",
 				"characters/cyborg_soldier/cyborg_soldier",
-				"characters/cyborg_soldier_grenadelauncher/cyborg_soldier_grenadelauncher",
 				"characters/cyborg_soldier_cannon/cyborg_soldier_cannon",
-				"characters/cyborg_soldier_shield/cyborg_soldier_shield",
 				"characters/cyborg_dog/cyborg_dog_01",
 				"characters/cyborg_berserker/cyborg_berserker",
 				"characters/cyborg_berserker/cyborg_berserker_elite",
 			},
 		},
 		illuminates = {
+			alarmer_min = 1,
+			alarmer_max = 2,
+			alarmers = {
+				"characters/illuminate_observer/illuminate_observer_elite",
+				"characters/illuminate_observer/illuminate_observer_obsidian",
+			},
 			leader = "characters/illuminate_illusionist/illuminate_illusionist",
 			heavy = "characters/illuminate_illusionist_assassinate/illuminate_illusionist_assassinate",
 			pool = {
-				"characters/illuminate_observer/illuminate_observer",
-				"characters/illuminate_observer/illuminate_observer_elite",
-				"characters/illuminate_observer/illuminate_observer_obsidian",
 				"characters/illuminate_apprentice/illuminate_apprentice",
 				"characters/illuminate_tripod/illuminate_tripod",
 				"characters/illuminate_tripod/illuminate_tripod_elite",
@@ -3443,6 +3497,7 @@ do
 
 	local eb_patrol_cohorts = {}
 	local eb_unit_cohort = {}
+	local eb_patrol_tracked = {}
 	local _coh_ux = {}
 	local _coh_uy = {}
 	local _coh_st = {}
@@ -3456,19 +3511,159 @@ do
 			return nil
 		end
 
+		-- 返回: min_size, max_size, patrol_bonus, want_cap, leader_prob, heavy_prob, min_score, max_score
 		if d == 12 then
-			return 1, 2, 6, 30, 1, 0
+			return 3, 5, 4, 30, 0.25, 0, 7, 12
 		elseif d == 13 then
-			return 2, 3, 9, 33, 1, 0
+			return 4, 6, 6, 33, 0.35, 0, 9, 15
 		elseif d == 14 then
-			return 4, 5, 12, 38, 1, 0
+			return 4, 6, 7, 36, 0.45, 0.15, 10, 18
 		end
 
-		-- N15+: 1 固定头目 + 1 重甲 + 4 随机非重型（+6）
-		return 4, 6, 15, 42, 1, 1
+		return 5, 7, 9, 40, 0.50, 0.25, 13, 21
 	end
 
 	BG.patrol_tier = enemy_patrol_tier
+
+	local function eb_patrol_now()
+		local app = rawget(_G, "Application")
+
+		return (type(app) == "table" and type(app.time_since_launch) == "function") and app.time_since_launch() or 0
+	end
+
+	local function eb_patrol_special_cap(state)
+		local n = 0
+
+		if type(state) == "table" then
+			if type(state.get_active_players) == "function" then
+				local ok_ap, act = pcall(state.get_active_players, state)
+
+				if ok_ap and type(act) == "table" then
+					n = #act
+				end
+			elseif type(state.players) == "table" then
+				for _, p in pairs(state.players) do
+					if type(p) == "table" and (p.player_go ~= nil or p.joined == true or p._test_active == true) then
+						n = n + 1
+					end
+				end
+			end
+		end
+
+		return (n >= 2) and 2 or 1
+	end
+
+	local function eb_unit_matches_path(u, m_path, target_path)
+		if type(target_path) ~= "string" then
+			return false
+		end
+
+		if m_path == target_path then
+			return true
+		end
+
+		local ea = rawget(_G, "EntityAux")
+
+		if type(ea) == "table" and type(ea.settings) == "function" then
+			local ok, s = pcall(ea.settings, u, "enemy")
+
+			if ok and type(s) == "table" then
+				local sp = s.unit_path or s.settings_path or s.name
+
+				if sp == target_path then
+					return true
+				end
+			end
+		end
+
+		return false
+	end
+
+	local function eb_count_active_special(kind)
+		local now = eb_patrol_now()
+		local ea = rawget(_G, "EntityAux")
+		local ea_state = type(ea) == "table" and type(ea.state) == "function" and ea.state or nil
+		local count = 0
+
+		for i = #eb_patrol_tracked, 1, -1 do
+			local rec = eb_patrol_tracked[i]
+			local alive = false
+
+			if type(rec) == "table" then
+				if type(rec.patrol) == "table" and rec.patrol.spawned == false then
+					alive = false
+				elseif type(rec.units) == "table" then
+					for j = #rec.units, 1, -1 do
+						local u = rec.units[j]
+						local ok_u = u and Unit and type(Unit.alive) == "function" and Unit.alive(u)
+
+						if ok_u and ea_state then
+							local ok_h, hst = pcall(ea_state, u, "health")
+
+							if ok_h and type(hst) == "table" and hst.is_dead == true then
+								ok_u = false
+							end
+						end
+
+						if ok_u then
+							alive = true
+						else
+							table.remove(rec.units, j)
+						end
+					end
+				else
+					-- 仍在射线排队中（尚未触发 on_group_done）：6 秒内占位防止 10 秒连刷绕过上限
+					alive = (now <= 0) or ((rec.queued_t or 0) <= 0) or ((now - rec.queued_t) <= 6.0)
+				end
+			end
+
+			if alive then
+				if rec.kind == kind then
+					count = count + 1
+				end
+			else
+				table.remove(eb_patrol_tracked, i)
+			end
+		end
+
+		return count
+	end
+
+	local function eb_bind_patrol_special_units(patrol, group)
+		if type(patrol) ~= "table" or type(group) ~= "table" or type(group.members) ~= "table" then
+			return
+		end
+
+		for i = #eb_patrol_tracked, 1, -1 do
+			local rec = eb_patrol_tracked[i]
+
+			if type(rec) == "table" and rec.patrol == patrol and rec.units == nil then
+				local matched = {}
+				local fallback = {}
+
+				for j = 1, #group.members do
+					local m = group.members[j]
+					local u = type(m) == "table" and m.unit
+
+					if u and Unit and type(Unit.alive) == "function" and Unit.alive(u) then
+						fallback[#fallback + 1] = u
+
+						if eb_unit_matches_path(u, m.unit_path, rec.path) then
+							matched[#matched + 1] = u
+						end
+					end
+				end
+
+				if #matched > 0 then
+					rec.units = matched
+				elseif #fallback > 0 then
+					rec.units = fallback
+				else
+					table.remove(eb_patrol_tracked, i)
+				end
+			end
+		end
+	end
 
 	local function can_get_unit_path(path)
 		if type(path) ~= "string" or path == "" then
@@ -3518,23 +3713,9 @@ do
 	end
 
 	local function is_regular_mission_state(state, pm)
-		local C = rawget(_G, "HellBoxControls")
-
-		if type(C) == "table" and type(C.is_regular_mission) == "function" then
-			local ok, yes = pcall(C.is_regular_mission, state)
-
-			if ok and state ~= nil then
-				return yes == true
-			end
-		end
-
 		state = state or game_state()
 
 		if type(state) == "table" then
-			if state.is_training == true then
-				return false
-			end
-
 			if state.provinggrounds_seed and state.provinggrounds_seed ~= 0 then
 				return false
 			end
@@ -3542,6 +3723,11 @@ do
 			local gl = state.generated_level
 
 			if type(gl) == "table" then
+				-- 区分真正的新兵训练营（tutorial / tutorial_droids）与 HellBox 自由选图（Autohost 带 is_training=true 但为正常三族任务）
+				if gl.mission_type_name == "tutorial" or gl.enemy == "tutorial_droids" then
+					return false
+				end
+
 				local ds = rawget(_G, "DifficultySettings")
 
 				if type(ds) == "table" and type(ds.get_mission_type) == "function" and type(gl.seed) == "number" then
@@ -3556,11 +3742,23 @@ do
 					return gl.mission_type_name == "mission"
 				end
 
+				if state.is_training == true and state.planet_name ~= "Autohost" and not PATROL_ELITE_SPEC[gl.enemy] then
+					return false
+				end
+
 				return true
+			end
+
+			if state.is_training == true then
+				return false
 			end
 		end
 
 		if type(pm) == "table" and type(pm.level) == "table" then
+			if pm.level.mission_type_name == "tutorial" or pm.level.enemy == "tutorial_droids" then
+				return false
+			end
+
 			local ds = rawget(_G, "DifficultySettings")
 
 			if type(ds) == "table" and type(ds.get_mission_type) == "function" and type(pm.level.seed) == "number" then
@@ -3723,11 +3921,11 @@ do
 		end
 
 		C.add_spawn_layer_contrib("better_enemy_balance_cap", function(layer, state)
-			if not C.is_regular_mission(state) then
+			local pm = type(state) == "table" and state.patrol_manager or nil
+			if not is_regular_mission_state(state, pm) then
 				return
 			end
 
-			local pm = type(state) == "table" and state.patrol_manager or nil
 			local diff = current_mission_difficulty(state, pm)
 			local race = type(pm) == "table" and pm.mission_enemy or nil
 			local want_cap = nil
@@ -4348,12 +4546,13 @@ do
 					if enemy_active() and PATROL_ELITE_SPEC[enemy_race] and (tonumber(difficulty) or 0) >= 12 then
 						sync_enemy_spawn_layer_now(st)
 
-						local rand_n, _, _, want_cap, leader_n, heavy_n = enemy_patrol_tier(difficulty)
+						local sz_min, sz_max, _, want_cap, leader_p, heavy_p, sc_min, sc_max = enemy_patrol_tier(difficulty)
 
 						log("enemy_balance_patrols: armed N" .. tostring(difficulty) .. " " .. tostring(enemy_race)
-							.. " patrols (+" .. tostring(leader_n or 1) .. " leader"
-							.. ((heavy_n or 0) > 0 and (" +" .. tostring(heavy_n) .. " heavy") or "")
-							.. " +" .. tostring(rand_n) .. " rand, patrol_cap="
+							.. " patrols (" .. tostring(sz_min) .. "~" .. tostring(sz_max) .. " units, score="
+							.. tostring(sc_min) .. "~" .. tostring(sc_max) .. ", leader="
+							.. tostring(math.floor((leader_p or 0) * 100 + 0.5)) .. "%, heavy="
+							.. tostring(math.floor((heavy_p or 0) * 100 + 0.5)) .. "%, patrol_cap="
 							.. tostring(self.max_num_patrol_units) .. ", global_cap>=" .. tostring(want_cap) .. ")")
 					end
 				end)
@@ -4383,6 +4582,7 @@ do
 				local r1, r2 = orig_ogd(self, group, patrol)
 
 				if (enemy_active() or (type(BG._has_custom_patrol) == "function" and BG._has_custom_patrol())) and type(patrol) == "table" and patrol._hb_eb_enhanced == true then
+					eb_bind_patrol_special_units(patrol, group)
 					register_eb_patrol_cohort(patrol, group, type(self) == "table" and self.level or nil)
 				end
 
@@ -4457,6 +4657,8 @@ do
 				local added = false
 				local has_heavy = false
 				local want_cohesion = true
+				local picked_leader_path = nil
+				local picked_heavy_path = nil
 
 				if cp and ct then
 					want_cohesion = (cp.cohesion ~= false)
@@ -4523,42 +4725,207 @@ do
 						end
 					end
 				elseif enemy_active() then
-					local rand_n, _, _, _, leader_n, heavy_n = enemy_patrol_tier(diff)
-					local spec = rand_n ~= nil and PATROL_ELITE_SPEC[race] or nil
+					local sz_min, sz_max, _, _, leader_prob, heavy_prob, min_score, max_score = enemy_patrol_tier(diff)
+					local spec = sz_min ~= nil and PATROL_ELITE_SPEC[race] or nil
 
 					if not spec then
 						return orig_sp(self, patrol, ...)
 					end
 
-					if (leader_n or 1) > 0 and can_get_unit_path(spec.leader) then
-						new_units[#new_units + 1] = { unit_path = spec.leader, amount = leader_n or 1 }
-						added = true
-					end
+					-- 整队替换：清空原巡逻列表，按「随机人数 + 威胁分预算窗口 [min_score, max_score]」构建编组
+					new_units = {}
+					existing_paths = {}
 
-					if (heavy_n or 0) > 0 and can_get_unit_path(spec.heavy) then
-						new_units[#new_units + 1] = { unit_path = spec.heavy, amount = heavy_n }
-						added = true
-						has_heavy = true
-					end
+					local squad_size = math.random(sz_min, sz_max)
+					local cur_score = 0
+					local rand_n = 0
+					local budget_min = min_score
+					local budget_max = max_score
 
-					if rand_n > 0 and type(spec.pool) == "table" then
-						-- 构造排除原巡逻已有兵种的等概率随机候选池
-						local candidates = {}
+					-- 预先筛选可用非重型池及最小/最大分值，供预算约束使用
+					local pool_cands = {}
+					local pool_min_s, pool_max_s = 999, 0
 
+					if type(spec.pool) == "table" then
 						for i = 1, #spec.pool do
 							local p = spec.pool[i]
 
-							if not existing_paths[p] and can_get_unit_path(p) then
-								candidates[#candidates + 1] = p
+							if can_get_unit_path(p) then
+								local sc = PATROL_UNIT_SCORE[p] or 2
+								pool_cands[#pool_cands + 1] = p
+								if sc < pool_min_s then pool_min_s = sc end
+								if sc > pool_max_s then pool_max_s = sc end
+							end
+						end
+					end
+
+					if #pool_cands == 0 then
+						pool_min_s, pool_max_s = 2, 2
+					end
+
+					if race == "cyborgs" and info == "cyborg_ifv_scoutgroup" then
+						-- 生化步兵战车专属巡逻：坦克(7分)本身即警报员+重甲，严格保持原版 max_spawned=1，
+						-- N12~13 配 0~2 名 1~3 分步兵护卫，N14~15 配 1~2 名 2~3 分中坚步兵护卫（不配 75 血炮灰也不叠屠夫）
+						local ifv_path = "characters/cyborg_ifv/cyborg_ifv"
+
+						if can_get_unit_path(ifv_path) then
+							new_units[1] = { unit_path = ifv_path, amount = 1 }
+							existing_paths[ifv_path] = true
+							cur_score = PATROL_UNIT_SCORE[ifv_path] or 7
+							added = true
+							has_heavy = true
+						end
+
+						leader_prob = 0
+						heavy_prob = 0
+						rand_n = (diff >= 14) and math.random(1, 2) or math.random(0, 2)
+						local min_esc_s = (diff >= 14) and 2 or 1
+						local esc_cands = {}
+
+						pool_min_s, pool_max_s = 999, 0
+
+						for i = 1, #pool_cands do
+							local p = pool_cands[i]
+							local sc = PATROL_UNIT_SCORE[p] or 2
+
+							if sc >= min_esc_s and sc <= 3 then
+								esc_cands[#esc_cands + 1] = p
+								if sc < pool_min_s then pool_min_s = sc end
+								if sc > pool_max_s then pool_max_s = sc end
 							end
 						end
 
-						if #candidates > 0 then
-							local picked_order = {}
-							local picked_counts = {}
+						if #esc_cands > 0 then
+							pool_cands = esc_cands
+						else
+							pool_min_s, pool_max_s = min_esc_s, 3
+						end
 
-							for _ = 1, rand_n do
-								local p = candidates[math.random(1, #candidates)]
+						budget_min = cur_score + rand_n * min_esc_s
+						budget_max = cur_score + rand_n * 3
+					else
+						-- 1) 必带随机警报员：从该阵营真正具备拉警报能力的侦察兵池中随机抽取 1~2 只（3人小队最多1只警报员，保证至少2名实战兵）
+						local alarmer_cands = {}
+
+						if type(spec.alarmers) == "table" then
+							for i = 1, #spec.alarmers do
+								local p = spec.alarmers[i]
+
+								if can_get_unit_path(p) then
+									alarmer_cands[#alarmer_cands + 1] = p
+								end
+							end
+						end
+
+						local a_min = spec.alarmer_min or 1
+						local a_max = math.min(spec.alarmer_max or a_min, math.max(1, squad_size - 2))
+						local want_alarmers = (a_max > a_min) and math.random(a_min, a_max) or a_min
+						local got_alarmers = 0
+
+						if #alarmer_cands > 0 then
+							local a_order = {}
+							local a_counts = {}
+
+							for _ = 1, want_alarmers do
+								local p = alarmer_cands[math.random(1, #alarmer_cands)]
+
+								if not a_counts[p] then
+									a_counts[p] = 1
+									a_order[#a_order + 1] = p
+								else
+									a_counts[p] = a_counts[p] + 1
+								end
+							end
+
+							for i = 1, #a_order do
+								local p = a_order[i]
+								local cnt = a_counts[p]
+
+								new_units[#new_units + 1] = { unit_path = p, amount = cnt }
+								existing_paths[p] = true
+								got_alarmers = got_alarmers + cnt
+								cur_score = cur_score + (PATROL_UNIT_SCORE[p] or 2) * cnt
+								added = true
+							end
+						end
+
+						rand_n = math.max(0, squad_size - got_alarmers)
+					end
+
+					local special_cap = eb_patrol_special_cap(st)
+					local heavy_sc = PATROL_UNIT_SCORE[spec.heavy] or 7
+					local leader_sc = PATROL_UNIT_SCORE[spec.leader] or 5
+
+					if (heavy_prob or 0) > 0 and rand_n > 0 and not existing_paths[spec.heavy]
+							and can_get_unit_path(spec.heavy)
+							and (cur_score + heavy_sc + (rand_n - 1) * pool_min_s) <= budget_max
+							and eb_count_active_special("heavy") < special_cap
+							and math.random() < heavy_prob then
+						new_units[#new_units + 1] = { unit_path = spec.heavy, amount = 1 }
+						rand_n = rand_n - 1
+						cur_score = cur_score + heavy_sc
+						added = true
+						has_heavy = true
+						picked_heavy_path = spec.heavy
+					end
+
+					if (leader_prob or 0) > 0 and rand_n > 0 and not existing_paths[spec.leader]
+							and can_get_unit_path(spec.leader)
+							and (cur_score + leader_sc + (rand_n - 1) * pool_min_s) <= budget_max
+							and eb_count_active_special("leader") < special_cap
+							and math.random() < leader_prob then
+						new_units[#new_units + 1] = { unit_path = spec.leader, amount = 1 }
+						rand_n = rand_n - 1
+						cur_score = cur_score + leader_sc
+						added = true
+						picked_leader_path = spec.leader
+					end
+
+					if rand_n > 0 and #pool_cands > 0 then
+						-- 按威胁分预算逐格抽取：每步动态收缩可行分值区间 [need_lo, need_hi]，
+						-- 100% 保证整队战力落在 [budget_min, budget_max]（低分不够自动排炮灰、高分已满自动控肉盾）
+						local picked_order = {}
+						local picked_counts = {}
+						local eff_min = math.min(budget_min, cur_score + rand_n * pool_max_s)
+						local eff_max = math.max(budget_max, cur_score + rand_n * pool_min_s)
+
+						for slot = 1, rand_n do
+							local left_after = rand_n - slot
+							local need_lo = eff_min - cur_score - left_after * pool_max_s
+							local need_hi = eff_max - cur_score - left_after * pool_min_s
+							local fit = {}
+
+							for i = 1, #pool_cands do
+								local p = pool_cands[i]
+								local sc = PATROL_UNIT_SCORE[p] or 2
+
+								if sc >= need_lo and sc <= need_hi then
+									fit[#fit + 1] = p
+								end
+							end
+
+							local p = nil
+
+							if #fit > 0 then
+								p = fit[math.random(1, #fit)]
+							else
+								-- 兜底取最接近目标分值的单位
+								local target_s = (need_lo + need_hi) * 0.5
+								local best_d = 999
+
+								for i = 1, #pool_cands do
+									local cand = pool_cands[i]
+									local d = math.abs((PATROL_UNIT_SCORE[cand] or 2) - target_s)
+
+									if d < best_d then
+										best_d = d
+										p = cand
+									end
+								end
+							end
+
+							if p then
+								cur_score = cur_score + (PATROL_UNIT_SCORE[p] or 2)
 
 								if not picked_counts[p] then
 									picked_counts[p] = 1
@@ -4567,13 +4934,13 @@ do
 									picked_counts[p] = picked_counts[p] + 1
 								end
 							end
+						end
 
-							for i = 1, #picked_order do
-								local p = picked_order[i]
+						for i = 1, #picked_order do
+							local p = picked_order[i]
 
-								new_units[#new_units + 1] = { unit_path = p, amount = picked_counts[p] }
-								added = true
-							end
+							new_units[#new_units + 1] = { unit_path = p, amount = picked_counts[p] }
+							added = true
 						end
 					end
 				else
@@ -4606,6 +4973,28 @@ do
 				if not res then
 					patrol._hb_eb_enhanced = nil
 					patrol._hb_eb_has_heavy = nil
+				else
+					local qt = eb_patrol_now()
+
+					if picked_heavy_path then
+						eb_patrol_tracked[#eb_patrol_tracked + 1] = {
+							patrol = patrol,
+							kind = "heavy",
+							path = picked_heavy_path,
+							queued_t = qt,
+							units = nil,
+						}
+					end
+
+					if picked_leader_path then
+						eb_patrol_tracked[#eb_patrol_tracked + 1] = {
+							patrol = patrol,
+							kind = "leader",
+							path = picked_leader_path,
+							queued_t = qt,
+							units = nil,
+						}
+					end
 				end
 
 				return res
@@ -4643,6 +5032,7 @@ do
 		clear_table(ninja_sneak_rec)
 		clear_table(eb_patrol_cohorts)
 		clear_table(eb_unit_cohort)
+		clear_table(eb_patrol_tracked)
 		clear_table(_coh_ux)
 		clear_table(_coh_uy)
 		clear_table(_coh_st)
@@ -5093,10 +5483,12 @@ do
 		local w = {
 			name = name,
 			cost = cost,
+			duration = 4,
 			difficulty_range = { min = dmin, max = dmax },
 			events = {
 				{
-					duration = 4,
+					delay = 0,
+					distance = 4,
 					groups = refs,
 				},
 			},
@@ -5427,8 +5819,9 @@ do
 											local wobj = {
 												name = string.format("ep_%s%d_%d", rparts[1], d, wi),
 												cost = cost,
+												duration = 4,
 												difficulty_range = { min = d, max = d },
-												events = { { duration = 4, groups = { { group = gkey, delay = 0 } } } },
+												events = { { delay = 0, distance = 4, groups = { { group = gkey, delay = 0 } } } },
 												_hb_ep_wave = true,
 											}
 											if ws > 1 then

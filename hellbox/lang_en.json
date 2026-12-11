@@ -7724,5 +7724,9 @@
   "N12～N15 配怪": "D12-D15 Squads",
   "N12～N15 配怪：": "D12-D15 Squads: ",
   "N12～N15 快捷配怪": "D12-D15 Squad Composer",
-  "N12 编队段不完整": "Incomplete D12 squad section"
+  "N12 编队段不完整": "Incomplete D12 squad section",
+  "文件实际为 {0} 编码（后缀误标为 .{1}），当前 Windows 缺少 {0} 解码器，请转为 MP3/M4A/WAV 或安装微软商店「Web 媒体扩展」": "File is actually {0} encoded (mislabeled as .{1}). Windows lacks an {0} decoder; convert to MP3/M4A/WAV or install Web Media Extensions from Microsoft Store.",
+  "文件实际为 {0} 编码（后缀误标为 .{1}），当前系统无法直接解码，请转为 MP3/M4A/WAV": "File is actually {0} encoded (mislabeled as .{1}) and cannot be decoded on this system; please convert to MP3/M4A/WAV.",
+  "当前 Windows 缺少 {0} 解码器，请安装微软商店「Web 媒体扩展」或将音频转为 MP3/M4A/WAV": "Windows lacks an {0} decoder. Install Web Media Extensions from Microsoft Store or convert the audio to MP3/M4A/WAV.",
+  "当前系统不支持该音频格式": "Audio format is not supported on this system"
 }
