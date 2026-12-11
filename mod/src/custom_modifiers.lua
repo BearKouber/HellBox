@@ -6174,21 +6174,21 @@ do
 		if type(enu) == "table" and type(enu.walk_towards_target_and_melee) == "function" then
 			if not rawget(enu, "_hb_cmod_wtm") then
 				local orig_wtm = enu.walk_towards_target_and_melee
-				enu.walk_towards_target_and_melee = function(unit, ctx, dt, a1)
+				enu.walk_towards_target_and_melee = function(unit, ctx, dt, a1, a2, a3)
 					if not G._has_scaled_enemy then
-						return orig_wtm(unit, ctx, dt, a1)
+						return orig_wtm(unit, ctx, dt, a1, a2, a3)
 					end
 					local s = (not is_off()) and unit_scale_of(unit) or nil
 					local st = s and type(ctx) == "table" and ctx.state or nil
 					local ei = st and type(ctx.settings) == "table" and ctx.settings.enemy_info or nil
 					if not (st and type(ei) == "table" and type(st.collision_radius) == "number") then
-						return orig_wtm(unit, ctx, dt, a1)
+						return orig_wtm(unit, ctx, dt, a1, a2, a3)
 					end
 					local base = st.collision_radius
 					local bonus = (s - 1.0) * ((tonumber(ei.attack_range) or 0) + base)
 					local used = math.max(0.1, base + bonus)
 					st.collision_radius = used
-					local ok, err = pcall(orig_wtm, unit, ctx, dt, a1)
+					local ok, err = pcall(orig_wtm, unit, ctx, dt, a1, a2, a3)
 					-- 原版换目标时会重算 collision_radius；没被重算才放回原值
 					if st.collision_radius == used then st.collision_radius = base end
 					if not ok then error(err) end

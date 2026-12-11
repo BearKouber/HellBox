@@ -1166,7 +1166,7 @@ do
 			if type(cls) ~= "table" or type(cls.on_enter) ~= "function" then return false end
 			if rawget(cls, "_hb_ctl_k24_highfive") then return true end
 			local orig_oe = cls.on_enter
-			cls.on_enter = function(unit_or_self, ctx, a3)
+			cls.on_enter = function(unit_or_self, ctx, a3, a4, a5)
 				if C.has_active_params() then
 					local u = (C.is_player(unit_or_self) and unit_or_self)
 						or (type(ctx) == "table" and ctx.unit)
@@ -1176,7 +1176,7 @@ do
 						C._k24_dodge_until[u] = C.now_sec() + 0.45
 					end
 				end
-				return orig_oe(unit_or_self, ctx, a3)
+				return orig_oe(unit_or_self, ctx, a3, a4, a5)
 			end
 			cls._hb_ctl_k24_highfive = true
 			C.log("装上了：CharacterStateDodge.on_enter (k24_highfive)", "INFO")

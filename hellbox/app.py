@@ -34,7 +34,7 @@ import music_engine  # noqa: E402
 import netrec_index  # noqa: E402
 import ui  # noqa: E402
 
-VERSION = "V1.20.8"  # 2026-12-11 V1.20.8：「更好的怪物平衡」全面重做（取消全局 1.25× 移速、N12～N15 巡逻全非重型等概率随机同刷协同与 N15 重甲、N12～N15 警报与报复波次立体协同重做）；新增「N12～N15 快捷配怪」自定义修正参数（支持官网工坊按 N+N 快捷配巡逻抽奖池与波次分组，分享码节位 20）；三族混编报复关升级为多族并行完整波次与击杀目标按族翻倍；修复巨人模式死亡/复活卡成 1 帧、联机掉帧与闪退；合并 HealthComponent.command_master 单层总线并清理热路径与录屏每帧 GC 分配。
+VERSION = "V1.20.9"  # 2026-12-11 V1.20.9：紧急修复 V1.20.8 改定参少传参数导致的进游戏按地图闪退（Hud.draw_map 补齐 6 参），同步补齐 EnemyUtility.walk_towards_target_and_melee（6 参）与 CharacterStateDodge.on_enter（5 参）两处同源丢参隐患。
 VERSION_NOTE = ""
 POLL_MS = 2000
 GC_INTERVAL_MS = 30000

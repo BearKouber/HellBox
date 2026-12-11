@@ -435,16 +435,16 @@ do
 			if type(hud) ~= "table" or type(hud.draw_map) ~= "function" then return false end
 			if rawget(hud, "_hb_ctl_k29_radar_hud") then return true end
 			local orig_dm = hud.draw_map
-			hud.draw_map = function(self, dt, avatar_unit, hud_info, a4)
+			hud.draw_map = function(self, dt, avatar_unit, hud_info, a4, a5)
 				if C.on("k29_radar_jam_on", false) and type(hud_info) == "table" and hud_info.patrols_info ~= nil then
 					local saved = hud_info.patrols_info
 					hud_info.patrols_info = {}
-					local ok, r1, r2, r3 = pcall(orig_dm, self, dt, avatar_unit, hud_info, a4)
+					local ok, r1, r2, r3 = pcall(orig_dm, self, dt, avatar_unit, hud_info, a4, a5)
 					hud_info.patrols_info = saved
 					if not ok then error(r1, 0) end
 					return r1, r2, r3
 				end
-				return orig_dm(self, dt, avatar_unit, hud_info, a4)
+				return orig_dm(self, dt, avatar_unit, hud_info, a4, a5)
 			end
 			hud._hb_ctl_k29_radar_hud = true
 			C.log("装上了：Hud.draw_map (k29_radar_jam)", "INFO")

@@ -1,4 +1,4 @@
-HellBox V1.20.8
+HellBox V1.20.9
 =============
 
 作者：07
@@ -11,6 +11,12 @@ GitHub 下载（Releases）：https://github.com/BearKouber/HellBox/releases
 
 HELLDIVERS（1 代）免费开源 MOD 工具箱：200+ 项自定义修正参数、网页工坊与分享码、
 13 人联机与分头行动、原版引擎对局回放、选图、其他战线、指针替换、光圈配色与 QoL 修复。
+
+【V1.20.9 改了什么】（和 V1.20.8 比）
+- 紧急修复进游戏按一下地图立刻闪退的问题：
+  · 修复 V1.20.8 中 Hud.draw_map 定参包装少传第 6 参数导致的 lua/hud/hud.lua 报错闪退。
+- 同步修复两处同源丢参隐患：
+  · 补齐近战敌军出招（EnemyUtility.walk_towards_target_and_melee，6 参）与潜兵飞扑/鱼跃（CharacterStateDodge.on_enter，5 参）的完整参数透传，提升局内稳定性。
 
 【V1.20.8 改了什么】（和 V1.20.7 比）
 - 「更好的怪物平衡」全面重做：
