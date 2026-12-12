@@ -444,5 +444,97 @@ do
 	check(G.ghost_on(gl_normal) == true, "退出回放后恢复本地鬼城 -> ghost_on=true")
 end
 
+-- 11. NUX-223 地狱火炸弹对 Boss 伤害适配（方案 A：无视护甲/护盾，max(25000, Boss最大血量 × 25%)，按 (hellbomb, boss) 去重）
+do
+	local orig_ea_has = env.EntityAux.has_component
+	local orig_ea_state = env.EntityAux.state
+	local orig_lsm = env.LuaSettingsManager
+
+	local hb1 = { alive = true, kind = "hellbomb" }
+	local hb2 = { alive = true, kind = "hellbomb" }
+	local hb3 = { alive = true, kind = "hellbomb" }
+	local rocket = { alive = true, kind = "rocket" }
+	local boss_full = { alive = true, kind = "enemy", enemy_type = "bug_boss", max_hp = 250000 }
+	local boss_03 = { alive = true, kind = "enemy", enemy_type = "cyborg_boss", max_hp = 90000 }
+	local boss_3x = { alive = true, kind = "enemy", enemy_type = "cyborg_boss", max_hp = 900000 }
+	local tank = { alive = true, kind = "enemy", enemy_type = "bug_tank_heavy", max_hp = 3200 }
+
+	env.EntityAux.has_component = function(u, comp)
+		if comp == "hellbomb" then return u.kind == "hellbomb" end
+		if comp == "enemy" then return u.kind == "enemy" end
+		return false
+	end
+	env.EntityAux.state = function(u, comp)
+		if comp == "health" then return { is_dead = false, max_hitpoints = u.max_hp } end
+		return {}
+	end
+	env.LuaSettingsManager = {
+		get_settings_by_unit = function(self, u)
+			if u.enemy_type then return { enemy_info = { enemy_type = u.enemy_type } } end
+			return nil
+		end,
+	}
+
+	local got = nil
+	local hc = {
+		trigger_event = function() end,
+		command_master = function(self, unit, ctx, cmd, data, a6)
+			got = data
+		end,
+	}
+	G.off = false
+	G.boss_reset()
+	G.wrap_boss_kills(hc)
+
+	-- 11a: 原版满血虫王 (250,000 HP) -> 25% = 62,500，无视护甲与护盾，且不改写原输入表
+	local d_full = { power = 4000, attacker_unit = hb1, ignore_armor = false, ignore_shields = false }
+	hc:command_master(boss_full, { state = { max_hitpoints = 250000 } }, "do_damage", d_full)
+	check(got ~= nil and got.power == 62500, "满血虫王地狱火伤害应为 62500，实际 " .. tostring(got and got.power))
+	check(got.ignore_armor == true and got.ignore_shields == true, "地狱火打 Boss 必须无视护甲与护盾")
+	check(d_full.power == 4000 and d_full.ignore_armor == false, "不得原地污染调用方 data 表")
+
+	-- 11b: 同一颗地狱火二次命中同一 Boss（去重保护）-> 不重复放大
+	got = nil
+	hc:command_master(boss_full, { state = { max_hitpoints = 250000 } }, "do_damage", { power = 4000, attacker_unit = hb1, ignore_armor = false })
+	check(got ~= nil and got.power == 4000 and got.ignore_armor == false, "同一颗地狱火不可对同一 Boss 重复放大")
+
+	-- 11c: 0.3x 入侵生化 Boss (90,000 HP，25%=22,500 < 保底) -> 触发 25,000 保底
+	got = nil
+	hc:command_master(boss_03, { state = { max_hitpoints = 300000 } }, "do_damage", { power = 4000, attacker_unit = hb2, ignore_armor = false })
+	check(got ~= nil and got.power == 25000 and got.ignore_armor == true, "0.3x 生化 Boss 应吃 25000 保底（按 slave max_hitpoints=90000 算），实际 " .. tostring(got and got.power))
+
+	-- 11d: 3.0x 血牛 Boss (900,000 HP) -> 25% = 225,000
+	got = nil
+	hc:command_master(boss_3x, { state = { max_hitpoints = 900000 } }, "do_damage", { power = 4000, attacker_unit = hb3, ignore_armor = false })
+	check(got ~= nil and got.power == 225000, "3.0x Boss 应吃 225000（25%），实际 " .. tostring(got and got.power))
+
+	-- 11e: 地狱火 500 威力外围冲击波不触发放大
+	got = nil
+	hc:command_master(boss_full, { state = { max_hitpoints = 250000 } }, "do_damage", { power = 500, attacker_unit = hb2, ignore_armor = false })
+	check(got ~= nil and got.power == 500, "地狱火外围 500 冲击波不应被放大")
+
+	-- 11f: 普通重甲坦克吃原版 4000（绝不放大）
+	got = nil
+	hc:command_master(tank, { state = { max_hitpoints = 3200 } }, "do_damage", { power = 4000, attacker_unit = hb1, ignore_armor = false })
+	check(got ~= nil and got.power == 4000 and got.ignore_armor == false, "普通重甲怪吃地狱火保持原版 4000")
+
+	-- 11g: 非地狱火攻击源（如 RL-112 火箭 3000）打 Boss 保持原版 3000
+	got = nil
+	hc:command_master(boss_full, { state = { max_hitpoints = 250000 } }, "do_damage", { power = 3000, attacker_unit = rocket, ignore_armor = false })
+	check(got ~= nil and got.power == 3000 and got.ignore_armor == false, "普通反坦克武器打 Boss 不受影响")
+
+	-- 11h: 房间门关闭（G.off=true）保持原版 4000
+	G.off = true
+	got = nil
+	hc:command_master(boss_full, { state = { max_hitpoints = 250000 } }, "do_damage", { power = 4000, attacker_unit = hb3, ignore_armor = false })
+	check(got ~= nil and got.power == 4000, "G.off=true 时必须保持原版 4000")
+
+	G.off = false
+	G.boss_reset()
+	env.EntityAux.has_component = orig_ea_has
+	env.EntityAux.state = orig_ea_state
+	env.LuaSettingsManager = orig_lsm
+end
+
 print(string.format("PASS=%d FAIL=%d", pass, fail))
 os.exit(fail == 0 and 0 or 1)

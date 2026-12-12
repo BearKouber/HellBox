@@ -41,6 +41,8 @@ SPEC = [
     ("net_conflict_show", "toggle", True, None),
     # ── 显示：简化 HUD（src/hellbox_8p.lua 读；2026-12-01 用户要：默认关闭即常驻显示所有人完整 HUD，开启后仅显示自己与右上角阵亡队友、按 Tab 展开全部）──
     ("simple_hud", "toggle", False, None),
+    # ── 显示：多人地图置中（src/hellbox_8p.lua 读；默认开启 = 按 Tab 时地图半透明居中显示，关闭后恢复原版面板内展开地图）──
+    ("center_map", "toggle", True, None),
     # ── 显示：多人置中地图 HUD 不透明度（src/hellbox_8p.lua 读；10%～100%，默认 40%）──
     ("center_map_opacity", "number", 40, (10, 100, 5)),
     # ── 显示：关闭画面震动（src/hellbox_no_shake.lua 读；2026-12-01 用户要：关闭爆炸/炮击/开火等镜头画面震动，热生效）──
@@ -82,6 +84,8 @@ def load():
     if isinstance(cached, dict):
         if isinstance(cached.get("simple_hud"), bool):
             data["simple_hud"] = cached["simple_hud"]
+        if isinstance(cached.get("center_map"), bool):
+            data["center_map"] = cached["center_map"]
         if isinstance(cached.get("center_map_opacity"), (int, float)) and not isinstance(cached.get("center_map_opacity"), bool):
             data["center_map_opacity"] = cached["center_map_opacity"]
     out = {key: _clean(key, data.get(key, DEFAULT[key])) for key in DEFAULT}
@@ -107,6 +111,7 @@ def save(changes):
         HUD_CACHE.parent.mkdir(parents=True, exist_ok=True)
         safe_write.write_text(HUD_CACHE, json.dumps({
             "simple_hud": data["simple_hud"],
+            "center_map": data["center_map"],
             "center_map_opacity": data["center_map_opacity"],
         }) + "\n")
     except OSError:

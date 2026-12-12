@@ -40,7 +40,17 @@ class SimpleHudCacheTest(unittest.TestCase):
         hop.save({"simple_hud": True})
         hop.save({"bolt_reload": True})
         self.assertTrue(hop.load()["simple_hud"])
-        self.assertEqual(json.loads(hop.HUD_CACHE.read_text()), {"simple_hud": True})
+        cached = json.loads(hop.HUD_CACHE.read_text())
+        self.assertEqual(cached["simple_hud"], True)
+        self.assertEqual(cached["center_map"], True)
+
+    def test_center_map_default_on_and_toggle(self):
+        self.assertTrue(hop.load()["center_map"])
+        self.assertEqual(hop.values()["center_map"], "1")
+        hop.save({"center_map": False})
+        with patch.object(hop, "FILE", self.root / "new-install/hellbox_hop.json"):
+            self.assertFalse(hop.load()["center_map"])
+            self.assertEqual(hop.values()["center_map"], "0")
 
     def test_old_settings_and_bad_cache(self):
         hop.FILE.parent.mkdir()

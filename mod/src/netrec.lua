@@ -102,11 +102,22 @@ do
 	}
 
 	-- 纯连续组件（其所有同步字段都是连续模拟量）：在非采样帧可整块 O(1) 跳过 write_fields
+	-- （arcweapon 不列入：需即时捕获 heat 0 <-> >0 过零跳变驱动蓄力音效，玩家级数量极少）
 	local CONTINUOUS_ONLY_COMPS = {
 		mover = true,
 		navmesh_mover = true,
 		pattern_shooter_attachment = true,
-		arcweapon = true,
+	}
+
+	-- 开火/动作瞬态 RPC：录制前立即冲刷该单位（及持枪者）挂起的连续位姿字段，消除 30ms 节流造成的开火朝向/动作错拍
+	local POSE_ALIGN_RPCS = {
+		rpc_firearm_fire_single = true,
+		rpc_turret_fire_single = true,
+		rpc_launcher_turret_fire_single = true,
+		rpc_enemy_shoot_single = true,
+		rpc_enemy_shoot_event = true,
+		rpc_pattern_shoot_event = true,
+		rpc_animation_event = true,
 	}
 
 	-- mission_state 字符串与网络整数映射【源码】lua__settings__network_type_conversions.lua:106-130
@@ -1947,6 +1958,7 @@ do
 		local vip_slot = 0
 		local jugg_slot = 0
 		local pscales = {}
+		local vscales = {}
 		if cmod_on and raw_type(cm) == "table" then
 			if (tonumber(cm.blackout_rem) or 0) > 0 then
 				flags = flags + 2
@@ -2007,11 +2019,35 @@ do
 					end
 				end
 			end
+			-- 录制场上被缩放载具的 (go_id, sc100)，供回放还原载具体型（向后兼容追加在 HB_STATE 尾部）
+			local vmap = raw_type(cm.scaled_vehicles) == "table" and cm.scaled_vehicles or nil
+			local es = raw_type(sg) == "table" and sg.entity_storage or nil
+			if vmap and es and raw_type(es.go_id) == "function" then
+				local U = rawget(_G, "Unit")
+				local u_alive = raw_type(U) == "table" and raw_type(U.alive) == "function" and U.alive or nil
+				for vu, vsc in pairs(vmap) do
+					if raw_type(vsc) == "number" and vsc == vsc and math.abs(vsc - 1.0) > 0.03
+						and (not u_alive or select(2, pcall(u_alive, vu)) == true) then
+						local ok_id, gid = pcall(es.go_id, es, vu)
+						if ok_id and raw_type(gid) == "number" and gid > 0 and gid < 65535 then
+							local sc100 = math.floor(vsc * 100 + 0.5)
+							if sc100 < 40 then sc100 = 40 elseif sc100 > 300 then sc100 = 300 end
+							vscales[#vscales + 1] = { gid = gid, sc100 = sc100 }
+						end
+					end
+				end
+				if #vscales > 1 then
+					table.sort(vscales, function(a, b) return a.gid < b.gid end)
+				end
+				if #vscales > 32 then
+					for i = #vscales, 33, -1 do vscales[i] = nil end
+				end
+			end
 		end
 
 		-- 纯原版空局且无任何状态行时零写入
 		if not bal_on and not cmod_on and #perks == 0 and #hud_lines == 0 and tod_s == "" and weather_s == ""
-			and vip_slot == 0 and jugg_slot == 0 and #pscales == 0 then
+			and vip_slot == 0 and jugg_slot == 0 and #pscales == 0 and #vscales == 0 then
 			if S.last_hb_state_payload == nil then
 				return
 			end
@@ -2037,13 +2073,22 @@ do
 			pn = pn + 1
 			parts[pn] = ENC.raw_str(hl[1]) .. ENC.u8(hl[2]) .. ENC.u8(hl[3]) .. ENC.u8(hl[4]) .. ENC.u8(hl[5])
 		end
-		if vip_slot > 0 or jugg_slot > 0 or #pscales > 0 then
+		if vip_slot > 0 or jugg_slot > 0 or #pscales > 0 or #vscales > 0 then
 			pn = pn + 1
 			parts[pn] = ENC.u8(vip_slot) .. ENC.u8(jugg_slot) .. ENC.u8(#pscales)
 			for i = 1, #pscales do
 				local ps = pscales[i]
 				pn = pn + 1
 				parts[pn] = ENC.u8(ps.slot) .. ENC.u16(ps.sc100)
+			end
+			if #vscales > 0 then
+				pn = pn + 1
+				parts[pn] = ENC.u8(#vscales)
+				for i = 1, #vscales do
+					local vs = vscales[i]
+					pn = pn + 1
+					parts[pn] = ENC.u16(vs.gid) .. ENC.u16(vs.sc100)
+				end
 			end
 		end
 
@@ -2433,6 +2478,17 @@ do
 	G._rec_tx_rpc = function(router, mode, msg, targets)
 		local cache = router.message_cache[msg]
 		local n_args = cache and (cache[0] - 1) or 0
+		-- 开火/动作 RPC 落盘前先冲刷对应单位（及持枪者/载具）的连续位姿，保证开火帧 0ms 朝向对齐
+		if not S.is_sample_frame and POSE_ALIGN_RPCS[msg] and n_args >= 1 and G._flush_deferred_for_goid then
+			local gid1 = cache[1]
+			if raw_type(gid1) == "number" then
+				local o1 = S.alive_objs[gid1]
+				local f1 = o1 and o1.fields
+				local gid2 = f1 and (f1.wielder or f1.current_seat_unit) or nil
+				if raw_type(gid2) ~= "number" then gid2 = nil end
+				G._flush_deferred_for_goid(gid1, gid2)
+			end
+		end
 		record_rpc(0, mode, S.my_peer_id, msg, targets, cache, n_args)
 	end
 
@@ -2469,7 +2525,7 @@ do
 		end
 	end
 
-	G._rec_pred_sync = function(pred)
+	G._rec_pred_sync = function(pred, is_sample)
 		local session = S.session
 		local batched_fn = GameSession.game_object_field_batched
 		local owner_fn = GameSession.game_object_owner
@@ -2481,50 +2537,53 @@ do
 			local go_id = go_id_fn(unit)
 			local obj = go_id and S.alive_objs[go_id]
 			if obj then
-				-- 捕获远端两节点之间互迁（如房主迁给另一客机，receiver 不会收到 migrated_to_me/away）
-				if owner_fn then
-					local ok_ow, cur_owner = pcall(owner_fn, session, go_id)
-					if ok_ow and cur_owner ~= nil then
-						local cur_s = tostring(cur_owner)
-						if cur_s ~= "" and cur_s ~= obj.owner_peer then
-							emit_go_migrate(go_id, cur_s, obj.owner_peer)
+				local go_type = go_type_fn(unit) or obj.go_type
+				-- 非采样帧跳过远端大怪群（保 N15 帧率），仅即时采集远端玩家/载具/武器等非敌怪实体的离散字段（开火/瞄准/飞扑/入座/血量）
+				if is_sample or (raw_type(go_type) ~= "string" or string.sub(go_type, 1, 13) ~= "entity_enemy_") then
+					-- 捕获远端两节点之间互迁（如房主迁给另一客机，receiver 不会收到 migrated_to_me/away）
+					if is_sample and owner_fn then
+						local ok_ow, cur_owner = pcall(owner_fn, session, go_id)
+						if ok_ow and cur_owner ~= nil then
+							local cur_s = tostring(cur_owner)
+							if cur_s ~= "" and cur_s ~= obj.owner_peer then
+								emit_go_migrate(go_id, cur_s, obj.owner_peer)
+							end
 						end
 					end
-				end
-				local go_type = go_type_fn(unit) or obj.go_type
-				local farr = SCHEMA.go_fields_arrays[go_type]
-				if farr then
-					-- 传 false：不干扰 orig_cm_pre 已消费的引擎 only_update_when_changed 标志
-					local vals = batched_fn(session, go_id, false)
-					if vals then
-						local shadow = obj.fields
-						local cn = 0
-						for bidx = 1, #farr do
-							local fname = farr[bidx]
-							if fname then
-								local raw_v = vals[bidx]
-								local old_v = shadow[fname]
-								local tv = raw_type(raw_v)
-								if tv == "number" or tv == "boolean" or tv == "string" or tv == "nil" then
-									if old_v ~= raw_v and not (old_v ~= old_v and raw_v ~= raw_v) then
-										shadow[fname] = raw_v
-										cn = cn + 1
-										cnames[cn] = fname
-										cvals[cn] = raw_v
-									end
-								else
-									local cv = clone_wire_val(raw_v)
-									if not wire_val_equal(old_v, cv) then
-										shadow[fname] = cv
-										cn = cn + 1
-										cnames[cn] = fname
-										cvals[cn] = cv
+					local farr = SCHEMA.go_fields_arrays[go_type]
+					if farr then
+						-- 传 false：不干扰 orig_cm_pre 已消费的引擎 only_update_when_changed 标志
+						local vals = batched_fn(session, go_id, false)
+						if vals then
+							local shadow = obj.fields
+							local cn = 0
+							for bidx = 1, #farr do
+								local fname = farr[bidx]
+								if fname and (is_sample or not CONTINUOUS_FIELDS[fname]) then
+									local raw_v = vals[bidx]
+									local old_v = shadow[fname]
+									local tv = raw_type(raw_v)
+									if tv == "number" or tv == "boolean" or tv == "string" or tv == "nil" then
+										if old_v ~= raw_v and not (old_v ~= old_v and raw_v ~= raw_v) then
+											shadow[fname] = raw_v
+											cn = cn + 1
+											cnames[cn] = fname
+											cvals[cn] = raw_v
+										end
+									else
+										local cv = clone_wire_val(raw_v)
+										if not wire_val_equal(old_v, cv) then
+											shadow[fname] = cv
+											cn = cn + 1
+											cnames[cn] = fname
+											cvals[cn] = cv
+										end
 									end
 								end
 							end
-						end
-						if cn > 0 then
-							emit_go_update_list(go_id, 1, cnames, cvals, cn)
+							if cn > 0 then
+								emit_go_update_list(go_id, 1, cnames, cvals, cn)
+							end
 						end
 					end
 				end
@@ -2866,9 +2925,19 @@ do
 			local cvals = S.tmp_vals
 			local cn = 0
 			local skipped_cont = false
+			local need_pose_flush = false
 			for i = 1, #nfields do
 				local fname = nfields[i].name
-				if sample or not CONTINUOUS_FIELDS[fname] then
+				local allow_field = sample or not CONTINUOUS_FIELDS[fname]
+				if not allow_field and fname == "heat" then
+					-- 电弧枪/热能武器 heat 过零边沿（0 <-> >0）立即放行，消除短蓄力漏触发与停音延迟
+					local rv_h = state.heat
+					local ov_h = shadow.heat
+					if raw_type(rv_h) == "number" and ((ov_h == nil or ov_h == 0) ~= (rv_h == 0)) then
+						allow_field = true
+					end
+				end
+				if allow_field then
 					local raw_v = state[fname]
 					local ck = SCHEMA.field_conv_kind[fname]
 					local wire_v
@@ -2884,6 +2953,9 @@ do
 						cn = cn + 1
 						cnames[cn] = fname
 						cvals[cn] = stored
+						if not sample and ((fname == "has_collided" and stored == true) or (fname == "firing_auto" and stored == true)) then
+							need_pose_flush = true
+						end
 					end
 				else
 					skipped_cont = true
@@ -2895,9 +2967,52 @@ do
 				S.deferred_ctxs[ctx] = nil
 			end
 			if cn > 0 then
+				-- 先写出当前离散变更，若命中撞击/连射边沿则紧接着冲刷本单位/持枪者连续位姿（注意：先 emit 再 flush 防复用 S.tmp_names/vals 冲突）
 				emit_go_update_list(go_id, 0, cnames, cvals, cn)
+				if need_pose_flush and G._flush_deferred_for_goid then
+					local w_gid = shadow.wielder
+					if raw_type(w_gid) ~= "number" then w_gid = nil end
+					G._flush_deferred_for_goid(go_id, w_gid)
+				end
 			end
 		end
+
+		local function flush_deferred_for_goid(gid1, gid2)
+			if not S or not next(S.deferred_ctxs) then
+				return
+			end
+			-- 用独立临时数组收集匹配 ctx，避免在 pairs 遍历中修改 S.deferred_ctxs 或递归覆盖 tmp_names
+			local to_flush = G._tmp_flush_ctxs
+			if not to_flush then
+				to_flush = {}
+				G._tmp_flush_ctxs = to_flush
+			end
+			local n = 0
+			for ctx, rep in pairs(S.deferred_ctxs) do
+				local cg = ctx.go_id
+				if cg == gid1 or (gid2 ~= nil and cg == gid2) then
+					n = n + 1
+					to_flush[n] = ctx
+					to_flush[n + 1] = rep
+					n = n + 1
+				end
+			end
+			if n == 0 then return end
+			for i = 1, n, 2 do
+				local ctx = to_flush[i]
+				local rep = to_flush[i + 1]
+				to_flush[i] = nil
+				to_flush[i + 1] = nil
+				S.deferred_ctxs[ctx] = nil
+				local cg = ctx.go_id
+				local obj = cg and S.alive_objs[cg]
+				if obj and obj.owner_peer == S.my_peer_id then
+					record_master_ctx_fields(rep, ctx, true)
+				end
+			end
+		end
+
+		G._flush_deferred_for_goid = flush_deferred_for_goid
 
 		local function flush_deferred_ctxs()
 			if not S or not next(S.deferred_ctxs) then
@@ -2949,7 +3064,7 @@ do
 			local orig_cm_pre = cm.pre_update
 			cm.pre_update = function(self, dt)
 				local r1, r2 = orig_cm_pre(self, dt)
-				if not active or not S or not S.is_sample_frame then
+				if not active or not S then
 					return r1, r2
 				end
 				local nsh_inst = self.network_session_handler
@@ -2961,7 +3076,7 @@ do
 					return r1, r2 -- 单人局 prediction_units 为空，立即返回零开销
 				end
 				local t0 = now_sec()
-				local ok, err = pcall(G._rec_pred_sync, pred)
+				local ok, err = pcall(G._rec_pred_sync, pred, S.is_sample_frame)
 				if S then S.frame_cpu_sec = S.frame_cpu_sec + (now_sec() - t0) end
 				if not ok then abort_recording(err) end
 				return r1, r2

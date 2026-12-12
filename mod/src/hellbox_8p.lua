@@ -1074,6 +1074,24 @@ do
 			return type(np) == "table" and np.active == true
 		end
 
+		-- 「联机 → 状态栏」多人地图置中开关（hop.txt 的 center_map，默认开启；关闭后恢复原版面板内展开地图）
+		local function is_center_map_on()
+			local hop = rawget(_G, "HellBoxHop")
+			local cfg = type(hop) == "table" and hop.config
+
+			if type(cfg) ~= "table" then
+				return true
+			end
+
+			local v = cfg.center_map
+
+			if v == nil then
+				return true
+			end
+
+			return v ~= "0"
+		end
+
 		-- 「联机 → 状态栏」多人置中地图 HUD 不透明度（hop.txt 的 center_map_opacity，10..100，默认 40%）
 		local function center_map_alpha_ratio()
 			local hop = rawget(_G, "HellBoxHop")
@@ -1687,7 +1705,7 @@ do
 					local is_own = go ~= nil and go:owned()
 					local own_center, cx, cy = false, MAP_CENTER_X, MAP_CENTER_Y
 
-					if is_own and self.state_name ~= "menu" then
+					if is_own and self.state_name ~= "menu" and is_center_map_on() then
 						own_center, cx, cy = ensure_center_map(self, info, i)
 
 						if own_center then
@@ -1699,6 +1717,7 @@ do
 						end
 					elseif info.custom_map and info.custom_map._hb8_center then
 						info.custom_map = nil
+						info.clip_region_set = false
 					end
 
 					local maps = self.map_hd_gui and self.map_hd_gui[i]

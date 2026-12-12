@@ -2433,6 +2433,7 @@ do
 		end
 
 		G.boss = nil
+		G.hellbomb_boss_hits = setmetatable({}, { __mode = "k" })
 	end
 
 	local function boss_record_kill(bs, unit)
@@ -2467,20 +2468,113 @@ do
 	end
 
 	local function wrap_boss_kills(hc)
-		local orig = type(hc) == "table" and hc.trigger_event
-
-		if type(orig) ~= "function" or rawget(hc, "_hb_play_boss_kills") then
+		if type(hc) ~= "table" then
 			return
 		end
 
-		hc.trigger_event = function(self, ev, unit, ...)
-			if ev == "on_killed" and unit ~= nil then
-				pcall(boss_on_killed_event, unit)
+		local orig = hc.trigger_event
+
+		if type(orig) == "function" and not rawget(hc, "_hb_play_boss_kills") then
+			hc.trigger_event = function(self, ev, unit, ...)
+				if ev == "on_killed" and unit ~= nil then
+					pcall(boss_on_killed_event, unit)
+				end
+
+				return orig(self, ev, unit, ...)
+			end
+			hc._hb_play_boss_kills = true
+		end
+
+		-- NUX-223 地狱火炸弹（Hellbomb）对 Boss 伤害适配（方案 A：无视护甲/护盾，造成 max(25000, Boss最大血量 × 25%)；
+		-- 仅房主权威 command_master 生效，对普通怪/队友/建筑完全保持原版 4000，按 (hellbomb, boss) 去重防多段重复放大）
+		local orig_cm = hc.command_master
+
+		if type(orig_cm) == "function" and not rawget(hc, "_hb_play_hellbomb_boss") then
+			G.hellbomb_boss_hits = G.hellbomb_boss_hits or setmetatable({}, { __mode = "k" })
+
+			G._is_boss_unit = function(unit)
+				local lsm = rawget(_G, "LuaSettingsManager")
+				if type(lsm) == "table" and type(lsm.get_settings_by_unit) == "function" then
+					local ok_s, set = pcall(lsm.get_settings_by_unit, lsm, unit)
+					local et = ok_s and type(set) == "table" and type(set.enemy_info) == "table" and set.enemy_info.enemy_type
+					if et and BOSS_TYPES[et] then
+						return true
+					end
+				end
+				local U = rawget(_G, "Unit")
+				if type(U) == "table" and type(U.is_a) == "function" then
+					for _, bi in pairs(BOSS_INFO) do
+						local ok_a, matched = pcall(U.is_a, unit, bi.unit)
+						if ok_a and matched == true then
+							return true
+						end
+					end
+				end
+				return false
 			end
 
-			return orig(self, ev, unit, ...)
+			hc.command_master = function(self, unit, ctx, cmd, data, a6)
+				if not G.off and cmd == "do_damage" and type(data) == "table" then
+					local pwr = data.power
+					if type(pwr) == "number" and pwr >= 1000 then
+						local atk = data.attacker_unit
+						if atk ~= nil and unit ~= nil then
+							local ea = rawget(_G, "EntityAux")
+							local U = rawget(_G, "Unit")
+							if type(ea) == "table" and type(ea.has_component) == "function"
+								and type(U) == "table" and type(U.alive) == "function"
+								and U.alive(atk) and U.alive(unit)
+								and ea.has_component(atk, "hellbomb")
+								and ea.has_component(unit, "enemy")
+								and G._is_boss_unit(unit) then
+								local hits = G.hellbomb_boss_hits
+								if type(hits) ~= "table" then
+									hits = setmetatable({}, { __mode = "k" })
+									G.hellbomb_boss_hits = hits
+								end
+								local by_hb = hits[atk]
+								if not (type(by_hb) == "table" and by_hb[unit]) then
+									if type(by_hb) ~= "table" then
+										by_hb = setmetatable({}, { __mode = "k" })
+										hits[atk] = by_hb
+									end
+									by_hb[unit] = true
+
+									local max_hp = 0
+									if type(ea.state) == "function" then
+										local ok_h, shs = pcall(ea.state, unit, "health")
+										if ok_h and type(shs) == "table" and type(shs.max_hitpoints) == "number" and shs.max_hitpoints > 0 then
+											max_hp = shs.max_hitpoints
+										end
+									end
+									if max_hp <= 0 and type(ctx) == "table" then
+										if type(ctx.state) == "table" and type(ctx.state.max_hitpoints) == "number" and ctx.state.max_hitpoints > 0 then
+											max_hp = ctx.state.max_hitpoints
+										elseif type(ctx.settings) == "table" and type(ctx.settings.health_info) == "table"
+											and type(ctx.settings.health_info.health) == "number" and ctx.settings.health_info.health > 0 then
+											max_hp = ctx.settings.health_info.health
+										end
+									end
+
+									local boss_dmg = math.max(25000, math.floor(max_hp * 0.25 + 0.5))
+									local nd = {}
+									for k, v in pairs(data) do
+										nd[k] = v
+									end
+									nd.power = boss_dmg
+									nd.ignore_armor = true
+									nd.ignore_shields = true
+									return orig_cm(self, unit, ctx, cmd, nd, a6)
+								end
+							end
+						end
+					end
+				end
+
+				return orig_cm(self, unit, ctx, cmd, data, a6)
+			end
+			hc._hb_play_hellbomb_boss = true
 		end
-		hc._hb_play_boss_kills = true
 	end
 
 	local function boss_pick_spawn_pos(state, ppos)

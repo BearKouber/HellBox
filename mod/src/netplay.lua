@@ -107,7 +107,7 @@ do
 		HUD_MINIMIZED_H = 35, -- 【源码】lua__settings__hud_settings_default.lua:146（加载界面名牌高度）
 		MP8_REPLAY_REV = 1, -- 【暂定】任务 I 5～8 人回放适配标记
 		CAM_SNAP_MIN_DT = 0.001, -- 【暂定】换人/首帧/拖进度后镜头一帧到位计算 1/dt 的 dt 下限（秒）
-		REPLAY_CAM_FOLLOW_MUL = 2, -- 【用户 2026-11-29】回放跟随镜头速度倍率（原版 follow_position_interp=0.6，【源码】lua__managers__camera_manager.lua:47）
+		REPLAY_CAM_FOLLOW_MUL = 1, -- 【用户 2026-12-12】回放跟随镜头恢复原版 1x（原版 follow_position_interp=0.6，【源码】lua__managers__camera_manager.lua:47；此前 2x 会把 look_ahead 甩动放大 2 倍致头晕）
 		SHARED_VANILLA_MAX_SPAN = 38, -- 【暂定】公共视角复用原版 saved_targets 允许的最大目标跨度（米），超限则过滤防拉去荒野
 		SHARED_SPLIT_NEAR_SPAN = 26, -- 【暂定】全员分屏时纳入锚点（默认录像者/1号位）同屏的队友半径（米）
 		SHARED_ZOOM_MIN_SPAN = 18, -- 【暂定】公共视角开始轻度拉高镜头的起始跨度（米，以内保持原版 17m）
@@ -1569,6 +1569,7 @@ do
 			local vip_slot = 0
 			local jugg_slot = 0
 			local player_scales = nil
+			local veh_scales = nil
 			if (s:tell() or payload_end) < payload_end then
 				vip_slot = s:read_u8() or 0
 				if (s:tell() or payload_end) < payload_end then
@@ -1588,6 +1589,20 @@ do
 						end
 					end
 				end
+				if (s:tell() or payload_end) < payload_end then
+					local vcnt = s:read_u8() or 0
+					if vcnt > 0 then
+						veh_scales = {}
+						for _ = 1, vcnt do
+							if (s:tell() or payload_end) + 4 > payload_end then break end
+							local gid = s:read_u16le() or 0
+							local sc100 = s:read_u16le() or 100
+							if gid > 0 and sc100 >= 40 and sc100 <= 300 then
+								veh_scales[gid] = sc100 / 100.0
+							end
+						end
+					end
+				end
 			end
 			s:seek(payload_end)
 			return rtype, {
@@ -1602,6 +1617,7 @@ do
 				vip_slot = vip_slot > 0 and vip_slot or nil,
 				jugg_slot = jugg_slot > 0 and jugg_slot or nil,
 				player_scales = player_scales,
+				veh_scales = veh_scales,
 			}, rec_off, payload_end
 		else
 			-- PLAYER_META 或未知扩展记录：安全跳过
@@ -1684,6 +1700,10 @@ do
 				go_type = obj.go_type,
 				owner_peer = obj.owner_peer,
 				fields = clone_fields(obj.fields),
+				create_ms = obj.create_ms,
+				from_kf = obj.from_kf,
+				armed_ms = obj.armed_ms,
+				collided_ms = obj.collided_ms,
 				dirty = true,
 			}
 		end
@@ -1894,8 +1914,22 @@ do
 		return sfind(go_type, "objective", 1, true) ~= nil
 	end
 
+	-- 原版带 constitution 倒地/断带/濒死缓冲血量的敌怪（1-based unit_path 索引 -> 负 constitution 死亡线）
+	-- 【源码】lua__generated__unit_paths.lua + lua__components__health_component.lua:173 + 各敌怪单位配置表
+	CoreUtil.ENEMY_CONSTITUTION_BY_UP = {
+		[3] = -750,   -- characters/bug_hls/bug_hls（影虫）
+		[8] = -450,   -- characters/bug_stalker/bug_stalker（潜行虫）
+		[11] = -50,   -- characters/bug_warrior/bug_warrior
+		[12] = -1000, -- characters/bug_warrior/bug_warrior_commander
+		[13] = -100,  -- characters/bug_warrior/bug_warrior_elite
+		[18] = -500,  -- characters/cyborg_berserker/cyborg_berserker
+		[29] = -400,  -- characters/cyborg_hulk/cyborg_hulk（巨型者）
+		[30] = -1000, -- characters/cyborg_hulk_assassinate/cyborg_hulk_assassinate（首领）
+		[31] = -1000, -- characters/cyborg_ifv/cyborg_ifv（坦克）
+	}
+
 	-- 【源码】lua__components__health_component.lua:173 state.constitution = -(health_info.constitution or 0)
-	-- 敌怪 constitution=0，潜兵有倒地缓冲 constitution=-100（运行时会再用真实 health_state.constitution 复核）
+	-- 潜兵有倒地缓冲 constitution=-100，坦克/首领/巨型者等敌怪按 unit_path 查原版 constitution（运行时会再用真实 health_state.constitution 复核）
 	function CoreUtil.shadow_constitution(obj)
 		local f = obj and obj.fields
 		if f and raw_type(f.constitution) == "number" then
@@ -1904,7 +1938,73 @@ do
 		if CoreUtil.is_character_go_type(obj and obj.go_type) then
 			return -100
 		end
+		local up = f and f.unit_path
+		if raw_type(up) == "number" then
+			local econ = CoreUtil.ENEMY_CONSTITUTION_BY_UP[up]
+			if econ ~= nil then
+				return econ
+			end
+		end
 		return 0
+	end
+
+	-- 单人模式剩余命数（extra_lives）时间线构建与二分查询（供 IntensityScanner、Hud.update 与离线单测共用）
+	-- 【源码】lua__states__state_game.lua:2435-2485, 3348-3351（报复打击初始 2 条命，普通图初始 1 条命，完成目标 +1 上限 2，独存自动复活 -1）
+	function CoreUtil.build_solo_lives_timeline(init_lives, events)
+		local cur = raw_type(init_lives) == "number" and floor(init_lives) or 1
+		if cur < 0 then cur = 0 end
+		local tl = { { t_ms = 0, lives = cur } }
+		if raw_type(events) ~= "table" or #events == 0 then
+			return tl
+		end
+		local sorted = {}
+		for i = 1, #events do
+			sorted[i] = events[i]
+		end
+		tsort(sorted, function(a, b)
+			if a.t_ms ~= b.t_ms then return a.t_ms < b.t_ms end
+			return (a.order or 0) < (b.order or 0)
+		end)
+		for i = 1, #sorted do
+			local ev = sorted[i]
+			local nxt = cur
+			if ev.kind == "respawn" then
+				nxt = cur > 0 and (cur - 1) or 0
+			elseif ev.kind == "obj_done" then
+				nxt = cur < 2 and (cur + 1) or cur
+			elseif ev.kind == "genocide_reset" then
+				nxt = raw_type(ev.val) == "number" and floor(ev.val) or 2
+			end
+			if nxt ~= cur then
+				cur = nxt
+				local last = tl[#tl]
+				if last and last.t_ms == ev.t_ms then
+					last.lives = cur
+				else
+					tl[#tl + 1] = { t_ms = ev.t_ms, lives = cur }
+				end
+			end
+		end
+		return tl
+	end
+
+	function CoreUtil.query_solo_lives(timeline, t_ms, fallback)
+		if raw_type(timeline) ~= "table" or #timeline == 0 then
+			return fallback
+		end
+		local q = raw_type(t_ms) == "number" and t_ms or 0
+		local lo, hi = 1, #timeline
+		local ans = timeline[1].lives
+		while lo <= hi do
+			local mid = floor((lo + hi) * 0.5)
+			if timeline[mid].t_ms <= q then
+				ans = timeline[mid].lives
+				lo = mid + 1
+			else
+				hi = mid - 1
+			end
+		end
+		return ans
 	end
 
 	function CoreUtil.is_target_dead_in_shadow(obj)
@@ -2433,6 +2533,8 @@ do
 	CoreUtil.SCAN_WATCH_FIELDS = {
 		hitpoints = true,
 		constitution = true,
+		unit_path = true,
+		enemies_killed = true,
 		firing_auto = true,
 		rounds_normalized = true,
 		mission_state = true,
@@ -2451,6 +2553,7 @@ do
 		rpc_on_mission_state_changed = true,
 		rpc_animation_event = true,
 		rpc_text_chat = true,
+		rpc_on_respawn = true,
 	}
 
 	local IntensityScanner = {}
@@ -2505,6 +2608,10 @@ do
 			slot_to_name = slot_to_name,
 			obj_complete_seen = {}, -- [go_id] = true（防同目标重复打标）
 			extract_seen_go = {}, -- [go_id] = true
+			pm_count = 0, -- 当前活跃 player_mission 数（用于识别单人模式）
+			is_genocide = false, -- 是否报复打击地图（单人初始 2 条命）
+			lives_events = {}, -- 单人 extra_lives 变更事件列表
+			solo_lives_timeline = nil, -- _finalize 生成的 { { t_ms, lives }, ... }
 			cur_t_ms = 0,
 			done = false,
 			records_scanned = 0,
@@ -2714,12 +2821,20 @@ do
 					go_type = last_u.go_type,
 					group_total = total,
 				})
+				if not self.is_genocide and last_u.completed_solo then
+					self.lives_events[#self.lives_events + 1] = {
+						t_ms = last_ms,
+						order = 2,
+						kind = "obj_done",
+					}
+				end
 			end
 		end
 	end
 
 	function IntensityScanner:_finalize()
 		self:_emit_grouped_objective_markers()
+		self.solo_lives_timeline = CoreUtil.build_solo_lives_timeline(self.is_genocide and 2 or 1, self.lives_events)
 		local w_k = CFG.INTENSITY_W_KILL
 		local w_s = CFG.INTENSITY_W_STRATAGEM
 		local w_f = CFG.INTENSITY_W_FIRE
@@ -2768,10 +2883,23 @@ do
 			end
 		elseif fname == "constitution" and raw_type(fval) == "number" then
 			o.constitution = fval
+		elseif fname == "unit_path" and raw_type(fval) == "number" then
+			o.unit_path = fval
+		elseif fname == "enemies_killed" and raw_type(fval) == "number" then
+			local prev_k = o.enemies_killed
+			o.enemies_killed = fval
+			if not is_create and o.go_type == "level_entity_objective_genocide" and prev_k ~= nil and prev_k > 0 and fval == 0 then
+				self.lives_events[#self.lives_events + 1] = {
+					t_ms = t_ms,
+					order = 3,
+					kind = "genocide_reset",
+					val = 2,
+				}
+			end
 		elseif fname == "hitpoints" and raw_type(fval) == "number" then
 			local prev_hp = o.hp
 			o.hp = fval
-			local con = o.constitution or (o.is_char and -100 or 0)
+			local con = o.constitution or (o.is_char and -100 or (o.unit_path and CoreUtil.ENEMY_CONSTITUTION_BY_UP[o.unit_path]) or 0)
 			if not is_create and not o.dead_counted and fval <= con and (prev_hp == nil or prev_hp > con) then
 				o.dead_counted = true
 				if o.is_enemy then
@@ -2819,6 +2947,7 @@ do
 					self.obj_complete_seen[o.go_id] = true
 					if ou and ou.completed_ms == nil then
 						ou.completed_ms = t_ms
+						ou.completed_solo = (self.pm_count == 1)
 					end
 				end
 			end
@@ -2976,6 +3105,11 @@ do
 					is_extract_lz = (raw_type(go_type) == "string" and sfind(go_type, "extract_lz", 1, true) ~= nil),
 				}
 				self.objs[go_id] = o
+				if go_type == "player_mission" then
+					self.pm_count = self.pm_count + 1
+				elseif go_type == "level_entity_objective_genocide" then
+					self.is_genocide = true
+				end
 				if o.is_objective and not o.is_extract_lz then
 					self.obj_units[go_id] = {
 						go_id = go_id,
@@ -3017,7 +3151,13 @@ do
 				s:seek(payload_end)
 			elseif rtype == REC.GO_DESTROY then
 				local go_id = s:read_uvarint()
-				if go_id then self.objs[go_id] = nil end
+				if go_id then
+					local prev_o = self.objs[go_id]
+					if prev_o and prev_o.go_type == "player_mission" and self.pm_count > 0 then
+						self.pm_count = self.pm_count - 1
+					end
+					self.objs[go_id] = nil
+				end
 				s:seek(payload_end)
 			elseif rtype == REC.RPC then
 				local dir = s:read_u8()
@@ -3031,15 +3171,28 @@ do
 					local tp_cnt = s:read_uvarint() or 0
 					for _ = 1, tp_cnt do s:read_uvarint() end
 					local arg_cnt = s:read_uvarint() or 0
-					local a1, a2
+					local a1, a2, a3, a4
 					if arg_cnt >= 1 then a1 = s:read_value(dict) end
 					if arg_cnt >= 2 then a2 = s:read_value(dict) end
+					if rname == "rpc_on_respawn" then
+						if arg_cnt >= 3 then a3 = s:read_value(dict) end
+						if arg_cnt >= 4 then a4 = s:read_value(dict) end
+					end
 					if rname == "rpc_activate_stratagem" then
 						local bin = self:_ensure_bin(self.cur_t_ms)
 						bin.stratagems = bin.stratagems + 1
 						-- 【源码】lua__settings__loadout_settings.lua:1371 stratagems[1].name == "stratagem_reinforce"
 						if a2 == 1 then
 							self:_push_marker("reinforce", self.cur_t_ms, nil, nil, nil)
+						end
+					elseif rname == "rpc_on_respawn" then
+						if self.pm_count == 1 and raw_type(a4) == "table" and #a4 > 0
+							and (self.is_server_rec or CoreUtil.should_accept_client_rpc(rname, dir, tmode)) then
+							self.lives_events[#self.lives_events + 1] = {
+								t_ms = self.cur_t_ms,
+								order = 1,
+								kind = "respawn",
+							}
 						end
 					elseif rname == "rpc_on_mission_state_changed" and raw_type(a1) == "number" and raw_type(a2) == "number" then
 						local o = self.objs[a1]
@@ -3062,6 +3215,7 @@ do
 							end
 							if ou.completed_ms == nil then
 								ou.completed_ms = self.cur_t_ms
+								ou.completed_solo = (self.pm_count == 1)
 							end
 						end
 					elseif rname == "rpc_animation_event" and raw_type(a1) == "number" and a2 == "ragdoll_die" then
@@ -3570,12 +3724,17 @@ do
 				error("Seek 解码关键帧失败: " .. tostring(kerr))
 			end
 			for gid, obj in pairs(kf.objects) do
+				local f = obj.fields
 				target_objs[gid] = {
 					go_id = obj.go_id,
 					kind = obj.kind,
 					go_type = obj.go_type,
 					owner_peer = self.map_peer(obj.owner_peer),
-					fields = obj.fields,
+					fields = f,
+					create_ms = kf.t_ms,
+					from_kf = true,
+					armed_ms = (f and f.armed == true) and kf.t_ms or nil,
+					collided_ms = (f and f.has_collided == true) and kf.t_ms or nil,
 				}
 			end
 			s2 = kf.s2
@@ -3659,12 +3818,17 @@ do
 				cur_t_ms = rec.t_ms
 				cur_frame = rec.frame
 			elseif rtype == REC.GO_CREATE then
+				local rf = rec.fields
 				target_objs[rec.go_id] = {
 					go_id = rec.go_id,
 					kind = rec.kind,
 					go_type = rec.go_type,
 					owner_peer = self.map_peer(rec.owner_peer),
-					fields = rec.fields,
+					fields = rf,
+					create_ms = cur_t_ms,
+					from_kf = false,
+					armed_ms = (rf and rf.armed == true) and cur_t_ms or nil,
+					collided_ms = (rf and rf.has_collided == true) and cur_t_ms or nil,
 				}
 			elseif rtype == REC.GO_UPDATE then
 				local obj = target_objs[rec.go_id]
@@ -3672,7 +3836,21 @@ do
 					local f = obj.fields
 					for i = 1, #rec.updates do
 						local pair = rec.updates[i]
-						f[pair[1]] = pair[2]
+						local k, v = pair[1], pair[2]
+						f[k] = v
+						if k == "armed" then
+							if v == true then
+								if obj.armed_ms == nil then obj.armed_ms = cur_t_ms end
+							else
+								obj.armed_ms = nil
+							end
+						elseif k == "has_collided" then
+							if v == true then
+								if obj.collided_ms == nil then obj.collided_ms = cur_t_ms end
+							else
+								obj.collided_ms = nil
+							end
+						end
 					end
 				end
 			elseif rtype == REC.GO_MIGRATE then
@@ -3813,8 +3991,8 @@ do
 			elseif old_obj.kind == 1 or old_obj.kind == 3 then
 				if old_obj.fields.unit_path ~= new_obj.fields.unit_path then
 					need_recreate = true
-				elseif is_target_alive_in_shadow(new_obj) and ad.is_unit_dead_for_revive and ad.is_unit_dead_for_revive(gid) then
-					-- 动态实体之前死了（actor/mesh/动画已破坏），往回拖到活着时重建全新单位
+				elseif is_target_alive_in_shadow(new_obj) and ad.is_unit_dead_for_revive and ad.is_unit_dead_for_revive(gid, new_obj) then
+					-- 动态实体之前死了（actor/mesh/动画已破坏），或敌怪此前已断带/倒地而目标时刻恢复到 hp > 0（无 on_revive 还原），重建全新单位
 					need_recreate = true
 				end
 			elseif old_obj.kind == 2 then
@@ -3931,12 +4109,12 @@ do
 			end
 		end
 
-		-- 3e) 对复用的存活实体立即对齐位姿并强制刷新字段
+		-- 3e) 对复用的存活实体立即对齐位姿并强制刷新字段（传入完整 fields 表以同时兼容 position_x/y/z、rotation_angle 等标量字段）
 		if ad.on_unit_pose_snap then
 			for gid in pairs(reused) do
 				local obj = vs.objects[gid]
 				if obj then
-					ad.on_unit_pose_snap(gid, obj.fields.position, obj.fields.rotation)
+					ad.on_unit_pose_snap(gid, obj.fields)
 				end
 			end
 		end
@@ -4991,23 +5169,33 @@ do
 		local corpse_cnt = 0
 		local hide_cnt = 0
 
-		-- 2026-12-10 防崩：触发 ragdoll_die / death 之前务必复位非 1.0x 体型缩放（如 Mini 潜兵 0.4x / 巨人 2.5x），
-		-- 防止带非 1.0 缩放的复用单位直接启用 PhysX 布娃娃刚体引发底层崩溃退出。
-		local function reset_unit_scale_before_death(u)
+		-- 2026-12-10 防崩 / 2026-12-12 巨人防卡顿：触发 ragdoll_die / death 之前务必瞬移复位非 1.0x 体型缩放（如 Mini 潜兵 0.4x / 巨人 2.5x），
+		-- 若刚从非 1.0x 缩回，则通过 _queue_deferred_ragdoll 延迟 2 帧待 1.0x 骨骼与 PhysX 步进稳定后再激活布娃娃。
+		local function trigger_death_anim_safely(u, ev)
 			local cm_s = rawget(_G, "CustomModifiersMod")
 			if raw_type(cm_s) == "table" and raw_type(cm_s._reset_scale_for_ragdoll) == "function" then
-				pcall(cm_s._reset_scale_for_ragdoll, u, world_proxy)
+				local ok_r, need_defer = pcall(cm_s._reset_scale_for_ragdoll, u, world_proxy)
+				if ok_r and need_defer == true and raw_type(cm_s._queue_deferred_ragdoll) == "function" then
+					cm_s._queue_deferred_ragdoll(u, ev, false)
+					return
+				end
+				pcall(Unit.animation_event, u, ev)
 				return
 			end
-			if u and Unit.alive(u) and Unit.local_scale and Unit.set_local_scale then
+			if u and Unit.alive(u) and Unit.local_scale and (Unit.teleport_local_scale or Unit.set_local_scale) then
 				local ok_l, ls = pcall(Unit.local_scale, u, 0)
 				if ok_l and ls and raw_type(ls.x) == "number" and math.abs(ls.x - 1.0) > 0.03 then
-					pcall(Unit.set_local_scale, u, 0, Vector3(1, 1, 1))
+					if Unit.teleport_local_scale then
+						pcall(Unit.teleport_local_scale, u, 0, Vector3(1, 1, 1))
+					else
+						pcall(Unit.set_local_scale, u, 0, Vector3(1, 1, 1))
+					end
 					if world and World and World.update_unit then
 						pcall(World.update_unit, world, u)
 					end
 				end
 			end
+			pcall(Unit.animation_event, u, ev)
 		end
 
 		for i = 1, #dead_list do
@@ -5090,8 +5278,7 @@ do
 							local has_asm = Unit.has_animation_state_machine and Unit.has_animation_state_machine(unit)
 							local has_ev = has_asm and Unit.has_animation_event and Unit.has_animation_event(unit, "death")
 							if has_ev then
-								reset_unit_scale_before_death(unit)
-								pcall(Unit.animation_event, unit, "death")
+								trigger_death_anim_safely(unit, "death")
 								if dm and dm.predict_decay then
 									pcall(dm.predict_decay, dm, unit)
 								end
@@ -5102,14 +5289,22 @@ do
 							end
 						end
 
-						-- 4) 潜兵：解除载具链接 + 关手电 + 先复位体型缩放 + 手动补发 ragdoll_die 布娃娃倒地
+						-- 4) 潜兵：解除载具链接 + 移出环境区防 EnvironmentAreaManager 断言崩 + 关手电 + 先复位体型缩放 + 补发 ragdoll_die
+						-- 【源码】lua__components__character_component.lua:698-713 / lua__managers__environment_area_manager.lua:176,226
 						if EntityAux and EntityAux.has_component and EntityAux.has_component(unit, "character") then
 							local cst = EntityAux.state(unit, "character")
 							if raw_type(cst) == "table" then
 								cst.was_dead = true
-								if cst.flashlight_unit and Unit.alive(cst.flashlight_unit) then
-									pcall(Unit.flow_event, cst.flashlight_unit, "turn_off")
+								cst.is_seated = false
+								cst.seat_info = nil
+								if cst.use_flashlight and cst.flashlight_enabled then
+									cst.flashlight_enabled = false
+									pcall(Unit.flow_event, unit, "flashlight_off")
 								end
+							end
+							local eam = sg and sg.environment_area_manager
+							if eam and raw_type(eam.remove_unit_from_all) == "function" then
+								pcall(eam.remove_unit_from_all, eam, unit)
 							end
 							if world and World.unlink_unit then
 								pcall(World.unlink_unit, world, unit)
@@ -5117,8 +5312,7 @@ do
 							local has_asm = Unit.has_animation_state_machine and Unit.has_animation_state_machine(unit)
 							local has_ev = has_asm and Unit.has_animation_event and Unit.has_animation_event(unit, "ragdoll_die")
 							if has_ev then
-								reset_unit_scale_before_death(unit)
-								pcall(Unit.animation_event, unit, "ragdoll_die")
+								trigger_death_anim_safely(unit, "ragdoll_die")
 								return true
 							else
 								DeadSync.hide_unit_fallback(unit)
@@ -5126,11 +5320,16 @@ do
 							end
 						end
 
-						-- 5) 其他带血量动态实体（炮塔/建筑等）：set_dead 已生效，若有 death 动画则同步触发
+						-- 5) 其他带血量动态实体（载具/炮塔/建筑等）：载具先走安全复位防 2.5× 动态残骸崩 PhysX，再触发 death 动画
+						if EntityAux and EntityAux.has_component and EntityAux.has_component(unit, "vehicle") then
+							local cm_v = rawget(_G, "CustomModifiersMod")
+							if raw_type(cm_v) == "table" and raw_type(cm_v._reset_vehicle_scale_for_death) == "function" then
+								pcall(cm_v._reset_vehicle_scale_for_death, unit, world_proxy)
+							end
+						end
 						if Unit.has_animation_state_machine and Unit.has_animation_state_machine(unit)
 							and Unit.has_animation_event and Unit.has_animation_event(unit, "death") then
-							reset_unit_scale_before_death(unit)
-							pcall(Unit.animation_event, unit, "death")
+							trigger_death_anim_safely(unit, "death")
 						end
 						return true
 					end)
@@ -5193,6 +5392,20 @@ do
 		R.ui.prev_ended = false
 		R.ui.prev_left_down = false
 		R.ui.has_mouse = false
+		local sg_prev = R.state_game
+		-- 退出回放前恢复暂停的 TimpaniWorld 音频，避免返回飞船大厅后静音
+		if R.audio_paused then
+			R.audio_paused = false
+			local tw_c = sg_prev and sg_prev.world_proxy and sg_prev.world_proxy.get_timpani_world
+				and sg_prev.world_proxy:get_timpani_world()
+			if tw_c and TimpaniWorld and TimpaniWorld.resume_all then
+				pcall(TimpaniWorld.resume_all, tw_c, 0)
+			end
+		end
+		local cm_c = rawget(_G, "CustomModifiersMod")
+		if raw_type(cm_c) == "table" and raw_type(cm_c.cleanup_replay_visuals) == "function" then
+			pcall(cm_c.cleanup_replay_visuals, sg_prev)
+		end
 		R.vsession = nil
 		R.state_game = nil
 		R.router = nil
@@ -5220,10 +5433,15 @@ do
 		R.replay_split = false
 		R.replay_perks = nil
 		R.hb_state = nil
-		local cm_c = rawget(_G, "CustomModifiersMod")
-		if raw_type(cm_c) == "table" and raw_type(cm_c.cleanup_replay_visuals) == "function" then
-			pcall(cm_c.cleanup_replay_visuals, R.state_game)
-		end
+		R.pending_kills = nil
+		R.dead_watch = nil
+		R.sim_dt = 0
+		R.real_dt = 0
+		R.solo_lives_snap_pending = false
+		R.solo_lives_scan_synced = false
+		R.logged_objective_release = false
+		R.logged_objective_release_err = false
+		R.replay_artillery_units = {}
 		R.logged_light_err = false
 		R.chat_open = false
 		R.logged_chat_seek_err = false
@@ -5702,7 +5920,7 @@ do
 					R.dirty_level_ids[lid] = true
 				end
 			end,
-			is_unit_dead_for_revive = function(gid)
+			is_unit_dead_for_revive = function(gid, new_obj)
 				local sg = R.state_game
 				local es = sg and sg.entity_storage
 				if not es then return false end
@@ -5710,8 +5928,17 @@ do
 				if not unit or not Unit.alive(unit) then return true end
 				if EntityAux and EntityAux.has_component and EntityAux.has_component(unit, "health") then
 					local ok, hst = pcall(EntityAux.state, unit, "health")
-					if ok and raw_type(hst) == "table" and hst.is_dead then
-						return true
+					if ok and raw_type(hst) == "table" then
+						if hst.is_dead then
+							return true
+						end
+						-- 坦克（cyborg_ifv）等单位没有 on_revive 流事件，断带/倒地后往回拖到 hp > 0 时重建干净单位
+						if hst.is_downed and EntityAux.has_component(unit, "enemy") then
+							local nhp = new_obj and new_obj.fields and new_obj.fields.hitpoints
+							if raw_type(nhp) == "number" and nhp > 0 then
+								return true
+							end
+						end
 					end
 				end
 				return false
@@ -5736,17 +5963,25 @@ do
 			on_sync_objectives_after_seek = function(target_objs, mstate_map)
 				LevelRec.sync_objectives_after_seek(target_objs, mstate_map)
 			end,
-			on_unit_pose_snap = function(gid, pos_shadow, rot_shadow)
+			on_unit_pose_snap = function(gid, fields_or_pos, maybe_rot)
 				local sg = R.state_game
 				local es = sg and sg.entity_storage
 				if not es then return end
 				local unit = es:unit(gid)
 				if not unit or not Unit.alive(unit) then return end
-				if pos_shadow and raw_type(pos_shadow) == "table" and pos_shadow._nt == "v3" then
-					pcall(Unit.set_local_position, unit, 0, Vector3(pos_shadow.x, pos_shadow.y, pos_shadow.z))
-				end
-				if rot_shadow and raw_type(rot_shadow) == "table" and rot_shadow._nt == "q" then
-					pcall(Unit.set_local_rotation, unit, 0, Quaternion.from_elements(rot_shadow.x, rot_shadow.y, rot_shadow.z, rot_shadow.w))
+				if raw_type(R.seek_clean) == "table" and raw_type(R.seek_clean.snap_pose) == "function" then
+					R.seek_clean.snap_pose(unit, fields_or_pos, maybe_rot)
+				else
+					local pos_shadow = (raw_type(fields_or_pos) == "table" and fields_or_pos._nt == "v3") and fields_or_pos
+						or (raw_type(fields_or_pos) == "table" and fields_or_pos.position)
+					if pos_shadow and raw_type(pos_shadow) == "table" and pos_shadow._nt == "v3" then
+						pcall(Unit.set_local_position, unit, 0, Vector3(pos_shadow.x, pos_shadow.y, pos_shadow.z))
+					end
+					local rot_shadow = (raw_type(maybe_rot) == "table" and maybe_rot._nt == "q") and maybe_rot
+						or (raw_type(fields_or_pos) == "table" and fields_or_pos.rotation)
+					if rot_shadow and raw_type(rot_shadow) == "table" and rot_shadow._nt == "q" then
+						pcall(Unit.set_local_rotation, unit, 0, Quaternion.from_elements(rot_shadow.x, rot_shadow.y, rot_shadow.z, rot_shadow.w))
+					end
 				end
 			end,
 			on_prepare_seek = function(_target_ms, _kf_ms)
@@ -5758,6 +5993,19 @@ do
 				end
 				local sg = R.state_game
 				if not sg then return end
+				-- Seek 前清空所有武器从机的换弹 HUD 进度，防拖进度残留旧换弹条
+				if raw_type(R.reload_sync) == "table" and raw_type(R.reload_sync.clear_all) == "function" then
+					R.reload_sync.clear_all(sg)
+				end
+				-- Seek 全面清扫：循环音效、敌怪/武器/载具/炮塔/技能残留粒子与原始子单位、管理器与 HUD 瞬态缓存
+				if raw_type(R.seek_clean) == "table" and raw_type(R.seek_clean.prepare) == "function" then
+					local ok_sc, err_sc = pcall(R.seek_clean.prepare, sg)
+					if not ok_sc then
+						log_msg("Seek 前置清扫异常: " .. tostring(err_sc), "WARN")
+					end
+				end
+				R.solo_lives_snap_pending = true
+				R.solo_lives_scan_synced = false
 				-- 修正：清理 DecayManager 真实字段 decays / predicted_decays（【源码】lua__managers__decay_manager.lua:6-7）
 				local dm = sg.decay_manager
 				if dm then
@@ -5778,6 +6026,10 @@ do
 					mm.extraction_done = false
 					mm.mission_completed = false
 					mm.all_objectives_done = false
+					mm.was_all_objectives_done = false
+					mm.objective_found_timer = nil
+					mm.objective_done_text = nil
+					mm.objective_done_state = nil
 					mm.found_hidden_objectives = {}
 				end
 				-- 若之前进入过 game_over / fade_out，立刻恢复画面
@@ -5804,9 +6056,17 @@ do
 				end
 				-- 立即放行新创建的任务交互物件，避免卡在 waiting_for_sync
 				pcall(replay_release_waiting_objectives)
+				-- Seek 后置基线对齐：同步炮塔弹药/电弧与激光热量/机甲火箭/交互阶段/隐身/座舱直连/激光瞄准防空崩/空袭与炸药计时
+				if raw_type(R.seek_clean) == "table" and raw_type(R.seek_clean.finish) == "function" and R.state_game then
+					local ok_sf, err_sf = pcall(R.seek_clean.finish, R.state_game, target_ms)
+					if not ok_sf then
+						log_msg("Seek 后置对齐异常: " .. tostring(err_sf), "WARN")
+					end
+				end
 				-- 按目标回放时间重建/裁剪聊天消息记录
 				sync_chat_history_after_seek(target_ms)
 				-- 拖进度完成：正在跟人时走下一帧原版跟随直接到位（interp=1/dt），仅找不到要跟的人时用 snap_camera_now 兜底
+				R.solo_lives_snap_pending = true
 				R.cam_follow_av = nil
 				R.cam_snap_pending = true
 				local has_cam_target = false
@@ -7562,6 +7822,38 @@ do
 							if R.suppress_death_fx and (event_name == "on_dead" or event_name == "on_bleed_dead") then
 								return
 							end
+							-- 需求 1b：Seek 新建已断带/已倒地敌怪（如生化坦克 cyborg_ifv）补发 on_downed
+							-- 原版 HealthComponent.update_slaves 首帧将 old_hitpoints 置为 constitution(-1000)，
+							-- 导致 hitpoints<=0 的 Seek 新建敌怪跳过 on_downed 只发 set_downed；而 cyborg_ifv.unit
+							-- 只监听 on_downed（无 set_downed 节点），断带冒烟/停履带表现完全不触发。
+							-- 【源码】lua__components__health_component.lua:313-364 / cyborg_ifv.unit flow
+							if event_name == "on_downed" then
+								local ea_g = rawget(_G, "EntityAux")
+								if ea_g and ea_g.has_component and ea_g.state and ea_g.has_component(unit, "health") then
+									local hst = ea_g.state(unit, "health")
+									if raw_type(hst) == "table" then
+										hst._hb_rp_on_downed = true
+									end
+								end
+							elseif event_name == "on_revive" then
+								local ea_g = rawget(_G, "EntityAux")
+								if ea_g and ea_g.has_component and ea_g.state and ea_g.has_component(unit, "health") then
+									local hst = ea_g.state(unit, "health")
+									if raw_type(hst) == "table" then
+										hst._hb_rp_on_downed = nil
+									end
+								end
+							elseif event_name == "set_downed" then
+								local ea_g = rawget(_G, "EntityAux")
+								if ea_g and ea_g.has_component and ea_g.state
+									and ea_g.has_component(unit, "enemy") and ea_g.has_component(unit, "health") then
+									local hst = ea_g.state(unit, "health")
+									if raw_type(hst) == "table" and not hst._hb_rp_on_downed then
+										hst._hb_rp_on_downed = true
+										orig_flow(unit, "on_downed")
+									end
+								end
+							end
 							-- 需求 2：侦测关卡实体单向 flow 变化（残骸/升级/激活/发射等），登记供往回拖原地换新
 							local lid = R.level_unit_to_id[unit]
 							if lid then
@@ -7583,6 +7875,643 @@ do
 							end
 						end
 						return orig_flow(unit, event_name)
+					end
+				end)
+			end
+
+			-- 8. PredictionUtility：
+			--    a) 回放中关闭客机本地血量/护盾/状态预测，完全以 .nrec 录像流为准（防断带坦克/首领提前扣穿或假冒火）
+			--    b) 缩短本地确定性回放流的一阶插值滞后（原版 k=4/5/15 为广域网抗抖动，叠加后位移延迟达 250~450ms、转向延迟 67~200ms，
+			--       导致滑步、飞扑脱节、甩枪/炮塔开火指歪；提升至适配 30Hz 录制的区间，既保持 60/120fps 平滑不抖动，又将滞后压缩到 ~30~45ms）
+			--    【源码】lua__utility__prediction_utility.lua:3-43 / mover_component.lua:463,498 / navmesh_mover_component.lua:245 / character_component.lua:663
+			local pu = rawget(_G, "PredictionUtility")
+			if raw_type(pu) == "table" then
+				local auth_names = {
+					"is_health_authoritative",
+					"is_shield_authoritative",
+					"is_status_authoritative",
+				}
+				for i = 1, #auth_names do
+					dyn_wrap(pu, auth_names[i], function(orig)
+						return function(unit)
+							if R.active then
+								return false
+							end
+							return orig(unit)
+						end
+					end)
+				end
+				dyn_wrap(pu, "interp_position", function(orig)
+					return function(target, last, dt, k)
+						if R.active and raw_type(k) == "number" then
+							if k <= 2 then
+								k = 14
+							elseif k <= 5 then
+								k = 22
+							elseif k <= 10 then
+								k = 25
+							end
+						end
+						return orig(target, last, dt, k)
+					end
+				end)
+				dyn_wrap(pu, "interp_normalized_rotation_angle", function(orig)
+					return function(target, last, dt, k)
+						if R.active and raw_type(k) == "number" then
+							if k <= 5 then
+								k = 25
+							elseif k <= 15 then
+								k = 32
+							end
+						end
+						return orig(target, last, dt, k)
+					end
+				end)
+			end
+
+			-- 9. 武器从机换弹 HUD 进度同步与收尾/打断还原（原版只在 update_masters 维护 is_reloading/reload_time/reload_duration，
+			--    且 Firearm/Launcher/Flameweapon 无 reload_done RPC、Launcher/Flameweapon 无 reload_abort RPC；这里按需挂钩，平时零开销）
+			--    【源码】lua__hud__hud.lua:2059-2075, 2392-2407 / firearm_component.lua:223-268, 451-477 / launcher_component.lua:19,294 / flameweapon_component.lua:21,203
+			local rs = R.reload_sync
+			if raw_type(rs) ~= "table" then
+				local WEAPON_COMPS = {
+					{ global = "FirearmComponent", name = "firearm", is_beam = false },
+					{ global = "LauncherComponent", name = "launcher", is_beam = false },
+					{ global = "BeamweaponComponent", name = "beamweapon", is_beam = true },
+					{ global = "FlameweaponComponent", name = "flameweapon", is_beam = false },
+				}
+				local RELOAD_ABORT_ANIM_EVENTS = {
+					roll_forward = true,
+					jumppack_jump = true,
+					knockback_down = true,
+					knockback_down_sword = true,
+					ragdoll_die = true,
+					grenade_pull = true,
+					grenade_throw = true,
+					radio_activate = true,
+					map_open = true,
+					sheath = true,
+					downed_get_up = true,
+					aim = true,
+					aim_hip = true,
+				}
+				local function get_weapon_info_safe(unit, st)
+					if raw_type(st) == "table" and raw_type(st.weapon_info) == "table" then
+						return st.weapon_info
+					end
+					local ls = rawget(_G, "LoadoutSettings")
+					if raw_type(ls) == "table" and raw_type(ls.get_upgraded_settings) == "function" then
+						local ok_s, s = pcall(ls.get_upgraded_settings, unit)
+						if ok_s and raw_type(s) == "table" and raw_type(s.weapon_info) == "table" then
+							return s.weapon_info
+						end
+					end
+					local lsm = rawget(_G, "LuaSettingsManager")
+					if raw_type(lsm) == "table" and raw_type(lsm.get_settings_by_unit) == "function" then
+						local ok_s, s = pcall(lsm.get_settings_by_unit, lsm, unit)
+						if ok_s and raw_type(s) == "table" and raw_type(s.weapon_info) == "table" then
+							return s.weapon_info
+						end
+					end
+					return nil
+				end
+				local function clear_reload_fields(st)
+					st.is_reloading = false
+					st.reload_time = -1
+					st._hb_rp_el = nil
+					st._hb_rp_grace = nil
+					st._hb_rp_min_rn = nil
+					st._hb_rp_downed = nil
+				end
+				rs = {
+					WEAPON_COMPS = WEAPON_COMPS,
+					RELOAD_ABORT_ANIM_EVENTS = RELOAD_ABORT_ANIM_EVENTS,
+					start = function(unit, comp_name, is_fast)
+						if not (unit and Unit and Unit.alive and Unit.alive(unit)) then return end
+						local ea_g = rawget(_G, "EntityAux")
+						if not (ea_g and ea_g.has_component and ea_g.state and ea_g.has_component(unit, comp_name)) then return end
+						local st = ea_g.state(unit, comp_name)
+						if raw_type(st) ~= "table" then return end
+						local is_beam = (comp_name == "beamweapon")
+						local dur = nil
+						-- BeamweaponComponent.reload_slave 已算好含升级的 reload_duration 且无 weapon_info；其它武器直接走 st.weapon_info 区分快/慢换弹
+						if is_beam and raw_type(st.reload_duration) == "number" and st.reload_duration > 0 then
+							dur = st.reload_duration
+						else
+							local wi = get_weapon_info_safe(unit, st)
+							if is_fast and wi and raw_type(wi.reload_duration_fast) == "number" and wi.reload_duration_fast > 0 then
+								dur = wi.reload_duration_fast
+							elseif wi and raw_type(wi.reload_duration) == "number" and wi.reload_duration > 0 then
+								dur = wi.reload_duration
+							elseif raw_type(st.reload_duration) == "number" and st.reload_duration > 0 then
+								dur = st.reload_duration
+							else
+								dur = 1.5
+							end
+						end
+						st.reload_duration = dur
+						st.reload_time = dur
+						st.is_reloading = true
+						st._hb_rp_mags = st.num_mags
+						st._hb_rp_rn = st.rounds_normalized
+						st._hb_rp_min_rn = st.rounds_normalized
+						st._hb_rp_heat = st.heat
+						st._hb_rp_el = 0
+						st._hb_rp_grace = nil
+						st._hb_rp_downed = nil
+						if ea_g.has_component(unit, "equipment") then
+							local eq = ea_g.state(unit, "equipment")
+							local w = raw_type(eq) == "table" and eq.wielder or nil
+							if w and Unit.alive(w) and ea_g.has_component(w, "health") then
+								local wh = ea_g.state(w, "health")
+								if raw_type(wh) == "table" then
+									st._hb_rp_downed = wh.is_downed == true
+								end
+							end
+						end
+					end,
+					stop = function(unit, comp_name, fire_abort_flow)
+						if not (unit and Unit and Unit.alive and Unit.alive(unit)) then return end
+						local ea_g = rawget(_G, "EntityAux")
+						if not (ea_g and ea_g.has_component and ea_g.state and ea_g.has_component(unit, comp_name)) then return end
+						local st = ea_g.state(unit, comp_name)
+						if raw_type(st) ~= "table" then return end
+						local was_rel = st.is_reloading == true
+						clear_reload_fields(st)
+						if fire_abort_flow and was_rel and Unit.flow_event then
+							pcall(Unit.flow_event, unit, "reload_aborted")
+						end
+					end,
+					abort_wielder_weapon = function(char_unit)
+						if not (char_unit and Unit and Unit.alive and Unit.alive(char_unit)) then return end
+						local ea_g = rawget(_G, "EntityAux")
+						if not (ea_g and ea_g.has_component and ea_g.state and ea_g.has_component(char_unit, "inventory")) then return end
+						local inv = ea_g.state(char_unit, "inventory")
+						local w = raw_type(inv) == "table" and inv.current_weapon or nil
+						if not (w and Unit.alive(w)) then return end
+						for ci = 1, #WEAPON_COMPS do
+							local cn = WEAPON_COMPS[ci].name
+							if ea_g.has_component(w, cn) then
+								local st = ea_g.state(w, cn)
+								if raw_type(st) == "table" and st.is_reloading then
+									-- Launcher / Flameweapon 原版没有 rpc_firearm_reload_abort，需补发 reload_aborted 停掉换弹音效与动画
+									local need_flow = (cn == "launcher" or cn == "flameweapon")
+									rs.stop(w, cn, need_flow)
+								end
+								return
+							end
+						end
+					end,
+					tick_slaves = function(entities, dt, is_beam, comp_name)
+						if raw_type(entities) ~= "table" then return end
+						local step_dt = raw_type(dt) == "number" and dt or 0
+						if step_dt <= 0 then return end
+						local ea_g = rawget(_G, "EntityAux")
+						for unit, ext in pairs(entities) do
+							local st = raw_type(ext) == "table" and ext.state
+							if raw_type(st) == "table" and st.is_reloading then
+								local outcome = nil -- "completed" | "aborted"
+								local beam_vanilla_done = false
+								if not (unit and Unit and Unit.alive and Unit.alive(unit)) then
+									outcome = "aborted"
+								else
+									local dur = raw_type(st.reload_duration) == "number" and st.reload_duration > 0 and st.reload_duration or 1.5
+									if not is_beam then
+										if st._hb_rp_grace == nil then
+											st.reload_time = (raw_type(st.reload_time) == "number" and st.reload_time or 0) - step_dt
+										end
+									else
+										if raw_type(st.reload_time) ~= "number" or st.reload_time < 0 then
+											beam_vanilla_done = true
+										end
+									end
+									local el = (st._hb_rp_el or 0) + step_dt
+									st._hb_rp_el = el
+									-- 追踪换弹期间 rounds_normalized 最小值，解决高容弹匣满弹附近战术换弹无法通过初始值判定回满的问题
+									if raw_type(st.rounds_normalized) == "number" then
+										if raw_type(st._hb_rp_min_rn) ~= "number" or st.rounds_normalized < st._hb_rp_min_rn then
+											st._hb_rp_min_rn = st.rounds_normalized
+										end
+									end
+									local mags_dropped = raw_type(st._hb_rp_mags) == "number" and raw_type(st.num_mags) == "number" and st.num_mags < st._hb_rp_mags
+									local rounds_refilled = raw_type(st._hb_rp_min_rn) == "number" and raw_type(st.rounds_normalized) == "number" and st.rounds_normalized > st._hb_rp_min_rn + 0.02
+									local beam_cooled = is_beam and raw_type(st.heat) == "number" and st.heat < 0.99
+										and (raw_type(st._hb_rp_heat) ~= "number" or st._hb_rp_heat >= 0.8) and st.heat <= 0.15
+
+									-- 提高早退保护阈值（单发装填惩罚者/宪法连装时防上一发尾包在 0.08s 误杀新一发）
+									local min_el = mmax(0.18, dur * 0.45)
+									if el >= min_el then
+										if is_beam then
+											if beam_cooled then
+												outcome = "completed"
+											end
+										else
+											-- 弹药回满优先；若仅 num_mags 下降则等 rounds_normalized 同步（或进宽限期）避免 HUD 误判换弹失败红闪
+											if rounds_refilled then
+												outcome = "completed"
+											elseif mags_dropped and raw_type(st.rounds_normalized) == "number" and st.rounds_normalized > 0.05 then
+												outcome = "completed"
+											end
+										end
+									end
+
+									-- 倒计时归零后给最多 0.20s 宽限期等 30Hz GO_UPDATE 弹药/热量落地，消除正常换弹触发 HUD 红闪抖动
+									if not outcome then
+										if is_beam then
+											if beam_vanilla_done then
+												if raw_type(st.heat) ~= "number" or st.heat < 1 then
+													outcome = "completed"
+												else
+													st._hb_rp_grace = (st._hb_rp_grace or 0) + step_dt
+													st.reload_time = 0
+													if st._hb_rp_grace >= 0.20 then
+														outcome = "completed"
+													end
+												end
+											end
+										else
+											if raw_type(st.reload_time) ~= "number" or st.reload_time <= 0 then
+												if st._hb_rp_grace == nil then
+													-- 首次跨零只计超出 0 的余量，避免大 dt / 高倍速首帧直接把宽限期耗尽
+													local over = (raw_type(st.reload_time) == "number" and st.reload_time < 0) and (-st.reload_time) or 0
+													st._hb_rp_grace = over
+												else
+													st._hb_rp_grace = st._hb_rp_grace + step_dt
+												end
+												st.reload_time = 0
+												if rounds_refilled or (mags_dropped and (raw_type(st.rounds_normalized) ~= "number" or st.rounds_normalized > 0.05)) then
+													outcome = "completed"
+												elseif st._hb_rp_grace >= 0.20 then
+													outcome = (mags_dropped or rounds_refilled) and "completed" or "aborted"
+												end
+											end
+										end
+									end
+
+									-- 持枪者状态打断检测（补齐 Launcher / Flameweapon 无 reload_abort RPC 以及倒地换弹退出无 abort 的缺口）
+									if not outcome then
+										if st.firing_auto == true then
+											outcome = "aborted"
+										elseif ea_g and ea_g.has_component and ea_g.state and ea_g.has_component(unit, "equipment") then
+											local eq = ea_g.state(unit, "equipment")
+											local w = raw_type(eq) == "table" and eq.wielder or nil
+											if not (w and Unit.alive(w)) then
+												outcome = "aborted"
+											else
+												if ea_g.has_component(w, "health") then
+													local wh = ea_g.state(w, "health")
+													if raw_type(wh) == "table" then
+														if wh.is_dead then
+															outcome = "aborted"
+														elseif st._hb_rp_downed ~= nil and (wh.is_downed == true) ~= st._hb_rp_downed then
+															outcome = "aborted"
+														end
+													end
+												end
+												if not outcome and ea_g.has_component(w, "character") then
+													local wc = ea_g.state(w, "character")
+													if raw_type(wc) == "table" and wc.current_seat_unit ~= nil then
+														outcome = "aborted"
+													end
+												end
+												if not outcome and ea_g.has_component(w, "inventory") then
+													local wi_st = ea_g.state(w, "inventory")
+													if raw_type(wi_st) == "table" then
+														if wi_st.current_weapon ~= nil and wi_st.current_weapon ~= unit then
+															outcome = "aborted"
+														elseif wi_st.held_grenade ~= nil then
+															outcome = "aborted"
+														end
+													end
+												end
+											end
+										end
+									end
+								end
+
+								if outcome then
+									if outcome == "completed" then
+										if not is_beam then
+											-- 立即同步 st.rounds，确保同帧 Hud.draw_inventory 看到最新弹药显示白色成功闪光而非红闪
+											if raw_type(st.rounds_normalized) == "number" and raw_type(st.magazine_capacity) == "number" then
+												st.rounds = st.rounds_normalized * st.magazine_capacity
+											end
+											if unit and Unit and Unit.alive and Unit.alive(unit) and Unit.flow_event then
+												pcall(Unit.flow_event, unit, "reload_done")
+											end
+										else
+											-- Beamweapon 仅在原版尚未触发 reload_done 时补发，不重复触发
+											if not beam_vanilla_done and unit and Unit and Unit.alive and Unit.alive(unit) and Unit.flow_event then
+												st.was_overheated = false
+												pcall(Unit.flow_event, unit, "reload_done")
+											end
+										end
+									elseif outcome == "aborted" and (comp_name == "launcher" or comp_name == "flameweapon") then
+										if unit and Unit and Unit.alive and Unit.alive(unit) and Unit.flow_event then
+											pcall(Unit.flow_event, unit, "reload_aborted")
+										end
+									end
+									clear_reload_fields(st)
+								end
+							end
+						end
+					end,
+					clear_all = function(sg)
+						local em = sg and sg.entity_manager
+						if not (em and em.get_slave_entities) then return end
+						for i = 1, #WEAPON_COMPS do
+							local ok_s, sl = pcall(em.get_slave_entities, em, WEAPON_COMPS[i].name)
+							if ok_s and raw_type(sl) == "table" then
+								for _, ext in pairs(sl) do
+									local st = raw_type(ext) == "table" and ext.state
+									if raw_type(st) == "table" and (st.is_reloading or raw_type(st.reload_time) == "number" and st.reload_time >= 0) then
+										clear_reload_fields(st)
+									end
+								end
+							end
+						end
+					end,
+				}
+				R.reload_sync = rs
+			end
+			for i = 1, #rs.WEAPON_COMPS do
+				local spec = rs.WEAPON_COMPS[i]
+				local cls = rawget(_G, spec.global)
+				if raw_type(cls) == "table" then
+					local cname = spec.name
+					local is_beam = spec.is_beam
+					local pause_skip_ray = is_beam or (cname == "flameweapon")
+					dyn_wrap(cls, "rpc_firearm_reload", function(orig)
+						return function(self, sender, weapon_unit, is_fast)
+							if R.active then
+								rs.start(weapon_unit, cname, is_fast == true)
+							end
+							return orig(self, sender, weapon_unit, is_fast)
+						end
+					end)
+					dyn_wrap(cls, "rpc_firearm_reload_abort", function(orig)
+						return function(self, sender, weapon_unit)
+							if R.active then
+								rs.stop(weapon_unit, cname, false)
+							end
+							return orig(self, sender, weapon_unit)
+						end
+					end)
+					dyn_wrap(cls, "rpc_firearm_reload_assisted_done", function(orig)
+						return function(self, sender, weapon_unit)
+							if R.active then
+								rs.stop(weapon_unit, cname, false)
+							end
+							return orig(self, sender, weapon_unit)
+						end
+					end)
+					dyn_wrap(cls, "update_slaves", function(orig)
+						return function(self, entities, dt)
+							-- 暂停（dt <= 0）时跳过 Beamweapon / Flameweapon 从机射线，防每帧触发命中音效/火花/流血/fire_round
+							if R.active and pause_skip_ray and (raw_type(dt) ~= "number" or dt <= 0) then
+								return
+							end
+							local r1, r2 = orig(self, entities, dt)
+							if R.active then
+								rs.tick_slaves(entities, dt, is_beam, cname)
+							end
+							return r1, r2
+						end
+					end)
+				end
+			end
+			-- 9b. CharacterComponent.rpc_animation_event / MeleeComponent.rpc_melee：检测飞扑/跳包/近战/丢雷/切枪等打断换弹（补齐 Launcher/Flameweapon）
+			local ch_cls = rawget(_G, "CharacterComponent")
+			if raw_type(ch_cls) == "table" then
+				dyn_wrap(ch_cls, "rpc_animation_event", function(orig)
+					return function(self, sender, char_unit, anim_event)
+						if R.active and rs.RELOAD_ABORT_ANIM_EVENTS[anim_event] then
+							rs.abort_wielder_weapon(char_unit)
+						end
+						return orig(self, sender, char_unit, anim_event)
+					end
+				end)
+			end
+			local ml_cls = rawget(_G, "MeleeComponent")
+			if raw_type(ml_cls) == "table" then
+				local ml_rpcs = { "rpc_melee", "rpc_melee_special" }
+				for mi = 1, #ml_rpcs do
+					dyn_wrap(ml_cls, ml_rpcs[mi], function(orig)
+						return function(self, sender, weapon_unit, a1, a2)
+							if R.active and weapon_unit and Unit and Unit.alive and Unit.alive(weapon_unit) then
+								local ea_g = rawget(_G, "EntityAux")
+								if ea_g and ea_g.has_component and ea_g.state then
+									for ci = 1, #rs.WEAPON_COMPS do
+										local cn = rs.WEAPON_COMPS[ci].name
+										if ea_g.has_component(weapon_unit, cn) then
+											local st = ea_g.state(weapon_unit, cn)
+											if raw_type(st) == "table" and st.is_reloading then
+												rs.stop(weapon_unit, cn, cn == "launcher" or cn == "flameweapon")
+											end
+											break
+										end
+									end
+								end
+							end
+							return orig(self, sender, weapon_unit, a1, a2)
+						end
+					end)
+				end
+			end
+
+			-- 10. NavMeshMoverComponent.update_predictors：暂停 sim_dt == 0 防 1/0 = NaN 速度污染所有敌怪，
+			--     同时每帧刷新当帧新鲜的临时 Vector3（原版不 box，直接 return 会导致第 2 帧 EnemyComponent.update_slaves 读到失效临时池 Vector3）
+			--     【源码】lua__components__navmesh_mover_component.lua:233-257 / enemy_component.lua:1019-1051
+			local nmm = rawget(_G, "NavMeshMoverComponent")
+			if raw_type(nmm) == "table" then
+				dyn_wrap(nmm, "update_predictors", function(orig)
+					return function(self, entities, dt)
+						if R.active and (raw_type(dt) ~= "number" or dt <= 0) then
+							if raw_type(entities) == "table" and Vector3 then
+								for _, ext in pairs(entities) do
+									local st = raw_type(ext) == "table" and ext.state
+									if raw_type(st) == "table" then
+										local lp = st.last_position
+										local px = (raw_type(lp) == "table" and lp.x) or st.position_x or 0
+										local py = (raw_type(lp) == "table" and lp.y) or st.position_y or 0
+										local pz = (raw_type(lp) == "table" and lp.z) or st.position_z or 0
+										st.position = Vector3(px, py, pz)
+										st.velocity = Vector3.zero()
+										st.position_x, st.position_y, st.position_z = px, py, pz
+									end
+								end
+							end
+							return
+						end
+						return orig(self, entities, dt)
+					end
+				end)
+			end
+
+			-- 11. ShieldComponent.command_slave：关闭护盾预测后，有盾命中仍需把 data.power 归零阻断后续肉体受击流血/惨叫
+			--     【源码】lua__components__shield_component.lua:321-362 / health_component.lua:761-796
+			local sc_cls = rawget(_G, "ShieldComponent")
+			if raw_type(sc_cls) == "table" then
+				dyn_wrap(sc_cls, "command_slave", function(orig)
+					return function(self, unit, ext, msg, data)
+						local r1, r2 = orig(self, unit, ext, msg, data)
+						if R.active and msg == "do_damage" and raw_type(ext) == "table" and raw_type(ext.state) == "table"
+							and raw_type(ext.state.shieldpoints) == "number" and ext.state.shieldpoints > 0
+							and raw_type(data) == "table" then
+							data.power = 0
+							data.hit_status_effects = nil
+						end
+						return r1, r2
+					end
+				end)
+			end
+
+			-- 12. EnemyComponent.remove_slave / handle_shoot_event：
+			--     a) 敌怪开火中途被销毁时补发 Unit.flow_event("fire_stop") 并强毁激光/火焰粒子，防机枪循环音与坦克红线卡死
+			--     b) 暂停（dt <= 0）时跳过 handle_shoot_event，防喷火敌怪/激光瞄准敌怪暂停期间每帧持续发射线与受击特效
+			--     【源码】lua__components__enemy_component.lua:631-644, 1452-1606
+			local ec_cls = rawget(_G, "EnemyComponent")
+			if raw_type(ec_cls) == "table" then
+				dyn_wrap(ec_cls, "remove_slave", function(orig)
+					return function(self, unit, ext)
+						if R.active and raw_type(ext) == "table" and raw_type(ext.state) == "table" then
+							local st = ext.state
+							local w = self.world_proxy and self.world_proxy.get_world and self.world_proxy:get_world()
+							if st.shoot_event and unit and Unit and Unit.alive and Unit.alive(unit) then
+								pcall(Unit.flow_event, unit, "fire_stop")
+							end
+							if w and World and World.destroy_particles then
+								if st.shoot_particle then
+									pcall(World.destroy_particles, w, st.shoot_particle)
+									st.shoot_particle = nil
+								end
+								if st.flame_particle then
+									pcall(World.destroy_particles, w, st.flame_particle)
+									st.flame_particle = nil
+								end
+							end
+						end
+						return orig(self, unit, ext)
+					end
+				end)
+				dyn_wrap(ec_cls, "handle_shoot_event", function(orig)
+					return function(self, unit, ext, dt)
+						if R.active and (raw_type(dt) ~= "number" or dt <= 0) then
+							return
+						end
+						return orig(self, unit, ext, dt)
+					end
+				end)
+			end
+
+			-- 13. LaserSightComponent.update_slaves：暂停（dt <= 0）时跳过每帧激光瞄准射线
+			--     【源码】lua__components__laser_sight_component.lua:52-93
+			local ls_cls = rawget(_G, "LaserSightComponent")
+			if raw_type(ls_cls) == "table" then
+				dyn_wrap(ls_cls, "update_slaves", function(orig)
+					return function(self, entities, dt)
+						if R.active and (raw_type(dt) ~= "number" or dt <= 0) then
+							return
+						end
+						return orig(self, entities, dt)
+					end
+				end)
+			end
+
+			-- 14. ExplosiveComponent.update_slaves：高速火箭/等离子/手雷撞击引爆前先对齐最新网络坐标，
+			--     避免因 30Hz 位置插值滞后导致爆炸点落后实际撞击点 0.6~1.2m
+			--     【源码】lua__components__explosive_component.lua:120-151
+			local ex_cls = rawget(_G, "ExplosiveComponent")
+			if raw_type(ex_cls) == "table" then
+				dyn_wrap(ex_cls, "update_slaves", function(orig)
+					return function(self, entities, dt)
+						if R.active and raw_type(entities) == "table" and EntityAux and EntityAux.has_component and EntityAux.state and Vector3 then
+							for u, ext in pairs(entities) do
+								local st = raw_type(ext) == "table" and ext.state
+								if raw_type(st) == "table" and st.armed and not st.has_exploded and st.has_collided
+									and u and Unit and Unit.alive and Unit.alive(u) then
+									local p = nil
+									if EntityAux.has_component(u, "throwable") then
+										local tst = EntityAux.state(u, "throwable")
+										p = raw_type(tst) == "table" and tst.position or nil
+									elseif EntityAux.has_component(u, "homing") then
+										local hst = EntityAux.state(u, "homing")
+										p = raw_type(hst) == "table" and hst.position or nil
+									end
+									if raw_type(p) == "table" and raw_type(p.x) == "number" and raw_type(p.y) == "number" and raw_type(p.z) == "number" then
+										if Unit.teleport_local_position then
+											pcall(Unit.teleport_local_position, u, 0, Vector3(p.x, p.y, p.z))
+										elseif Unit.set_local_position then
+											pcall(Unit.set_local_position, u, 0, Vector3(p.x, p.y, p.z))
+										end
+									end
+								end
+							end
+						end
+						return orig(self, entities, dt)
+					end
+				end)
+			end
+
+			-- 15. TurretComponent / LauncherTurretComponent.remove_slave：炮塔开火中途销毁时补发 fire_end 防循环枪声卡死
+			--     【源码】lua__components__turret_component.lua:258-264 / launcher_turret_component.lua:258-264
+			local turret_rm_names = { "TurretComponent", "LauncherTurretComponent" }
+			for ti = 1, #turret_rm_names do
+				local t_cls = rawget(_G, turret_rm_names[ti])
+				if raw_type(t_cls) == "table" then
+					dyn_wrap(t_cls, "remove_slave", function(orig)
+						return function(self, unit, ext)
+							if R.active and raw_type(ext) == "table" and raw_type(ext.state) == "table" then
+								local st = ext.state
+								if (st.is_firing or st.was_firing) and unit and Unit and Unit.alive and Unit.alive(unit) then
+									pcall(Unit.flow_event, unit, "fire_end")
+								end
+							end
+							return orig(self, unit, ext)
+						end
+					end)
+				end
+			end
+
+			-- 16. ArtilleryComponent.setup_slave：追踪火力覆盖裸生成的炮弹单位（不钩全局 World.spawn_unit），
+			--     便于 Seek 清扫旧时刻仍在下落的炮弹，防旧炮弹在新时间点砸地爆炸
+			--     【源码】lua__components__artillery_component.lua:44-66
+			local art_cls = rawget(_G, "ArtilleryComponent")
+			if raw_type(art_cls) == "table" then
+				R.replay_artillery_units = R.replay_artillery_units or {}
+				dyn_wrap(art_cls, "setup_slave", function(orig)
+					return function(self, unit, ext, init_data)
+						local r1, r2 = orig(self, unit, ext, init_data)
+						if R.active and raw_type(ext) == "table" and raw_type(ext.state) == "table"
+							and WorldManager and PhysicsWorld and PhysicsWorld.make_raycast and World and World.spawn_unit then
+							local st = ext.state
+							local ok_wp, wp = pcall(WorldManager.get_world_proxy, WorldManager, "game_world")
+							local gw = ok_wp and wp and wp.get_world and wp:get_world()
+							local pw = gw and World.physics_world and World.physics_world(gw)
+							if gw and pw and st.artillery_unit_path then
+								local ref_st = raw_type(weak_reference) == "function" and weak_reference(st) or { value = st }
+								local function tracked_cb(hit, hit_pos, _dist, _norm, actor)
+									local cur = ref_st and ref_st.value
+									if hit and actor and cur and cur.artillery_unit_path then
+										local ok_u, su = pcall(World.spawn_unit, gw, cur.artillery_unit_path, hit_pos)
+										if ok_u and su then
+											if cur.owner_unit and Unit and Unit.set_flow_variable then
+												pcall(Unit.set_flow_variable, su, "owner_unit", cur.owner_unit)
+											end
+											local list = R.replay_artillery_units
+											if raw_type(list) == "table" then
+												list[#list + 1] = su
+											end
+										end
+									end
+								end
+								local ok_rc, rc = pcall(PhysicsWorld.make_raycast, pw, tracked_cb, "closest", "collision_filter", "default")
+								if ok_rc and rc then
+									st.bomb_ray = rc
+								end
+							end
+						end
+						return r1, r2
 					end
 				end)
 			end
@@ -8028,6 +8957,12 @@ do
 							R.suppress_death_fx = false
 							R.suppress_obj_banner_frames = 0
 							R.initial_pump_done = false
+							R.solo_lives_snap_pending = true
+							R.solo_lives_scan_synced = false
+							R.logged_solo_lives_diag = false
+							R.solo_lives_diag_frames = 0
+							R.audio_paused = false
+							R.sim_dt = 0
 							capture_level_units(self.entity_spawner)
 							-- 启动战斗强度与单向关卡物件分帧扫描器（先给首帧预算，未完则每帧继续）
 							if R.scanner then
@@ -8094,8 +9029,9 @@ do
 						end)
 						if not ok_i then abort_replay(err_i) end
 
-						-- 暂停时组件模拟 dt=0 定格画面（Seek 后保留短步进刷新新实体与尸体倒地姿势），倍速时同步缩放模拟 dt
-						local sim_dt = dt
+						-- 暂停时组件模拟 dt=0 定格画面（Seek 后保留短步进刷新新实体与尸体倒地姿势），倍速时与 ReplayPlayer:step 统一先钳制 MAX_FRAME_DT 再缩放
+						local base_dt = raw_type(dt) == "number" and mmin(dt, CFG.MAX_FRAME_DT) or 0
+						local sim_dt = base_dt
 						if R.player then
 							if R.player.paused then
 								if R.post_seek_dead_nudge > 0 then
@@ -8106,9 +9042,10 @@ do
 									sim_dt = 0
 								end
 							else
-								sim_dt = dt * R.player.speed
+								sim_dt = base_dt * R.player.speed
 							end
 						end
+						R.sim_dt = sim_dt
 						return orig_pre(self, sim_dt, ...)
 					end
 					return orig_pre(self, dt, ...)
@@ -8184,19 +9121,36 @@ do
 								if not ok_k then log_msg("补杀已死敌人出错: " .. tostring(err_k), "WARN") end
 							end
 						end
-						local sim_dt = dt
+						local base_dt = raw_type(dt) == "number" and mmin(dt, CFG.MAX_FRAME_DT) or 0
+						local sim_dt = base_dt
 						if R.player then
 							if R.player.paused then
 								if R.post_seek_dead_nudge > 0 then
 									sim_dt = CFG.DEAD_SEEK_NUDGE_DT
+								elseif R.post_seek_nudge_frames > 0 then
+									sim_dt = 0.001
 								else
 									sim_dt = 0
 								end
 							else
-								sim_dt = dt * R.player.speed
+								sim_dt = base_dt * R.player.speed
 							end
 						end
-						local r1, r2 = orig_upd(self, sim_dt, ...)
+						R.sim_dt = sim_dt
+						if raw_type(R.sync_replay_audio_pause) == "function" then
+							R.sync_replay_audio_pause(self)
+						end
+						if raw_type(R.sync_solo_extra_lives) == "function" then
+							R.sync_solo_extra_lives(self.hud, self.players)
+						end
+						-- 同步全局 REAL_TIME_DT 到 sim_dt：根治静电力场/火焰地面/撤离信标/战备冷却/防守目标在暂停与变速下走真时间的问题（pcall 保底无条件还原）
+						local saved_rtdt = _G.REAL_TIME_DT
+						_G.REAL_TIME_DT = sim_dt
+						local ok_u, r1, r2 = pcall(orig_upd, self, sim_dt, ...)
+						_G.REAL_TIME_DT = saved_rtdt
+						if not ok_u then
+							error(r1, 0)
+						end
 						-- 诊断：拖进度新建的死虫 1 秒后是什么状态（2026-11-27 用户报站着不动 + 出场特效）
 						if R.dead_watch and os.clock() - R.dead_watch.t0 > 1.0 then
 							local dw = R.dead_watch
@@ -8316,19 +9270,25 @@ do
 		end
 
 		-- CameraManager：回放中主动切 follow（绕开 StateGame.on_enter 置 static 且本地 0 玩家不触发 camera_target 激活）、
-		-- 单人/ALL 模式构造 targets、换人/首现/Seek 后用 interp=1/dt 一帧到位，常规跟随用 follow_position_interp * 2
+		-- 单人/ALL 模式构造 targets、换人/复活/Seek 后用 interp=1/dt 一帧到位，常规跟随用原版平滑度（REPLAY_CAM_FOLLOW_MUL = 1）
 		local cm = rawget(_G, "CameraManager")
 		if raw_type(cm) == "table" and not R.hooked.CameraManager then
 			R.hooked.CameraManager = true
 			local orig_cam_upd = cm.update
+			local function paused_no_shakes() return false end
 			if raw_type(orig_cam_upd) == "function" then
 				cm.update = function(self, dt, ...)
 					if not (R.active and R.in_game) then
 						return orig_cam_upd(self, dt, ...)
 					end
+					local is_paused = R.player and R.player.paused == true
 					-- 2026-11-27 用户要：暂停时只停时间，镜头照常跟随（拖进度条/换人后镜头跟过去）
-					if R.player and R.player.paused and raw_type(R.real_dt) == "number" and R.real_dt > 0 then
+					if is_paused and raw_type(R.real_dt) == "number" and R.real_dt > 0 then
 						dt = R.real_dt
+					end
+					-- 钳制传入原版 CameraManager 的 dt <= 0.1，防高倍速/卡顿帧触发边界修正 dt*8 > 1 振荡甩飞
+					if raw_type(dt) == "number" and dt > 0.1 then
+						dt = 0.1
 					end
 					if raw_type(self.targets) ~= "table" then
 						return orig_cam_upd(self, dt, ...)
@@ -8343,11 +9303,20 @@ do
 					if R.cam_mode >= 1 and R.cam_mode <= CFG.MP8_MAX_PLAYERS then
 						local focus_u = find_player_camera_unit_by_slot(R.cam_mode)
 						if focus_u and Unit.alive(focus_u) then
-							-- 第一次找到要跟的人、或换了人、或上下载具/复活/拖进度后换了新身体：这一帧直接到位到原版跟随取景
-							if focus_u ~= R.cam_follow_av or R.cam_snap_pending then
+							-- 首次锁定 / 显式切人或 Seek / 远距复活（>8m）才一帧硬切；同槽位近距上下载具/机甲保留原版柔和过渡
+							if R.cam_snap_pending or R.cam_follow_av == nil then
 								R.cam_follow_av = focus_u
 								R.cam_snap_pending = true
 								want_snap = true
+							elseif focus_u ~= R.cam_follow_av then
+								local old_u = R.cam_follow_av
+								local ox, oy = safe_unit_xy(old_u)
+								local nx, ny = safe_unit_xy(focus_u)
+								R.cam_follow_av = focus_u
+								if not (ox and oy and nx and ny) or ((nx - ox) * (nx - ox) + (ny - oy) * (ny - oy)) > 64 then
+									R.cam_snap_pending = true
+									want_snap = true
+								end
 							end
 							-- 过滤 CameraCTRL peer_modes 写入的倒车暗号，避免单人跟随反向抖动
 							next_targets = { [focus_u] = sanitize_target_props(saved_targets[focus_u]) }
@@ -8451,8 +9420,17 @@ do
 						end
 					end
 
+					-- 暂停期间定格镜头震动（避免 camera_shaker 借用 real_dt 在暂停中继续把震动播完）
+					local csh = is_paused and raw_type(self.camera_shaker) == "table" and self.camera_shaker or nil
+					local saved_has_shakes = csh and csh.has_shakes or nil
+					if csh and raw_type(saved_has_shakes) == "function" then
+						csh.has_shakes = paused_no_shakes
+					end
 					self.targets = next_targets
 					local ok, r1, r2 = pcall(orig_cam_upd, self, dt, ...)
+					if csh and raw_type(saved_has_shakes) == "function" then
+						csh.has_shakes = saved_has_shakes
+					end
 					self.targets = saved_targets
 					self.follow_position_interp = saved_interp
 					self.min_follow_distance = saved_min_dist
@@ -8467,14 +9445,1119 @@ do
 			end
 		end
 
-		-- Hud：挂载 Hud.update（支持 Tab 隐藏/显示原版 HUD 且保留 hd_gui 进度条；玩家状态栏点击区改为在 BarUI 中直读 hud_info 计算）
-		-- 【源码】lua__hud__hud.lua:587-593, 925-990
+		-- 暂停音频边沿同步 + Seek 全面清扫器（仅在暂停状态切换或 Seek 单次触发，正常播放零每帧开销）
+		if raw_type(R.sync_replay_audio_pause) ~= "function" then
+			R.sync_replay_audio_pause = function(sg)
+				local want_paused = (R.player and R.player.paused == true) and true or false
+				if R.audio_paused == want_paused then return end
+				R.audio_paused = want_paused
+				local tw = sg and sg.world_proxy and sg.world_proxy.get_timpani_world and sg.world_proxy:get_timpani_world()
+				if not (tw and TimpaniWorld) then return end
+				if want_paused then
+					if raw_type(TimpaniWorld.pause_all) == "function" then
+						pcall(TimpaniWorld.pause_all, tw, 0.05)
+					end
+				else
+					if raw_type(TimpaniWorld.resume_all) == "function" then
+						pcall(TimpaniWorld.resume_all, tw, 0.05)
+					end
+				end
+			end
+		end
+
+		if raw_type(R.seek_clean) ~= "table" then
+			local function safe_destroy_particle(world, pid)
+				if pid and world and World and World.destroy_particles then
+					pcall(World.destroy_particles, world, pid)
+				end
+			end
+			local function safe_destroy_unit(world, u)
+				if u and world and World and World.destroy_unit and Unit and Unit.alive and Unit.alive(u) then
+					pcall(World.destroy_unit, world, u)
+				end
+			end
+			local function safe_flow(u, ev)
+				if u and Unit and Unit.alive and Unit.alive(u) and Unit.flow_event then
+					pcall(Unit.flow_event, u, ev)
+				end
+			end
+			local function get_slaves(em, name)
+				if not (em and em.get_slave_entities) then return nil end
+				local ok, sl = pcall(em.get_slave_entities, em, name)
+				return (ok and raw_type(sl) == "table") and sl or nil
+			end
+			local function clear_tbl(t)
+				if raw_type(t) ~= "table" then return end
+				for k in pairs(t) do t[k] = nil end
+			end
+			R.seek_clean = {
+				prepare = function(sg)
+					if not sg then return end
+					local wp = sg.world_proxy
+					local world = wp and wp.get_world and wp:get_world()
+					local tw = wp and wp.get_timpani_world and wp:get_timpani_world()
+					local em = sg.entity_manager
+
+					-- 1) 音频全清 + AudioStateMachine 安全复位到 ambient（防循环机枪/喷火/引擎/警报卡音 &防 music_action 断言崩）
+					if tw and TimpaniWorld and raw_type(TimpaniWorld.stop_all) == "function" then
+						pcall(TimpaniWorld.stop_all, tw)
+					end
+					local asm = sg.audio_state_machine
+					if raw_type(asm) == "table" then
+						asm.current_state = "ambient"
+						asm.next_state = nil
+						asm.music_action = nil
+						asm.music_action_name = nil
+						asm.music_threat = nil
+						asm.fade_time = nil
+						asm.fade_out_music_time = nil
+						asm.fade_out_music_timer = nil
+						asm.fade_out_music_multiplier = 0
+						asm.time_without_encounter = 0
+						asm.stinger_cooldown_timer = nil
+					end
+
+					-- 2) 敌怪（shoot_event / 坦克红线 shoot_particle / 喷火 flame_particle / 方尖碑光墙 shield_wall）
+					local enemies = get_slaves(em, "enemy")
+					if enemies then
+						for u, ext in pairs(enemies) do
+							local st = raw_type(ext) == "table" and ext.state
+							if raw_type(st) == "table" then
+								if st.shoot_event then
+									safe_flow(u, "fire_stop")
+									st.shoot_event = nil
+									if st.aim_time_variable and u and Unit and Unit.alive and Unit.alive(u) and Unit.animation_set_variable then
+										pcall(Unit.animation_set_variable, u, st.aim_time_variable, 1)
+									end
+								end
+								if st.shoot_particle then
+									safe_destroy_particle(world, st.shoot_particle)
+									st.shoot_particle = nil
+								end
+								if st.flame_particle then
+									safe_destroy_particle(world, st.flame_particle)
+									st.flame_particle = nil
+								end
+								if raw_type(st.shield_wall) == "table" then
+									for i = 1, #st.shield_wall do
+										safe_destroy_unit(world, st.shield_wall[i])
+									end
+									st.shield_wall = nil
+								end
+							end
+						end
+					end
+
+					-- 3) Boss 挂载弹幕（pattern_shooter_attachment）：同步停止挂载武器 firing_auto 防 Boss 机枪 Seek 后卡开火
+					local psa = get_slaves(em, "pattern_shooter_attachment")
+					if psa then
+						for u, ext in pairs(psa) do
+							local st = raw_type(ext) == "table" and ext.state
+							if raw_type(st) == "table" and st.shoot_event then
+								if st.shoot_event.is_firing and EntityAux and EntityAux.queue_command_interface then
+									pcall(EntityAux.queue_command_interface, u, "weapon", "firing_auto", false)
+								end
+								safe_flow(u, "fire_stop")
+								st.shoot_event = nil
+							end
+						end
+					end
+
+					-- 4) 静电力场/火焰/毒雾区域（无 remove_slave：清理 physics_actor 物理球 + 停场音效）
+					local sae = get_slaves(em, "spawn_area_effect")
+					if sae then
+						for u, ext in pairs(sae) do
+							local st = raw_type(ext) == "table" and ext.state
+							if raw_type(st) == "table" then
+								if st.physics_actor and st.physics_world and PhysicsWorld and PhysicsWorld.destroy then
+									pcall(PhysicsWorld.destroy, st.physics_world, st.physics_actor)
+									st.physics_actor = nil
+								end
+								if st.field_was_active then
+									safe_flow(u, "on_field_stop")
+									st.field_was_active = false
+								end
+							end
+						end
+					end
+
+					-- 5) 撤离停机坪（倒带销毁孤儿 shuttle_01 撤离艇并重置状态）
+					local elz = get_slaves(em, "objective_extract_lz")
+					if elz then
+						for _, ext in pairs(elz) do
+							local st = raw_type(ext) == "table" and ext.state
+							if raw_type(st) == "table" then
+								if st.shuttle then
+									safe_destroy_unit(world, st.shuttle)
+									st.shuttle = nil
+								end
+								st.shuttle_state_old = 0
+								st.remove_shuttle_timer = nil
+								st.player_boarding_timer = 0
+							end
+						end
+					end
+					local cmgr = sg.component_manager
+					local elz_comp = cmgr and cmgr.components and cmgr.components.objective_extract_lz
+					if raw_type(elz_comp) == "table" then
+						elz_comp.show_shuttle_incoming_timer = nil
+						clear_tbl(elz_comp.extracted_units)
+					end
+
+					-- 6) 空投仓地面阴影（hellpod）与轨道激光/磁轨炮子单位（targeted_strike）
+					local hpods = get_slaves(em, "hellpod")
+					if hpods then
+						for _, ext in pairs(hpods) do
+							local st = raw_type(ext) == "table" and ext.state
+							if raw_type(st) == "table" and st.shadow_decal_unit then
+								safe_destroy_unit(world, st.shadow_decal_unit)
+								st.shadow_decal_unit = nil
+							end
+						end
+					end
+					local tstrikes = get_slaves(em, "targeted_strike")
+					if tstrikes then
+						for _, ext in pairs(tstrikes) do
+							local st = raw_type(ext) == "table" and ext.state
+							if raw_type(st) == "table" and raw_type(st.strike_units) == "table" then
+								for i = 1, #st.strike_units do
+									local su = st.strike_units[i]
+									if raw_type(su) == "table" and su.unit then
+										safe_destroy_unit(world, su.unit)
+										su.unit = nil
+									end
+								end
+								clear_tbl(st.strike_units)
+							end
+						end
+					end
+					-- 6b) 火力覆盖（artillery）裸生成的在飞炮弹
+					if raw_type(R.replay_artillery_units) == "table" then
+						for i = 1, #R.replay_artillery_units do
+							safe_destroy_unit(world, R.replay_artillery_units[i])
+							R.replay_artillery_units[i] = nil
+						end
+					end
+
+					-- 7) 炮塔 / 火箭炮塔 / 特斯拉塔 / 扫射机停音与防倒带锁死
+					local turret_names = { "turret", "launcher_turret" }
+					for ti = 1, #turret_names do
+						local tsl = get_slaves(em, turret_names[ti])
+						if tsl then
+							for u, ext in pairs(tsl) do
+								local st = raw_type(ext) == "table" and ext.state
+								if raw_type(st) == "table" then
+									if st.is_firing then
+										safe_flow(u, "fire_end")
+										st.is_firing = false
+									end
+									st.out_of_ammo = false
+									st.was_time_to_die = false
+									st.last_rounds_remaining = nil
+								end
+							end
+						end
+					end
+					local teslas = get_slaves(em, "tesla")
+					if teslas then
+						for u, ext in pairs(teslas) do
+							local st = raw_type(ext) == "table" and ext.state
+							if raw_type(st) == "table" then
+								safe_flow(u, "on_charge_stop")
+								st.was_dead = false
+							end
+						end
+					end
+					local strafes = get_slaves(em, "strafingrun")
+					if strafes then
+						for u in pairs(strafes) do
+							safe_flow(u, "fire_end")
+						end
+					end
+
+					-- 8) 武器从机粒子与循环音效清扫（光束/电弧/实弹/发射器/喷火/治疗枪）
+					local beams = get_slaves(em, "beamweapon")
+					if beams then
+						for u, ext in pairs(beams) do
+							local st = raw_type(ext) == "table" and ext.state
+							if raw_type(st) == "table" then
+								if raw_type(st.laserbeam_particles) == "table" then
+									for k, pid in pairs(st.laserbeam_particles) do
+										safe_destroy_particle(world, pid)
+										st.laserbeam_particles[k] = nil
+									end
+								end
+								if st.was_firing then safe_flow(u, "fire_end") end
+								if st.overheat_warning then safe_flow(u, "overheat_warning_stop") end
+								if st.overheat_warning_critical then safe_flow(u, "overheat_warning_critical_stop") end
+								st.was_firing = false
+								st.was_overheated = false
+								st.overheat_warning = false
+								st.overheat_warning_critical = false
+								st.reload_time = -1
+								st.reload_abort = false
+								st.disabled_timer = 0
+								st.last_heat = 0
+							end
+						end
+					end
+					local arcs = get_slaves(em, "arcweapon")
+					if arcs then
+						for u, ext in pairs(arcs) do
+							local st = raw_type(ext) == "table" and ext.state
+							if raw_type(st) == "table" then
+								if st.was_firing then safe_flow(u, "fire_end") end
+								safe_flow(u, "charging_stop")
+								if st.overheat_warning then safe_flow(u, "overheat_warning_stop") end
+								if st.overheat_warning_critical then safe_flow(u, "overheat_warning_critical_stop") end
+								st.was_firing = false
+								st.is_charging = false
+								st.overheat_warning = false
+								st.overheat_warning_critical = false
+							end
+						end
+					end
+					local loop_weps = { "firearm", "launcher" }
+					for wi = 1, #loop_weps do
+						local wn = loop_weps[wi]
+						local wsl = get_slaves(em, wn)
+						if wsl then
+							for u, ext in pairs(wsl) do
+								local st = raw_type(ext) == "table" and ext.state
+								if raw_type(st) == "table" then
+									if st.was_firing then
+										safe_flow(u, "fire_end")
+										st.was_firing = false
+									end
+									if wn == "firearm" then
+										st.spread_shots_fired = 0
+										st.fire_timer = 0
+										st.firing_single = false
+										clear_tbl(st.shot_id_has_hit)
+									end
+								end
+							end
+						end
+					end
+					local flames = get_slaves(em, "flameweapon")
+					if flames then
+						for u, ext in pairs(flames) do
+							local st = raw_type(ext) == "table" and ext.state
+							if raw_type(st) == "table" then
+								if st.flame_particle then
+									if world and World and World.stop_spawning_particles then
+										pcall(World.stop_spawning_particles, world, st.flame_particle)
+									end
+									safe_destroy_particle(world, st.flame_particle)
+									st.flame_particle = nil
+								end
+								if st.was_firing then
+									safe_flow(u, "fire_end")
+									st.was_firing = false
+								end
+								st.ammowarning_active = false
+								if raw_type(st.weapon_info) == "table" and raw_type(st.weapon_info.min_range) == "number" then
+									st.range = st.weapon_info.min_range
+								end
+							end
+						end
+					end
+					local heals = get_slaves(em, "healbeam")
+					if heals then
+						for u, ext in pairs(heals) do
+							local st = raw_type(ext) == "table" and ext.state
+							if raw_type(st) == "table" then
+								if raw_type(st.target_particles) == "table" then
+									for k, pid in pairs(st.target_particles) do
+										safe_destroy_particle(world, pid)
+										st.target_particles[k] = nil
+									end
+								end
+								if st.was_firing then
+									safe_flow(u, "fire_end")
+									st.was_firing = false
+								end
+								st.heal_timer = 0
+							end
+						end
+					end
+
+					-- 9) 状态特效 / 传送盾 / 炸药地雷复用复位
+					local stats = get_slaves(em, "status")
+					if stats then
+						for _, ext in pairs(stats) do
+							local st = raw_type(ext) == "table" and ext.state
+							if raw_type(st) == "table" then
+								if raw_type(st.particle_effects) == "table" then
+									for k, pid in pairs(st.particle_effects) do
+										safe_destroy_particle(world, pid)
+										st.particle_effects[k] = nil
+									end
+								end
+								st.old_enabled_elements = 0
+							end
+						end
+					end
+					local tshields = get_slaves(em, "teleport_shield")
+					if tshields then
+						for _, ext in pairs(tshields) do
+							local st = raw_type(ext) == "table" and ext.state
+							if raw_type(st) == "table" and st.teleport_shield_idle then
+								safe_destroy_particle(world, st.teleport_shield_idle)
+								st.teleport_shield_idle = nil
+							end
+						end
+					end
+					local exp_names = { "explosive", "mine" }
+					for ei = 1, #exp_names do
+						local esl = get_slaves(em, exp_names[ei])
+						if esl then
+							for u, ext in pairs(esl) do
+								local st = raw_type(ext) == "table" and ext.state
+								if raw_type(st) == "table" then
+									if st.has_exploded and u and Unit and Unit.alive and Unit.alive(u) and Unit.set_unit_visibility then
+										pcall(Unit.set_unit_visibility, u, true)
+									end
+									st.has_exploded = false
+									st.has_started_decay = false
+								end
+							end
+						end
+					end
+
+					-- 10) 潜兵座舱解绑（防上下车穿图插值/换车错绑）、激光瞄准器、语音气泡
+					local chars = get_slaves(em, "character")
+					if chars then
+						for u, ext in pairs(chars) do
+							local st = raw_type(ext) == "table" and ext.state
+							if raw_type(st) == "table" then
+								if st.is_seated and world and World and World.unlink_unit and u and Unit and Unit.alive and Unit.alive(u) then
+									pcall(World.unlink_unit, world, u)
+								end
+								st.is_seated = false
+								st.seat_info = nil
+								st.enter_vehicle_interpolation = nil
+								st.exit_vehicle_interpolation = nil
+							end
+						end
+					end
+					local invs = get_slaves(em, "inventory")
+					if invs then
+						for _, ext in pairs(invs) do
+							local st = raw_type(ext) == "table" and ext.state
+							local pc = raw_type(st) == "table" and st.perk_context
+							if raw_type(pc) == "table" then
+								if raw_type(pc.laser_hit_point) == "table" then
+									pc.laser_hit_point.x = nil
+									pc.laser_hit_point.y = nil
+									pc.laser_hit_point.z = nil
+								end
+								if pc.laser_sight_particle then
+									safe_destroy_particle(world, pc.laser_sight_particle)
+									pc.laser_sight_particle = nil
+								end
+								-- wielder_is_dead / wielder_is_seated 留到 finish 按角色目标态同步，防 perk_settings.lua:84,92 传 nil 给 World.destroy_particles 崩溃
+								pc.was_aiming = false
+								pc.is_enabled = false
+							end
+						end
+					end
+					local equips = get_slaves(em, "equipment")
+					if equips then
+						for _, ext in pairs(equips) do
+							local st = raw_type(ext) == "table" and ext.state
+							local lc = raw_type(st) == "table" and st.lasersight_context
+							if raw_type(lc) == "table" then
+								if raw_type(lc.laser_hit_point) == "table" then
+									lc.laser_hit_point.x = nil
+									lc.laser_hit_point.y = nil
+									lc.laser_hit_point.z = nil
+								end
+								if lc.laser_sight_particle then
+									safe_destroy_particle(world, lc.laser_sight_particle)
+									lc.laser_sight_particle = nil
+								end
+								lc.was_aiming = false
+								lc.is_enabled = false
+							end
+						end
+					end
+					local lsights = get_slaves(em, "laser_sight")
+					if lsights then
+						for _, ext in pairs(lsights) do
+							local st = raw_type(ext) == "table" and ext.state
+							if raw_type(st) == "table" then
+								if st.particle_effect then
+									safe_destroy_particle(world, st.particle_effect)
+									st.particle_effect = nil
+								end
+								st.was_laser_enabled = false
+								if raw_type(st.laser_hit_point) == "table" then
+									st.laser_hit_point.x = nil
+									st.laser_hit_point.y = nil
+									st.laser_hit_point.z = nil
+								end
+							end
+						end
+					end
+					local custs = get_slaves(em, "customization")
+					if custs then
+						for _, ext in pairs(custs) do
+							local st = raw_type(ext) == "table" and ext.state
+							if raw_type(st) == "table" then
+								st.current_communication_event = nil
+							end
+						end
+					end
+
+					-- 11) 任务目标缓存复位（Boss 血量缓存 / 防守目标倒带锁死 / 撤离警告横幅）
+					local oboss = get_slaves(em, "objective_boss")
+					if oboss then
+						for _, ext in pairs(oboss) do
+							local st = raw_type(ext) == "table" and ext.state
+							if raw_type(st) == "table" then
+								st.health_state = nil
+							end
+						end
+					end
+					local odef = get_slaves(em, "objective_defend_object")
+					if odef then
+						for _, ext in pairs(odef) do
+							local st = raw_type(ext) == "table" and ext.state
+							if raw_type(st) == "table" then
+								st.is_finished = false
+								st.previous_percent_done = nil
+								st.previous_activated = nil
+								st.defend_unit_spawned = false
+							end
+						end
+					end
+					local ebeac = get_slaves(em, "extract_beacon")
+					if ebeac then
+						for _, ext in pairs(ebeac) do
+							local st = raw_type(ext) == "table" and ext.state
+							if raw_type(st) == "table" then
+								st.extraction_abandoned_timer = nil
+								st.too_far_away_timer = nil
+							end
+						end
+					end
+
+					-- 12) 全局管理器与 HUD 瞬态缓存（曳光弹 / 镜头震动 / 环境区 / 提示队列 / 复活倒计时与面板红闪）
+					local efm = sg.effect_manager
+					if raw_type(efm) == "table" and raw_type(efm.tracers) == "table" then
+						for k, tr in pairs(efm.tracers) do
+							if raw_type(tr) == "table" and tr.id then
+								safe_destroy_particle(world, tr.id)
+							end
+							efm.tracers[k] = nil
+						end
+					end
+					local cm = rawget(_G, "CameraManager")
+					local csh = raw_type(cm) == "table" and cm.camera_shaker
+					if raw_type(csh) == "table" then
+						if raw_type(csh.stop_all) == "function" then pcall(csh.stop_all, csh) end
+						if raw_type(csh.clear) == "function" then pcall(csh.clear, csh) end
+						clear_tbl(csh.shakes)
+						clear_tbl(csh.active_shakes)
+					end
+					local eam = sg.environment_area_manager
+					if raw_type(eam) == "table" then
+						if raw_type(eam.shading_environments) == "table" then
+							for _, se in pairs(eam.shading_environments) do
+								if raw_type(se) == "table" then
+									clear_tbl(se.units)
+								end
+							end
+						end
+						eam.shading_environment_event = nil
+					end
+					local hm = sg.hint_manager
+					if raw_type(hm) == "table" then
+						hm.current_hint = nil
+						clear_tbl(hm.queued_hints)
+					end
+					local rsm = sg.research_sample_manager
+					if raw_type(rsm) == "table" then
+						rsm.current_info = nil
+						clear_tbl(rsm.queued_infos)
+					end
+					local hud_i = sg.hud
+					if raw_type(hud_i) == "table" and raw_type(hud_i.hud_info) == "table" then
+						for i = 1, #hud_i.hud_info do
+							local hi = hud_i.hud_info[i]
+							if raw_type(hi) == "table" then
+								hi.downed_alert_time = nil
+								hi.respawn_countdown = nil
+								hi.gained_extra_life_timer = nil
+								hi.remove_extra_life_timer = nil
+								hi.reload_aborted_effect_timer = 0
+								hi.reload_success_effect_timer = 0
+								hi.was_reloading = false
+								hi.is_reloading = false
+								hi.KIA_sign_width = 0
+								clear_tbl(hi.patrols_info)
+							end
+						end
+					end
+					if raw_type(sg.players) == "table" then
+						for i = 1, #sg.players do
+							local pl = sg.players[i]
+							if raw_type(pl) == "table" then
+								pl.revive_me_nudge_duration = nil
+								pl.revive_me_nudge_cooldown = nil
+							end
+						end
+					end
+				end,
+
+				snap_pose = function(unit, fields_or_pos, maybe_rot)
+					if not (unit and Unit and Unit.alive and Unit.alive(unit)) then return end
+					local fields = nil
+					local pos_shadow, rot_shadow = nil, nil
+					if raw_type(fields_or_pos) == "table" then
+						if fields_or_pos._nt == "v3" then
+							pos_shadow = fields_or_pos
+							rot_shadow = maybe_rot
+						else
+							fields = fields_or_pos
+							pos_shadow = fields.position
+							rot_shadow = fields.rotation
+						end
+					end
+
+					local px, py, pz = nil, nil, nil
+					if raw_type(pos_shadow) == "table" and pos_shadow._nt == "v3" then
+						px, py, pz = pos_shadow.x, pos_shadow.y, pos_shadow.z
+					elseif fields and raw_type(fields.position_x) == "number" and raw_type(fields.position_y) == "number" and raw_type(fields.position_z) == "number" then
+						px, py, pz = fields.position_x, fields.position_y, fields.position_z
+					end
+					local has_pos = (raw_type(px) == "number" and raw_type(py) == "number" and raw_type(pz) == "number")
+					if has_pos and Vector3 then
+						pcall(Unit.set_local_position, unit, 0, Vector3(px, py, pz))
+					end
+
+					local rot_angle = fields and raw_type(fields.rotation_angle) == "number" and fields.rotation_angle or nil
+					local rot_q_tbl = (raw_type(rot_shadow) == "table" and rot_shadow._nt == "q") and rot_shadow or nil
+					if rot_q_tbl and Quaternion and Quaternion.from_elements then
+						pcall(Unit.set_local_rotation, unit, 0, Quaternion.from_elements(rot_q_tbl.x, rot_q_tbl.y, rot_q_tbl.z, rot_q_tbl.w))
+					elseif rot_angle and math.normalized_angle_to_quaternion then
+						local ok_q, q = pcall(math.normalized_angle_to_quaternion, rot_angle)
+						if ok_q and q then
+							pcall(Unit.set_local_rotation, unit, 0, q)
+						end
+					end
+
+					if not (EntityAux and EntityAux.has_component and EntityAux.state) then return end
+					local function set_box3(t, x, y, z)
+						if raw_type(t) == "table" then t.x, t.y, t.z = x, y, z end
+					end
+					local function set_box4(t, qt)
+						if raw_type(t) == "table" and raw_type(qt) == "table" then
+							t.x, t.y, t.z, t.w = qt.x, qt.y, qt.z, qt.w
+						end
+					end
+
+					if has_pos then
+						if EntityAux.has_component(unit, "mover") then
+							local ok_m, mst = pcall(EntityAux.state, unit, "mover")
+							if ok_m and raw_type(mst) == "table" then
+								set_box3(mst.last_position, px, py, pz)
+								set_box3(mst.previous_position, px, py, pz)
+								set_box3(mst.position, px, py, pz)
+								mst.position_x, mst.position_y, mst.position_z = px, py, pz
+								set_box3(mst.velocity, 0, 0, 0)
+								mst.move_speed = 0
+							end
+						end
+						if EntityAux.has_component(unit, "navmesh_mover") then
+							local ok_n, nst = pcall(EntityAux.state, unit, "navmesh_mover")
+							if ok_n and raw_type(nst) == "table" then
+								set_box3(nst.last_position, px, py, pz)
+								nst.position_x, nst.position_y, nst.position_z = px, py, pz
+								-- 严禁写入临时池 Vector3.zero() 到持久表（跨帧会失效）；仅清 table 型速度
+								if raw_type(nst.velocity) == "table" then
+									nst.velocity.x, nst.velocity.y, nst.velocity.z = 0, 0, 0
+								end
+							end
+						end
+						if EntityAux.has_component(unit, "vehicle") then
+							local ok_v, vst = pcall(EntityAux.state, unit, "vehicle")
+							if ok_v and raw_type(vst) == "table" then
+								set_box3(vst.previous_position, px, py, pz)
+								set_box3(vst.offset_position, 0, 0, 0)
+								if rot_angle then
+									vst.last_rotation = rot_angle
+									vst.rotation_angle = rot_angle
+								end
+							end
+						end
+						if EntityAux.has_component(unit, "drone") then
+							local ok_d, dst = pcall(EntityAux.state, unit, "drone")
+							if ok_d and raw_type(dst) == "table" then
+								set_box3(dst.last_position, px, py, pz)
+								dst.position_x, dst.position_y, dst.position_z = px, py, pz
+							end
+						end
+						if EntityAux.has_component(unit, "spline_mover") then
+							local ok_sp, spst = pcall(EntityAux.state, unit, "spline_mover")
+							if ok_sp and raw_type(spst) == "table" then
+								set_box3(spst.last_position, px, py, pz)
+								spst.position_x, spst.position_y, spst.position_z = px, py, pz
+								if rot_angle then spst.last_rotation = rot_angle end
+							end
+						end
+						if EntityAux.has_component(unit, "throwable") then
+							local ok_th, thst = pcall(EntityAux.state, unit, "throwable")
+							if ok_th and raw_type(thst) == "table" then
+								set_box3(thst.last_position, px, py, pz)
+								set_box3(thst.position, px, py, pz)
+								if rot_q_tbl then
+									set_box4(thst.last_rotation, rot_q_tbl)
+									set_box4(thst.rotation, rot_q_tbl)
+								end
+							end
+						end
+						if EntityAux.has_component(unit, "homing") then
+							local ok_hm, hmst = pcall(EntityAux.state, unit, "homing")
+							if ok_hm and raw_type(hmst) == "table" then
+								set_box3(hmst.last_position, px, py, pz)
+								set_box3(hmst.position, px, py, pz)
+								if rot_q_tbl then
+									set_box4(hmst.last_rotation, rot_q_tbl)
+									set_box4(hmst.rotation, rot_q_tbl)
+								end
+							end
+						end
+						if EntityAux.has_component(unit, "track_animation") then
+							local ok_ta, tast = pcall(EntityAux.state, unit, "track_animation")
+							if ok_ta and raw_type(tast) == "table" then
+								set_box3(tast.previous_position, px, py, pz)
+							end
+						end
+					end
+
+					if rot_angle or fields then
+						if EntityAux.has_component(unit, "character") then
+							local ok_c, cst = pcall(EntityAux.state, unit, "character")
+							if ok_c and raw_type(cst) == "table" then
+								if rot_angle then
+									cst.last_rotation = rot_angle
+									cst.rotation_angle = rot_angle
+								end
+								if fields and raw_type(fields.downed_aim) == "number" then
+									cst.last_downed_aim = fields.downed_aim / 4
+								end
+								cst.old_move_speed = 0
+							end
+						end
+						if EntityAux.has_component(unit, "enemy") then
+							local ok_e, est = pcall(EntityAux.state, unit, "enemy")
+							if ok_e and raw_type(est) == "table" then
+								if rot_angle then
+									est.last_rotation = rot_angle
+									est.rotation_angle = rot_angle
+								end
+								if fields and raw_type(fields.turret_rotation) == "number" then
+									est.last_turret_rotation = fields.turret_rotation
+									est.turret_rotation = fields.turret_rotation
+								end
+							end
+						end
+						local rot_comps = { "turret", "launcher_turret", "stationary_weapon" }
+						for ri = 1, #rot_comps do
+							local rcn = rot_comps[ri]
+							if EntityAux.has_component(unit, rcn) then
+								local ok_r, rst = pcall(EntityAux.state, unit, rcn)
+								if ok_r and raw_type(rst) == "table" then
+									local ra = rot_angle or (fields and raw_type(fields.rotation) == "number" and fields.rotation) or nil
+									if ra then rst.last_rotation = ra end
+								end
+							end
+						end
+					end
+				end,
+
+				finish = function(sg, target_ms)
+					if not sg then return end
+					local em = sg.entity_manager
+					local world = sg.world_proxy and sg.world_proxy.get_world and sg.world_proxy:get_world()
+					local vs_objs = R.vsession and R.vsession.objects
+					local go_id_fn = EntityAux and EntityAux.go_id
+
+					-- 1) 对齐跨帧比较基线，防 Seek 首帧误触发连射/开火/发火箭/过热/任务蜂鸣
+					local tnames = { "turret", "launcher_turret" }
+					for ti = 1, #tnames do
+						local tsl = get_slaves(em, tnames[ti])
+						if tsl then
+							for _, ext in pairs(tsl) do
+								local st = raw_type(ext) == "table" and ext.state
+								if raw_type(st) == "table" and st.rounds_remaining ~= nil then
+									st.last_rounds_remaining = st.rounds_remaining
+								end
+							end
+						end
+					end
+					local beams = get_slaves(em, "beamweapon")
+					if beams then
+						for _, ext in pairs(beams) do
+							local st = raw_type(ext) == "table" and ext.state
+							if raw_type(st) == "table" and raw_type(st.heat) == "number" then
+								st.last_heat = st.heat
+								st.was_overheated = (st.heat >= 1)
+							end
+						end
+					end
+					local arcs = get_slaves(em, "arcweapon")
+					if arcs then
+						for _, ext in pairs(arcs) do
+							local st = raw_type(ext) == "table" and ext.state
+							if raw_type(st) == "table" and st.heat ~= nil then
+								st.old_heat = st.heat
+							end
+						end
+					end
+					local heals = get_slaves(em, "healbeam")
+					if heals then
+						for _, ext in pairs(heals) do
+							local st = raw_type(ext) == "table" and ext.state
+							if raw_type(st) == "table" and st.num_mags ~= nil then
+								st.previous_num_mags = st.num_mags
+							end
+						end
+					end
+					local exos = get_slaves(em, "exosuit_inventory")
+					if exos then
+						for _, ext in pairs(exos) do
+							local st = raw_type(ext) == "table" and ext.state
+							if raw_type(st) == "table" and st.num_grenades ~= nil then
+								st.old_num_grenades = st.num_grenades
+							end
+						end
+					end
+					local oints = get_slaves(em, "objective_interact_object")
+					if oints then
+						for _, ext in pairs(oints) do
+							local st = raw_type(ext) == "table" and ext.state
+							if raw_type(st) == "table" and st.current_stage_index ~= nil then
+								st.old_stage_index = st.current_stage_index
+							end
+						end
+					end
+					local cloaks = get_slaves(em, "cloaking")
+					if cloaks then
+						for _, ext in pairs(cloaks) do
+							local st = raw_type(ext) == "table" and ext.state
+							if raw_type(st) == "table" and st.cloaked ~= nil then
+								st.opacity = st.cloaked and 0 or 1
+							end
+						end
+					end
+
+					-- 2) 已入座角色直接一步归位到座舱（避免 prepare 解绑后重播从车外飞入驾驶舱的上车插值动画）
+					local sc_cls = rawget(_G, "SeatComponent")
+					local chars = get_slaves(em, "character")
+					if chars and world and World and World.link_unit and raw_type(sc_cls) == "table" and raw_type(sc_cls.get_seat_settings) == "function" then
+						for u, ext in pairs(chars) do
+							local st = raw_type(ext) == "table" and ext.state
+							if raw_type(st) == "table" and not st.is_seated and st.current_seat_unit
+								and u and Unit and Unit.alive and Unit.alive(u) and Unit.alive(st.current_seat_unit) then
+								local ok_ss, seat_info = pcall(sc_cls.get_seat_settings, st.current_seat_unit, st.current_seat_index or 1)
+								if ok_ss and raw_type(seat_info) == "table" and seat_info.attach_node and Unit.has_node and Unit.has_node(st.current_seat_unit, seat_info.attach_node) then
+									local ok_n, attach_n = pcall(Unit.node, st.current_seat_unit, seat_info.attach_node)
+									if ok_n and attach_n then
+										pcall(World.link_unit, world, u, 0, st.current_seat_unit, attach_n)
+										st.seat_info = seat_info
+										st.is_seated = true
+										st.enter_vehicle_interpolation = nil
+										st.exit_vehicle_interpolation = nil
+										if st.use_flashlight then
+											safe_flow(u, "flashlight_off")
+										end
+									end
+								end
+							end
+						end
+					end
+
+					-- 3) 按角色目标态同步 perk_lasersight / 武器内置激光上下文的 wielder_is_dead / wielder_is_seated，
+					--    彻底杜绝 perk_settings.lua:84,92 在目标为死亡/坐车时把 nil 传给 World.destroy_particles 崩溃
+					local function sync_laser_ctx_wielder(ctx, w_unit)
+						if raw_type(ctx) ~= "table" then return end
+						local is_dead, is_seated = false, false
+						if w_unit and Unit and Unit.alive and Unit.alive(w_unit) and EntityAux and EntityAux.has_component and EntityAux.state then
+							if EntityAux.has_component(w_unit, "health") then
+								local ok_h, hst = pcall(EntityAux.state, w_unit, "health")
+								if ok_h and raw_type(hst) == "table" then is_dead = (hst.is_dead == true) end
+							end
+							if EntityAux.has_component(w_unit, "character") then
+								local ok_c, cst = pcall(EntityAux.state, w_unit, "character")
+								if ok_c and raw_type(cst) == "table" then is_seated = (cst.is_seated == true or cst.current_seat_unit ~= nil) end
+							end
+						end
+						ctx.wielder_is_dead = is_dead
+						ctx.wielder_is_seated = is_seated
+						ctx.was_aiming = false
+						ctx.is_enabled = false
+					end
+					local invs = get_slaves(em, "inventory")
+					if invs then
+						for u, ext in pairs(invs) do
+							local st = raw_type(ext) == "table" and ext.state
+							if raw_type(st) == "table" and raw_type(st.perk_context) == "table" then
+								sync_laser_ctx_wielder(st.perk_context, u)
+							end
+						end
+					end
+					local equips = get_slaves(em, "equipment")
+					if equips then
+						for _, ext in pairs(equips) do
+							local st = raw_type(ext) == "table" and ext.state
+							if raw_type(st) == "table" and raw_type(st.lasersight_context) == "table" then
+								sync_laser_ctx_wielder(st.lasersight_context, st.wielder)
+							end
+						end
+					end
+
+					-- 4) 空袭 / 凝固汽油 / 扫射 / 布雷按创建时间快进进度，防止 Seek 落在 15 秒存活窗口内重放整轮轰炸
+					if raw_type(target_ms) == "number" and raw_type(vs_objs) == "table" and raw_type(go_id_fn) == "function" then
+						local function obj_meta_for(u)
+							local ok_g, gid = pcall(go_id_fn, u)
+							return (ok_g and gid) and vs_objs[gid] or nil
+						end
+						local air_names = { "airstrike", "napalmstrike" }
+						for ai_i = 1, #air_names do
+							local asl = get_slaves(em, air_names[ai_i])
+							if asl then
+								for u, ext in pairs(asl) do
+									local st = raw_type(ext) == "table" and ext.state
+									local meta = obj_meta_for(u)
+									if raw_type(st) == "table" and meta and raw_type(meta.create_ms) == "number" then
+										local elapsed = mmax(0, (target_ms - meta.create_ms) / 1000)
+										local ainfo = raw_type(st.airstrike_info) == "table" and st.airstrike_info or st
+										local t_fly = raw_type(ainfo.time_until_flyby) == "number" and ainfo.time_until_flyby or 0
+										local t_bomb = raw_type(ainfo.time_until_bombs) == "number" and ainfo.time_until_bombs or 0
+										local n_bombs = raw_type(ainfo.num_bombs) == "number" and ainfo.num_bombs or 99
+										st.time_active = elapsed
+										if meta.from_kf or elapsed > t_fly then
+											st.has_activated_flyby = true
+										end
+										if meta.from_kf or elapsed > t_bomb then
+											st.has_activated_bombs = true
+											st.current_bomb_number = n_bombs + 1
+										end
+									end
+								end
+							end
+						end
+						local strafes = get_slaves(em, "strafingrun")
+						if strafes then
+							for u, ext in pairs(strafes) do
+								local st = raw_type(ext) == "table" and ext.state
+								local meta = obj_meta_for(u)
+								if raw_type(st) == "table" and meta and raw_type(meta.create_ms) == "number" then
+									local elapsed = mmax(0, (target_ms - meta.create_ms) / 1000)
+									local dur = raw_type(st.strafingrun_info) == "table" and raw_type(st.strafingrun_info.duration) == "number" and st.strafingrun_info.duration or 2.0
+									st.time_active = elapsed
+									if meta.from_kf or elapsed > 0.2 then
+										st.has_activated_flyby = true
+									end
+									if meta.from_kf or elapsed >= dur then
+										st.fire_complete = true
+										safe_flow(u, "fire_end")
+									end
+								end
+							end
+						end
+						local mdrops = get_slaves(em, "minedrop")
+						if mdrops then
+							for u, ext in pairs(mdrops) do
+								local st = raw_type(ext) == "table" and ext.state
+								local meta = obj_meta_for(u)
+								if raw_type(st) == "table" and meta and raw_type(meta.create_ms) == "number" then
+									local elapsed = mmax(0, (target_ms - meta.create_ms) / 1000)
+									local minfo = raw_type(st.minedrop_info) == "table" and st.minedrop_info or nil
+									local t_fly = minfo and raw_type(minfo.time_until_flyby) == "number" and minfo.time_until_flyby or 0
+									local t_mine = minfo and raw_type(minfo.time_until_mines) == "number" and minfo.time_until_mines or 0
+									local n_mines = minfo and raw_type(minfo.num_mines) == "number" and minfo.num_mines or 99
+									st.time_active = elapsed
+									if meta.from_kf or elapsed > t_fly then
+										st.has_activated_flyby = true
+									end
+									if meta.from_kf or elapsed > t_mine then
+										st.has_activated_mines = true
+										st.current_mine_number = n_mines + 1
+									end
+								end
+							end
+						end
+
+						-- 5) 手雷/火箭/地雷（explosive / mine）按目标时刻引信与碰撞态对齐，彻底杜绝 Seek 首帧幻影爆炸或延迟重炸
+						local exps = get_slaves(em, "explosive")
+						if exps then
+							for u, ext in pairs(exps) do
+								local st = raw_type(ext) == "table" and ext.state
+								if raw_type(st) == "table" then
+									local einfo = raw_type(st.explosive_info) == "table" and st.explosive_info or nil
+									local tue = einfo and raw_type(einfo.time_until_explosion) == "number" and einfo.time_until_explosion or nil
+									local meta = obj_meta_for(u)
+									if st.has_collided then
+										st.has_exploded = true
+										st.was_armed = (st.armed == true)
+										if u and Unit and Unit.alive and Unit.alive(u) and Unit.set_unit_visibility then
+											pcall(Unit.set_unit_visibility, u, false)
+										end
+									elseif st.armed then
+										st.was_armed = true
+										local el_arm = (meta and raw_type(meta.armed_ms) == "number") and mmax(0, (target_ms - meta.armed_ms) / 1000) or 0
+										if tue and ((meta and meta.from_kf) or el_arm >= tue) then
+											st.has_exploded = true
+											st.vfx_timer = -1
+											if u and Unit and Unit.alive and Unit.alive(u) and Unit.set_unit_visibility then
+												pcall(Unit.set_unit_visibility, u, false)
+											end
+										elseif tue then
+											st.has_exploded = false
+											st.vfx_timer = mmax(0.05, tue - el_arm)
+										else
+											st.has_exploded = false
+										end
+									else
+										st.was_armed = false
+										st.has_exploded = false
+										if tue then st.vfx_timer = tue end
+									end
+								end
+							end
+						end
+						local mines = get_slaves(em, "mine")
+						if mines then
+							for u, ext in pairs(mines) do
+								local st = raw_type(ext) == "table" and ext.state
+								if raw_type(st) == "table" then
+									local einfo = raw_type(st.explosive_info) == "table" and st.explosive_info or nil
+									local tue = einfo and raw_type(einfo.time_until_explosion) == "number" and einfo.time_until_explosion or nil
+									local meta = obj_meta_for(u)
+									st.was_triggered = (st.triggered == true)
+									if st.armed then
+										st.was_armed = true
+										local el_arm = (meta and raw_type(meta.armed_ms) == "number") and mmax(0, (target_ms - meta.armed_ms) / 1000) or 0
+										if tue and ((meta and meta.from_kf) or el_arm >= tue) then
+											st.has_exploded = true
+											st.vfx_timer = -1
+										elseif tue then
+											st.has_exploded = false
+											st.vfx_timer = mmax(0.05, tue - el_arm)
+										else
+											st.has_exploded = false
+										end
+									else
+										st.was_armed = false
+										st.has_exploded = false
+										if tue then st.vfx_timer = tue end
+									end
+								end
+							end
+						end
+					end
+
+					-- 6) 暂停态 Seek 结束后保持音频暂停，避免微步进触发的新音效一直循环
+					if R.player and R.player.paused then
+						local tw = sg.world_proxy and sg.world_proxy.get_timpani_world and sg.world_proxy:get_timpani_world()
+						if tw and TimpaniWorld and raw_type(TimpaniWorld.pause_all) == "function" then
+							pcall(TimpaniWorld.pause_all, tw, 0)
+							R.audio_paused = true
+						end
+					end
+				end,
+			}
+		end
+
+		-- 单人模式 HUD 剩余命数同步辅助函数（StateGame.update 与 Hud.update 双路径共用，避免 Hud.update 顺序/Seek 缓存漏刷）
+		-- 【源码】lua__hud__hud.lua:1010-1055, 1448-1455, 2887-2982
+		R.sync_solo_extra_lives = function(hud_inst, players_arg)
+			if not (R.active and R.in_game) then return end
+			local sg = R.state_game
+			local plist = raw_type(players_arg) == "table" and players_arg or (sg and sg.players)
+			if raw_type(plist) ~= "table" then return end
+			local active_cnt = 0
+			local solo_p, solo_slot = nil, nil
+			for idx = 1, #plist do
+				local p = plist[idx]
+				local pgo = raw_type(p) == "table" and p.player_go
+				if pgo and pgo.exists and pgo:exists() then
+					active_cnt = active_cnt + 1
+					solo_p = p
+					solo_slot = idx
+				end
+			end
+			if active_cnt ~= 1 or not solo_p then
+				for idx = 1, #plist do
+					local p = plist[idx]
+					if raw_type(p) == "table" and p._hb_rp_lives_set then
+						p.extra_lives = nil
+						p._hb_rp_lives_set = nil
+					end
+				end
+				return
+			end
+			local sc = R.scanner
+			local is_geno = (sg and sg.generated_level and sg.generated_level.mission_type_name == "genocide")
+				or (sc and sc.is_genocide == true) or false
+			local init_l = is_geno and 2 or 1
+			local lives = init_l
+			local sc_ready = (sc and sc.done and raw_type(sc.solo_lives_timeline) == "table") and true or false
+			if sc_ready and R.player then
+				lives = CoreUtil.query_solo_lives(sc.solo_lives_timeline, R.player.time_ms, init_l)
+			end
+			local hi = raw_type(hud_inst) == "table" and raw_type(hud_inst.hud_info) == "table" and hud_inst.hud_info[solo_slot] or nil
+			local need_snap = R.solo_lives_snap_pending or solo_p.extra_lives == nil or (sc_ready and not R.solo_lives_scan_synced)
+			if need_snap then
+				R.solo_lives_snap_pending = false
+				if sc_ready then R.solo_lives_scan_synced = true end
+				if raw_type(hi) == "table" then
+					-- Seek 跳点且命数变化时销毁旧缓存图元，让 draw_extra_lives 按新命数立即重绘且不播误导性的 +1/-1 飘字
+					local gobj = hi.gui_objects
+					local gui = raw_type(hud_inst) == "table" and hud_inst.hd_gui or nil
+					if hi.extra_lives ~= lives and raw_type(gobj) == "table" and raw_type(gui) == "table" then
+						if raw_type(gobj.images) == "table" and gobj.images.extra_life_icon and raw_type(gui.destroy_image) == "function" then
+							pcall(gui.destroy_image, gui, gobj.images.extra_life_icon)
+							gobj.images.extra_life_icon = nil
+						end
+						if raw_type(gobj.texts) == "table" and gobj.texts.extra_life_text and raw_type(gui.destroy_text) == "function" then
+							pcall(gui.destroy_text, gui, gobj.texts.extra_life_text)
+							gobj.texts.extra_life_text = nil
+						end
+					end
+					hi.previous_extra_lives = lives
+					hi.gained_extra_life_timer = nil
+					hi.remove_extra_life_timer = nil
+				end
+			end
+			solo_p.extra_lives = lives
+			solo_p._hb_rp_lives_set = true
+			if not R.logged_solo_lives_diag and raw_type(hi) == "table" then
+				R.solo_lives_diag_frames = (R.solo_lives_diag_frames or 0) + 1
+				if R.solo_lives_diag_frames >= 10 then
+					R.logged_solo_lives_diag = true
+					local has_icon = raw_type(hi.gui_objects) == "table" and raw_type(hi.gui_objects.images) == "table"
+						and hi.gui_objects.images.extra_life_icon ~= nil
+					log_msg(sformat("单人命数同步: slot=%d lives=%s init=%d geno=%s draw_lives=%s kia=%s has_ex=%s icon=%s",
+						solo_slot, tostring(solo_p.extra_lives), init_l, tostring(is_geno),
+						tostring(solo_p.draw_lives), tostring(hi.draw_kia_state),
+						tostring(hi.has_extracted), tostring(has_icon)), "INFO")
+				end
+			end
+		end
+
+		-- Hud：挂载 Hud.update（支持 Tab 隐藏/显示原版 HUD 且保留 hd_gui 进度条；单人模式同步剩余命数 extra_lives）
+		-- 【源码】lua__hud__hud.lua:587-593, 925-990, 1021, 1448-1455, 2887-2960
 		local hud = rawget(_G, "Hud")
 		if raw_type(hud) == "table" and not R.hooked.Hud then
 			R.hooked.Hud = true
 			local orig_hud_upd = hud.update
 			if raw_type(orig_hud_upd) == "function" then
-				hud.update = function(self, ...)
+				hud.update = function(self, dt, players, a3)
 					if R.active and R.in_game then
 						if R.hud_hidden then
 							self.hidden = true
@@ -8487,8 +10570,33 @@ do
 								self.hidden = false
 							end
 						end
+						if raw_type(R.sync_solo_extra_lives) == "function" then
+							R.sync_solo_extra_lives(self, players)
+						end
+						-- 暂停时清零换弹打断红闪计时器，防止原版 Hud.draw_weapon_icon 每帧 math.random() 造成武器图标原地鬼畜抖动
+						if R.player and R.player.paused and raw_type(self.hud_info) == "table" then
+							for hi_i = 1, #self.hud_info do
+								local hi = self.hud_info[hi_i]
+								if raw_type(hi) == "table" and raw_type(hi.reload_aborted_effect_timer) == "number" and hi.reload_aborted_effect_timer > 0 then
+									hi.reload_aborted_effect_timer = 0
+								end
+							end
+						end
 					end
-					local r1, r2 = orig_hud_upd(self, ...)
+					local saved_hud_rtdt = nil
+					local wrapped_hud_rtdt = false
+					if R.active and R.in_game then
+						saved_hud_rtdt = _G.REAL_TIME_DT
+						_G.REAL_TIME_DT = raw_type(R.sim_dt) == "number" and R.sim_dt or 0
+						wrapped_hud_rtdt = true
+					end
+					local ok_h, r1, r2 = pcall(orig_hud_upd, self, dt, players, a3)
+					if wrapped_hud_rtdt then
+						_G.REAL_TIME_DT = saved_hud_rtdt
+					end
+					if not ok_h then
+						error(r1, 0)
+					end
 					if R.active and R.in_game then
 						local ok_b, err_b = pcall(BarUI.update_and_draw, self, "hud")
 						if not ok_b then bar_diag_once("hud_err", "Hud 路径出错: " .. tostring(err_b)) end

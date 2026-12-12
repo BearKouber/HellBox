@@ -802,6 +802,11 @@ def inspect_file(path: Path) -> int:
                 for _ in range(scnt):
                     _sslot = pr.u8()
                     _ssc100 = pr.u16()
+                if pr.remaining() >= 1:
+                    vcnt = pr.u8()
+                    for _ in range(vcnt):
+                        _vgid = pr.u16()
+                        _vsc100 = pr.u16()
 
         else:
             issues.append(f"[{ctx_base}] 未知记录类型 0x{rec_type:02X}（长度 {payload_len}）")

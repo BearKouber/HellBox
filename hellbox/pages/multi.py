@@ -36,7 +36,7 @@ SPLIT_ASK = (
 
 RULES = [
     "默认只让开了多人拓展的 HellBox 玩家进你的房间（原版无 MOD 玩家进不来），最多可进满 13 人。",
-    "任务里默认常驻显示全部队友的完整状态栏（4×4 共 16 格板型，自己固定在左下第 1 格，兼容无 MOD 原版房）；按 Tab 时地图半透明居中显示；可在下面「状态栏」开启「简化 HUD」改为平时只显示自己与右上角阵亡队友、按 Tab 展开全部。",
+    "任务里默认常驻显示全部队友的完整状态栏（4×4 共 16 格板型，自己固定在左下第 1 格，兼容无 MOD 原版房）；按 Tab 时默认地图半透明居中显示，可在下面「状态栏」关闭「多人地图置中」恢复原版，或开启「简化 HUD」改为平时只显示自己与右上角阵亡队友、按 Tab 展开全部。",
     "出发舱按人数自适应：1～4 人每舱 1 人，5～8 人每舱 2 人，9～12 人每舱 3 人，13 人每舱 4 人；全员进舱后倒计时 3 秒出发。",
     "第 5～8 人颜色为红、白、青、粉，第 9～13 人为紫、莱姆绿、琥珀、靛蓝、珊瑚；遭遇战刷怪按原版规律随人数递增。",
     "救援一次最多复活 4 人，先救死得早的，没复活的等下一次救援。",
@@ -109,7 +109,9 @@ class MultiPage(Page):
         hud = ui.Card(self.view, "HUD", "状态栏", fill=ui.MINT, note="只影响自己")
         h.toggle(hud, "simple_hud", "简化 HUD",
                  "平时只显示自己和阵亡队友，按住 Tab 再展开全部队友的完整状态栏。")
-        self.map_opacity_slider = h.steps("center_map_opacity", numbers(10, 100, 5, "%"), width=150)
+        h.toggle(hud, "center_map", "多人地图置中",
+                 "多人模式下按 Tab 时地图半透明居中显示（默认开启）；关闭后恢复原版面板内展开地图。")
+        self.map_opacity_slider = h.steps("center_map_opacity", numbers(10, 100, 5, "%"), needs="center_map", width=150)
         hud.row("多人地图透明度", self.map_opacity_slider,
                 help="多人模式下按 Tab 打开置中地图的显示不透明度（10%～100%，越低越透明不挡视野，默认 40%）。")
         self.ping_var = ui.Var(cfg["dh_ping"])
