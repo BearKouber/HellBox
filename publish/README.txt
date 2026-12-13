@@ -1,4 +1,4 @@
-HellBox V1.20.11
+HellBox V1.20.12
 ================
 
 作者：07
@@ -11,6 +11,12 @@ GitHub 下载（Releases）：https://github.com/BearKouber/HellBox/releases
 
 HELLDIVERS（1 代）免费开源 MOD 工具箱：200+ 项自定义修正参数、网页工坊与分享码、
 13 人联机与分头行动、原版引擎对局回放、选图、其他战线、指针替换、光圈配色与 QoL 修复。
+
+【V1.20.12 改了什么】（和 V1.20.11 比）
+- 修复召唤炮击类战备直接闪退（热修）：
+  · 修复 V1.20.11 中 ArtilleryComponent.setup_slave 拦截 PhysicsWorld.make_raycast 时多传第 6 个 nil 参数，导致召唤导弹弹幕、轰鸣者火力网、轰鸣者烟雾炮击、静电防护导体时触发引擎 C++ 空指针硬闪退的问题（未开启体型缩放时直接早退走原版，开启缩放时严格透传原实参个数）。
+  · 同步修复 World.spawn_unit 临时包装的变参透传，杜绝给引擎 C++ 接口补尾随 nil。
+- 修复桌面端读取战绩流偶发 UTF-8 解码刷屏报错（hellbox-results-feed.txt 增加 errors="replace" 容错）。
 
 【V1.20.11 改了什么】（和 V1.20.10 比）
 - 巨人 / 迷你潜兵全套同步缩放（空投舱、装备、战备与载具）：

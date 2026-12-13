@@ -237,7 +237,7 @@ def ingest(text):
 
 def read():
     try:
-        text = FEED.read_text(encoding="utf-8")
+        text = FEED.read_text(encoding="utf-8", errors="replace")
     except FileNotFoundError:
         text = ""
     from room_name_live import MAGIC_RESULTS, live_read

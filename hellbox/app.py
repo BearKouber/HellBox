@@ -34,7 +34,7 @@ import music_engine  # noqa: E402
 import netrec_index  # noqa: E402
 import ui  # noqa: E402
 
-VERSION = "V1.20.11"  # 2026-12-13 V1.20.11：巨人/迷你全套同步缩放（空投舱/装备/红绿蓝战备/载具第0帧缩放与全载具上车/扫雷适配）、彻底根治缩放潜兵死亡1帧卡死并新增变形体型夸张飞尸演出（支持爆炸/冲锋虫/坦克压飞）、地狱火炸弹Boss伤害适配、多人地图置中开关与回放镜头/载具体型同步升级。
+VERSION = "V1.20.12"  # 2026-12-13 V1.20.12：紧急修复 V1.20.11 调用导弹弹幕/轰鸣者火力网/烟雾炮击/静电防护导体时因 PhysicsWorld.make_raycast 尾随 nil 导致的 C++ 闪退，并修复桌面端读取损坏战绩流时的 UTF-8 解码报错。
 VERSION_NOTE = ""
 POLL_MS = 2000
 GC_INTERVAL_MS = 30000

@@ -1910,7 +1910,16 @@ do
 		spawn_unit = function(_, path, pos) return { name = path, _scale = v3_make(1, 1, 1), _pos = pos or v3_make(0, 0, 0) } end,
 	}
 	PhysicsWorld = {
-		make_raycast = function(pw, cb) return { cb = cb } end,
+		make_raycast = function(pw, cb, ...)
+			-- 模拟 Stingray C++ PhysicsWorld.make_raycast：按 lua_gettop 解析第 3+ 个参数，
+			-- 若包装函数补出尾随 nil 会在 C++ lua_tolstring 处空指针硬闪退！
+			local n = select("#", ...)
+			for i = 1, n do
+				assert(type(select(i, ...)) == "string",
+					"PhysicsWorld.make_raycast arg #" .. tostring(i + 2) .. " must be non-nil string")
+			end
+			return { cb = cb, argc = 2 + n }
+		end,
 	}
 	Actor = {
 		position = function(act) return act._pos end,
@@ -1951,7 +1960,7 @@ do
 				if hit and act then
 					st._last_shell = World.spawn_unit(self.world_proxy:get_world(), "gameobjects/gameobject_artillery_strike", hit_pos)
 				end
-			end)
+			end, "closest", "collision_filter", "default")
 		end,
 		update_masters = function() end,
 	}
@@ -2217,6 +2226,8 @@ do
 	local art_ent = { name = "art_ent" }
 	local art_ctx = { state = { owner_unit = giant_p } }
 	ArtilleryComponent.setup_slave({ world_proxy = fake_state.world_proxy }, art_ent, art_ctx)
+	assert(art_ctx.state.bomb_ray and art_ctx.state.bomb_ray.argc == 5,
+		"ArtilleryComponent.setup_slave must preserve exact 5-arg call to PhysicsWorld.make_raycast without trailing nil")
 	art_ctx.state.bomb_ray.cb(true, v3_make(25, 25, 0), 10, v3_make(0, 0, 1), {})
 	local art_shell = art_ctx.state._last_shell
 	assert(art_shell and math.abs(art_shell._scale.x - 1.0) < 1e-3,

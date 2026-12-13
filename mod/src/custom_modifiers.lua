@@ -11314,8 +11314,8 @@ do
 				if type(arc) == "table" then
 					if type(arc.setup_slave) == "function" and not rawget(arc, "_hb_cmod_sc_ss") then
 						local orig_arss = arc.setup_slave
-						G._art_spawn_wrap = function(w, unit_path, pos, rot, a5)
-							local su = G._art_orig_spawn(w, unit_path, pos, rot, a5)
+						G._art_spawn_wrap = function(w, unit_path, ...)
+							local su = G._art_orig_spawn(w, unit_path, ...)
 							local sc = G._art_cur_sc
 							if su and type(sc) == "number" then
 								-- 严禁在 PhysX 射线回调内调 Unit.*scale / World.update_unit，仅纯 Lua 入队，交由下一主帧安全缩放！
@@ -11326,12 +11326,17 @@ do
 							return su
 						end
 						arc.setup_slave = function(self, unit, ctx, init_data)
+							if not G._has_active_scale_context() and not is_replaying() then
+								return orig_arss(self, unit, ctx, init_data)
+							end
 							local pw = rawget(_G, "PhysicsWorld")
 							local orig_mr = type(pw) == "table" and rawget(pw, "make_raycast") or nil
 							if type(orig_mr) ~= "function" then
 								return orig_arss(self, unit, ctx, init_data)
 							end
-							pw.make_raycast = function(pworld, cb, a3, a4, a5, a6)
+							-- 注意：Stingray C++ PhysicsWorld.make_raycast 按 lua_gettop(L) 解析第 3+ 个参数并直接 lua_tolstring 解引用，
+							-- 严禁固定多形参补出尾随 nil，必须用变参 ... 保持与原版调用完全一致的实参个数！
+							pw.make_raycast = function(pworld, cb, ...)
 								local wrapped_cb = cb
 								if type(cb) == "function" then
 									wrapped_cb = function(b1, b2, b3, b4, b5, b6)
@@ -11353,7 +11358,7 @@ do
 										return cb(b1, b2, b3, b4, b5, b6)
 									end
 								end
-								return orig_mr(pworld, wrapped_cb, a3, a4, a5, a6)
+								return orig_mr(pworld, wrapped_cb, ...)
 							end
 							local ok_s, r1, r2 = pcall(orig_arss, self, unit, ctx, init_data)
 							pw.make_raycast = orig_mr
