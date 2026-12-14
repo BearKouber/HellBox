@@ -1,5 +1,9 @@
 return function(env)
     local records = setmetatable({}, {__mode = "k"})
+    local SINGLE_ROUND_WEAPONS = {
+        ["equipment/wep_bolt_action_01"] = true, -- M2016「建构」
+        ["equipment/wep_shotgun_02"] = true,     -- SG-8「制裁者」
+    }
     local normal = {
         CharacterStateSprint=true, CharacterStateCarry=true, CharacterStateIdle=true,
         CharacterStateWalk=true, CharacterStateAim=true, CharacterStateAimWalk=true,
@@ -18,8 +22,11 @@ return function(env)
             local current = character.current_state
             local name = current and current.name
             local supported = normal[name] or name=="CharacterStateReload" or name=="CharacterStateDownedReload"
+            -- 注意：env.alive(u) 查的是 health 组件（武器没有 health），武器存活必须用 Unit.alive(weapon)（env.weapon 已校验，此处显式守卫）
+            -- 仅对本机自己（unit == env.own_unit()）的两把单发装填武器（M2016「建构」/ SG-8「制裁者」）生效
             local eligible = unit==env.own_unit() and env.alive(unit) and not character.seated
-                and weapon and env.alive(weapon) and state and Unit.get_data(weapon,"unit_path")=="equipment/wep_bolt_action_01"
+                and weapon and Unit.alive(weapon) and state
+                and SINGLE_ROUND_WEAPONS[Unit.get_data(weapon,"unit_path")] == true
                 and state.attributes and state.attributes.add_single_rounds==true and type(input)=="table"
             if not eligible then
                 records[character] = nil
@@ -38,8 +45,8 @@ return function(env)
                 or input.throw or input.dodge or input.melee or input.stratagems or input.map
                 or (name=="CharacterStateCarry" and (character.is_dropping or character.carry_is_switching_weapon or character.carry_is_map))
                 or (name and name:find("Downed",1,true) and input.interact_button==1)
-            -- 2026-11-28 用户改：不用按 R，打一发自动补一发，弹仓总是满的或只少一发（以前是按一下 R 才一发接一发装满）。
-            --   按着开火时不装（游戏里单发装填开始后开枪打断不了，只能等这一发装完）；翻滚、冲刺、切枪照原版打断。
+            -- 2026-11-28 & 2026-12-14：适配两把单发装填武器（M2016「建构」/ SG-8「制裁者」），仅自己生效：
+            --   不用按 R，打一发、松开开火就自动补一发（冲刺/瞄准走位照常自动补弹）；按着开火时不装，翻滚/近战/切枪打断后立刻续装。
             local fill = finite(state.rounds) and finite(state.magazine_capacity) and finite(state.num_mags)
                 and state.rounds<state.magazine_capacity and state.num_mags>0
             local holding_fire = input.fire or input.fire_auto

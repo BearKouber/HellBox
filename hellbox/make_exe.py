@@ -179,8 +179,15 @@ def main():
     dist = os.path.join(ROOT, ".work", "hellbox-public") if public else DIST
     if "--dist" in sys.argv:
         dist = os.path.abspath(sys.argv[sys.argv.index("--dist") + 1])
-    # 2026-12-03：app.py 顶部导入的模块不能在 paths.setup() 之前用到 mod 文件夹（exe 里没有 mod，会打不开）
-    subprocess.run([sys.executable, os.path.join(ROOT, "tools", "import_order_check.py")], check=True)
+    # 2026-12-14：打包前默认跑防回归总门禁（共享 Hook 影响面 + import_order + i18n + private_leak + Lua 回归套 + 字节码编译）
+    # 紧急本地调试可传 --skip-gate 跳过，但仍保留最基础的 import_order_check
+    gate_script = os.path.join(ROOT, "tools", "regression_gate.py")
+    if "--skip-gate" not in sys.argv and os.path.isfile(gate_script):
+        gate_cmd = [sys.executable, gate_script, "--luajit", compiler_dir()]
+        subprocess.run(gate_cmd, check=True)
+    else:
+        # 2026-12-03：app.py 顶部导入的模块不能在 paths.setup() 之前用到 mod 文件夹（exe 里没有 mod，会打不开）
+        subprocess.run([sys.executable, os.path.join(ROOT, "tools", "import_order_check.py")], check=True)
     subprocess.run([sys.executable, os.path.join(HERE, "make_icon.py")], check=True)
     if public and "--portable" in sys.argv:
         import make_portable

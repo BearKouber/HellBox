@@ -34,7 +34,7 @@ import music_engine  # noqa: E402
 import netrec_index  # noqa: E402
 import ui  # noqa: E402
 
-VERSION = "V1.20.12"  # 2026-12-13 V1.20.12：紧急修复 V1.20.11 调用导弹弹幕/轰鸣者火力网/烟雾炮击/静电防护导体时因 PhysicsWorld.make_raycast 尾随 nil 导致的 C++ 闪退，并修复桌面端读取损坏战绩流时的 UTF-8 解码报错。
+VERSION = "V1.20.13"  # 2026-12-15 V1.20.13：体型缩放全武器/战备/特效与丢弃装备体型同步、迷你地雷防埋地、单发换弹自动装填适配建构与重击者、防换弹前滑/分屏大体型跳包/多人卡复活修复、回放观战闪退与红箭头占位模型修复。
 VERSION_NOTE = ""
 POLL_MS = 2000
 GC_INTERVAL_MS = 30000

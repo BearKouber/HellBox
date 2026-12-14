@@ -3422,7 +3422,7 @@ OFFICIAL_SPECS = [
      {"mechanics": {"boss_on": True}}, ("event", "boss_invasion")),
     ("off_better_gear_balance", "更好的战备平衡", "重做武器/载具/炮台/战备与天赋，新增 6 项专属天赋", 1,
      {"mods": {"better_gear_balance": True}}, None),
-    ("off_better_enemy_balance", "更好的怪物平衡", "盾兵远雷、光能加血、N12+ 全池随机协同巡逻与警报报复重做", 3,
+    ("off_better_enemy_balance", "更好的怪物平衡", "盾兵远雷、光能加血、N12+ 威胁分预算协同巡逻与警报报复重做", 3,
      {"mods": {"better_enemy_balance": True}}, None),
 ]
 DEFAULT_ENABLED_OFFICIAL_IDS = {"off_better_gear_balance", "off_better_enemy_balance"}
@@ -3444,6 +3444,35 @@ def official_cards(enabled_ids=None):
     return out
 
 
+def _sync_official_cards(items):
+    """用最新 OFFICIAL_SPECS 刷新本地已存在官方卡的 name/desc/color_idx/code/payload/official，
+    完整保留用户原有的 enabled 开关状态与自定义卡片顺序。返回 (新列表, 是否有字段变化)。"""
+    latest = {c["id"]: c for c in official_cards()}
+    out = []
+    changed = False
+    for it in (items or []):
+        if not isinstance(it, dict):
+            continue
+        oid = it.get("id")
+        ref = latest.get(oid)
+        if ref is not None:
+            synced = dict(ref)
+            synced["enabled"] = bool(it.get("enabled"))
+            if (
+                it.get("name") != synced["name"]
+                or it.get("desc") != synced["desc"]
+                or it.get("color_idx") != synced["color_idx"]
+                or it.get("code") != synced["code"]
+                or it.get("payload") != synced["payload"]
+                or it.get("official") is not True
+            ):
+                changed = True
+            out.append(synced)
+        else:
+            out.append(it)
+    return out, changed
+
+
 def restore_official_cards(items):
     existing = {it["id"]: it for it in (items or []) if isinstance(it, dict) and it.get("id")}
     added = 0
@@ -3451,8 +3480,8 @@ def restore_official_cards(items):
     for card in official_cards():
         oid = card["id"]
         if oid in existing:
-            cur = dict(existing[oid])
-            cur["official"] = True
+            cur = dict(card)
+            cur["enabled"] = bool(existing[oid].get("enabled"))
             officials.append(cur)
         else:
             officials.append(card)
@@ -3489,6 +3518,7 @@ def ensure_official_cards(path=None, migrate_play=True, write=True):
         existing = load_library(fp)
         cleaned = [it for it in existing if it.get("id") not in RETIRED_OFFICIAL_IDS]
         removed_retired = len(cleaned) != len(existing)
+        cleaned, refreshed_officials = _sync_official_cards(cleaned)
         seen_officials = raw.get("official_seen")
         if not isinstance(seen_officials, list):
             # 老版本尚无 official_seen：视原官方卡已发放过，仅补发后续新增官方卡
@@ -3496,7 +3526,7 @@ def ensure_official_cards(path=None, migrate_play=True, write=True):
         else:
             seen_set = set(seen_officials)
         missing_new = [oid for oid, *_ in OFFICIAL_SPECS if oid not in seen_set]
-        if not missing_new and not removed_retired:
+        if not missing_new and not removed_retired and not refreshed_officials:
             return cleaned, False
         existing_ids = {it["id"] for it in cleaned}
         add_cards = [
@@ -3516,7 +3546,7 @@ def ensure_official_cards(path=None, migrate_play=True, write=True):
                 save_library(merged, fp)
             except OSError:
                 return merged, False
-        return merged, bool(add_cards or removed_retired)
+        return merged, bool(add_cards or removed_retired or refreshed_officials)
 
     existing = load_library(fp)
     on_ids = set(DEFAULT_ENABLED_OFFICIAL_IDS)

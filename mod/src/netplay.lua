@@ -5863,6 +5863,25 @@ do
 				log_msg("补发任务物件同步完成信号（单人录像里没有）", "INFO")
 			end
 		end
+		-- 热加入/首帧防孤儿空投仓：已闭合(drop_state==3)但内部箱子已销毁的空投仓若保留旧 stratagem_unit_goid，
+		-- 原版 HellpodComponent.update_slaves:87-92 会每帧直接 break，永远卡在红色 T 形未初始化占位箭头模型。
+		local es = sg.entity_storage
+		if es and raw_type(es.unit) == "function" then
+			local ok_hp, hpods = pcall(em.get_slave_entities, em, "hellpod")
+			if ok_hp and raw_type(hpods) == "table" then
+				local inv_goid = rawget(_G, "INVALID_GAME_OBJECT_ID")
+				for _, ext in pairs(hpods) do
+					local st = raw_type(ext) == "table" and ext.state
+					if raw_type(st) == "table" and not st.is_initialized and st.drop_state == 3
+						and not st.stratagem_unit and st.stratagem_unit_goid ~= nil and st.stratagem_unit_goid ~= inv_goid then
+						local ok_u, su = pcall(es.unit, es, st.stratagem_unit_goid)
+						if not ok_u or not su then
+							st.stratagem_unit_goid = inv_goid
+						end
+					end
+				end
+			end
+		end
 	end
 
 	local function build_runtime_adapter()
@@ -6027,7 +6046,7 @@ do
 					mm.mission_completed = false
 					mm.all_objectives_done = false
 					mm.was_all_objectives_done = false
-					mm.objective_found_timer = nil
+					mm.objective_found_timer = 0
 					mm.objective_done_text = nil
 					mm.objective_done_state = nil
 					mm.found_hidden_objectives = {}
@@ -9267,6 +9286,16 @@ do
 					return orig_show(self, ...)
 				end
 			end
+			-- 2026-12-14 纵深防崩：原版 MissionManager.draw_objective_found 直接比较 `self.objective_found_timer <= 0` 不判 nil
+			local orig_draw_found = mm.draw_objective_found
+			if raw_type(orig_draw_found) == "function" then
+				mm.draw_objective_found = function(self, hd_gui, dt)
+					if raw_type(self) == "table" and raw_type(self.objective_found_timer) ~= "number" then
+						self.objective_found_timer = 0
+					end
+					return orig_draw_found(self, hd_gui, dt)
+				end
+			end
 		end
 
 		-- CameraManager：回放中主动切 follow（绕开 StateGame.on_enter 置 static 且本地 0 玩家不触发 camera_target 激活）、
@@ -10461,6 +10490,26 @@ do
 						end
 					end
 
+					-- 5b) 空投仓（hellpod）孤儿 stratagem_unit_goid 清理：
+					--     Seek 落地时目标时刻所有存活对象已建完，若空投仓关联的箱子/装备此前已被拾取或销毁，
+					--     entity_storage:unit(stratagem_unit_goid) 为 nil 会让原版 HellpodComponent.update_slaves:87-92 每帧 break，
+					--     永远不触发 set_hellpod_spawn/close，导致空投仓卡在红色 T 形编辑器占位箭头模型。
+					local hpods = get_slaves(em, "hellpod")
+					local es_hp = sg.entity_storage
+					local inv_goid = rawget(_G, "INVALID_GAME_OBJECT_ID")
+					if hpods and es_hp and raw_type(es_hp.unit) == "function" then
+						for _, ext in pairs(hpods) do
+							local st = raw_type(ext) == "table" and ext.state
+							if raw_type(st) == "table" and not st.is_initialized and not st.stratagem_unit
+								and st.stratagem_unit_goid ~= nil and st.stratagem_unit_goid ~= inv_goid then
+								local ok_u, su = pcall(es_hp.unit, es_hp, st.stratagem_unit_goid)
+								if not ok_u or not su then
+									st.stratagem_unit_goid = inv_goid
+								end
+							end
+						end
+					end
+
 					-- 6) 暂停态 Seek 结束后保持音频暂停，避免微步进触发的新音效一直循环
 					if R.player and R.player.paused then
 						local tw = sg.world_proxy and sg.world_proxy.get_timpani_world and sg.world_proxy:get_timpani_world()
@@ -10491,12 +10540,41 @@ do
 					solo_slot = idx
 				end
 			end
+			local use_hud = raw_type(hud_inst) == "table" and hud_inst or (sg and raw_type(sg.hud) == "table" and sg.hud or nil)
+			local hi_list = use_hud and raw_type(use_hud.hud_info) == "table" and use_hud.hud_info or nil
+			local function clear_hud_extra_lives(hi)
+				if raw_type(hi) ~= "table" then return end
+				local gobj = hi.gui_objects
+				local gui = use_hud and use_hud.hd_gui or nil
+				if raw_type(gobj) == "table" and raw_type(gui) == "table" then
+					if raw_type(gobj.images) == "table" and gobj.images.extra_life_icon and raw_type(gui.destroy_image) == "function" then
+						pcall(gui.destroy_image, gui, gobj.images.extra_life_icon)
+						gobj.images.extra_life_icon = nil
+					end
+					if raw_type(gobj.texts) == "table" and gobj.texts.extra_life_text and raw_type(gui.destroy_text) == "function" then
+						pcall(gui.destroy_text, gui, gobj.texts.extra_life_text)
+						gobj.texts.extra_life_text = nil
+					end
+				end
+				hi.extra_lives = nil
+				hi.previous_extra_lives = nil
+				hi.gained_extra_life_timer = nil
+				hi.remove_extra_life_timer = nil
+			end
 			if active_cnt ~= 1 or not solo_p then
 				for idx = 1, #plist do
 					local p = plist[idx]
 					if raw_type(p) == "table" and p._hb_rp_lives_set then
 						p.extra_lives = nil
 						p._hb_rp_lives_set = nil
+					end
+					-- 2026-12-14 防崩：单人->多人（如多人回放开局/Seek 跳点时 P2/P3 进场）把 player.extra_lives 置 nil 后，
+					-- 必须同步清空 hud_info.previous_extra_lives，否则原版 Hud:draw_extra_lives 比较
+					-- previous_extra_lives < player.extra_lives 直接触发 attempt to compare number with nil 崩溃！
+					local hi_c = hi_list and hi_list[idx] or nil
+					if raw_type(hi_c) == "table" and (raw_type(p) ~= "table" or p.extra_lives == nil)
+						and (hi_c.previous_extra_lives ~= nil or hi_c.gained_extra_life_timer ~= nil or hi_c.remove_extra_life_timer ~= nil) then
+						clear_hud_extra_lives(hi_c)
 					end
 				end
 				return
@@ -10572,6 +10650,21 @@ do
 						end
 						if raw_type(R.sync_solo_extra_lives) == "function" then
 							R.sync_solo_extra_lives(self, players)
+						end
+						-- 纵深防崩：无论任何路径导致 player.extra_lives 为 nil，确保 hud_info.previous_extra_lives 绝不残留数字，
+						-- 防止原版 Hud:draw_extra_lives 报 attempt to compare number with nil
+						if raw_type(self.hud_info) == "table" and raw_type(players) == "table" then
+							for hi_i = 1, #self.hud_info do
+								local hi = self.hud_info[hi_i]
+								local pl = players[hi_i]
+								if raw_type(hi) == "table" and hi.previous_extra_lives ~= nil
+									and (raw_type(pl) ~= "table" or pl.extra_lives == nil) then
+									hi.previous_extra_lives = nil
+									hi.extra_lives = nil
+									hi.gained_extra_life_timer = nil
+									hi.remove_extra_life_timer = nil
+								end
+							end
 						end
 						-- 暂停时清零换弹打断红闪计时器，防止原版 Hud.draw_weapon_icon 每帧 math.random() 造成武器图标原地鬼畜抖动
 						if R.player and R.player.paused and raw_type(self.hud_info) == "table" then

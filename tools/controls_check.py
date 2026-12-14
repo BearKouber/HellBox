@@ -1682,6 +1682,44 @@ def test_topic_a_wrapup():
         ret_ids = {it["id"] for it in items_ret}
         check(changed_ret and "off_saber" not in ret_ids and "off_blackout" not in ret_ids,
               "ensure_official_cards removes retired off_saber and off_blackout from legacy library")
+        # 老版本官方卡旧文案/元信息在升级后自动刷新到最新 OFFICIAL_SPECS，且完整保留用户开关与自定义卡片
+        p4 = os.path.join(td, "stale_desc.json")
+        stale_enemy = {
+            "id": "off_better_enemy_balance",
+            "name": "更好的怪物平衡",
+            "desc": "多人敌军提速、军团扔雷、光能加血与三族 N12+ 精锐巡逻",
+            "color_idx": 1,
+            "enabled": False,
+            "official": True,
+            "code": "H1STALE",
+            "payload": {"mods": {"better_enemy_balance": True}},
+        }
+        custom_card = cm.make_item({"name": "我的自建卡", "desc": "不要覆盖我", "color_idx": 2}, {"mods": {"k01_hp_mult": 2.0}}, enabled=True)
+        with open(p4, "w", encoding="utf-8") as f:
+            json.dump({
+                "official_init": True,
+                "official_seen": [s[0] for s in cm.OFFICIAL_SPECS],
+                "items": [stale_enemy, custom_card],
+            }, f)
+        items_ref, changed_ref = cm.ensure_official_cards(p4)
+        ref_by_id = {it["id"]: it for it in items_ref}
+        latest_enemy = {c["id"]: c for c in cm.official_cards()}["off_better_enemy_balance"]
+        check(changed_ref and ref_by_id["off_better_enemy_balance"]["desc"] == latest_enemy["desc"]
+              and ref_by_id["off_better_enemy_balance"]["color_idx"] == latest_enemy["color_idx"]
+              and ref_by_id["off_better_enemy_balance"]["code"] == latest_enemy["code"]
+              and ref_by_id["off_better_enemy_balance"]["enabled"] is False
+              and ref_by_id[custom_card["id"]]["desc"] == "不要覆盖我"
+              and ref_by_id[custom_card["id"]]["enabled"] is True,
+              "ensure_official_cards refreshes stale official card desc/meta while preserving enabled state & custom cards")
+        items_ref2, changed_ref2 = cm.ensure_official_cards(p4)
+        check(not changed_ref2 and len(items_ref2) == 2,
+              "ensure_official_cards is idempotent after refreshing official cards")
+        restored, added_r = cm.restore_official_cards([stale_enemy, custom_card])
+        rest_by_id = {it["id"]: it for it in restored}
+        check(rest_by_id["off_better_enemy_balance"]["desc"] == latest_enemy["desc"]
+              and rest_by_id["off_better_enemy_balance"]["enabled"] is False
+              and added_r == len(cm.OFFICIAL_SPECS) - 1,
+              "restore_official_cards also refreshes stale official card desc while preserving enabled state")
 
     # 3) 0 = 关闭 / 0 = 原版 / -1 = 不限 滑条标签检查
     for k in ("k12_gcd", "k25_meteor_sec", "k17_frenzy_every", "cranked_sec", "k26_weather_cycle"):

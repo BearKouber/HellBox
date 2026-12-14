@@ -255,12 +255,31 @@ do
 		local rec = patched_weapons[wunit]
 
 		if not rec then
+			-- 若自定义修正（体型缩放）先于天赋层写入了缩放后的 weapon_info/range，必须回退读取其未缩放原值，避免双重缩放（如 0.4*0.4=0.16）
+			local cm = rawget(_G, "CustomModifiersMod")
+			local cm_wsc = type(cm) == "table" and type(cm.wsc) == "table" and cm.wsc or nil
+			local m_wrec = cm_wsc and cm_wsc[ctx.state] or nil
+			local s_wrec = cm_wsc and sctx and type(sctx.state) == "table" and cm_wsc[sctx.state] or nil
+			local base_wi = (type(cur_wi._hb_wsc_base) == "table" and cur_wi._hb_wsc_base)
+				or (s_wrec and type(s_wrec.weapon_info) == "table" and type(s_wrec.weapon_info.base) == "table" and s_wrec.weapon_info.base)
+				or (m_wrec and type(m_wrec.weapon_info) == "table" and type(m_wrec.weapon_info.base) == "table" and m_wrec.weapon_info.base)
+				or cur_wi
+			local base_range = (s_wrec and type(s_wrec.range) == "table" and type(s_wrec.range.base) == "number" and s_wrec.range.base)
+				or (sctx and type(sctx.state) == "table" and sctx.state.range)
+				or base_wi.range
+			local base_min_range = (s_wrec and type(s_wrec.min_range_from_owner) == "table" and type(s_wrec.min_range_from_owner.base) == "number" and s_wrec.min_range_from_owner.base)
+				or (sctx and type(sctx.state) == "table" and sctx.state.min_range_from_owner)
+				or base_wi.min_range_from_owner
+			local base_max_range = (s_wrec and type(s_wrec.max_range_from_owner) == "table" and type(s_wrec.max_range_from_owner.base) == "number" and s_wrec.max_range_from_owner.base)
+				or (sctx and type(sctx.state) == "table" and sctx.state.max_range_from_owner)
+				or base_wi.max_range_from_owner
+
 			rec = {
 				base_settings = ctx.settings,
-				base_wi = cur_wi,
-				base_range = sctx and type(sctx.state) == "table" and sctx.state.range or cur_wi.range,
-				base_min_range = sctx and type(sctx.state) == "table" and sctx.state.min_range_from_owner or cur_wi.min_range_from_owner,
-				base_max_range = sctx and type(sctx.state) == "table" and sctx.state.max_range_from_owner or cur_wi.max_range_from_owner,
+				base_wi = base_wi,
+				base_range = base_range,
+				base_min_range = base_min_range,
+				base_max_range = base_max_range,
 				perk_key = nil,
 				rm_full_done = false,
 			}

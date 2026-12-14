@@ -22,6 +22,7 @@ do
 	local ST_AIR = 4
 	local ST_LAND = 5
 	local RAY_TIMEOUT = 0.35
+	local IGNORABLE_JUMP_COMPS = { "character", "weapon", "backpack", "inventory", "throwable", "explosive", "ai", "enemy" }
 
 	local function get_max_dist()
 		local ctl = rawget(_G, "HellBoxControls")
@@ -45,7 +46,11 @@ do
 		return AIR_TIME
 	end
 
-	local function is_split_screen_active()
+	local function is_split_screen_active(st, unit)
+		if type(st) == "table" and type(st.mover_state) == "table" and st.mover_state.keep_inside_screen == false then
+			return true
+		end
+
 		local hp = rawget(_G, "HellBoxPlay")
 
 		if type(hp) == "table" and type(hp.split_on) == "function" then
@@ -54,6 +59,12 @@ do
 			if ok and on == true then
 				return true
 			end
+		end
+
+		local cl = rawget(_G, "HellBoxCameraLink")
+
+		if type(cl) == "table" and (tonumber(cl.mask) or 0) > 0 then
+			return true
 		end
 
 		local gate = rawget(_G, "HellBoxRoomGate")
@@ -68,8 +79,24 @@ do
 
 		local bridge = rawget(_G, "CameraCTRLBridge")
 
-		if type(bridge) == "table" and bridge.active == true then
-			return true
+		if type(bridge) == "table" then
+			if bridge.active == true then
+				return true
+			end
+
+			-- 单独版 CameraCTRL 处于任意分屏模式（含仅解视角的模式 1）时，会把站立中本机角色的 camera_target.active 置为 false
+			if unit and Unit.alive(unit) then
+				local seated = type(st) == "table" and st.current_seat_unit
+				local ea = rawget(_G, "EntityAux")
+
+				if not (seated and Unit.alive(seated)) and type(ea) == "table" and type(ea.state) == "function" then
+					local ok_c, cs = pcall(ea.state, unit, "camera_target")
+
+					if ok_c and type(cs) == "table" and cs.active == false then
+						return true
+					end
+				end
+			end
 		end
 
 		return false
@@ -87,10 +114,62 @@ do
 		return 1.0
 	end
 
-	local function inside_visible_screen(pos)
+	local function is_ignorable_jump_actor(self_unit, actor)
+		if not actor then
+			return false
+		end
+
+		local A = rawget(_G, "Actor")
+
+		if type(A) ~= "table" or type(A.unit) ~= "function" then
+			return false
+		end
+
+		local ok_u, hu = pcall(A.unit, actor)
+
+		if not ok_u or not hu then
+			return false
+		end
+
+		if hu == self_unit then
+			return true
+		end
+
+		if not Unit.alive(hu) then
+			return false
+		end
+
+		local ea = rawget(_G, "EntityAux")
+
+		if type(ea) == "table" and type(ea.has_component) == "function" then
+			for i = 1, #IGNORABLE_JUMP_COMPS do
+				local ok_h, has = pcall(ea.has_component, hu, IGNORABLE_JUMP_COMPS[i])
+
+				if ok_h and has then
+					return true
+				end
+			end
+		end
+
+		local cm = rawget(_G, "CustomModifiersMod")
+
+		if type(cm) == "table" then
+			if type(cm.scaled_units) == "table" and cm.scaled_units[hu] ~= nil then
+				return true
+			end
+
+			if type(cm.scaled_stratagems) == "table" and cm.scaled_stratagems[hu] ~= nil then
+				return true
+			end
+		end
+
+		return false
+	end
+
+	local function inside_visible_screen(pos, st, unit)
 		-- 分屏模式（CameraCTRL）无全队共享单屏边界；一旦离开同屏状态，world_to_viewport / get_viewport 会因分屏钩子持续误判屏外导致永远拒跳。
 		-- 地面高度射线、障碍距离射线与 Unit.mover_fits_at 仍完整校验可行走落点与碰撞。
-		if is_split_screen_active() then
+		if is_split_screen_active(st, unit) then
 			return true
 		end
 
@@ -145,6 +224,7 @@ do
 
 	G._is_split_screen_active = is_split_screen_active
 	G._inside_visible_screen = inside_visible_screen
+	G._is_ignorable_jump_actor = is_ignorable_jump_actor
 
 	local function install()
 		local csj = rawget(_G, "CharacterStateJump")
@@ -193,25 +273,64 @@ do
 
 			local start_pos = Unit.world_position(unit, 0)
 			local origin_z = start_pos and start_pos.z or 0
-			local z_min = math.max(-1.5, math.min(-0.5, origin_z - 1.25))
-			local z_max = math.min(2.5, math.max(0.5, origin_z + 1.25))
+			local z_min = math.min(origin_z - 0.5, math.max(-2.0, math.min(-0.5, origin_z - 1.5)))
+			local z_max = math.min(6.0, math.max(2.5, origin_z + 1.5))
 
 			st.jump_origin_z = origin_z
+			st._hb_jump_ray_origin = nil
+			st._hb_jump_ray_fwd = nil
+			st._hb_jump_ray_z = CHECK_Z
+			st._hb_jump_ray_travel = 0
+			st._hb_jump_dist_retries = 0
+			st._hb_jump_tgt_retries = 0
 
 			local world = WorldManager:get_world_proxy("game_world"):get_world()
 			local pw = World.physics_world(world)
 			local weak_st = weak_reference(st)
 
-			local function dist_cb(hit, _pos, dist)
+			local function dist_cb(hit, _pos, dist, _norm, actor)
 				local s = weak_st.value
 
 				if not s then
 					return
 				end
 
+				local max_d = s._hb_jump_max_dist or MAX_DIST
+				local travel = s._hb_jump_ray_travel or 0
+
+				if hit and actor and Unit.alive(unit) and is_ignorable_jump_actor(unit, actor) and (s._hb_jump_dist_retries or 0) < 8 then
+					local next_travel = travel + (tonumber(dist) or 0) + 0.8
+
+					if next_travel >= max_d or not (s._hb_jump_ray_origin and s._hb_jump_ray_fwd and s.distance_check_raycast) then
+						s.waiting_for_jump_raycast = false
+						s.jump_raycast_wait_t = 0
+						s.jump_distance = max_d
+
+						return
+					end
+
+					s._hb_jump_dist_retries = (s._hb_jump_dist_retries or 0) + 1
+					s._hb_jump_ray_travel = next_travel
+					s.waiting_for_jump_raycast = true
+					s.jump_raycast_wait_t = 0
+
+					local orig = Vector3Aux.unbox(s._hb_jump_ray_origin)
+					local rfwd = Vector3Aux.unbox(s._hb_jump_ray_fwd)
+					local rz = s._hb_jump_ray_z or CHECK_Z
+
+					s.distance_check_raycast:cast(orig + rfwd * next_travel + Vector3(0, 0, rz), rfwd, max_d - next_travel)
+
+					return
+				end
+
 				s.waiting_for_jump_raycast = false
 				s.jump_raycast_wait_t = 0
-				s.jump_distance = hit and dist or (s._hb_jump_max_dist or MAX_DIST)
+
+				if hit then
+					s.jump_distance = math.min(max_d, travel + (tonumber(dist) or 0))
+				else
+					s.jump_distance = max_d
+				end
 			end
 
 			local function target_cb(hit, hit_pos, _dist, _norm, actor)
@@ -221,11 +340,24 @@ do
 					return
 				end
 
+				if hit and actor and hit_pos and is_ignorable_jump_actor(unit, actor) and (s._hb_jump_tgt_retries or 0) < 8 and s.jump_raycast then
+					local next_z = (hit_pos.z >= z_max) and (z_max - 0.05) or (hit_pos.z - 0.35)
+
+					if next_z > z_min - 5 then
+						s._hb_jump_tgt_retries = (s._hb_jump_tgt_retries or 0) + 1
+						s.waiting_for_jump_raycast = true
+						s.jump_raycast_wait_t = 0
+						s.jump_raycast:cast(Vector3(hit_pos.x, hit_pos.y, next_z), Vector3(0, 0, -1), math.max(10, next_z + 100))
+
+						return
+					end
+				end
+
 				s.waiting_for_jump_raycast = false
 				s.jump_raycast_wait_t = 0
 
 				if hit and actor then
-					if hit_pos.z > z_min and hit_pos.z < z_max and inside_visible_screen(hit_pos) then
+					if hit_pos.z > z_min and hit_pos.z < z_max and inside_visible_screen(hit_pos, s, unit) then
 						local p = hit_pos
 						local fits = Unit.mover_fits_at(unit, 1, p)
 						local steps = 0
@@ -252,7 +384,7 @@ do
 					local urot = Unit.world_rotation(unit, 0)
 					local cand = upos + Quaternion.forward(urot) * (s.jump_distance or s._hb_jump_max_dist or MAX_DIST)
 
-					if Unit.mover_fits_at(unit, 1, cand) and inside_visible_screen(cand) then
+					if Unit.mover_fits_at(unit, 1, cand) and inside_visible_screen(cand, s, unit) then
 						s.jump_target = Vector3Aux.box({ x = 0, y = 0, z = 0 }, cand)
 					else
 						s.jump_distance = (s.jump_distance or MIN_DIST) - 1
@@ -327,18 +459,25 @@ do
 					local max_dist = st._hb_jump_max_dist or MAX_DIST
 					local sc = unit_scale_of(unit)
 					local check_z = CHECK_Z
+					local fwd_off = 0
 					local ray_start = p
 					local ray_len = max_dist
 
 					if sc > 1.05 then
-						check_z = math.max(CHECK_Z, 2.5 * sc)
-
-						local fwd_off = math.min(2.0, 0.5 * sc)
-
+						check_z = math.max(CHECK_Z, 2.8 * sc)
+						fwd_off = math.min(3.5, 0.75 * sc)
+						if fwd_off >= max_dist - 0.5 then
+							fwd_off = math.max(0, max_dist - 1.0)
+						end
 						ray_start = p + fwd * fwd_off
-						ray_len = math.max(MIN_DIST, max_dist - fwd_off)
+						ray_len = math.max(0.5, max_dist - fwd_off)
 					end
 
+					st._hb_jump_ray_origin = Vector3Aux.box({ x = 0, y = 0, z = 0 }, p)
+					st._hb_jump_ray_fwd = Vector3Aux.box({ x = 0, y = 0, z = 0 }, fwd)
+					st._hb_jump_ray_z = check_z
+					st._hb_jump_ray_travel = fwd_off
+					st._hb_jump_dist_retries = 0
 					st.waiting_for_jump_raycast = true
 					st.jump_raycast_wait_t = 0
 					st.distance_check_raycast:cast(ray_start + Vector3(0, 0, check_z), fwd, ray_len)
@@ -370,6 +509,7 @@ do
 					local p = Unit.world_position(unit, 0)
 					local delta = Quaternion.forward(Unit.world_rotation(unit, 0)) * st.jump_distance
 
+					st._hb_jump_tgt_retries = 0
 					st.waiting_for_jump_raycast = true
 					st.jump_raycast_wait_t = 0
 					st.jump_raycast:cast(Vector3(p.x + delta.x, p.y + delta.y, 50), Vector3(0, 0, -1), 150)
@@ -451,6 +591,12 @@ do
 			st.jump_origin_z = nil
 			st._hb_jump_max_dist = nil
 			st._hb_jump_air_time = nil
+			st._hb_jump_ray_origin = nil
+			st._hb_jump_ray_fwd = nil
+			st._hb_jump_ray_z = nil
+			st._hb_jump_ray_travel = nil
+			st._hb_jump_dist_retries = nil
+			st._hb_jump_tgt_retries = nil
 
 			if type(orig_exit) == "function" then
 				return orig_exit(unit, ctx, ...)

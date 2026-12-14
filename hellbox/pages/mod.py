@@ -82,9 +82,9 @@ class ModPage(Page):
                   "背着补给背包时随时给自己补一次弹药，背包少一格。键盘按右边选的数字键，手柄按住换弹键（RB）0.6 秒。房主定开不开，按键按你自己的。",
                   note=ui.tags("host"), extras=(self.seg_supply,), flag="supply", credit=LHGRZR, follow_key="supply")
         h = self.hop = HopRows(self)
-        h.toggle(mission, "bolt_reload", "建构自动装填",
-                 "M2016 “建构” 不用按 R：打一发、松开开火就自动补一发，弹仓总是满的或只少一发。"
-                 "按着开火时不装；正在装的这一发开枪打断不了（翻滚、冲刺、切枪可以）。不改装填速度和弹药。",
+        h.toggle(mission, "bolt_reload", "单发换弹自动装填",
+                 "适配 M2016「建构」与 SG-8「制裁者」，不用按 R：打一发、松开开火就自动补一发，弹仓总是满的或只少一发。"
+                 "按着开火时不装；翻滚、近战、切枪等可打断装填，打断结束后立即继续补弹。不改装填速度和弹药。",
                  credit=HALFSUGAR, note=ui.tags("self"))
         self._dh_row(mission, "自动定位任务位置",
                      "黄色问号表示的未定位目标一开局就显示在地图上。跟随房主。",

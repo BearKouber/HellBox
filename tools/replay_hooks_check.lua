@@ -427,10 +427,52 @@ check(fake_players[1].extra_lives == 1 and fake_hi1.previous_extra_lives == 1
 	and fake_hi1.gui_objects.images.extra_life_icon == nil and fake_hi1.gui_objects.texts.extra_life_text == nil,
 	"2f: Seek snap with changed lives destroys cached icon/text so HUD refreshes cleanly")
 
--- 切到多人（2 人在场）：清掉 extra_lives
+-- 切到多人（2 人在场）：必须同步清掉 extra_lives 与 hud_info.previous_extra_lives/timers/icon，
+-- 防止原版 Hud:draw_extra_lives 执行 previous_extra_lives < player.extra_lives 触发 attempt to compare number with nil 崩溃
+fake_hi1.gui_objects.images.extra_life_icon = "IMG2"
+fake_hi1.gui_objects.texts.extra_life_text = "TXT2"
+fake_hi1.gained_extra_life_timer = 0.5
 p2_ex = true
 R.sync_solo_extra_lives(fake_hud, fake_players)
-check(fake_players[1].extra_lives == nil, "2f: multiplayer clears solo extra_lives")
+check(fake_players[1].extra_lives == nil
+	and fake_hi1.previous_extra_lives == nil
+	and fake_hi1.extra_lives == nil
+	and fake_hi1.gained_extra_life_timer == nil
+	and fake_hi1.remove_extra_life_timer == nil
+	and fake_hi1.gui_objects.images.extra_life_icon == nil
+	and fake_hi1.gui_objects.texts.extra_life_text == nil
+	and destroyed_imgs == 2 and destroyed_txts == 2,
+	"2f: multiplayer transition clears extra_lives AND hud_info.previous_extra_lives/timers/icon to prevent Hud.draw_extra_lives nil-compare crash")
+-- 模拟原版 Hud.draw_extra_lives 比较逻辑，确保不再抛出 compare number with nil
+if fake_hi1.previous_extra_lives and fake_hi1.previous_extra_lives ~= fake_players[1].extra_lives then
+	assert(fake_hi1.previous_extra_lives < fake_players[1].extra_lives)
+end
+-- 2f-2: MissionManager.objective_found_timer 绝不可被置 nil（原版 draw_objective_found 直接比较 <= 0）
+do
+	local f_np = assert(io.open("mod/src/netplay.lua", "r"))
+	local src_np = f_np:read("*a")
+	f_np:close()
+	check(not src_np:find("objective_found_timer%s*=%s*nil"),
+		"2f-2: netplay.lua must NEVER assign objective_found_timer = nil (vanilla draw_objective_found compares <= 0 without nil check)")
+	-- 同时验证 MissionManager.draw_objective_found 纵深守卫：即使外部误置 nil 也会先归一为 0 再调用原版比较
+	local orig_mm_g = rawget(_G, "MissionManager")
+	local drew_found = false
+	MissionManager = {
+		show_objective_completed = function() end,
+		draw_objective_found = function(self)
+			if self.objective_found_timer <= 0 then return end
+			drew_found = true
+		end,
+	}
+	R.hooked.MissionManager = nil
+	R.all_game_hooks_done = false
+	WorldManager.update({}, 0.016)
+	local fake_mm = { objective_found_timer = nil }
+	MissionManager.draw_objective_found(fake_mm, {}, 0.016)
+	check(fake_mm.objective_found_timer == 0 and not drew_found,
+		"2f-2: MissionManager.draw_objective_found guard coerces nil timer to 0 before vanilla <= 0 comparison")
+	MissionManager = orig_mm_g
+end
 R.in_game = false
 R.state_game = nil
 R.scanner = nil
@@ -508,6 +550,7 @@ local mock_slaves = {
 local mock_sg = {
 	world_proxy = { get_world = function() return "W" end, get_timpani_world = function() return "TW" end },
 	entity_manager = { get_slave_entities = function(_, name) return mock_slaves[name] end },
+	entity_storage = { unit = function(_, gid) return gid == 16 and "LIVE_CRATE" or nil end },
 	audio_state_machine = asm_st,
 	effect_manager = { tracers = { { id = "P_TRACER1" } } },
 	environment_area_manager = { shading_environments = { { units = { u1 = true } } }, shading_environment_event = {} },
@@ -557,10 +600,14 @@ local u_air = { tag = "air_u" }
 local air_st = { time_active = 0, has_activated_flyby = false, has_activated_bombs = false, current_bomb_number = 1, time_until_flyby = 1, time_until_bombs = 2, num_bombs = 5 }
 local u_exp = { tag = "exp_u" }
 local exp_st = { armed = true, has_collided = true, has_exploded = false, was_armed = false, explosive_info = { time_until_explosion = 2.0 } }
+local hp_orphan_st = { is_initialized = false, drop_state = 3, stratagem_unit_goid = 13 }
+local hp_live_st = { is_initialized = false, drop_state = 2, stratagem_unit_goid = 16 }
 mock_slaves.flameweapon = { [u_flm] = { state = flm_st } }
 mock_slaves.inventory = { [u_dead_diver] = { state = inv_dead_st } }
 mock_slaves.airstrike = { [u_air] = { state = air_st } }
 mock_slaves.explosive = { [u_exp] = { state = exp_st } }
+mock_slaves.hellpod = { ["hp_orphan"] = { state = hp_orphan_st }, ["hp_live"] = { state = hp_live_st } }
+INVALID_GAME_OBJECT_ID = 65535
 R.replay_artillery_units = { "ART_SHELL_1" }
 local orig_ea_goid = EntityAux.go_id
 EntityAux.go_id = function(u) if u == u_air then return 501 elseif u == u_exp then return 502 else return orig_ea_goid(u) end end
@@ -573,6 +620,8 @@ check(flm_st.flame_particle == nil and flm_st.range == 3 and #stopped_particles 
 	"2h2: seek_clean.prepare stops/destroys flame_particle and destroys tracked artillery shells")
 R.seek_clean.finish(mock_sg, 15000)
 EntityAux.go_id = orig_ea_goid
+check(hp_orphan_st.stratagem_unit_goid == 65535 and hp_live_st.stratagem_unit_goid == 16,
+	"2h2: seek_clean.finish clears orphan hellpod stratagem_unit_goid (prevents red arrow placeholder) while keeping live crate goid")
 check(tur_st.last_rounds_remaining == 42 and arc_st.old_heat == 0.6 and exo_st.old_num_grenades == 3,
 	"2h: seek_clean.finish aligns turret/arc/exosuit delta baselines")
 check(inv_dead_st.perk_context.wielder_is_dead == true and inv_dead_st.perk_context.is_enabled == false,

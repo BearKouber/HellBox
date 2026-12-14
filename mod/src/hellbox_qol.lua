@@ -827,42 +827,185 @@ do
             end)
         end
 
-        -- 2026-11-18 V0.96 换弹不滑（用户要求：冲刺里换弹会往前滑走，做成开关）。
-        -- 原因（character_substate_sprint.lua on_enter）：冲刺子状态给 mover 开 lock_direction（只能朝脸跑）和
-        --   constant_movement（不推杆也照脸的方向走）。从冲刺进换弹时子状态还是冲刺，这两样一直开着，换弹时转身又乘
-        --   turn_speed_reload 变慢，所以松杆、往别处推都会先往前冲一段。
-        -- 做法：开关开着时，在换弹状态里只要子状态是冲刺就把这两样关掉（每帧看 mover 实际状态，冲刺子状态重进时又开的也再关）；
-        --   离开换弹时子状态还是冲刺就原样打开，交给下一个状态（和原版一样）。只动自己控制的人。
+        -- 2026-11-18 V0.96 & 2026-12-14 换弹不滑（用户要求：冲刺里换弹会往前滑走，做成开关）。
+        -- 原因：
+        --   1) character_substate_sprint.lua on_enter 给 mover 开 lock_direction（只能朝脸跑）和 constant_movement（不推杆也往前走），
+        --      且退出冲刺进入 sprint_out 后仍按高移速惯性滑行 0.11s；
+        --   2) 原版 character_state_reload.lua update 判断 `input.sprint and movement>0` 重进 CharacterSubstateSprint 时漏查 input.aim！
+        --      玩家按住 瞄准(RMB)+Shift+移动 换弹（或单发自动装填）时，进冲刺 0.11s 后立刻被 update_sprint 检测到 input.aim>0
+        --      触发 sprint_stop(anim 395) + sprint_out 滑行，0.11s 后刚退出下一帧又被强制拉回冲刺，每 0.22s 反复前滑一次！
+        -- 2026-12-14 修复：
+        --   1) 挂 CharacterStateReload.on_enter/update/on_exit 与 CharacterSubstateSprint.on_enter/update，全程清掉 lock_direction/constant_movement；
+        --   2) 换弹期间按住瞄准（input.aim>0）或松开方向键时，拦截原版 CharacterStateReload.update 切入 CharacterSubstateSprint，
+        --      并立即中止 sprint_in / sprint_out（不播 sprint_stop、不惯性前滑），平滑切回 Walk / Idle / Jog；
+        --   3) on_exit 仅在真正切回 CharacterStateSprint、未瞄准、非 done/sprint_out 且仍按方向键时恢复锁方向/常移。
         do
-            local released = {} -- unit -> true：这次换弹里我们关过
-            wrap("CharacterStateReload", "update", function(original, unit, data, dt, sm)
-                local res = {original(unit, data, dt, sm)}
+            local released = setmetatable({}, {__mode = "k"}) -- unit -> true：这次换弹里我们关过
+            local function clear_slide(unit, st)
+                if not (unit and Unit.alive(unit) and EntityAux.owned(unit)) then return end
+                local ms = type(st) == "table" and st.mover_state or nil
+                if type(ms) == "table" then
+                    ms.lock_direction = false
+                    ms.constant_movement = false
+                end
+                EntityAux.queue_command_master(unit, "mover", "lock_direction", false)
+                EntityAux.queue_command_master(unit, "mover", "constant_movement", false)
+                released[unit] = true
+            end
+            local function has_vec_input(vec)
+                if not vec then return false end
+                local v = Vector3Aux and Vector3Aux.unbox and Vector3Aux.unbox(vec) or vec
+                if type(v) == "table" then
+                    local vx, vy = tonumber(v.x) or 0, tonumber(v.y) or 0
+                    return (vx * vx + vy * vy) > 0.0001
+                end
+                return Vector3 and Vector3.length_squared and Vector3.length_squared(v) > 0.0001
+            end
+            local function has_move_input(st)
+                local inp = type(st) == "table" and st.input or nil
+                return type(inp) == "table" and has_vec_input(inp.movement) or false
+            end
+            local function has_aim_input(st)
+                local inp = type(st) == "table" and st.input or nil
+                return type(inp) == "table" and has_vec_input(inp.aim) or false
+            end
+            local function abort_sprint_substate(unit, data, st, mode)
+                clear_slide(unit, st)
+                st.sprint_state = "done"
+                local ci = type(data) == "table" and type(data.settings) == "table" and data.settings.character_info or nil
+                local target_sub = nil
+                if mode == "walk" then
+                    st.wanted_move_speed = (type(ci) == "table" and tonumber(ci.move_speed_aim)) or 1.4
+                    target_sub = rawget(_G, "CharacterSubstateWalk")
+                elseif mode == "jog" then
+                    st.wanted_move_speed = (type(ci) == "table" and tonumber(ci.move_speed_jog)) or 3.5
+                    target_sub = rawget(_G, "CharacterSubstateJog")
+                else
+                    st.wanted_move_speed = 0
+                    target_sub = rawget(_G, "CharacterSubstateIdle")
+                end
+                if target_sub and st.new_substate == nil and st.current_substate ~= target_sub
+                        and CharacterSubstateMachine and type(CharacterSubstateMachine.change_state) == "function" then
+                    CharacterSubstateMachine.change_state(unit, data, target_sub)
+                end
+            end
+            wrap("CharacterStateReload", "on_enter", function(original, unit, data, ...)
+                local res = {original(unit, data, ...)}
                 if enabled("noslide") then
                     pcall(function()
-                        local st = data.state
-                        local ms = st.mover_state
-                        if st.new_state == nil and st.current_substate == CharacterSubstateSprint
-                                and type(ms) == "table" and (ms.lock_direction or ms.constant_movement)
-                                and EntityAux.owned(unit) then
-                            EntityAux.queue_command_master(unit, "mover", "lock_direction", false)
-                            EntityAux.queue_command_master(unit, "mover", "constant_movement", false)
-                            released[unit] = true
+                        local st = type(data) == "table" and data.state or nil
+                        if type(st) == "table" and st.current_substate == CharacterSubstateSprint and EntityAux.owned(unit) then
+                            if has_aim_input(st) then
+                                abort_sprint_substate(unit, data, st, "walk")
+                            elseif not has_move_input(st) then
+                                abort_sprint_substate(unit, data, st, "idle")
+                            else
+                                clear_slide(unit, st)
+                            end
                         end
                     end)
                 end
                 return unpack(res)
             end)
-            wrap("CharacterStateReload", "on_exit", function(original, unit, data, new_state, sm)
+            wrap("CharacterSubstateSprint", "on_enter", function(original, unit, data, ...)
+                local res = {original(unit, data, ...)}
+                if enabled("noslide") then
+                    pcall(function()
+                        local st = type(data) == "table" and data.state or nil
+                        if type(st) == "table" and (st.current_state == CharacterStateReload or st.new_state == CharacterStateReload)
+                                and EntityAux.owned(unit) then
+                            if has_aim_input(st) then
+                                abort_sprint_substate(unit, data, st, "walk")
+                            elseif not has_move_input(st) then
+                                abort_sprint_substate(unit, data, st, "idle")
+                            else
+                                clear_slide(unit, st)
+                            end
+                        end
+                    end)
+                end
+                return unpack(res)
+            end)
+            wrap("CharacterSubstateSprint", "update", function(original, unit, data, ...)
+                if enabled("noslide") then
+                    local st = type(data) == "table" and data.state or nil
+                    if type(st) == "table" and st.current_state == CharacterStateReload and EntityAux.owned(unit) then
+                        local stopped = false
+                        pcall(function()
+                            if has_aim_input(st) then
+                                abort_sprint_substate(unit, data, st, "walk")
+                                stopped = true
+                            elseif not has_move_input(st) then
+                                abort_sprint_substate(unit, data, st, "idle")
+                                stopped = true
+                            elseif st.sprint_state == "sprint_out" or not (type(st.input) == "table" and st.input.sprint) then
+                                abort_sprint_substate(unit, data, st, "jog")
+                                stopped = true
+                            end
+                        end)
+                        if stopped then return end
+                        local res = {original(unit, data, ...)}
+                        pcall(function()
+                            if st.sprint_state == "sprint_out" then
+                                abort_sprint_substate(unit, data, st, has_move_input(st) and "jog" or "idle")
+                            end
+                        end)
+                        return unpack(res)
+                    end
+                end
+                return original(unit, data, ...)
+            end)
+            wrap("CharacterStateReload", "update", function(original, unit, data, ...)
+                local st = type(data) == "table" and data.state or nil
+                local inp = type(st) == "table" and st.input or nil
+                local hide_sprint = false
+                local orig_sprint = nil
+                if enabled("noslide") and type(st) == "table" and type(inp) == "table" and inp.sprint
+                        and EntityAux.owned(unit) and (has_aim_input(st) or not has_move_input(st)) then
+                    -- 原版 CharacterStateReload.update 切 CharacterSubstateSprint 时漏查 input.aim，
+                    -- 按住瞄准+Shift+移动换弹会每 0.22s 反复冲刺→sprint_stop 滑行；临时屏蔽 input.sprint 拦截切入。
+                    hide_sprint = true
+                    orig_sprint = inp.sprint
+                    inp.sprint = false
+                end
+                local ok_r, r1, r2, r3 = pcall(original, unit, data, ...)
+                if hide_sprint then inp.sprint = orig_sprint end
+                if not ok_r then error(r1, 0) end
+                if enabled("noslide") then
+                    pcall(function()
+                        local ms = type(st) == "table" and st.mover_state or nil
+                        if type(st) == "table" and st.new_state == nil and st.current_substate == CharacterSubstateSprint
+                                and EntityAux.owned(unit) then
+                            if type(ms) == "table" and (ms.lock_direction or ms.constant_movement) then
+                                clear_slide(unit, st)
+                            end
+                            if has_aim_input(st) then
+                                abort_sprint_substate(unit, data, st, "walk")
+                            elseif not has_move_input(st) then
+                                abort_sprint_substate(unit, data, st, "idle")
+                            elseif st.sprint_state == "sprint_out" then
+                                abort_sprint_substate(unit, data, st, "jog")
+                            end
+                        end
+                    end)
+                end
+                return r1, r2, r3
+            end)
+            wrap("CharacterStateReload", "on_exit", function(original, unit, data, new_state, ...)
                 if released[unit] then
                     released[unit] = nil
                     pcall(function()
-                        if data.state.current_substate == CharacterSubstateSprint then
+                        local st = type(data) == "table" and data.state or nil
+                        if type(st) == "table" and new_state == CharacterStateSprint
+                                and st.current_substate == CharacterSubstateSprint
+                                and st.sprint_state ~= "done" and st.sprint_state ~= "sprint_out"
+                                and has_move_input(st) and not has_aim_input(st) then
                             EntityAux.queue_command_master(unit, "mover", "lock_direction", true)
                             EntityAux.queue_command_master(unit, "mover", "constant_movement", true)
                         end
                     end)
                 end
-                return original(unit, data, new_state, sm)
+                return original(unit, data, new_state, ...)
             end)
         end
 
@@ -1081,7 +1224,96 @@ do
                 end
                 return original(self, ...)
             end)
-            wrap("StateGame", "rpc_on_respawn", function(original, self, sender, pos, owner, ...)
+            -- 2026-12-14 多人/单人复活防卡死修复（实测 021001 录像卡 46.5s；联机复活球进 CD 人下不来）：
+            --   1) 竞态兜底：原版 StateGame:rpc_on_respawn 对本机 owned 玩家要求 has_sent_respawn_request==true，
+            --      联机同帧死亡或提前丢复活球时 rpc_on_respawn 早于 StateGame:update 到达会被静默丢弃；
+            --      前置补置 has_sent_respawn_request=true 并保存 stratagems，保证原版可靠写入 spawn_timer。
+            --   2) 落点死循环与丢单兜底：原版 spawn_local_player 传 keep_inside_screen=true（内缩 -0.25 视锥）+ perform_overlap=true，
+            --      遇到怪堆/载具残骸/高坡或分屏观战视角偏离时 200 次重试失败会反复 0.1s 死循环（且漏减 num_respawning_players），
+            --      走入 on_entity_spawn_failed 时 StateGame 甚至没有该回调导致玩家永久卡死不落舱。
+            --      第 1 次失败即放宽屏内限制（改借活队友坐标兜底），第 2 次失败放宽重叠校验让空投仓正常砸下，绝不卡死。
+            local respawn_fails = setmetatable({}, {__mode = "k"}) -- state -> { [player_index] = fail_count }
+            local function fail_map(sg)
+                local m = respawn_fails[sg]
+                if not m then m = {}; respawn_fails[sg] = m end
+                return m
+            end
+            local function is_avatar_dead(av)
+                if not (av and Unit.alive(av)) then return true end
+                local hs = EntityAux and EntityAux.state and EntityAux.state(av, "health") or nil
+                if type(hs) ~= "table" then return false end
+                if hs.is_dead == true then return true end
+                if type(hs.hitpoints) == "number" and type(hs.constitution) == "number" and hs.hitpoints <= hs.constitution then
+                    return true
+                end
+                return false
+            end
+            local function fallback_alive_pos(sg, pos)
+                local em = type(sg) == "table" and sg.entity_manager or nil
+                if type(em) == "table" and type(em.get_slave_entities) == "function" then
+                    local ok_e, chars = pcall(em.get_slave_entities, em, "character")
+                    if ok_e and type(chars) == "table" then
+                        for cu in pairs(chars) do
+                            if Unit.alive(cu) and not is_avatar_dead(cu) then
+                                local ok_p, cp = pcall(Unit.world_position, cu, 0)
+                                if ok_p and cp then return cp end
+                            end
+                        end
+                    end
+                end
+                return pos
+            end
+            local function handle_respawn_spawn_fail(sg, param)
+                if type(sg) ~= "table" or type(param) ~= "table" then return end
+                local pidx = param.player_index
+                if type(pidx) ~= "number" then return end
+                local fm = fail_map(sg)
+                fm[pidx] = (fm[pidx] or 0) + 1
+                if type(sg.num_respawning_players) == "number" and sg.num_respawning_players > 0 then
+                    sg.num_respawning_players = sg.num_respawning_players - 1
+                    if type(sg.mission_manager) == "table" and type(sg.mission_manager.set_respawning_players) == "function" then
+                        pcall(sg.mission_manager.set_respawning_players, sg.mission_manager, sg.num_respawning_players)
+                    end
+                end
+                for i, p in ipairs(sg.players or {}) do
+                    if i == pidx then
+                        p.spawn_timer = 0.1
+                        break
+                    end
+                end
+            end
+
+            wrap("StateGame", "rpc_on_respawn", function(original, self, sender, pos, owner, strat_unit, indices, ...)
+                -- 联机竞态修补：本机已死但 has_sent_respawn_request 尚未在 update 里置 true 时提前补齐，防原版静默吞掉复活
+                local hb_alive = rawget(_G, "HellBoxAlive")
+                local alive_on = not (type(hb_alive) == "table" and type(hb_alive.off) == "function" and hb_alive.off())
+                if alive_on and type(self) == "table" and type(self.players) == "table" and type(indices) == "table" then
+                    pcall(function()
+                        local idx_set = {}
+                        for _, iv in ipairs(indices) do idx_set[iv] = true end
+                        for i, p in ipairs(self.players) do
+                            local go = type(p) == "table" and p.player_go or nil
+                            if go and go:exists() and go:owned() then
+                                local pidx = go:get("index")
+                                if idx_set[pidx] and not go:get("has_extracted") then
+                                    local av = go:get("avatar_unit")
+                                    if is_avatar_dead(av) then
+                                        if not p.has_sent_respawn_request then
+                                            p.has_sent_respawn_request = true
+                                            if av and Unit.alive(av) and EntityAux and EntityAux.state_master then
+                                                local ok_inv, inv = pcall(EntityAux.state_master, av, "inventory")
+                                                if ok_inv and type(inv) == "table" and inv.stratagems then
+                                                    p.stratagems = inv.stratagems
+                                                end
+                                            end
+                                        end
+                                        fail_map(self)[i] = 0
+                                    end
+                                end
+                            end
+                        end
+                    end)
+                end
                 if enabled("spawn_inside") and pos then
                     local ok, err = pcall(function()
                         local lv = level()
@@ -1116,11 +1348,37 @@ do
                     end)
                     if not ok then note(tostring(err)) end
                 end
-                return original(self, sender, pos, owner, ...)
+                return original(self, sender, pos, owner, strat_unit, indices, ...)
+            end)
+            wrap("StateGame", "on_entity_spawn_inside_screen_failed", function(original, self, param, ...)
+                local hb_alive = rawget(_G, "HellBoxAlive")
+                if not (type(hb_alive) == "table" and type(hb_alive.off) == "function" and hb_alive.off()) then
+                    pcall(handle_respawn_spawn_fail, self, param)
+                    return
+                end
+                return original(self, param, ...)
+            end)
+            do
+                local sg_cls = rawget(_G, "StateGame")
+                if type(sg_cls) == "table" and sg_cls.on_entity_spawn_failed == nil then
+                    sg_cls.on_entity_spawn_failed = function(self, param)
+                        local hb_alive = rawget(_G, "HellBoxAlive")
+                        if not (type(hb_alive) == "table" and type(hb_alive.off) == "function" and hb_alive.off()) then
+                            pcall(handle_respawn_spawn_fail, self, param)
+                        end
+                    end
+                end
+            end
+            wrap("StateGame", "on_entity_spawned", function(original, self, unit, path, pos, rot, param, ...)
+                if type(param) == "table" and type(param.player_index) == "number" then
+                    fail_map(self)[param.player_index] = nil
+                end
+                return original(self, unit, path, pos, rot, param, ...)
             end)
             -- 原版真正放人时还会在复活点上随机挪 1～5 米（state_game.lua update 里 spawn_local_player 之前，按第几个人挪），
             --   复活点贴着报复关的围墙时这一下可能挪到墙外：隔着墙就不挪，直接用复活点。
-            wrap("StateGame", "spawn_local_player", function(original, self, pos, ...)
+            --   另外若上一次 queue_spawn(keep_inside_screen=true) 已 200 次失败，自动放宽屏内与重叠限制防卡 46 秒/永久不落舱。
+            wrap("StateGame", "spawn_local_player", function(original, self, pos, player_index, pad_number, ...)
                 if enabled("spawn_inside") and pos and self.respawn_position then
                     local ok, err = pcall(function()
                         local r = Vector3Aux.unbox(self.respawn_position)
@@ -1138,7 +1396,42 @@ do
                     end)
                     if not ok then note(tostring(err)) end
                 end
-                return original(self, pos, ...)
+                local hb_alive = rawget(_G, "HellBoxAlive")
+                local alive_on = not (type(hb_alive) == "table" and type(hb_alive.off) == "function" and hb_alive.off())
+                local fails = (alive_on and type(player_index) == "number") and (fail_map(self)[player_index] or 0) or 0
+                if fails >= 1 and type(self) == "table" then
+                    local use_pos = (fails >= 2) and fallback_alive_pos(self, pos) or pos
+                    local sm = type(self.spawn_manager) == "table" and self.spawn_manager or nil
+                    local q = sm and type(sm.queued_spawns) == "table" and sm.queued_spawns or nil
+                    local prev_n = q and #q or 0
+                    local res = {original(self, use_pos, player_index, pad_number, ...)}
+                    -- 原版 SpawnManager:queue_spawn 对 arg10 用 `arg10 or spawn_info.perform_overlap`，
+                    -- 传 false 无法关闭重叠校验；必须在入队后直接改 queued_spawns[#q] 条目字段。
+                    if q and #q > prev_n then
+                        local entry = q[#q]
+                        if type(entry) == "table" and type(entry.callback_param) == "table"
+                                and entry.callback_param.player_index == player_index then
+                            entry.keep_inside_screen = false -- 去掉 -0.25 屏内强约束（防边缘/分屏视角偏离无限重试）
+                            if fails == 1 then
+                                entry.retries = 140 -- 留 60 帧（~1.0s）找干净点，不再干等 3.3s
+                            elseif fails == 2 then
+                                entry.perform_overlap = false -- 放开敌人/残骸重叠约束让空投仓直接砸下
+                                entry.overlap_callback = nil
+                                entry.retries = 160 -- 留 40 帧（~0.67s）贴活队友附近射线落点
+                            else
+                                -- 连续 >=3 次失败（例如整片高坡 z>1.0 / 缺 surface_properties）：下一帧直接按原生流程落舱
+                                entry.perform_overlap = false
+                                entry.overlap_callback = nil
+                                if use_pos and Vector3Aux and Vector3Aux.box then
+                                    entry.position = Vector3Aux.box({}, use_pos)
+                                    entry.has_spawned = true
+                                end
+                            end
+                        end
+                    end
+                    return unpack(res)
+                end
+                return original(self, pos, player_index, pad_number, ...)
             end)
         end
 
