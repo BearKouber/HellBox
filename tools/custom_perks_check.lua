@@ -277,8 +277,10 @@ CustomModifiersMod = {
 	param_on = function(k) return active_params[k] == true end,
 }
 
--- 加载模块（按 build.py 顺序）
-local root = "P:/Claude/HellBox/mod/src/"
+-- 加载模块（按 build.py 顺序，使用脚本自身路径定位仓库根目录，兼容本机与 GitHub Actions CI）
+local self_src = (debug and debug.getinfo and debug.getinfo(1, "S").source) or ""
+local self_dir = self_src:match("^@(.+)[/\\][^/\\]+$")
+local root = self_dir and (self_dir .. "/../mod/src/") or "mod/src/"
 dofile(root .. "hellbox_bus.lua")
 dofile(root .. "hellbox_controls.lua")
 dofile(root .. "hellbox_controls_weapon.lua")

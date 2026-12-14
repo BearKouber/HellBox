@@ -254,9 +254,9 @@ def run_impact_scan(explicit_files: list[str] | None = None) -> bool:
     return True
 
 
-def run_step(label: str, cmd: list[str]) -> bool:
+def run_step(label: str, cmd: list[str], cwd: str | None = None) -> bool:
     t0 = time.perf_counter()
-    r = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    r = subprocess.run(cmd, cwd=cwd or ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
     dt = time.perf_counter() - t0
     if r.returncode == 0:
         print(f"  [PASS] {label} ({dt:.2f}s)")
@@ -325,8 +325,10 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print("\n[GATE] 无原版 9e13 备份（如 CI 环境），改为逐文件 LuaJIT 2.0 语法/200-local 编译校验：")
             tmp_out = os.path.join(tempfile.gettempdir(), "hb_syntax_check.ljbc")
+            # LuaJIT 2.0 -b 需在 luajit.exe 同级 src 目录（含 jit/bcsave.lua）下运行
+            lj_dir = os.path.dirname(os.path.abspath(luajit))
             for f in collect_all_lua_mod_files():
-                if not run_step(f"luajit -b {_rel(f)}", [luajit, "-b", f, tmp_out]):
+                if not run_step(f"luajit -b {_rel(f)}", [luajit, "-b", os.path.abspath(f), tmp_out], cwd=lj_dir):
                     ok = False
                     break
 
