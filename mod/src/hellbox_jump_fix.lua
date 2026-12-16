@@ -1,11 +1,11 @@
--- [hellbox jump fix] 跳包可靠性修复（2026-11-29）：
+-- [hellbox jump fix] 跳包可靠性修复（2026-11-29 / 2026-12-16 恢复原版地形边界限制）：
 -- 1) 分屏模式（CameraCTRL）下原版 CharacterStateJump 调 CameraManager:is_position_inside_frustum 检查落点，
 --    该函数直接走共享团队镜头 self.viewport，导致离开队友视野时跳包永远判定落点在屏外而跳不起来。
 --    改为用 CameraManager:world_to_viewport（分屏时已自动走本机个人镜头 display，非分屏等同原版）。
 -- 2) 修复原版在发射线前漏写 waiting_for_jump_raycast = true 的漏洞：原版在回调返回前每帧重复发射线，
 --    遇到障碍或帧率波动会把 jump_distance 连续扣减到 < 4 直接取消起跳（加 0.35s 超时兜底防卡死）。
--- 3) 落点 Z 轴高度限制原版写死在 (-0.5, 0.5) 绝对高度，斜坡/台阶/起伏地形极易拒跳；
---    改为以起跳点高度为基准的相对容差（±1.25m，且限制在 [-1.5, 2.5] 防跳入深坑），并保留 Unit.mover_fits_at 碰撞校验。
+-- 3) 严格保留原版落点高度限制 (-0.5, 0.5) 与水平墙体检测高度 CHECK_Z = 4（禁止跳上报复打击围墙/岩石/屋顶/悬崖外），
+--    大体型通过 is_ignorable_jump_actor 穿透自身/角色/敌人射线，不再抬高水平射线或放宽 Z 上限。
 do
 	local G = HellBoxJumpFix or {}
 
@@ -14,6 +14,8 @@ do
 	local MAX_DIST = 12
 	local MIN_DIST = 4
 	local CHECK_Z = 4
+	local Z_MIN = -0.5
+	local Z_MAX = 0.5
 	local AIR_TIME = 1.4
 	local LAND_TIME = 0.4
 	local ST_SHIELD = 1
@@ -100,18 +102,6 @@ do
 		end
 
 		return false
-	end
-
-	local function unit_scale_of(unit)
-		local cm = rawget(_G, "CustomModifiersMod")
-		local tbl = type(cm) == "table" and cm.scaled_units
-		local sc = type(tbl) == "table" and tbl[unit]
-
-		if type(sc) == "number" and sc == sc and sc > 0 then
-			return sc
-		end
-
-		return 1.0
 	end
 
 	local function is_ignorable_jump_actor(self_unit, actor)
@@ -273,8 +263,8 @@ do
 
 			local start_pos = Unit.world_position(unit, 0)
 			local origin_z = start_pos and start_pos.z or 0
-			local z_min = math.min(origin_z - 0.5, math.max(-2.0, math.min(-0.5, origin_z - 1.5)))
-			local z_max = math.min(6.0, math.max(2.5, origin_z + 1.5))
+			local z_min = Z_MIN
+			local z_max = (origin_z > Z_MAX) and math.min(4.0, origin_z + 0.25) or Z_MAX
 
 			st.jump_origin_z = origin_z
 			st._hb_jump_ray_origin = nil
@@ -283,6 +273,7 @@ do
 			st._hb_jump_ray_travel = 0
 			st._hb_jump_dist_retries = 0
 			st._hb_jump_tgt_retries = 0
+			st._hb_jump_tgt_z = 50
 
 			local world = WorldManager:get_world_proxy("game_world"):get_world()
 			local pw = World.physics_world(world)
@@ -340,11 +331,13 @@ do
 					return
 				end
 
-				if hit and actor and hit_pos and is_ignorable_jump_actor(unit, actor) and (s._hb_jump_tgt_retries or 0) < 8 and s.jump_raycast then
-					local next_z = (hit_pos.z >= z_max) and (z_max - 0.05) or (hit_pos.z - 0.35)
+				if hit and actor and hit_pos and is_ignorable_jump_actor(unit, actor) and (s._hb_jump_tgt_retries or 0) < 10 and s.jump_raycast then
+					local cur_z = s._hb_jump_tgt_z or hit_pos.z
+					local next_z = math.min(cur_z, hit_pos.z) - 0.6
 
 					if next_z > z_min - 5 then
 						s._hb_jump_tgt_retries = (s._hb_jump_tgt_retries or 0) + 1
+						s._hb_jump_tgt_z = next_z
 						s.waiting_for_jump_raycast = true
 						s.jump_raycast_wait_t = 0
 						s.jump_raycast:cast(Vector3(hit_pos.x, hit_pos.y, next_z), Vector3(0, 0, -1), math.max(10, next_z + 100))
@@ -366,7 +359,7 @@ do
 							p = p + Vector3(0, 0, 0.1)
 							steps = steps + 1
 
-							if steps <= 25 and p.z > z_min and p.z < z_max then
+							if steps <= 10 and p.z > z_min and p.z < z_max then
 								fits = Unit.mover_fits_at(unit, 1, p)
 							else
 								s.jump_distance = (s.jump_distance or MIN_DIST) - 1
@@ -384,7 +377,7 @@ do
 					local urot = Unit.world_rotation(unit, 0)
 					local cand = upos + Quaternion.forward(urot) * (s.jump_distance or s._hb_jump_max_dist or MAX_DIST)
 
-					if Unit.mover_fits_at(unit, 1, cand) and inside_visible_screen(cand, s, unit) then
+					if cand.z > z_min and cand.z < z_max and Unit.mover_fits_at(unit, 1, cand) and inside_visible_screen(cand, s, unit) then
 						s.jump_target = Vector3Aux.box({ x = 0, y = 0, z = 0 }, cand)
 					else
 						s.jump_distance = (s.jump_distance or MIN_DIST) - 1
@@ -457,30 +450,15 @@ do
 					local p = Unit.world_position(unit, 0)
 					local fwd = Quaternion.forward(Unit.world_rotation(unit, 0))
 					local max_dist = st._hb_jump_max_dist or MAX_DIST
-					local sc = unit_scale_of(unit)
-					local check_z = CHECK_Z
-					local fwd_off = 0
-					local ray_start = p
-					local ray_len = max_dist
-
-					if sc > 1.05 then
-						check_z = math.max(CHECK_Z, 2.8 * sc)
-						fwd_off = math.min(3.5, 0.75 * sc)
-						if fwd_off >= max_dist - 0.5 then
-							fwd_off = math.max(0, max_dist - 1.0)
-						end
-						ray_start = p + fwd * fwd_off
-						ray_len = math.max(0.5, max_dist - fwd_off)
-					end
 
 					st._hb_jump_ray_origin = Vector3Aux.box({ x = 0, y = 0, z = 0 }, p)
 					st._hb_jump_ray_fwd = Vector3Aux.box({ x = 0, y = 0, z = 0 }, fwd)
-					st._hb_jump_ray_z = check_z
-					st._hb_jump_ray_travel = fwd_off
+					st._hb_jump_ray_z = CHECK_Z
+					st._hb_jump_ray_travel = 0
 					st._hb_jump_dist_retries = 0
 					st.waiting_for_jump_raycast = true
 					st.jump_raycast_wait_t = 0
-					st.distance_check_raycast:cast(ray_start + Vector3(0, 0, check_z), fwd, ray_len)
+					st.distance_check_raycast:cast(p + Vector3(0, 0, CHECK_Z), fwd, max_dist)
 				elseif st.jump_distance then
 					if st.jump_distance < MIN_DIST then
 						if EntityAux.has_component(unit, "customization") then
@@ -510,6 +488,7 @@ do
 					local delta = Quaternion.forward(Unit.world_rotation(unit, 0)) * st.jump_distance
 
 					st._hb_jump_tgt_retries = 0
+					st._hb_jump_tgt_z = 50
 					st.waiting_for_jump_raycast = true
 					st.jump_raycast_wait_t = 0
 					st.jump_raycast:cast(Vector3(p.x + delta.x, p.y + delta.y, 50), Vector3(0, 0, -1), 150)
@@ -597,6 +576,7 @@ do
 			st._hb_jump_ray_travel = nil
 			st._hb_jump_dist_retries = nil
 			st._hb_jump_tgt_retries = nil
+			st._hb_jump_tgt_z = nil
 
 			if type(orig_exit) == "function" then
 				return orig_exit(unit, ctx, ...)

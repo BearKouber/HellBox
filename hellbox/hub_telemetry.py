@@ -54,7 +54,9 @@ def _default_state() -> dict[str, Any]:
     return {
         "enabled": True,  # 2026-12-05 用户定：默认开启匿名上传（只上传修正参数做玩法排行榜），可在「关于」页关闭
         "no_remind": False,
+        "no_remind_version": "",  # 2026-12-17 用户定：每次发新版自动刷新「不再提醒」，需在新版重新勾选
         "last_prompt_date": "",  # YYYY-MM-DD：未勾「不再提醒」时每天最多提醒一次
+        "last_prompt_version": "",
         "endpoint": DEFAULT_ENDPOINT,
         "baseline_epoch": 0,
         "seen_ids": [],
@@ -103,27 +105,53 @@ def _today_str(today: str | None = None) -> str:
     return datetime.now().strftime("%Y-%m-%d")
 
 
-def should_prompt(path: Path | None = None, today: str | None = None) -> bool:
-    """启动时要不要弹合并提示窗：勾了「不再提醒」永不弹，否则每天最多弹一次。"""
+def should_prompt(
+    path: Path | None = None,
+    today: str | None = None,
+    current_version: str | None = None,
+) -> bool:
+    """启动时要不要弹合并提示窗：仅在当前版本勾了「不再提醒」才不弹；每次升级新版本自动刷新重弹，未勾时每天最多弹一次。"""
     with _STATE_LOCK:
         st = load_state(path)
+        if current_version is not None:
+            ver = str(current_version)
+            if st.get("no_remind", False) and str(st.get("no_remind_version") or "") == ver:
+                return False
+            if str(st.get("last_prompt_version") or "") != ver:
+                return True
+            return str(st.get("last_prompt_date") or "") != _today_str(today)
         if st.get("no_remind", False):
             return False
         return str(st.get("last_prompt_date") or "") != _today_str(today)
 
 
-def mark_prompted(today: str | None = None, path: Path | None = None) -> None:
-    """记录今天已经弹过启动提示窗。"""
+def mark_prompted(
+    today: str | None = None,
+    path: Path | None = None,
+    current_version: str | None = None,
+) -> None:
+    """记录今天与当前版本已经弹过启动提示窗；版本升级时顺手清掉旧版本的不再提醒标记。"""
     with _STATE_LOCK:
         st = load_state(path)
         st["last_prompt_date"] = _today_str(today)
+        if current_version is not None:
+            ver = str(current_version)
+            if str(st.get("no_remind_version") or "") != ver:
+                st["no_remind"] = False
+                st["no_remind_version"] = ""
+            st["last_prompt_version"] = ver
         save_state(st, path)
 
 
-def set_no_remind(on: bool, path: Path | None = None) -> None:
+def set_no_remind(
+    on: bool,
+    path: Path | None = None,
+    current_version: str | None = None,
+) -> None:
     with _STATE_LOCK:
         st = load_state(path)
         st["no_remind"] = bool(on)
+        st["no_remind_version"] = str(current_version or "") if on else ""
         save_state(st, path)
 
 

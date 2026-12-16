@@ -166,6 +166,9 @@ do
 
 	C.unit_alive = function(u)
 		if not u then return false end
+		if type(u) == "table" and (rawget(u, "entity_manager") ~= nil or rawget(u, "world_proxy") ~= nil or rawget(u, "generated_level") ~= nil) then
+			return false
+		end
 		local U = rawget(_G, "Unit")
 		if type(U) ~= "table" or type(U.alive) ~= "function" then return true end
 		if type(u) == "userdata" then

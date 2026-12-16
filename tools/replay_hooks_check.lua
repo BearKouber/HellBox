@@ -115,14 +115,43 @@ LauncherTurretComponent = {
 ArtilleryComponent = {
 	setup_slave = rec("art.setup"),
 }
+SpawnAreaEffectComponent = {
+	-- 模拟原版 lua/components/spawn_area_effect_component Proto #5 PC 101-110：
+	-- field_active true->false 时调 PhysicsWorld.destroy 但刻意不把 st.physics_actor 置 nil！
+	update_slaves = function(self, entities, dt)
+		calls[#calls + 1] = "sae.upd"
+		if type(entities) == "table" then
+			for _, ext in pairs(entities) do
+				local st = ext and ext.state
+				if st then
+					if not st.field_active and st.field_was_active then
+						if st.physics_actor then
+							PhysicsWorld.destroy(st.physics_world, st.physics_actor)
+						end
+					end
+					st.field_was_active = st.field_active
+				end
+			end
+		end
+	end,
+}
 local stopped_particles = {}
 local destroyed_particles = {}
+local playing_particles = {}
 local destroyed_units = {}
 local destroyed_phys = {}
 local timpani_log = {}
 World = {
 	stop_spawning_particles = function(w, pid) stopped_particles[#stopped_particles + 1] = pid end,
-	destroy_particles = function(w, pid) destroyed_particles[#destroyed_particles + 1] = pid end,
+	are_particles_playing = function(w, pid)
+		if playing_particles[pid] == false then return false end
+		return true
+	end,
+	destroy_particles = function(w, pid)
+		assert(pid ~= nil, "World.destroy_particles called with nil pid")
+		destroyed_particles[#destroyed_particles + 1] = pid
+		playing_particles[pid] = false
+	end,
 	destroy_unit = function(w, u) destroyed_units[#destroyed_units + 1] = u end,
 	unlink_unit = function() end,
 	link_unit = function() end,
@@ -197,6 +226,8 @@ local function snapshot()
 	s["tur.rm"] = TurretComponent.remove_slave
 	s["ltur.rm"] = LauncherTurretComponent.remove_slave
 	s["art.setup"] = ArtilleryComponent.setup_slave
+	s["sae.upd"] = SpawnAreaEffectComponent.update_slaves
+	s["world.destroy_particles"] = World.destroy_particles
 	return s
 end
 local function diff_count(a, b)
@@ -590,6 +621,7 @@ check(fake_states[u_mv].mover.last_position.x == 12 and fake_states[u_mv].mover.
 -- 2h2. flame_particle 清理 / perk_lasersight 防空指针崩 / artillery 清理 / airstrike 与 explosive Seek 计时对齐
 stopped_particles = {}
 destroyed_particles = {}
+playing_particles = {}
 destroyed_units = {}
 local u_flm = { tag = "flm_u" }
 local flm_st = { flame_particle = "P_FLM", was_firing = true, ammowarning_active = true, weapon_info = { min_range = 3 }, range = 12 }
@@ -628,6 +660,35 @@ check(inv_dead_st.perk_context.wielder_is_dead == true and inv_dead_st.perk_cont
 	"2h2: seek_clean.finish syncs perk_context.wielder_is_dead to prevent nil destroy_particles crash")
 check(air_st.has_activated_flyby == true and air_st.current_bomb_number == 6 and exp_st.has_exploded == true,
 	"2h2: seek_clean.finish fast-forwards airstrike and prevents phantom explosive re-detonation")
+
+-- 2h3. 2026-12-16 闪退回归：SpawnAreaEffectComponent 结束不置 nil -> Seek 不得二次 PhysicsWorld.destroy；
+--      perk_lasersight 停瞄/死亡不二次销毁粒子，World.destroy_particles 拦截 nil 与已失效粒子
+destroyed_phys = {}
+local lava_st = { physics_actor = "LAVA_PHYS_1", physics_world = "PW", field_active = false, field_was_active = true }
+-- 第一帧：原版 update_slaves 销毁 LAVA_PHYS_1 但故意不置 nil；回放钩子必须在同帧清成 nil
+SpawnAreaEffectComponent:update_slaves({ ["u_lava"] = { state = lava_st } }, 0.016)
+check(#destroyed_phys == 1 and destroyed_phys[1] == "LAVA_PHYS_1" and lava_st.field_was_active == false and lava_st.physics_actor == nil,
+	"2h3: SpawnAreaEffectComponent.update_slaves hook nils dangling physics_actor after vanilla destroy")
+-- 纵深防崩：即使绕过 update_slaves 钩子，留下 field_was_active=false + 非空悬空 physics_actor，Seek 也绝不二次 destroy
+local dangling_sae = { physics_actor = "DANGLING_PHYS", physics_world = "PW", field_was_active = false }
+local inactive_perk = { perk_context = { laser_sight_particle = "STALE_LASER_PID", is_enabled = false, was_aiming = false } }
+playing_particles["STALE_LASER_PID"] = false
+destroyed_particles = {}
+mock_slaves.spawn_area_effect = { ["u_lava_stale"] = { state = dangling_sae } }
+mock_slaves.inventory = { ["u_idle_diver"] = { state = inactive_perk } }
+mock_slaves.enemy = {}
+mock_slaves.flameweapon = {}
+mock_sg.effect_manager.tracers = { { id = "STALE_LASER_PID" } }
+R.seek_clean.prepare(mock_sg)
+check(#destroyed_phys == 1 and dangling_sae.physics_actor == nil,
+	"2h3: seek_clean.prepare never double-destroys dangling spawn_area_effect physics_actor when field_was_active is false")
+check(#destroyed_particles == 0 and inactive_perk.perk_context.laser_sight_particle == nil,
+	"2h3: seek_clean.prepare skips stale/inactive laser_sight_particle and dead tracers without double destroy")
+-- 模拟原版 perk_settings 死亡时无判空直接调 World.destroy_particles(w, nil) 与二次传失效 pid
+World.destroy_particles("W", nil)
+World.destroy_particles("W", "STALE_LASER_PID")
+check(#destroyed_particles == 0,
+	"2h3: replay World.destroy_particles guard blocks nil pid and non-playing particle IDs")
 
 timpani_log = {}
 R.audio_paused = false

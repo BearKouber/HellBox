@@ -715,7 +715,12 @@ do
 		return C._k14_make_vec3(bx + fdx * 1.8, by + fdy * 1.8, bz + 0.5), fdx, fdy
 	end
 
-	C._k14_do_eject = function(unit, ctx, comp, seat_u, from_seated)
+	local function pp_god_true()
+		local ppm = rawget(_G, "PlayerParamsMod")
+		return type(ppm) == "table" and ppm.god == "true"
+	end
+
+	C._k14_do_eject = function(unit, ctx, comp, seat_u, from_seated, by_god)
 		local state = C.current_game_state()
 		local cs = type(ctx) == "table" and ctx.state or nil
 		if type(cs) ~= "table" then return false end
@@ -726,27 +731,35 @@ do
 		local base_pos = C._k14_unit_pos(seat_u) or C._k14_unit_pos(unit) or { x = 0, y = 0, z = 0 }
 		local exit_pos, dir_x, dir_y = C._k14_find_eject_pos(state, unit, seat_u, seat_idx, base_pos)
 
-		-- 1) 保留血量：最大血量 × 比例（走原版 health:set_hitpoints，只改自己）
-		local _, max_hp = C.get_hp_numbers(state, unit)
+		-- 1) 保留血量：真无敌不降血（仅兜底非正血回满）；常规弹射按最大血量 × 比例
+		local cur_hp, max_hp = C.get_hp_numbers(state, unit)
 		max_hp = (type(max_hp) == "number" and max_hp > 0) and max_hp or 100
-		local keep_ratio = C.num("k14_eject_hp", 0.3, 0.1, 1.0)
-		local target_hp = math.max(1, math.min(max_hp, math.floor(max_hp * keep_ratio + 0.5)))
-		pcall(ea.queue_command_master, unit, "health", "set_hitpoints", target_hp)
-
-		-- 2) 1.8 秒弹射保护无敌：同步立即置主端 health.invincible=true 消除同帧核爆窗口，再排原版 set_invincible
-		local hs = C.health_master_state(state, unit)
-		local prev_rec = C._k14_eject_inv[unit]
-		local was_inv = (type(prev_rec) == "table" and prev_rec.was_inv == true)
-			or (type(prev_rec) ~= "table" and type(hs) == "table" and hs.invincible == true)
-		if type(hs) == "table" then
-			hs.invincible = true
+		if by_god then
+			if type(cur_hp) ~= "number" or cur_hp <= 0 then
+				pcall(ea.queue_command_master, unit, "health", "set_hitpoints", max_hp)
+			end
+		else
+			local keep_ratio = C.num("k14_eject_hp", 0.3, 0.1, 1.0)
+			local target_hp = math.max(1, math.min(max_hp, math.floor(max_hp * keep_ratio + 0.5)))
+			pcall(ea.queue_command_master, unit, "health", "set_hitpoints", target_hp)
 		end
-		pcall(ea.queue_command_master, unit, "health", "set_invincible", true)
-		C._k14_eject_inv[unit] = {
-			expire = C.now_sec() + 1.8,
-			was_inv = was_inv,
-			hs = hs,
-		}
+
+		-- 2) 1.8 秒弹射保护无敌：仅在 k14_eject_on 启用时写 _k14_eject_inv（避免仅靠真无敌触发时因 _idle_skip("vehicle") 导致 invincible 无法到期清除；真无敌本身已全程拦截伤害）
+		if C.on("k14_eject_on", false) then
+			local hs = C.health_master_state(state, unit)
+			local prev_rec = C._k14_eject_inv[unit]
+			local was_inv = (type(prev_rec) == "table" and prev_rec.was_inv == true)
+				or (type(prev_rec) ~= "table" and type(hs) == "table" and hs.invincible == true)
+			if type(hs) == "table" then
+				hs.invincible = true
+			end
+			pcall(ea.queue_command_master, unit, "health", "set_invincible", true)
+			C._k14_eject_inv[unit] = {
+				expire = C.now_sec() + 1.8,
+				was_inv = was_inv,
+				hs = hs,
+			}
+		end
 
 		-- 3) 通知载具主端强制离座清理 seated_units 与子炮塔 controller_unit
 		if seat_u and C.unit_alive(seat_u) and type(ea.owner) == "function"
@@ -817,11 +830,13 @@ do
 		if type(css) == "table" and type(css.update) == "function" and not rawget(css, "_hb_ctl_k14_css_upd") then
 			local orig_upd = css.update
 			css.update = function(unit, ctx, dt, comp, ...)
-				if C.on("k14_eject_on", false) and unit and type(ctx) == "table" and type(ctx.state) == "table" then
+				local by_k14 = C.on("k14_eject_on", false)
+				local by_god = pp_god_true()
+				if (by_k14 or by_god) and unit and type(ctx) == "table" and type(ctx.state) == "table" then
 					local state = C.current_game_state()
 					local cs = ctx.state
 					local seat_u = cs.current_seat_unit
-					if seat_u and C.unit_alive(seat_u) and C.is_player_vehicle(seat_u) then
+					if seat_u and C.unit_alive(seat_u) and (by_god or C.is_player_vehicle(seat_u)) then
 						local seat_dead = (type(cs.current_seat_unit_health_state) == "table" and cs.current_seat_unit_health_state.is_dead == true)
 							or C.is_unit_dead(state, seat_u)
 						if seat_dead and not C.is_unit_dead(state, unit) then
@@ -832,7 +847,7 @@ do
 								is_local = (C.comp_master_state(state, "character", unit) ~= nil)
 							end
 							if is_local then
-								local ok_e, done = pcall(C._k14_do_eject, unit, ctx, comp, seat_u, true)
+								local ok_e, done = pcall(C._k14_do_eject, unit, ctx, comp, seat_u, true, by_god)
 								if ok_e and done then
 									return
 								end
@@ -853,25 +868,30 @@ do
 		if type(csi) == "table" and type(csi.update) == "function" and not rawget(csi, "_hb_ctl_k14_csi_upd") then
 			local orig_iupd = csi.update
 			csi.update = function(unit, ctx, dt, comp, ...)
-				if C.on("k14_eject_on", false) and unit and type(ctx) == "table" and type(ctx.state) == "table" then
+				local by_k14 = C.on("k14_eject_on", false)
+				local by_god = pp_god_true()
+				if (by_k14 or by_god) and unit and type(ctx) == "table" and type(ctx.state) == "table" then
 					local state = C.current_game_state()
 					local cs = ctx.state
 					local seat_u = cs.current_seat_unit
-					if seat_u and C.unit_alive(seat_u) and C.is_player_vehicle(seat_u)
-						and C.is_unit_dead(state, seat_u) and not C.is_unit_dead(state, unit) then
-						local is_local
-						if type(C.is_local_master_char) == "function" then
-							is_local = (C.is_local_master_char(state, unit, cs) ~= nil)
-						else
-							is_local = (C.comp_master_state(state, "character", unit) ~= nil)
-						end
-						if is_local then
-							local ok_e, done = pcall(C._k14_do_eject, unit, ctx, comp, seat_u, false)
-							if ok_e and done then
-								return
+					if seat_u and C.unit_alive(seat_u) and (by_god or C.is_player_vehicle(seat_u)) then
+						local seat_dead = (type(cs.current_seat_unit_health_state) == "table" and cs.current_seat_unit_health_state.is_dead == true)
+							or C.is_unit_dead(state, seat_u)
+						if seat_dead and not C.is_unit_dead(state, unit) then
+							local is_local
+							if type(C.is_local_master_char) == "function" then
+								is_local = (C.is_local_master_char(state, unit, cs) ~= nil)
+							else
+								is_local = (C.comp_master_state(state, "character", unit) ~= nil)
 							end
-							if not ok_e then
-								C.log_limited("k14_eject_interact", done)
+							if is_local then
+								local ok_e, done = pcall(C._k14_do_eject, unit, ctx, comp, seat_u, false, by_god)
+								if ok_e and done then
+									return
+								end
+								if not ok_e then
+									C.log_limited("k14_eject_interact", done)
+								end
 							end
 						end
 					end
@@ -1707,7 +1727,7 @@ do
 				if type(hi.health) == "number" and hi.health >= 800 then return false end
 			end
 		end
-		if type(C.is_heavy_enemy) == "function" and C.is_heavy_enemy(state, u) then
+		if type(C.is_heavy_enemy) == "function" and C.is_heavy_enemy(u) then
 			return false
 		end
 		local base_hp = (type(bus.unit_hp_base) == "function") and bus.unit_hp_base(state, u) or nil

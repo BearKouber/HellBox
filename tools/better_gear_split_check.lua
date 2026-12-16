@@ -1964,6 +1964,159 @@ do
 		and dl_m_slots[2].uses_left == 1 and dl_m_slots[2].loadout_info.cooldown_time == 0
 		and dl_s_slots[1].uses_left == 1,
 		"7C2: restore_driver_vehicle_2x cleanly restores vehicle uses back to 1 and cooldown_time back to 0")
+
+	-- 7C3) 2026-12-16 回归：CD 期间死亡（尸体未腐烂 Unit.alive==true 且 player.stratagems 共享尸体表引用）
+	--      绝不可在尸体上扣减 bonus 吞掉剩余次数；复活执行 set_loadout -> command_master("stratagems") 后
+	--      精确保留剩余次数、冷却时间与 2x loadout_info（同时覆盖机动车驾驶证与阵地核心，及战备轮盘下发干净原版战备）
+	do
+		local function sim_vanilla_stratagems_cmd(inv_comp, inv_st, src_list, orig_info_fn)
+			for i, src in ipairs(src_list) do
+				inv_st.stratagems[i] = inv_st.stratagems[i] or {}
+				for k, v in pairs(src) do
+					if k == "cooldown_timer" or k == "uses_left" then
+						inv_comp:set_protected(inv_st.stratagems[i], k, v)
+					elseif type(k) ~= "number" then
+						inv_st.stratagems[i][k] = v
+					end
+				end
+				-- 原版 InventoryComponent.command_master("stratagems") PC 612-619 会把 loadout_info 重置回原版
+				inv_st.stratagems[i].loadout_info = orig_info_fn(src.id)
+			end
+		end
+
+		local exo_orig = { name = "stratagem_exosuit", stratagem_type = "supply", num_uses = 1, cooldown_time = 0 }
+		local tur_orig = { name = "stratagem_mannable_turret", stratagem_type = "defensive", num_uses = 2, cooldown_time = 180 }
+
+		-- 模拟原版 InventoryComponent.command_master 的 "stratagems" 分支（挂到当前 hooked command_master 底层）
+		local fake_ic_orig_cm = InventoryComponent.command_master
+		-- 构造一套独立 InventoryComponent 复用已安装的钩子：我们直接通过已有 InventoryComponent.command_master 测试
+		-- （注意：better_perks_check 前面已给 InventoryComponent.command_master 装好钩子，底层 orig_cm 需能处理 "stratagems"）
+		local test_ic = setmetatable({}, { __index = InventoryComponent })
+		local base_orig_cm = nil
+		-- 借用临时表拦截底层调用：在已有钩子外再包不住内部 orig_cm，故直接检查 InventoryComponent._hb_bp_prec_cd 下的真实行为
+		-- 先用真实 dl_u (尸体) 与 u2 (复活新潜兵) 测试 restore 护盾 + command_master("stratagems")！
+		local saved_ic_cm = InventoryComponent.command_master
+		local saved_ic_flag = rawget(InventoryComponent, "_hb_bp_prec_cd")
+		local saved_myst_flag = rawget(InventoryComponent, "_hb_bp_myst_strat")
+		InventoryComponent._hb_bp_prec_cd = nil
+		InventoryComponent.command_master = function(self, u, ctx, cmd, data)
+			if cmd == "stratagems" and type(ctx) == "table" and type(ctx.state) == "table" and type(data) == "table" then
+				sim_vanilla_stratagems_cmd(self, ctx.state, data, function(id)
+					if id == 25 then return exo_orig end
+					if id == 36 then return tur_orig end
+					return exo_orig
+				end)
+			end
+		end
+		-- 触发重新挂接 command_master 钩子（通过 WorldManager:update）
+		BP._hook_acc = 2.0
+		WorldManager:update(1 / 60)
+
+		-- A) 机动车驾驶证：开局 2 辆 -> 用 1 辆进 150s CD（剩 1 辆）-> CD 期间死亡（尸体 is_dead=true 但 Unit.alive==true）
+		local u1_m_slots = { { id = 25, uses_left = 1, cooldown_timer = 0, upgrade_value = 0, loadout_info = exo_orig } }
+		local u1_s_slots = { { id = 25, uses_left = 1, cooldown_timer = 0, upgrade_value = 0, loadout_info = exo_orig } }
+		local u1_m_inv = { stratagems = u1_m_slots }
+		local u1_s_inv = { stratagems = u1_s_slots }
+		local u1_health = { is_dead = false }
+		local u1 = make_unit("dl_dead_u1", 0, 0, { character = {}, health = u1_health, inventory = u1_m_inv })
+		u1._owned = true
+
+		local u2_m_slots = { { id = 25, uses_left = 1, cooldown_timer = 0, upgrade_value = 0, loadout_info = exo_orig } }
+		local u2_s_slots = { { id = 25, uses_left = 1, cooldown_timer = 0, upgrade_value = 0, loadout_info = exo_orig } }
+		local u2_m_inv = { stratagems = u2_m_slots }
+		local u2_s_inv = { stratagems = u2_s_slots }
+		local u2 = make_unit("dl_respawn_u2", 0, 0, { character = {}, health = { is_dead = false }, inventory = u2_m_inv })
+		u2._owned = true
+
+		local fc1_m_slots = { { id = 36, uses_left = 2, cooldown_timer = 0, upgrade_value = 0, loadout_info = tur_orig } }
+		local fc1_s_slots = { { id = 36, uses_left = 2, cooldown_timer = 0, upgrade_value = 0, loadout_info = tur_orig } }
+		local fc1_m_inv = { stratagems = fc1_m_slots }
+		local fc1_s_inv = { stratagems = fc1_s_slots }
+		local fc1_health = { is_dead = false }
+		local fc1 = make_unit("fc_dead_u1", 0, 0, { character = {}, health = fc1_health, inventory = fc1_m_inv })
+		fc1._owned = true
+
+		local fc2_m_slots = { { id = 36, uses_left = 2, cooldown_timer = 0, upgrade_value = 0, loadout_info = tur_orig } }
+		local fc2_s_slots = { { id = 36, uses_left = 2, cooldown_timer = 0, upgrade_value = 0, loadout_info = tur_orig } }
+		local fc2_m_inv = { stratagems = fc2_m_slots }
+		local fc2_s_inv = { stratagems = fc2_s_slots }
+		local fc2 = make_unit("fc_respawn_u2", 0, 0, { character = {}, health = { is_dead = false }, inventory = fc2_m_inv })
+		fc2._owned = true
+
+		local orig_bl_perk = BL.get_unit_perk
+		BL.get_unit_perk = function(u)
+			if u == u1 or u == u2 then return "perk_driver_license" end
+			if u == fc1 or u == fc2 then return "perk_fortress_core" end
+			return orig_bl_perk(u)
+		end
+		EntityAux.state = function(u, comp)
+			if u == u1 and comp == "inventory" then return u1_s_inv end
+			if u == u2 and comp == "inventory" then return u2_s_inv end
+			if u == fc1 and comp == "inventory" then return fc1_s_inv end
+			if u == fc2 and comp == "inventory" then return fc2_s_inv end
+			return orig_ea_state(u, comp)
+		end
+		EntityAux.state_master = function(u, comp)
+			if u == u1 and comp == "inventory" then return u1_m_inv end
+			if u == u2 and comp == "inventory" then return u2_m_inv end
+			if u == fc1 and comp == "inventory" then return fc1_m_inv end
+			if u == fc2 and comp == "inventory" then return fc2_m_inv end
+			return orig_ea_state_master(u, comp)
+		end
+
+		-- 开局套用 2x：机甲 1->2，阵地核心 AT-47 2->4
+		BP.apply_driver_vehicle_2x(u1, _cur_game_state, InventoryComponent)
+		BP.apply_fortress_unlimited_turrets(fc1, _cur_game_state, InventoryComponent)
+		check(u1_m_slots[1].uses_left == 2 and fc1_m_slots[1].uses_left == 4,
+			"7C3: initial 2x uses applied (driver=2, fortress=4)")
+
+		-- 扔出 1 次进入 CD
+		u1_m_slots[1].uses_left = 1
+		u1_m_slots[1].cooldown_timer = 150
+		fc1_m_slots[1].uses_left = 3
+		fc1_m_slots[1].cooldown_timer = 120
+
+		-- CD 期间死亡：原版 StateGame 令 player.stratagems 共享尸体 inv.stratagems 引用，尸体在地上仍 alive
+		local saved_dl_strats = u1_m_inv.stratagems
+		local saved_fc_strats = fc1_m_inv.stratagems
+		u1_health.is_dead = true
+		fc1_health.is_dead = true
+		-- 模拟 avatar_unit 切换/置空触发 restore_* 清理循环
+		BP.restore_driver_vehicle_2x(u1, _cur_game_state, InventoryComponent)
+		BP.restore_fortress_unlimited_turrets(fc1, _cur_game_state, InventoryComponent)
+		check(saved_dl_strats[1].uses_left == 1 and saved_dl_strats[1]._hb_dl_patched == true
+			and BP.driver_2x_units[u1] == nil,
+			"7C3: dead driver corpse skips restore_driver_vehicle_2x so shared player.stratagems retains uses_left=1")
+		check(saved_fc_strats[1].uses_left == 3 and saved_fc_strats[1]._hb_fc_patched == true
+			and BP.fortress_inf_units[fc1] == nil,
+			"7C3: dead fortress corpse skips restore_fortress_unlimited_turrets so shared player.stratagems retains uses_left=3")
+
+		-- 复活新潜兵 u2/fc2：先走 set_loadout（已打 2x 标记），再走原版 command_master("stratagems", player.stratagems)
+		BP.apply_driver_vehicle_2x(u2, _cur_game_state, InventoryComponent)
+		BP.apply_fortress_unlimited_turrets(fc2, _cur_game_state, InventoryComponent)
+		InventoryComponent:command_master(u2, { state = u2_m_inv }, "stratagems", saved_dl_strats)
+		InventoryComponent:command_master(fc2, { state = fc2_m_inv }, "stratagems", saved_fc_strats)
+		check(u2_m_slots[1].uses_left == 1 and u2_m_slots[1].cooldown_timer == 150
+			and u2_m_slots[1].loadout_info.num_uses == 2 and u2_m_slots[1].loadout_info.cooldown_time == 180
+			and u2_s_slots[1].uses_left == 1 and u2_s_slots[1].cooldown_timer == 150,
+			"7C3: respawned driver keeps exact uses_left=1, CD=150s, 2x loadout_info & slave HUD sync")
+		check(fc2_m_slots[1].uses_left == 3 and fc2_m_slots[1].cooldown_timer == 120
+			and fc2_m_slots[1].loadout_info.num_uses == 4
+			and fc2_s_slots[1].uses_left == 3 and fc2_s_slots[1].cooldown_timer == 120,
+			"7C3: respawned fortress keeps exact uses_left=3, CD=120s, 2x loadout_info & slave HUD sync")
+
+		-- 外部（如战备轮盘）下发全新干净原版战备（无 _hb_*_patched）时，应清旧标记并正确翻倍
+		InventoryComponent:command_master(u2, { state = u2_m_inv }, "stratagems", {
+			{ id = 25, uses_left = 1, cooldown_timer = 0, upgrade_value = 0, loadout_info = exo_orig },
+		})
+		check(u2_m_slots[1].uses_left == 2 and u2_m_slots[1].loadout_info.num_uses == 2,
+			"7C3: fresh unpatched stratagems command clears stale slot tag and doubles cleanly to 2")
+
+		BL.get_unit_perk = orig_bl_perk
+		InventoryComponent.command_master = saved_ic_cm
+		InventoryComponent._hb_bp_prec_cd = saved_ic_flag
+		InventoryComponent._hb_bp_myst_strat = saved_myst_flag
+	end
 	EntityAux.state = orig_ea_state
 	EntityAux.state_master = orig_ea_state_master
 
@@ -2079,6 +2232,367 @@ do
 		and mg94.weapon_info.magazine_capacity == 150 and mg94.weapon_info.reload_duration == 5.0 and mg94.weapon_info.attributes.armorpiercing == false
 		and orb.explosive_info.center_power == 400 and orb.explosive_info.blast_power == 200,
 		"7G: disabling better_gear_balance restores 100% vanilla shotguns, SMGs, MG-94, and Orbital Laser")
+end
+
+-- ---------------------------------------------------------------------------
+-- 8. V1.20.14 回归：破裂者移除不可阻挡 / 雷鸣满级 4->3 轮（未升级不变）/
+--    拾荒者换弹速度与回血速度同比例缩放（85% + 3%/样本，无样本图 110%）/
+--    装填大师脱手 5s 自动换弹（多弹 <50%、单发、逐发、背包、过热激光、切手重置、不影响载具）
+-- ---------------------------------------------------------------------------
+do
+	-- 8A) SG-225 破裂者（移除 unstoppable）与 M-25 雷鸣（升级 12->9，未升级 6 不变）+ 关闭无损还原
+	local sg01_base = {
+		unit_path = "equipment/wep_shotgun_01",
+		weapon_info = { power = 80, magazine_capacity = 12, attributes = { chambered = true, fully_automatic = true } },
+		upgrade_info = {
+			type = "bitmask",
+			[1] = { weapon_info = { range = 18 } },
+			[2] = { weapon_info = { attributes = { unstoppable = true } } },
+		},
+	}
+	local sg01_up2 = {
+		unit_path = "equipment/wep_shotgun_01",
+		weapon_info = { power = 80, magazine_capacity = 12, attributes = { chambered = true, unstoppable = true } },
+	}
+	local sg01_up3 = {
+		unit_path = "equipment/wep_shotgun_01",
+		weapon_info = { power = 80, magazine_capacity = 12, range = 18, attributes = { chambered = true, unstoppable = true } },
+	}
+	local mortar_base = {
+		unit_path = "equipment/wep_mortar_01",
+		weapon_info = { burst_rounds = 3, magazine_capacity = 6, magazines = 2, magazines_max = 4, reload_duration = 4.5 },
+		upgrade_info = {
+			[1] = { weapon_info = { magazine_capacity = 12 } },
+			[2] = { weapon_info = { projectile = "equipment/equipment_impact_grenade_toxic" } },
+		},
+	}
+	local mortar_up0 = {
+		unit_path = "equipment/wep_mortar_01",
+		weapon_info = { burst_rounds = 3, magazine_capacity = 6, magazines = 2, magazines_max = 4 },
+	}
+	local mortar_up1 = {
+		unit_path = "equipment/wep_mortar_01",
+		weapon_info = { burst_rounds = 3, magazine_capacity = 12, magazines = 2, magazines_max = 4 },
+	}
+	local mortar_up3 = {
+		unit_path = "equipment/wep_mortar_01",
+		weapon_info = { burst_rounds = 3, magazine_capacity = 12, magazines = 2, magazines_max = 4 },
+	}
+
+	_unit_settings["equipment/wep_shotgun_01"] = sg01_base
+	_unit_settings["equipment/wep_mortar_01"] = mortar_base
+	local orig_get_mod = LuaSettingsManager.get_modified_settings
+	LuaSettingsManager.get_modified_settings = function(_, path, up)
+		if path == "equipment/wep_shotgun_01" then
+			if up == 2 then return sg01_up2 end
+			if up == 3 then return sg01_up3 end
+		elseif path == "equipment/wep_mortar_01" then
+			if up == 0 then return mortar_up0 end
+			if up == 1 then return mortar_up1 end
+			if up == 3 then return mortar_up3 end
+		end
+		return orig_get_mod and orig_get_mod(_, path, up) or nil
+	end
+
+	_cmod_params.better_gear_balance = true
+	BG._hook_acc = 2.0
+	WorldManager:update(1 / 60)
+
+	check(sg01_base.upgrade_info[2].weapon_info.attributes.unstoppable == nil
+		and sg01_up2.weapon_info.attributes.unstoppable == nil
+		and sg01_up3.weapon_info.attributes.unstoppable == nil,
+		"8A: SG-225 Breaker removes unstoppable across base upgrade_info[2] and upgraded tables")
+	check(mortar_base.weapon_info.magazine_capacity == 6
+		and mortar_up0.weapon_info.magazine_capacity == 6
+		and mortar_base.upgrade_info[1].weapon_info.magazine_capacity == 9
+		and mortar_up1.weapon_info.magazine_capacity == 9
+		and mortar_up3.weapon_info.magazine_capacity == 9,
+		"8A: M-25 Rumbler reduces upgraded magazine_capacity 12->9 (4->3 salvos) while keeping unupgraded 6 unchanged")
+
+	_cmod_params.better_gear_balance = false
+	WorldManager:update(1 / 60)
+	check(sg01_base.upgrade_info[2].weapon_info.attributes.unstoppable == true
+		and sg01_up2.weapon_info.attributes.unstoppable == true
+		and sg01_up3.weapon_info.attributes.unstoppable == true
+		and mortar_base.upgrade_info[1].weapon_info.magazine_capacity == 12
+		and mortar_up1.weapon_info.magazine_capacity == 12
+		and mortar_up0.weapon_info.magazine_capacity == 6,
+		"8A: disabling better_gear_balance cleanly restores Breaker unstoppable and Rumbler capacity 12")
+
+	_cmod_params.better_gear_balance = true
+	WorldManager:update(1 / 60)
+	LuaSettingsManager.get_modified_settings = orig_get_mod
+
+	-- 8B) 拾荒者：回血速度（hitpoints_decay 负值缩放 + do_heal 缩放 + 绝不放大正值倒地失血）与换弹速度（firearm / launcher / beamweapon）
+	local heal_log = {}
+	local decay_log = {}
+	local saved_hc = HealthComponent
+	HealthComponent = {
+		command_master = function(self, u, ctx, cmd, data)
+			if cmd == "do_heal" then
+				heal_log[#heal_log + 1] = data
+			elseif cmd == "set_health_decay" then
+				decay_log[#decay_log + 1] = data
+				if type(ctx) == "table" and type(ctx.state) == "table" then
+					ctx.state.hitpoints_decay = data or (ctx.state.health_info and ctx.state.health_info.health_decay) or 0
+				end
+			end
+		end,
+	}
+	BP._hook_acc = 2.0
+	WorldManager:update(1 / 60)
+
+	local sc_pri = make_unit("sc_pri", 0, 0, { equipment = {}, firearm = {} }, "equipment/wep_assaultrifle_01")
+	sc_pri._owned = true
+	local sc_lau = make_unit("sc_lau", 0, 0, { equipment = {}, launcher = {} }, "equipment/wep_mortar_01")
+	sc_lau._owned = true
+	local sc_beam = make_unit("sc_beam", 0, 0, { equipment = {}, beamweapon = {} }, "equipment/wep_laserrifle_01")
+	sc_beam._owned = true
+	local sc_h = { is_dead = false, hitpoints = 100, max_hitpoints = 100, hitpoints_decay = -2.0, health_info = { health_decay = -2.0 } }
+	local sc_inv = { primary_weapon = sc_pri, sidearm_weapon = sc_beam, support_weapon = sc_lau, current_weapon = sc_pri, num_grenades = 1 }
+	local sc_u = make_unit("sc_u", 0, 0, { character = {}, health = sc_h, inventory = sc_inv }, "characters/helldiver")
+	sc_u._owned = true
+
+	local sc_pri_wi = { reload_duration = 2.0, reload_duration_fast = 1.0 }
+	local sc_lau_wi = { reload_duration = 4.5, reload_duration_fast = 4.5 }
+	local sc_beam_wi = { reload_duration = 3.0 }
+	_cur_game_state.entity_manager.component_name_to_contexts.firearm = {
+		master = { [sc_pri] = { state = { weapon_info = sc_pri_wi, reload_duration = 2.0, reload_time = -1 }, settings = { weapon_info = sc_pri_wi } } },
+	}
+	_cur_game_state.entity_manager.component_name_to_contexts.launcher = {
+		master = { [sc_lau] = { state = { weapon_info = sc_lau_wi, reload_duration = 4.5, reload_time = -1 }, settings = { weapon_info = sc_lau_wi } } },
+	}
+	_cur_game_state.entity_manager.component_name_to_contexts.beamweapon = {
+		master = { [sc_beam] = { state = { weapon_info = sc_beam_wi, reload_duration = 3.0, reload_time = -1 }, settings = { weapon_info = sc_beam_wi } } },
+	}
+	_cur_game_state.players = {
+		{ player_go = {
+			exists = function() return true end,
+			owned = function() return true end,
+			has = function(_, k) return k == "avatar_unit" or k == "index" or k == "research_samples" end,
+			get = function(_, k)
+				if k == "avatar_unit" then return sc_u end
+				return 0
+			end,
+		} },
+	}
+	BL.get_unit_perk = function(u)
+		if u == sc_u then return "perk_scavenger" end
+		return nil
+	end
+	BP.match_samples = 0
+	_cur_game_state.generated_level = { seed = 12, mission_type_name = "mission" }
+
+	for _ = 1, 15 do WorldManager:update(1 / 60) end
+	local pri_st = _cur_game_state.entity_manager.component_name_to_contexts.firearm.master[sc_pri].state
+	local lau_st = _cur_game_state.entity_manager.component_name_to_contexts.launcher.master[sc_lau].state
+	local beam_st = _cur_game_state.entity_manager.component_name_to_contexts.beamweapon.master[sc_beam].state
+	check(approx(BP.get_scavenger_regen_mult(sc_u, _cur_game_state), 0.85)
+		and approx(BP.get_scavenger_reload_mult(sc_u, _cur_game_state), 0.85)
+		and approx(sc_h.hitpoints_decay, -2.0 * 0.85)
+		and approx(pri_st.weapon_info.reload_duration, 2.0 / 0.85)
+		and approx(pri_st.weapon_info.reload_duration_fast, 1.0 / 0.85)
+		and approx(lau_st.weapon_info.reload_duration, 4.5 / 0.85)
+		and approx(beam_st.reload_duration, 3.0 / 0.85),
+		"8B: Scavenger 0-sample applies 0.85x regen (-1.7/s) and 0.85x reload speed across firearm/launcher/beamweapon")
+
+	-- do_heal 缩放 & set_health_decay 负值缩放、正值倒地失血绝不放大
+	heal_log = {}
+	HealthComponent:command_master(sc_u, { state = sc_h }, "do_heal", 20)
+	check(approx(heal_log[1], 20 * 0.85), "8B: Scavenger 0-sample scales do_heal by 0.85x (20->17)")
+	HealthComponent:command_master(sc_u, { state = sc_h }, "set_health_decay", 5.0)
+	BP.apply_scavenger_regen(sc_u, _cur_game_state)
+	check(approx(sc_h.hitpoints_decay, 5.0), "8B: positive downed bleedout (+5.0) is NEVER amplified by Scavenger")
+	HealthComponent:command_master(sc_u, { state = sc_h }, "set_health_decay", nil)
+	check(approx(sc_h.hitpoints_decay, -2.0 * 0.85), "8B: reviving (set_health_decay nil -> default -2) resumes scaled Scavenger regen")
+
+	-- 拾取 10 样本 -> 115%（1.15x）换弹速度与回血速度
+	BP.match_samples = 9
+	local smp_sc = make_unit("sample_sc_10", 1, 1, {})
+	StateGame.on_research_sample_picked_up(_cur_game_state, smp_sc)
+	check(BP.match_samples == 10
+		and approx(sc_h.hitpoints_decay, -2.0 * 1.15)
+		and approx(pri_st.weapon_info.reload_duration, 2.0 / 1.15)
+		and approx(lau_st.weapon_info.reload_duration, 4.5 / 1.15)
+		and approx(beam_st.reload_duration, 3.0 / 1.15),
+		"8B: picking up 10th sample immediately updates Scavenger regen & reload speed to 1.15x")
+
+	-- 无样本地图（genocide）固定 110%
+	BP.match_samples = 0
+	_cur_game_state.generated_level = { seed = 999, mission_type_name = "genocide" }
+	for _ = 1, 15 do WorldManager:update(1 / 60) end
+	heal_log = {}
+	HealthComponent:command_master(sc_u, { state = sc_h }, "do_heal", 20)
+	check(approx(sc_h.hitpoints_decay, -2.0 * 1.10)
+		and approx(heal_log[1], 20 * 1.10)
+		and approx(pri_st.weapon_info.reload_duration, 2.0 / 1.10)
+		and approx(lau_st.weapon_info.reload_duration, 4.5 / 1.10)
+		and approx(beam_st.reload_duration, 3.0 / 1.10),
+		"8B: no-sample map locks Scavenger regen, do_heal, and reload speed at 110%")
+
+	-- 关闭后无损还原
+	_cmod_params.better_gear_balance = false
+	WorldManager:update(1 / 60)
+	check(approx(sc_h.hitpoints_decay, -2.0)
+		and approx(pri_st.weapon_info.reload_duration, 2.0)
+		and approx(lau_st.weapon_info.reload_duration, 4.5)
+		and approx(beam_st.reload_duration, 3.0),
+		"8B: disabling restores vanilla regen (-2.0) and reload durations across all weapon types")
+
+	-- 8C) 装填大师脱手 5s 自动换弹：多发(<50%)、>=50%不触发、手持不触发、切回重置、单发背包、逐发填装、激光过热、载具绝不受影响
+	_cmod_params.better_gear_balance = true
+	_cur_game_state.generated_level = { seed = 12, mission_type_name = "mission" }
+
+	local rm_cmds = {}
+	local rm_slave_cmds = {}
+	local orig_qcm = EntityAux.queue_command_master
+	local orig_qcs = EntityAux.queue_command_slave
+	EntityAux.queue_command_master = function(u, comp, cmd, val)
+		rm_cmds[#rm_cmds + 1] = { u = u, comp = comp, cmd = cmd, val = val }
+		if cmd == "set_ammo" and type(val) == "table" then
+			local m = _cur_game_state.entity_manager.component_name_to_contexts[comp]
+			local st = m and m.master and m.master[u] and m.master[u].state
+			if type(st) == "table" then
+				if val.num_mags ~= nil then st.num_mags = val.num_mags end
+				if val.num_rounds ~= nil then
+					if comp == "beamweapon" then st.heat = val.num_rounds else st.rounds = val.num_rounds end
+				end
+			end
+		elseif cmd == "backpack_used" and u and u._comps and u._comps.ammo_backpack then
+			u._comps.ammo_backpack.num_uses = math.max(0, (u._comps.ammo_backpack.num_uses or 0) - (tonumber(val) or 1))
+		end
+	end
+	EntityAux.queue_command_slave = function(u, comp, cmd, val)
+		rm_slave_cmds[#rm_slave_cmds + 1] = { u = u, comp = comp, cmd = cmd, val = val }
+	end
+
+	local rm_pri = make_unit("rm_pri", 0, 0, { equipment = {}, firearm = {} }, "equipment/wep_shotgun_01")
+	rm_pri._owned = true
+	local rm_side = make_unit("rm_side", 0, 0, { equipment = {}, firearm = {} }, "equipment/wep_pistol_01")
+	rm_side._owned = true
+	local rm_sup = make_unit("rm_sup", 0, 0, { equipment = {}, firearm = {} }, "equipment/wep_mg_01")
+	rm_sup._owned = true
+	local rm_veh_arm = make_unit("rm_veh_arm", 0, 0, { firearm = {} }, "gameobjects/gameobject_mechsuit_02_autocannon_arm")
+	rm_veh_arm._owned = true
+
+	local rm_pri_st = { magazine_capacity = 12, rounds = 5, num_mags = 4, infinite_mags = false, reload_time = -1, weapon_info = { magazine_capacity = 12, attributes = {} } }
+	local rm_side_st = { magazine_capacity = 10, rounds = 5, num_mags = 4, infinite_mags = false, reload_time = -1, weapon_info = { magazine_capacity = 10, attributes = {} } }
+	local rm_sup_st = { magazine_capacity = 200, rounds = 20, num_mags = 2, infinite_mags = false, reload_time = -1, weapon_info = { magazine_capacity = 200, attributes = {} } }
+	local rm_veh_st = { magazine_capacity = 125, rounds = 10, num_mags = 2, infinite_mags = false, reload_time = -1, weapon_info = { magazine_capacity = 125, attributes = {} } }
+
+	_cur_game_state.entity_manager.component_name_to_contexts.firearm = {
+		master = {
+			[rm_pri] = { state = rm_pri_st, settings = { weapon_info = rm_pri_st.weapon_info } },
+			[rm_side] = { state = rm_side_st, settings = { weapon_info = rm_side_st.weapon_info } },
+			[rm_sup] = { state = rm_sup_st, settings = { weapon_info = rm_sup_st.weapon_info } },
+			[rm_veh_arm] = { state = rm_veh_st, settings = { weapon_info = rm_veh_st.weapon_info } },
+		},
+	}
+
+	local rm_inv = {
+		primary_weapon = rm_pri,
+		sidearm_weapon = rm_side,
+		support_weapon = rm_sup,
+		current_weapon = rm_sup, -- 手里拿着支援武器：检测主武器(5/12 <50%)与副武器(5/10 ==50%)
+	}
+	local rm_u = make_unit("rm_u", 0, 0, { character = { current_weapon = rm_sup }, health = { is_dead = false }, inventory = rm_inv }, "characters/helldiver")
+	rm_u._owned = true
+	_cur_game_state.players = {
+		{ player_go = {
+			exists = function() return true end,
+			owned = function() return true end,
+			has = function(_, k) return k == "avatar_unit" or k == "index" end,
+			get = function(_, k) return k == "avatar_unit" and rm_u or 0 end,
+		} },
+	}
+	BL.get_unit_perk = function(u)
+		if u == rm_u then return "perk_reload_master" end
+		return nil
+	end
+	BP.rm_holster_timers = {}
+
+	-- 4.5s 时：主武器仍在计时，未提前换弹；切回主武器立即重置计时！
+	for _ = 1, 9 do BP.update_rm_holster_autoreload(_cur_game_state, 0.5) end
+	check(rm_pri_st.rounds == 5 and rm_pri_st.num_mags == 4 and approx(BP.rm_holster_timers[rm_pri], 4.5)
+		and BP.rm_holster_timers[rm_side] == nil and BP.rm_holster_timers[rm_sup] == nil,
+		"8C: at 4.5s only holstered <50% primary is ticking; 50% sidearm & in-hand support do NOT tick")
+
+	-- 切回主武器手里：立即清零计时器
+	rm_inv.current_weapon = rm_pri
+	BP.update_rm_holster_autoreload(_cur_game_state, 0.5)
+	check(BP.rm_holster_timers[rm_pri] == nil and rm_pri_st.rounds == 5,
+		"8C: switching primary back into hand resets its 5s timer immediately")
+
+	-- 切回支援武器：重新累计满 5.0s 后主武器自动耗 1 弹匣换满，副武器(50%)与手持支援武器、载具武器均不受影响
+	rm_inv.current_weapon = rm_sup
+	rm_cmds = {}
+	rm_slave_cmds = {}
+	for _ = 1, 9 do BP.update_rm_holster_autoreload(_cur_game_state, 0.5) end
+	check(rm_pri_st.rounds == 5 and rm_pri_st.num_mags == 4, "8C: after reset, 4.5s is still not enough")
+	BP.update_rm_holster_autoreload(_cur_game_state, 0.5)
+	check(rm_pri_st.rounds == 12 and rm_pri_st.num_mags == 3 and BP.rm_holster_timers[rm_pri] == nil
+		and rm_side_st.rounds == 5 and rm_side_st.num_mags == 4
+		and rm_sup_st.rounds == 20 and rm_sup_st.num_mags == 2
+		and rm_veh_st.rounds == 10 and rm_veh_st.num_mags == 2
+		and #rm_slave_cmds == 1 and rm_slave_cmds[1].u == rm_pri and rm_slave_cmds[1].cmd == "reload_done",
+		"8C: at full 5.0s holstered primary (<50%) auto-reloads & consumes 1 mag; 50% sidearm, in-hand support, and vehicle weapon untouched")
+
+	-- 手里拿主武器时：检测脱手支援武器（20/200 < 50%）与副武器（改成 4/10 < 50%），5s 后两者均自动换弹
+	rm_inv.current_weapon = rm_pri
+	rm_side_st.rounds = 4
+	for _ = 1, 10 do BP.update_rm_holster_autoreload(_cur_game_state, 0.5) end
+	check(rm_sup_st.rounds == 200 and rm_sup_st.num_mags == 1
+		and rm_side_st.rounds == 10 and rm_side_st.num_mags == 3,
+		"8C: holding primary auto-reloads holstered support (<50%) and sidearm (<50%) after 5s")
+
+	-- 单发背包武器（RL-112）+ 逐发武器（制裁者 add_single_rounds）+ 激光过热/未过热
+	local rm_rpg = make_unit("rm_rpg", 0, 0, { equipment = {}, firearm = {} }, "equipment/wep_rpg_01")
+	rm_rpg._owned = true
+	local rm_rpg_bp = make_unit("rm_rpg_bp", 0, 0, { ammo_backpack = { num_uses = 4 } }, "equipment/wep_rpg_backpack_01")
+	rm_rpg_bp._owned = true
+	local rm_pun = make_unit("rm_pun", 0, 0, { equipment = {}, firearm = {} }, "equipment/wep_shotgun_02")
+	rm_pun._owned = true
+	local rm_las = make_unit("rm_las", 0, 0, { equipment = {}, beamweapon = {} }, "equipment/wep_laserrifle_01")
+	rm_las._owned = true
+
+	local rm_rpg_st = {
+		magazine_capacity = 1, rounds = 0, num_mags = 0, assisted_reload = true, backpack_for_reload = rm_rpg_bp, reload_time = -1,
+		weapon_info = { magazine_capacity = 1, attributes = { assisted_reload = true, self_reload_required_item = "equipment/wep_rpg_backpack_01" } },
+	}
+	local rm_pun_st = {
+		magazine_capacity = 6, rounds = 2, num_mags = 20, infinite_mags = false, reload_time = -1,
+		weapon_info = { magazine_capacity = 6, attributes = { add_single_rounds = true } },
+	}
+	local rm_las_st = { heat = 0.8, overheated = false, reloadable = false, num_mags = 3, reload_time = -1, weapon_info = {} }
+	_cur_game_state.entity_manager.component_name_to_contexts.firearm.master[rm_rpg] = { state = rm_rpg_st, settings = { weapon_info = rm_rpg_st.weapon_info } }
+	_cur_game_state.entity_manager.component_name_to_contexts.firearm.master[rm_pun] = { state = rm_pun_st, settings = { weapon_info = rm_pun_st.weapon_info } }
+	_cur_game_state.entity_manager.component_name_to_contexts.beamweapon.master[rm_las] = { state = rm_las_st, settings = { weapon_info = rm_las_st.weapon_info } }
+
+	rm_inv.primary_weapon = rm_pun
+	rm_inv.sidearm_weapon = rm_las
+	rm_inv.support_weapon = rm_rpg
+	rm_inv.backpack = rm_rpg_bp
+	rm_inv.current_weapon = rm_side -- 拿其他武器在手，使三把测试枪均处于脱手状态
+	for _ = 1, 10 do BP.update_rm_holster_autoreload(_cur_game_state, 0.5) end
+	check(rm_rpg_st.rounds == 1 and rm_rpg_bp._comps.ammo_backpack.num_uses == 3,
+		"8C: holstered empty RL-112 consumes 1 rocket from worn RPG backpack after 5s")
+	check(rm_pun_st.rounds == 6 and rm_pun_st.num_mags == 16,
+		"8C: holstered single-shell shotgun (<50%, 2/6) consumes exactly 4 shells from reserve (20->16)")
+	check(rm_las_st.num_mags == 3 and approx(rm_las_st.heat, 0.8),
+		"8C: non-overheated beamweapon cools naturally and does NOT waste ICE heatsink")
+
+	rm_las_st.heat = 1.0
+	rm_las_st.overheated = true
+	rm_las_st.reloadable = true
+	for _ = 1, 10 do BP.update_rm_holster_autoreload(_cur_game_state, 0.5) end
+	check(rm_las_st.num_mags == 2 and rm_las_st.heat == 0 and rm_las_st.overheated == false,
+		"8C: overheated holstered beamweapon swaps 1 ICE heatsink after 5s")
+
+	EntityAux.queue_command_master = orig_qcm
+	EntityAux.queue_command_slave = orig_qcs
+	HealthComponent = saved_hc
+	_cmod_params.better_gear_balance = false
+	WorldManager:update(1 / 60)
 end
 
 print(string.format("BETTER_GEAR_SPLIT_CHECK: PASS=%d FAIL=%d", pass, fail))

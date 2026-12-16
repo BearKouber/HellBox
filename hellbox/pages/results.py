@@ -37,6 +37,7 @@ except ImportError:
 FOLDER = Path(os.getenv("LOCALAPPDATA") or Path.home()) / "HellBox"
 FILE = FOLDER / "results.json"
 DELETED_FILE = FOLDER / "deleted_results.json"
+SETTINGS_FILE = FOLDER / "results_settings.json"
 AI_NOTICE_OFF = FOLDER / "results-ai-notice-off.txt"
 FEED = Path(places.GAME_DATA) / "hellbox-results-feed.txt"
 LIVE_STATS_FILE = Path(places.GAME_DATA) / "hellbox" / "live-stats.txt"
@@ -133,6 +134,79 @@ def in_filter(row, f):
     return mission_kind(row) == f
 SHOW_MAX = 100
 MAX_MATCHES = 100
+MIN_KEEP_MATCHES = 50
+UNLIMITED_KEEP = -1
+KEEP_VALUES = (50, 100, 150, 200, 300, 500, UNLIMITED_KEEP)
+
+
+def normalize_keep_limit(raw):
+    """规范化战绩保留上限：-1 表示无上限，其余为 >= 50 的整数；无效值回退默认 100。"""
+    if raw is None or isinstance(raw, bool):
+        return MAX_MATCHES
+    try:
+        iv = int(round(float(raw)))
+    except (TypeError, ValueError):
+        return MAX_MATCHES
+    if iv <= 0:
+        return UNLIMITED_KEEP
+    return max(MIN_KEEP_MATCHES, min(99999, iv))
+
+
+def load_keep_limit(settings_file=None):
+    """读取用户设置的战绩保留上限（默认 100，-1 表示无上限）。"""
+    sfile = Path(settings_file) if settings_file is not None else SETTINGS_FILE
+    try:
+        data = json.loads(sfile.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError, OSError):
+        return MAX_MATCHES
+    if not isinstance(data, dict) or "keep_limit" not in data:
+        return MAX_MATCHES
+    return normalize_keep_limit(data.get("keep_limit"))
+
+
+def save_keep_limit(val, settings_file=None):
+    """持久化战绩保留上限到 results_settings.json，返回规范化后的值。"""
+    norm = normalize_keep_limit(val)
+    sfile = Path(settings_file) if settings_file is not None else SETTINGS_FILE
+    try:
+        cur = json.loads(sfile.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError, OSError):
+        cur = {}
+    if not isinstance(cur, dict):
+        cur = {}
+    cur["keep_limit"] = norm
+    _write_json_atomic(sfile, cur)
+    return norm
+
+
+def keep_limit_label(val):
+    v = normalize_keep_limit(val)
+    if v == UNLIMITED_KEEP:
+        return tr("无上限")
+    return T("{0} 局", v)
+
+
+def _keep_note_text(val):
+    v = normalize_keep_limit(val)
+    if v == UNLIMITED_KEEP:
+        return tr("不限保留局数")
+    return T("始终保留最近 {0} 局", v)
+
+
+def _parse_keep_limit_input(text):
+    s = str(text or "").strip().lower()
+    if s in ("无上限", "不限", "unlimited", "inf", "∞", "-1", "0"):
+        return UNLIMITED_KEEP
+    m = re.search(r"-?\d+(?:\.\d+)?", s)
+    if not m:
+        return None
+    try:
+        iv = int(round(float(m.group(0))))
+    except ValueError:
+        return None
+    if iv <= 0:
+        return UNLIMITED_KEEP
+    return max(MIN_KEEP_MATCHES, min(99999, iv))
 
 
 def parse_line(line):
@@ -487,23 +561,29 @@ def add_lost(rows, recs, now=None):
     return out
 
 
-# ---------------------------------------------------------------- 超过 100 局自动清理（战绩 + 对应录像一起删）
+# ---------------------------------------------------------------- 超出保留上限自动清理（战绩 + 对应录像一起删；-1 表示无上限不清理）
 def prune_excess_matches(
     rows,
     recs=None,
     *,
-    keep=MAX_MATCHES,
+    keep=None,
     results_file=None,
     deleted_file=None,
     netrec_dir=None,
     protect_recent_sec=netrec_index.PROTECT_RECENT_SEC,
     now=None,
 ):
-    """超过 keep（默认 100）局时，自动删掉最旧的战绩和对应 .nrec 录像，始终保留最近 keep 局。
+    """超过 keep（默认读取用户配置，初始 100；-1 为无上限不清理）局时，自动删掉最旧的战绩和对应 .nrec 录像，始终保留最近 keep 局。
     导入的他人战绩（shared）与正在写入的录像（protect_recent_sec 内）受保护不删。
     返回 (pruned_rows, removed_match_count, removed_rec_count)。
     """
-    keep = max(1, int(keep))
+    if keep is None:
+        keep = load_keep_limit()
+    else:
+        keep = int(keep)
+    if keep < 0:
+        return dict(rows or {}), 0, 0
+    keep = max(1, keep)
     cur_now = time.time() if now is None else float(now)
     rfile = Path(results_file) if results_file is not None else FILE
     dfile = Path(deleted_file) if deleted_file is not None else DELETED_FILE
@@ -590,10 +670,13 @@ def prune_excess_matches(
 
 
 def prune_startup():
-    """启动时清理超出 100 局的历史战绩与录像（在迁移旧自定义录像目录后运行）。"""
+    """启动时按用户保留上限清理历史战绩与录像（在迁移旧自定义录像目录后运行；无上限时跳过）。"""
+    keep = load_keep_limit()
+    if keep < 0:
+        return
     recs = netrec_index.NetrecIndex().scan()
     rows = add_lost(read(), recs)
-    prune_excess_matches(rows, recs)
+    prune_excess_matches(rows, recs, keep=keep)
 
 
 # ---------------------------------------------------------------- 删除、导出分享、导入他人回放
@@ -1929,11 +2012,37 @@ class ResultsPage(Page):
         self._upload_cancel_flag = False
         self._upload_bridge = ui.Bridge()
         self._list_scroll_pos = 0
+        self._keep_limit = load_keep_limit()
+        self._display_limit = SHOW_MAX
 
         # ---- 列表
-        self.list_card = ui.Card(self.view, "RESULTS", "最近的战斗", fill=ui.MINT, note="始终保留最近 100 局")
+        self.list_card = ui.Card(self.view, "RESULTS", "最近的战斗", fill=ui.MINT, note=_keep_note_text(self._keep_limit))
+        vc = Qt.AlignmentFlag.AlignVCenter
+        # 战绩保留上限控件（最低 50，最右侧红格为无上限，同刷怪上限滑条样式）
+        self.v_keep = ui.Var(self._keep_limit)
+        self.sl_keep = ui.StepSlider(
+            None, [(v, keep_limit_label(v)) for v in KEEP_VALUES], self.v_keep,
+            command=self._on_keep_limit_changed, width=220, text_width=86, tail=True,
+            on_type=_parse_keep_limit_input, format_val=keep_limit_label,
+        )
+        if self._keep_limit not in KEEP_VALUES:
+            self.sl_keep.set_current(keep_limit_label(self._keep_limit), changed=True)
+        self.keep_hint_lbl = ui.ElideLabel("", font=ui.f_zh(9), fg=ui.MUTED)
+        self._sync_keep_hint()
+        keep_bar = ui.Box(None, fill=ui.PANEL, border=1, shadow=0, pad=(10, 5, 10, 5), vertical=False)
+        keep_bar.lay.setSpacing(10)
+        keep_lbl = ui.Label("战绩保留", font=ui.f_zh(10, True), fg=ui.INK)
+        ui.hover_help(
+            keep_bar, "战绩保留上限",
+            "控制本地自动保留的最近战绩与回放局数（最低 50 局；最右侧红格为「无上限」，点击数值可手打输入）。超过上限时自动清理最旧的战绩与对应录像，导入的他人分享不受影响。",
+        )
+        keep_bar.lay.addWidget(keep_lbl, 0, vc)
+        keep_bar.lay.addWidget(self.sl_keep, 0, vc)
+        keep_bar.lay.addWidget(self.keep_hint_lbl, 1, vc)
+        self.list_card.add(keep_bar)
+
         self.filter = ui.Var(-1)
-        self.seg = ui.Segmented(None, FILTERS, self.filter, command=lambda _v: self.refresh(), padx=9, pady=4, shadow=3)
+        self.seg = ui.Segmented(None, FILTERS, self.filter, command=lambda _v: self._on_filter_changed(), padx=9, pady=4, shadow=3)
         self.btn_batch_upload = ui.Button(None, "上传回放", self._open_batch_upload, kind="primary", font=ui.f_zh(9, True), padx=10, pady=3, shadow=3)
         ui.hover_help(self.btn_batch_upload, "上传回放给作者", "直接在当前战绩列表多选（支持全选），填写备注后一键压缩打包上传给作者（用于 AI 潜兵训练与研究，无需翻墙或登 Google）。")
         self.btn_import = ui.Button(None, "导入战绩 / 回放", self._import_files, kind="accent", font=ui.f_zh(9, True), padx=10, pady=3, shadow=3)
@@ -1941,7 +2050,6 @@ class ResultsPage(Page):
         self.btn_batch_delete = ui.Button(None, "批量删除", self._open_batch_delete, kind="danger", font=ui.f_zh(9, True), padx=10, pady=3, shadow=3)
         ui.hover_help(self.btn_batch_delete, "批量删除战绩", "在当前战绩列表多选要删除的对局（支持全选 / 全选他人分享），确认后可一并删除对应的战绩与回放录像。")
         bar_w, bar_lay = ui.hbox()
-        vc = Qt.AlignmentFlag.AlignVCenter
         bar_lay.addWidget(self.seg, 0, vc)
         bar_lay.addStretch(1)
         bar_lay.addWidget(self.btn_batch_upload, 0, vc)
@@ -1949,7 +2057,7 @@ class ResultsPage(Page):
         bar_lay.addWidget(self.btn_import, 0, vc)
         bar_lay.addSpacing(8)
         bar_lay.addWidget(self.btn_batch_delete, 0, vc)
-        self.list_card.add(bar_w)
+        self.list_card.add(bar_w, top=8)
 
         # 原地多选工具栏（点击「上传回放」或「批量删除」后显示）
         self.select_bar = ui.Box(None, fill=ui.YELLOW_HOVER, border=2, shadow=3, pad=(10, 6, 10, 6), vertical=False)
@@ -1994,6 +2102,14 @@ class ResultsPage(Page):
         self.empty = ui.text(None, "还没有记录。打完一局（结算画面出来）就会自动记下来。", muted=True, size=10)
         self.empty.setContentsMargins(12, 14, 12, 14)
         frame.lay.addWidget(self.empty)
+        self.more_bar, ml = ui.hbox()
+        self.more_bar.setContentsMargins(10, 8, 10, 8)
+        self.btn_load_more = ui.Button(None, "显示更多战绩", self._load_more_rows, font=ui.f_zh(9, True), padx=14, pady=3, shadow=2)
+        ml.addStretch(1)
+        ml.addWidget(self.btn_load_more, 0, vc)
+        ml.addStretch(1)
+        self.more_bar.hide()
+        frame.lay.addWidget(self.more_bar)
         self.list_card.add(frame, top=8)
         self.list_row = self.view.row(self.list_card)
 
@@ -2064,45 +2180,90 @@ class ResultsPage(Page):
         self._maybe_show_ai_notice()
 
     def _maybe_show_ai_notice(self):
-        """2026-12-05 用户定：第一次点开战绩页弹窗提醒作者在做 AI 潜兵，可上传精彩战斗回放帮忙；可勾「不再提醒」。"""
+        """2026-12-17 用户定：点开战绩/回放页弹窗提醒作者在做 AI 潜兵、可上传回放帮忙；取消「不再提醒」，每次启动进页均提醒一次。"""
         if "--check-ui" in sys.argv or getattr(self, "_ai_notice_shown", False):
-            return
-        try:
-            if AI_NOTICE_OFF.exists():
-                self._ai_notice_shown = True
-                return
-        except OSError:
             return
         self._ai_notice_shown = True
         self.app.after(150, self._show_ai_notice_dialog)
 
     def _show_ai_notice_dialog(self):
-        try:
-            if AI_NOTICE_OFF.exists():
-                return
-        except OSError:
-            return
         d = ui.MessageDialog(
             self.app,
             "作者正在做一个 AI 潜兵，需要高质量的真人战斗回放数据。如果你有打得好的精彩对局，可以直接在本页点「上传回放」多选（或点开某局按「上传给作者」）一键发给作者，传不传完全由你决定。",
-            "info", "知道了", check="不再提醒", title="AI 潜兵回放征集")
+            "info", "知道了", title="AI 潜兵回放征集")
         d.exec()
-        if d.check_var.get():
-            try:
-                FOLDER.mkdir(parents=True, exist_ok=True)
-                safe_write.write_text(AI_NOTICE_OFF, "1\n")
-            except OSError:
-                pass
 
     def sync(self):
         if self.opened is not None:
             self._update_replay_bar(keep_feedback=True)
 
+    def _sync_keep_hint(self):
+        v = normalize_keep_limit(self._keep_limit)
+        if v == UNLIMITED_KEEP:
+            self.keep_hint_lbl.config(text=tr("不自动清理旧战绩与录像（点数值可手打）"))
+        else:
+            self.keep_hint_lbl.config(text=tr("超出清理最旧本地战绩与录像（点数值可手打）"))
+        if hasattr(self, "list_card") and hasattr(self.list_card, "note_lab"):
+            self.list_card.note_lab.config(text=_keep_note_text(v))
+
+    def _on_filter_changed(self):
+        self._display_limit = SHOW_MAX
+        self.refresh()
+
+    def _load_more_rows(self):
+        self._display_limit += SHOW_MAX
+        self.refresh()
+
+    def _on_keep_limit_changed(self, val):
+        new_val = normalize_keep_limit(val)
+        old_val = self._keep_limit
+        if new_val == old_val:
+            self.sl_keep.set_current(keep_limit_label(new_val) if new_val not in KEEP_VALUES else None, changed=(new_val != MAX_MATCHES))
+            return
+        if new_val != UNLIMITED_KEEP:
+            own_cnt = sum(1 for k, r in (self.rows or {}).items() if isinstance(r, dict) and not is_shared(r, k))
+            if own_cnt > new_val:
+                excess_n = own_cnt - new_val
+                ok = self.app.ask(T(
+                    "当前已有 {0} 局本地战绩，将保留上限调为 {1} 局会立刻清理最旧的 {2} 局战绩及对应录像。\n\n确定继续吗？",
+                    own_cnt, new_val, excess_n,
+                ))
+                if not ok:
+                    self.v_keep.set(old_val)
+                    self.sl_keep.set_current(keep_limit_label(old_val) if old_val not in KEEP_VALUES else None, changed=(old_val != MAX_MATCHES))
+                    self.sl_keep.update()
+                    return
+        try:
+            saved = save_keep_limit(new_val)
+        except OSError as e:
+            self.app.say(T("保存战绩保留上限失败：{0}", e), "err")
+            self.v_keep.set(old_val)
+            self.sl_keep.set_current(keep_limit_label(old_val) if old_val not in KEEP_VALUES else None, changed=(old_val != MAX_MATCHES))
+            self.sl_keep.update()
+            return
+        self._keep_limit = saved
+        self.v_keep.set(saved)
+        self.sl_keep.set_current(keep_limit_label(saved) if saved not in KEEP_VALUES else None, changed=(saved != MAX_MATCHES))
+        self.sl_keep.update()
+        self._sync_keep_hint()
+        if saved == UNLIMITED_KEEP:
+            self.app.say(tr("战绩保留已设为「无上限」，将不再自动清理旧战绩与录像。"), "ok")
+            return
+        rows, rm_m, rm_r = prune_excess_matches(self.rows, self.recs, keep=saved)
+        if rm_m or rm_r:
+            self.rec_index.clear_cache()
+            self.recs = self.rec_index.scan()
+            self.rows = rows
+            self.refresh()
+            self.app.say(T("战绩保留上限已设为 {0} 局，已清理超出上限的 {1} 局旧战绩与 {2} 个录像。", saved, rm_m, rm_r), "ok")
+        else:
+            self.app.say(T("战绩保留上限已设为 {0} 局。", saved), "ok")
+
     # ------------------------------------------------------------ 读记录
     def _load_all(self):
         recs = self.rec_index.scan()
         rows = add_lost(read(), recs)
-        rows, rm_m, rm_r = prune_excess_matches(rows, recs)
+        rows, rm_m, rm_r = prune_excess_matches(rows, recs, keep=self._keep_limit)
         if rm_m or rm_r:
             recs = self.rec_index.scan()
         return rows, recs
@@ -2274,7 +2435,8 @@ class ResultsPage(Page):
         self._uploaded_map = replay_uploader.load_uploaded_map()
         ui.clear_layout(self.list_lay)
         self._result_rows = []
-        for i, (ident, row) in enumerate(shown[:SHOW_MAX]):
+        vis_limit = max(SHOW_MAX, int(self._display_limit or SHOW_MAX))
+        for i, (ident, row) in enumerate(shown[:vis_limit]):
             rec, ok_file, raw_bytes = self._rec_file_info(row)
             rwidget = ResultRow(
                 ident,
@@ -2293,6 +2455,12 @@ class ResultsPage(Page):
             self._result_rows.append(rwidget)
             self.list_lay.addWidget(rwidget)
         self.empty.setVisible(not shown)
+        remain = len(shown) - vis_limit
+        if remain > 0:
+            self.btn_load_more.set_text(T("显示更多战绩（还有 {0} 局）", remain))
+            self.more_bar.show()
+        else:
+            self.more_bar.hide()
         recent = [r for _k, r in shown[:20]]
         wins = sum(r["won"] for r in recent)
         shared_cnt = sum(1 for k, r in shown if is_shared(r, k))

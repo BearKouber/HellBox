@@ -159,10 +159,11 @@ class _BaseDialog(QDialog):
 
 
 class ExportModifierDialog(_BaseDialog):
-    def __init__(self, parent, payload, on_add_to_play=None, init_meta=None):
+    def __init__(self, parent, payload, on_add_to_play=None, init_meta=None, on_open_workshop=None):
         super().__init__(parent, "导出分享码", fill=ui.YELLOW, min_w=560)
         self.payload = cm.normalize_payload(payload)
         self.on_add_to_play = on_add_to_play
+        self.on_open_workshop = on_open_workshop
         self.code = ""
         meta = init_meta or {}
 
@@ -230,6 +231,9 @@ class ExportModifierDialog(_BaseDialog):
         self.tip_lab = ui.Label("", font=ui.f_zh(9, True), fg=ui.GOOD)
         btn_copy = ui.Button(None, "复制分享码", self._copy, kind="accent", font=ui.f_zh(10, True), padx=12, pady=4, shadow=3)
         btns = [self.tip_lab, "<>"]
+        if self.on_open_workshop is not None:
+            btns += [ui.Button(None, "送入工坊修改", self._open_workshop, kind="primary",
+                               font=ui.f_zh(9, True), padx=10, pady=4, shadow=2), 8]
         if self.on_add_to_play is not None:
             btns += [ui.Button(None, "加入「玩法 → 修正参数」", self._add_play, kind="primary",
                                font=ui.f_zh(9, True), padx=10, pady=4, shadow=2), 8]
@@ -257,6 +261,15 @@ class ExportModifierDialog(_BaseDialog):
         QGuiApplication.clipboard().setText(self.code)
         self.tip_lab.config(text="已复制到剪贴板！", fg=ui.GOOD)
 
+    def _open_workshop(self):
+        cb = self.on_open_workshop
+        if cb is None:
+            return
+        meta = self._current_meta()
+        payload = self.payload
+        self.accept()
+        cb(meta, payload)
+
     def _add_play(self):
         if self.on_add_to_play is None:
             return
@@ -271,14 +284,14 @@ class ExportModifierDialog(_BaseDialog):
 
 class ImportModifierDialog(_BaseDialog):
     def __init__(self, parent, mode="play"):
-        title = "导入分享码" if mode == "play" else "从分享码载入数据编辑器"
+        title = "导入分享码" if mode == "play" else "从分享码载入工坊"
         super().__init__(parent, title, fill=ui.MINT, min_w=540)
         self.mode = mode
         self.parsed = None  # (meta, payload, clean_code)
 
         hint = ("粘贴别人分享的分享码，下面会自动翻译出具体改了什么，确认无误再导入。"
                 if mode == "play" else
-                "粘贴任意分享码，将自动拆解并填入「数据」页对应分类块里，方便继续修改。")
+                "粘贴任意分享码，将自动拆解并填入工坊对应参数项，方便查看细节与继续修改。")
         self.box.lay.addWidget(ui.Label(hint, font=ui.f_zh(9), fg=ui.MUTED, wrap=True))
         self.box.lay.addSpacing(8)
 
@@ -314,7 +327,7 @@ class ImportModifierDialog(_BaseDialog):
         self.box.lay.addWidget(self.preview_lab)
         self.box.lay.addSpacing(12)
 
-        ok_text = "导入分享码" if mode == "play" else "载入到数据块"
+        ok_text = "导入分享码" if mode == "play" else "载入到工坊"
         self.btn_ok = ui.Button(None, ok_text, self._confirm, kind="accent", font=ui.f_zh(10, True), padx=14, pady=4, shadow=3)
         self.btn_ok.set_enabled(False)
         self.box.lay.addWidget(ui.line("<>", self.btn_ok, 8, ui.Button(None, "取消", self.reject, font=ui.f_zh(9, True), padx=10, pady=4, shadow=2)))

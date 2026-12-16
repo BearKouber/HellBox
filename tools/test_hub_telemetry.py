@@ -42,6 +42,17 @@ def test_all():
         assert ht.should_prompt(p, today="2026-12-06") is True
         ht.set_no_remind(True, p)
         assert ht.should_prompt(p, today="2026-12-06") is False
+        # Version-scoped refresh: old legacy no_remind (without version) refreshes on V1.20.14;
+        # ticking no_remind on V1.20.14 suppresses V1.20.14, then upgrading to V1.20.15 refreshes again even on same day
+        assert ht.should_prompt(p, today="2026-12-06", current_version="V1.20.14") is True
+        ht.mark_prompted(today="2026-12-06", path=p, current_version="V1.20.14")
+        assert ht.should_prompt(p, today="2026-12-06", current_version="V1.20.14") is False
+        assert ht.should_prompt(p, today="2026-12-07", current_version="V1.20.14") is True
+        ht.set_no_remind(True, p, current_version="V1.20.14")
+        assert ht.should_prompt(p, today="2026-12-07", current_version="V1.20.14") is False
+        assert ht.should_prompt(p, today="2026-12-07", current_version="V1.20.15") is True
+        ht.mark_prompted(today="2026-12-07", path=p, current_version="V1.20.15")
+        assert ht.should_prompt(p, today="2026-12-07", current_version="V1.20.15") is False
         ht.set_no_remind(False, p)
         # Turning off stops enqueueing
         ht.set_enabled(False, p)

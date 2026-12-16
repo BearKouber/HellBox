@@ -528,6 +528,9 @@ do
 		CODE_MAX_CHUNKS = 4,
 		VIP_KEY = "hellbox_cmod_vip",
 		JUGG_KEY = "hellbox_cmod_jugg",
+		BOSS_HUD_KEY = "hellbox_boss_hud",
+		BOSS_HUD_ICON = "icon_map_objective_boss_01",
+		BOSS_HUD_ICON_FALLBACK = "icon_map_objective_exterminate_01",
 		RACES = { "bugs", "cyborgs", "illuminates" },
 		WEAPON_FILTER = {
 			specialistweapon = "specialistweapon",
@@ -1155,7 +1158,8 @@ do
 		if not lobby or not ok_host then
 			G.inherit_on, G.inherit_play = false, nil
 			G.host_mix_races = nil
-			G.host_boss_on, G.host_boss_race, G.host_boss_min_diff = false, nil, nil
+			G.host_boss_on, G.host_boss_race, G.host_boss_min_diff, G.host_boss_hud = false, nil, nil, nil
+			G.published_boss_hud, G.boss_hud_pub_at = nil, nil
 			G.role, G.eff, G.host_state, G.host_raw, G.host_cmod_cards, G.host_cmod_code, G.host_vip_idx, G.host_jugg_idx, G.host_name, G.published, G.published_cmod_cards, G.published_cmod_code, G.published_vip_idx, G.published_jugg_idx = "none", nil, nil, nil, "", "", nil, nil, "", nil, nil, nil, nil, nil
 
 			return
@@ -1163,7 +1167,7 @@ do
 
 		if is_host then
 			G.host_mix_races = nil
-			G.host_boss_on, G.host_boss_race, G.host_boss_min_diff = false, nil, nil
+			G.host_boss_on, G.host_boss_race, G.host_boss_min_diff, G.host_boss_hud = false, nil, nil, nil
 			G.role, G.eff, G.host_state, G.host_raw, G.host_cmod_hash, G.host_cmod_cards, G.host_cmod_code, G.host_vip_idx, G.host_jugg_idx, G.host_name = "host", nil, nil, nil, "", "", "", nil, nil, ""
 
 			-- 批次 0d：这一局中途换我当房主 → 沿用留着的老房主玩法；不是（回飞船 / 本来就是房主）→ 清掉
@@ -1252,11 +1256,33 @@ do
 					G.published_jugg_idx = jugg_s
 					G.pub_at = now + 30
 				end
+
+				-- Boss 入侵进度独立同步键（仅变化且满节流或 Boss 刚刷新/离局时单键更新，不重复广播大串）
+				local boss_hud_s = (not G.off and name == "game" and type(CMOD.boss_hud_encode) == "function")
+					and CMOD.boss_hud_encode() or ""
+
+				if boss_hud_s ~= G.published_boss_hud then
+					local force_pub = (boss_hud_s == "")
+						or (G.published_boss_hud == nil or G.published_boss_hud == "")
+						or (type(CMOD.boss_hud_wave_changed) == "function" and CMOD.boss_hud_wave_changed(boss_hud_s, G.published_boss_hud))
+
+					if force_pub or now >= (G.boss_hud_pub_at or 0) then
+						local api = lobby_api(lobby)
+
+						if api and type(api.set_data) == "function" then
+							pcall(api.set_data, lobby.lobby, CMOD.BOSS_HUD_KEY, boss_hud_s)
+						end
+
+						G.published_boss_hud = boss_hud_s
+						G.boss_hud_pub_at = now + 1.0
+					end
+				end
 			end
 
 			return
 		end
 
+		G.published_boss_hud, G.boss_hud_pub_at = nil, nil
 		G.role, G.published, G.published_cmod, G.published_cmod_cards, G.published_cmod_code, G.published_vip_idx, G.published_jugg_idx = "guest", nil, nil, nil, nil, nil, nil
 		G.inherit_on = false
 
@@ -1267,6 +1293,7 @@ do
 		local ccode_in = CMOD.read_code(lobby, lobby_read)
 		local vip_in, _ = lobby_read(lobby, CMOD.VIP_KEY)
 		local jugg_in, _ = lobby_read(lobby, CMOD.JUGG_KEY)
+		local boss_hud_in, _ = lobby_read(lobby, CMOD.BOSS_HUD_KEY)
 		local rn, _ = lobby_read(lobby, "name")
 
 		if type(rn) ~= "string" or rn == "" then
@@ -1309,13 +1336,14 @@ do
 			G.frozen = nil
 			G.inherit_play = nil
 			G.host_mix_races = nil
-			G.host_boss_on, G.host_boss_race, G.host_boss_min_diff = false, nil, nil
+			G.host_boss_on, G.host_boss_race, G.host_boss_min_diff, G.host_boss_hud = false, nil, nil, nil
 		else
 			-- 客机无论是否勾选「跟随玩法」，只要房主开启了三族混编或 Boss 入侵，都必须预加载对应资源包防缺包闪退
 			G.host_mix_races = (type(parsed) == "table" and type(parsed.mix_races) == "string" and CMOD.MIX_RACE_SETS[parsed.mix_races]) and parsed.mix_races or nil
 			G.host_boss_on = type(parsed) == "table" and parsed.custom == true and type(parsed.events) == "table" and parsed.events.boss_invasion == true
 			G.host_boss_race = type(parsed) == "table" and parsed.boss_race or nil
 			G.host_boss_min_diff = type(parsed) == "table" and parsed.boss_min_diff or nil
+			G.host_boss_hud = (type(boss_hud_in) == "string" and boss_hud_in ~= "") and boss_hud_in or nil
 
 			if G.cfg.follow ~= false and parsed then
 				G.eff = parsed
@@ -3239,6 +3267,346 @@ do
 		hud_cls._hb_play_boss_map = true
 	end
 
+	-- 右上角 Tab 任务列表下方绘制 Boss 入侵计数行（纯绘制不入 mission_manager.objectives，不影响星级/撤离；
+	-- 与原版 MissionManager.draw_objective_list / 杀怪 180 任务共享完全一致的图标、复选框、字体、右对齐计数与淡入淡出）
+	function CMOD.boss_hud_state()
+		if G.off or is_replaying() then
+			return nil
+		end
+
+		local boot = rawget(_G, "Boot")
+		local sm = type(boot) == "table" and boot.state_machine
+		local st = (type(sm) == "table" and sm.current_state_name == "game") and sm.state or nil
+		local gl = type(st) == "table" and st.generated_level or nil
+
+		if type(gl) ~= "table" or not rawget(gl, "_hb_boss_invasion") then
+			return nil
+		end
+
+		local bs = G.boss
+
+		if type(bs) == "table" and bs.active_host == true and bs.gl == gl then
+			if bs.on_demand_only == true then
+				return nil
+			end
+
+			if bs.rush == true then
+				if (bs.spawned or 0) == 0 then
+					return "ri", math.floor(math.max(0, math.min(8, tonumber(bs.rush_init_t) or 0))), 8, 0
+				end
+
+				return "r", tonumber(bs.spawned) or 0, tonumber(bs.alive_bosses) or 0, tonumber(bs.spawned) or 0
+			elseif bs.trigger == "timer" then
+				local target = math.max(1, math.floor(tonumber(bs.interval) or 180))
+				local cur = math.max(0, math.min(target, math.floor(tonumber(bs.timer_acc) or 0)))
+
+				if (bs.pending or 0) > 0 and bs.boss_max and (bs.alive_bosses or 0) >= bs.boss_max then
+					cur = target
+				end
+
+				return "t", cur, target, tonumber(bs.spawned) or 0
+			else
+				local step = math.max(1, math.floor(tonumber(bs.kill_step) or BOSS_KILL_STEP))
+				local base = (tonumber(bs.next_kill) or step) - step
+				local cur = math.max(0, math.floor((tonumber(bs.kills) or 0) - base))
+
+				if (bs.pending or 0) > 0 and bs.boss_max and (bs.alive_bosses or 0) >= bs.boss_max then
+					cur = step
+				elseif cur > step then
+					cur = step
+				end
+
+				return "k", cur, step, tonumber(bs.spawned) or 0
+			end
+		end
+
+		local hs = G.host_boss_hud
+
+		if type(hs) == "string" and hs ~= "" then
+			local mode, c, t, sp = hs:match("^([a-z]+):(%d+):(%d+):(%d+)$")
+
+			if mode then
+				return mode, tonumber(c) or 0, tonumber(t) or 1, tonumber(sp) or 0
+			end
+		end
+
+		return nil
+	end
+
+	function CMOD.boss_hud_encode()
+		local mode, cur, target, spawned = CMOD.boss_hud_state()
+
+		if not mode then
+			return ""
+		end
+
+		return string.format("%s:%d:%d:%d", mode, math.floor(cur or 0), math.floor(target or 0), math.floor(spawned or 0))
+	end
+
+	function CMOD.boss_hud_wave_changed(a, b)
+		if type(a) ~= "string" or type(b) ~= "string" then
+			return a ~= b
+		end
+
+		local ma, _, _, sa = a:match("^([a-z]+):(%d+):(%d+):(%d+)$")
+		local mb, _, _, sb = b:match("^([a-z]+):(%d+):(%d+):(%d+)$")
+
+		return ma ~= mb or sa ~= sb
+	end
+
+	function CMOD.objective_title_for_measure(mm, obj)
+		local name = type(obj) == "table" and obj.name
+		local lm = rawget(_G, "LocalizationManager")
+
+		if type(name) ~= "string" or type(lm) ~= "table" then
+			return tostring(name or "")
+		end
+
+		if name == "mission_objective_exterminate" or name == "mission_objective_genocide" then
+			local upath = (name == "mission_objective_exterminate")
+				and "gameobjects_spec/generic_marker_exterminate"
+				or "gameobjects_spec/generic_marker_genocide"
+			local lsm = rawget(_G, "LuaSettingsManager")
+			local ds = rawget(_G, "DifficultySettings")
+
+			if type(lsm) == "table" and type(lsm.get_settings_by_unit_path) == "function"
+					and type(ds) == "table" and type(ds.get_lookup_mission_params) == "function"
+					and type(lm.string_format) == "function" then
+				local ok_s, stg = pcall(lsm.get_settings_by_unit_path, lsm, upath)
+				local ok_p, mp = pcall(ds.get_lookup_mission_params, mm.mission_seed)
+				local et = ok_s and type(stg) == "table" and type(stg.objective_info) == "table" and stg.objective_info.enemies_to_kill
+				local amt = (type(et) == "table" and ok_p and type(mp) == "table" and et[mp.enemy]) and et[mp.enemy][mp.difficulty]
+
+				if amt ~= nil then
+					local ok_f, txt = pcall(lm.string_format, lm, name, "#AMOUNT", amt)
+
+					if ok_f and type(txt) == "string" then
+						return txt
+					end
+				end
+			end
+		elseif name == "mission_objective_boss" then
+			local bu = rawget(_G, "BossUtility")
+
+			if type(bu) == "table" and type(bu.get_boss_name) == "function" and type(lm.string_format) == "function" then
+				local ok_b, bn = pcall(bu.get_boss_name, mm.mission_seed)
+
+				if ok_b and type(bn) == "string" then
+					local ok_f, txt = pcall(lm.string_format, lm, "boss_mission", "#BOSS_NAME", bn)
+
+					if ok_f and type(txt) == "string" then
+						return txt
+					end
+				end
+			end
+		end
+
+		if type(lm.string) == "function" then
+			local ok_t, txt = pcall(lm.string, lm, name)
+
+			if ok_t and type(txt) == "string" then
+				return txt
+			end
+		end
+
+		return name
+	end
+
+	function CMOD.boss_draw_objective_row(mm, hd_gui)
+		if G.off or is_replaying() or type(mm) ~= "table" or type(hd_gui) ~= "table" then
+			return
+		end
+
+		if (mm.objectives_done_info and #mm.objectives_done_info > 0) or mm.extraction_done then
+			return
+		end
+
+		if not mm.display_objectives or (tonumber(mm.display_objectives_timer) or 0) <= 0 then
+			return
+		end
+
+		local mode, cur, target, spawned = CMOD.boss_hud_state()
+
+		if not mode then
+			return
+		end
+
+		local tw = rawget(_G, "Tweener")
+		local smooth = (type(tw) == "table" and type(tw.smootherstep_x3) == "function") and tw.smootherstep_x3 or nil
+		local t_rem = tonumber(mm.display_objectives_timer) or 0
+		local a0 = (t_rem < 1) and (smooth and smooth(math.max(0, t_rem)) or math.max(0, t_rem)) or 1
+		local hid = math.max(0, math.min(1, tonumber(mm.objectives_list_hidden_amount) or 0))
+		local a1 = smooth and smooth(1 - hid) or (1 - hid)
+		local alpha = a0 * a1
+
+		if alpha <= 0.01 then
+			return
+		end
+
+		local hs = rawget(_G, "HudSettings")
+		local ol = type(hs) == "table" and type(hs.settings) == "table" and hs.settings.objective_list
+		local v3a = rawget(_G, "Vector3Aux")
+		local v2a = rawget(_G, "Vector2Aux")
+		local dr = hd_gui.design_resolution
+
+		if type(ol) ~= "table" or type(v3a) ~= "table" or type(v2a) ~= "table" or type(dr) ~= "table" then
+			return
+		end
+
+		local margin = v3a.unbox(ol.margin)
+		local cb_pos = v3a.unbox(ol.checkbox_icon.position)
+		local cb_size = v2a.unbox(ol.checkbox_icon.size)
+		local name_pos = v2a.unbox(ol.objective_name_text.position)
+		local comp_pos = v2a.unbox(ol.objectives_completed_text.position)
+		local icon_pos = v2a.unbox(ol.objective_icon.position)
+		local icon_size = v2a.unbox(ol.objective_icon.size)
+		local spacing = tonumber(ol.spacing) or 32
+		local ui_scale = tonumber(hd_gui.ui_scale_user) or 1
+		local origin = Vector3(
+			(dr.width or 1280) + 800 * (1 - ui_scale) + (margin.x or 0),
+			(dr.height or 720) + 800 * (1 - ui_scale) + (margin.y or 0),
+			margin.z or 0
+		)
+
+		local fs_tbl = rawget(_G, "FontSettings")
+		local body_fs = (type(fs_tbl) == "table" and type(fs_tbl.fonts) == "table" and type(fs_tbl.fonts.body) == "table"
+			and tonumber(fs_tbl.fonts.body.font_size)) or 20
+		local has_ext = type(hd_gui.get_text_extents) == "function"
+		local has_box_h = type(hd_gui.get_text_box_height) == "function"
+		local has_ign_sz = type(hd_gui.set_ignore_size_scale) == "function"
+
+		hd_gui:set_ignore_position_scale(false)
+		hd_gui:move(origin)
+		hd_gui:set_current_font("body")
+
+		-- 与原版 MissionManager.draw_objective_list 完全一致地累计每条任务（含多行换行）的垂直步进
+		local y_off = 0
+		local objs = mm.objectives
+
+		if type(objs) == "table" then
+			for i = 1, #objs do
+				local obj = objs[i]
+				local extra_h = 0
+
+				if type(obj) == "table" and has_ext then
+					local title_s = CMOD.objective_title_for_measure(mm, obj)
+					local cnt_s = ""
+
+					if type(obj.params) == "table" and obj.params[1] ~= nil and obj.params[2] ~= nil then
+						cnt_s = string.format("%d/%d", obj.params[1], obj.params[2])
+					end
+
+					if has_ign_sz then hd_gui:set_ignore_size_scale(true) end
+					local w_cnt = hd_gui:get_text_extents(cnt_s)
+					local w_ttl = hd_gui:get_text_extents(title_s)
+					if has_ign_sz then hd_gui:set_ignore_size_scale(false) end
+					w_cnt = tonumber(w_cnt) or 0
+					w_ttl = tonumber(w_ttl) or 0
+
+					local right_x = (type(obj.params) == "table" and (tonumber(obj.params[2]) or 0) > 1)
+						and ((comp_pos.x or 0) - w_cnt - 10) or 0
+
+					if w_ttl > (right_x - (name_pos.x or -250)) and has_box_h then
+						local avail_w = (comp_pos.x or 0) - (name_pos.x or -250) - w_cnt - 10
+
+						if avail_w > 10 then
+							if has_ign_sz then hd_gui:set_ignore_size_scale(true) end
+							local bh = hd_gui:get_text_box_height(title_s, avail_w)
+							if has_ign_sz then hd_gui:set_ignore_size_scale(false) end
+							bh = tonumber(bh) or body_fs
+
+							if bh > body_fs then
+								extra_h = bh - body_fs
+							end
+						end
+					end
+				end
+
+				y_off = y_off - (spacing + extra_h)
+			end
+		end
+
+		local boot = rawget(_G, "Boot")
+		local lang = type(boot) == "table" and boot.language or nil
+		local title, count_str
+
+		if mode == "r" or mode == "ri" then
+			title = (lang == "chs") and "Boss连战" or ((lang == "ch") and "Boss連戰" or "Boss Rush")
+			count_str = (mode == "ri") and string.format("%d/%ds", cur, target) or string.format("#%d", cur)
+		elseif mode == "t" then
+			title = (lang == "chs" or lang == "ch") and "Boss入侵" or "Boss Invasion"
+			count_str = string.format("%d/%ds", cur, target)
+		else
+			title = (lang == "chs" or lang == "ch") and "Boss入侵" or "Boss Invasion"
+			count_str = string.format("%d/%d", cur, target)
+		end
+
+		local w_count, w_title = 0, 0
+
+		if has_ext then
+			if has_ign_sz then hd_gui:set_ignore_size_scale(true) end
+			local rc = hd_gui:get_text_extents(count_str)
+			local rt = hd_gui:get_text_extents(title)
+			if has_ign_sz then hd_gui:set_ignore_size_scale(false) end
+			w_count = tonumber(rc) or 0
+			w_title = tonumber(rt) or 0
+		end
+
+		local col = Color(math.floor(255 * alpha), 255, 255, 255)
+		local cb_v = Vector3(cb_pos.x or -270, (cb_pos.y or -2) + y_off, cb_pos.z or 1)
+		local nm_v = Vector3(name_pos.x or -250, (name_pos.y or 0) + y_off, name_pos.z or 1)
+		local ic_v = Vector3(icon_pos.x or -310, (icon_pos.y or -10) + y_off, icon_pos.z or 1)
+		local cp_v = Vector3((comp_pos.x or 0) - w_count, (comp_pos.y or 0) + y_off, comp_pos.z or 1)
+
+		-- 1) 复选框（与原版进行中任务一致）
+		if type(hd_gui.image) == "function" then
+			pcall(hd_gui.image, hd_gui, "checkbox_01", cb_v, cb_size, col)
+		end
+
+		-- 2) 任务名（过长自动走 text_box 防与右侧计数重叠）
+		local max_title_w = (comp_pos.x or 0) - (name_pos.x or -250) - w_count - 10
+
+		if w_title > max_title_w and max_title_w > 20 and type(hd_gui.text_box) == "function" then
+			hd_gui:text_box(title, nm_v, max_title_w, col)
+		else
+			hd_gui:text(title, nm_v, col)
+		end
+
+		-- 3) 左侧 Boss 任务图标
+		if type(hd_gui.image) == "function" then
+			local ok_ic = pcall(hd_gui.image, hd_gui, CMOD.BOSS_HUD_ICON, ic_v, icon_size, col)
+
+			if not ok_ic then
+				pcall(hd_gui.image, hd_gui, CMOD.BOSS_HUD_ICON_FALLBACK, ic_v, icon_size, col)
+			end
+		end
+
+		-- 4) 右对齐计数（同杀怪 180 任务的 %d/%d 样式）
+		hd_gui:text(count_str, cp_v, col)
+
+		hd_gui:set_ignore_position_scale(false)
+		hd_gui:move(Vector3.zero())
+	end
+
+	function CMOD.wrap_boss_objective_list(mm_cls)
+		local orig = type(mm_cls) == "table" and rawget(mm_cls, "draw_objective_list")
+
+		if type(orig) ~= "function" or rawget(mm_cls, "_hb_play_boss_objlist") then
+			return
+		end
+
+		mm_cls.draw_objective_list = function(self, hd_gui, dt)
+			local r = orig(self, hd_gui, dt)
+
+			if not G.off and (G.boss ~= nil or G.host_boss_hud ~= nil) then
+				pcall(CMOD.boss_draw_objective_row, self, hd_gui)
+			end
+
+			return r
+		end
+		mm_cls._hb_play_boss_objlist = true
+	end
+
 	local function boss_update(state, dt)
 		local gl = type(state) == "table" and state.generated_level or nil
 
@@ -3333,11 +3701,26 @@ do
 			bs.trigger = bp.trigger or "kills"
 			bs.rush = bp.rush == true
 			bs.hp_mult = type(bp.hp) == "number" and bp.hp or BOSS_DEFAULT_HP_MULT
+			bs.interval = (type(bp.interval) == "number" and bp.interval >= 20) and bp.interval or 180
+			bs.boss_max = bp.max
+			local want_step = (type(bp.kills) == "number" and bp.kills >= 10) and bp.kills or BOSS_KILL_STEP
+			if want_step ~= bs.kill_step then
+				local prev_base = (bs.next_kill or bs.kill_step or BOSS_KILL_STEP) - (bs.kill_step or BOSS_KILL_STEP)
+				bs.kill_step = want_step
+				bs.next_kill = math.max(prev_base + want_step, (bs.kills or 0) + 1)
+			end
 			bs.on_demand_only = false
 		else
 			bs.trigger = "kills"
 			bs.rush = false
 			bs.hp_mult = BOSS_DEFAULT_HP_MULT
+			bs.interval = 180
+			bs.boss_max = nil
+			if bs.kill_step ~= BOSS_KILL_STEP then
+				local prev_base = (bs.next_kill or bs.kill_step or BOSS_KILL_STEP) - (bs.kill_step or BOSS_KILL_STEP)
+				bs.kill_step = BOSS_KILL_STEP
+				bs.next_kill = math.max(prev_base + BOSS_KILL_STEP, (bs.kills or 0) + 1)
+			end
 		end
 
 		-- 补设延迟初始化健康组件的 Boss 血量倍率
@@ -3402,6 +3785,7 @@ do
 				end
 			end
 		end
+		bs.alive_bosses = alive_bosses
 		if type(bp) == "table" and bp.trigger == "timer" and not bp.rush then
 			bs.timer_acc = (bs.timer_acc or 0) + (dt or 0)
 			if bs.timer_acc >= (bp.interval or 180) then
@@ -4482,6 +4866,7 @@ do
 		wrap_boss_kills(rawget(_G, "HealthComponent"))
 		wrap_boss_level(rawget(_G, "GeneratedLevel"))
 		wrap_boss_map(rawget(_G, "Hud"))
+		CMOD.wrap_boss_objective_list(rawget(_G, "MissionManager"))
 		wrap_spawn_levels(rawget(_G, "GeneratedLevel"))
 		local game = rawget(_G, "StateGame")
 
@@ -4796,6 +5181,10 @@ do
 	G.wrap_boss_level = wrap_boss_level
 	G.wrap_boss_kills = wrap_boss_kills
 	G.wrap_boss_map = wrap_boss_map
+	G.wrap_boss_objective_list = CMOD.wrap_boss_objective_list
+	G.boss_hud_state = CMOD.boss_hud_state
+	G.boss_hud_encode = CMOD.boss_hud_encode
+	G.boss_draw_objective_row = CMOD.boss_draw_objective_row
 
 	local wm = rawget(_G, "WorldManager")
 

@@ -396,6 +396,9 @@ do
 
 	local function unit_alive(u)
 		if not u then return false end
+		if type(u) == "table" and (rawget(u, "entity_manager") ~= nil or rawget(u, "world_proxy") ~= nil or rawget(u, "generated_level") ~= nil) then
+			return false
+		end
 		local U = rawget(_G, "Unit")
 		if type(U) ~= "table" or type(U.alive) ~= "function" then return true end
 		if type(u) == "userdata" then
@@ -2438,8 +2441,9 @@ do
 	end
 
 	local function get_enemy_settings(u)
+		if not u or not unit_alive(u) then return nil end
 		local lsm = rawget(_G, "LuaSettingsManager")
-		if not u or type(lsm) ~= "table" or type(lsm.get_settings_by_unit) ~= "function" then return nil end
+		if type(lsm) ~= "table" or type(lsm.get_settings_by_unit) ~= "function" then return nil end
 		local ok, s = pcall(lsm.get_settings_by_unit, lsm, u)
 		return (ok and type(s) == "table") and s or nil
 	end
@@ -5947,8 +5951,9 @@ do
 					end
 					return false, nil
 				end
-				G._exp_particle_wrap = function(w, name, pos, rot, scl, a6, a7)
+				G._exp_particle_wrap = function(w, name, pos, ...)
 					local ocp = G._exp_p_orig
+					local rot, scl = ...
 					if name == G._exp_p_eff and rot == nil and scl == nil and not G.exp_particle_scale_bad then
 						local sc = G._exp_p_sc or 1.0
 						local ok_c, id = pcall(ocp, w, name, pos, Quaternion.identity(), Vector3(sc, sc, sc))
@@ -5956,7 +5961,7 @@ do
 						G.exp_particle_scale_bad = true
 						log("explosion effect scale unsupported: " .. tostring(id))
 					end
-					return ocp(w, name, pos, rot, scl, a6, a7)
+					return ocp(w, name, pos, ...)
 				end
 				-- 2026-12-14 视觉分档替换：Stingray 引擎 World.create_particles 的 scale 参数不缩放粒子贴图大小，
 				-- 故在迷你体型（0.4x 等，缩放后半径 <= 2.0m）与巨人体型（2.5x 等，缩放后半径 >= 5.5m）时，
@@ -10139,11 +10144,12 @@ do
 							local omp = W.move_particles
 							local fpid = st.flame_particle
 							local okw = pcall(function()
-								W.move_particles = function(w, id, pos, rot, sc)
+								W.move_particles = function(w, id, pos, rot, ...)
+									local sc = ...
 									if id == fpid and sc == nil then
 										return omp(w, id, pos, rot, V3(s, s, s))
 									end
-									return omp(w, id, pos, rot, sc)
+									return omp(w, id, pos, rot, ...)
 								end
 							end)
 							if not okw then return inner(...) end
@@ -12286,15 +12292,16 @@ do
 				return nil
 			end
 
-			-- 混编局与全部缩放载具（AT-47 / EXO-44/48/51 机甲 / M5 APC / M5-32 HAV / TD-110 壁垒 / MC-109 摩托车）宽容交互辅助：
+			-- 混编局与全部缩放载具（AT-47 / EXO-44/48/51 机甲 / M5 APC / M5-32 HAV / TD-110 壁垒 / MC-109 摩托车）及地狱火（Hellbomb）宽容交互辅助：
 			-- 在 InteractorComponent.overlap_callback 返回前执行，绝不被异步物理回调清空；
-			-- 兼容放大载具（>1.0×）、缩小迷你载具（<1.0×）及混编局（巨人上普通车 / 小人上巨车），按载具半径粗筛 + 每个空座位 Actor 2D 水平距离精确择近！
+			-- 兼容放大（>1.0×）、缩小迷你（<1.0×）及混编局（巨人用原版 / 正常人用巨型），按 2D 水平距离精确择近，免疫缩放 Z 轴抬高！
 			G._try_scaled_vehicle_interact = function(u, st)
 				if not u or not unit_alive(u) or type(st) ~= "table" or not st.enabled or st.interactable_unit ~= nil then return end
 				local psc = (type(G.scaled_units) == "table" and type(G.scaled_units[u]) == "number") and G.scaled_units[u] or 1.0
 				local has_sveh = type(G.scaled_vehicles) == "table" and next(G.scaled_vehicles) ~= nil
+				local has_sstrat = type(G.scaled_stratagems) == "table" and next(G.scaled_stratagems) ~= nil
 				local p_scaled = math.abs(psc - 1.0) > 0.15
-				if not has_sveh and not p_scaled then return end
+				if not has_sveh and not has_sstrat and not p_scaled then return end
 				local U = rawget(_G, "Unit")
 				local ea = rawget(_G, "EntityAux")
 				if type(U) ~= "table" or type(U.world_position) ~= "function" or type(U.actor) ~= "function"
@@ -12307,7 +12314,7 @@ do
 				local has_apos = type(A) == "table" and type(A.position) == "function"
 				local lsm = rawget(_G, "LuaSettingsManager")
 				local has_lsm = type(lsm) == "table" and type(lsm.get_settings_by_unit) == "function"
-				local best_veh, best_act, best_d2, best_ss = nil, nil, math.huge, nil
+				local best_u, best_act, best_d2, best_ist, best_comp = nil, nil, math.huge, nil, nil
 				local function check_veh(veh, vsc)
 					local v_is_scaled = type(vsc) == "number" and math.abs(vsc - 1.0) > 0.03
 					if not v_is_scaled and not p_scaled then return end
@@ -12363,14 +12370,111 @@ do
 										end
 									end
 									if in_range and sd2 < best_d2 then
-										best_veh = veh
+										best_u = veh
 										best_act = act
 										best_d2 = sd2
-										best_ss = ss
+										best_ist = ss
+										best_comp = "seat"
 									end
 								end
 							end
 						end
+					end
+				end
+				local function check_hellbomb(hb, hsc, hb_ctx)
+					if not hb or not unit_alive(hb) then return end
+					local hb_sc = type(hsc) == "number" and hsc or nil
+					if hb_sc == nil and type(U.local_scale) == "function" then
+						local ok_ls, ls = pcall(U.local_scale, hb, 0)
+						if ok_ls and ls and type(ls.x) == "number" then hb_sc = ls.x end
+					end
+					if type(hb_sc) ~= "number" then hb_sc = 1.0 end
+					local hb_is_scaled = math.abs(hb_sc - 1.0) > 0.03
+					if not hb_is_scaled and not p_scaled then return end
+					local ok_hh, has_h = pcall(ea.has_component, hb, "health")
+					if ok_hh and has_h == true then
+						local ok_hs, hst = pcall(ea.state, hb, "health")
+						if ok_hs and type(hst) == "table" and hst.is_dead == true then return end
+					end
+					local hbs = (type(hb_ctx) == "table" and type(hb_ctx.state) == "table") and hb_ctx.state or nil
+					if not hbs then
+						local ok_hc, has_hb = pcall(ea.has_component, hb, "hellbomb")
+						if not (ok_hc and has_hb == true) then return end
+						local ok_st, st_hb = pcall(ea.state, hb, "hellbomb")
+						if ok_st and type(st_hb) == "table" then hbs = st_hb end
+					end
+					if type(hbs) ~= "table" or hbs.enabled ~= true
+						or hbs.is_armed == true or hbs.has_exploded == true
+						or hbs.was_dead == true or hbs.time_to_die == true then
+						return
+					end
+					local ok_hp, hpos = pcall(U.world_position, hb, 0)
+					if not (ok_hp and hpos and type(hpos.x) == "number") then return end
+					local eff_sc = math.max(hb_sc, psc, 1.0)
+					local dx = ppos.x - hpos.x
+					local dy = ppos.y - hpos.y
+					local d2 = dx * dx + dy * dy
+					local broad_r = (2.4 + 1.5) * eff_sc
+					if d2 > broad_r * broad_r then return end
+					local hb_r = 2.4 * eff_sc
+					local hb_r2 = hb_r * hb_r
+					local act = nil
+					local ok_ia, iact = pcall(U.actor, hb, "c_interact")
+					if ok_ia and iact ~= nil then
+						if type(hbs.can_interact) ~= "function" then
+							act = iact
+						else
+							local ok_c, can_i = pcall(hbs.can_interact, u, iact)
+							if ok_c and can_i == true then act = iact end
+						end
+					end
+					if not act and type(U.num_actors) == "function" then
+						local ok_na, na = pcall(U.num_actors, hb)
+						if ok_na and type(na) == "number" and na > 0 then
+							for ai = 0, na - 1 do
+								local ok_a, cand = pcall(U.actor, hb, ai)
+								if ok_a and cand ~= nil then
+									local ok_ci = true
+									if type(hbs.can_interact) == "function" then
+										local ok_c, can_i = pcall(hbs.can_interact, u, cand)
+										ok_ci = ok_c and can_i == true
+									end
+									if ok_ci then
+										act = cand
+										break
+									end
+								end
+							end
+						end
+					end
+					if not act then
+						local ok_a0, cand0 = pcall(U.actor, hb, 0)
+						if ok_a0 and cand0 ~= nil then
+							local ok_ci = true
+							if type(hbs.can_interact) == "function" then
+								local ok_c, can_i = pcall(hbs.can_interact, u, cand0)
+								ok_ci = ok_c and can_i == true
+							end
+							if ok_ci then act = cand0 end
+						end
+					end
+					if not act then return end
+					local sd2 = d2
+					if has_apos then
+						local ok_ap, apos = pcall(A.position, act)
+						if ok_ap and apos and type(apos.x) == "number" then
+							local adx = ppos.x - apos.x
+							local ady = ppos.y - apos.y
+							local ad2 = adx * adx + ady * ady
+							if ad2 < sd2 then sd2 = ad2 end
+						end
+					end
+					if sd2 <= hb_r2 and sd2 < best_d2 then
+						best_u = hb
+						best_act = act
+						best_d2 = sd2
+						best_ist = hbs
+						best_comp = (type(hbs.component_name) == "string" and hbs.component_name ~= "") and hbs.component_name or "hellbomb"
 					end
 				end
 				local seen = nil
@@ -12385,37 +12489,65 @@ do
 						end
 					end
 				end
-				if p_scaled then
-					local gst = current_game_state()
-					local em = type(gst) == "table" and gst.entity_manager or nil
-					if type(em) == "table" and type(em.get_slave_entities) == "function" then
-						local ok_ve, vehs = pcall(em.get_slave_entities, em, "vehicle")
-						if ok_ve and type(vehs) == "table" then
-							for veh in pairs(vehs) do
-								if not (seen and seen[veh]) then
-									local vsc = type(G.scaled_vehicles) == "table" and G.scaled_vehicles[veh] or 1.0
-									check_veh(veh, vsc)
-								end
+				local gst = current_game_state()
+				local em = type(gst) == "table" and gst.entity_manager or nil
+				local has_em_slaves = type(em) == "table" and type(em.get_slave_entities) == "function"
+				if p_scaled and has_em_slaves then
+					local ok_ve, vehs = pcall(em.get_slave_entities, em, "vehicle")
+					if ok_ve and type(vehs) == "table" then
+						for veh in pairs(vehs) do
+							if not (seen and seen[veh]) then
+								local vsc = type(G.scaled_vehicles) == "table" and G.scaled_vehicles[veh] or 1.0
+								check_veh(veh, vsc)
 							end
 						end
 					end
 				end
-				if best_veh and best_act then
-					st.interactable_unit = best_veh
-					st.interactable_actor = best_act
-					st.interactable_component = "seat"
-					local V3A = rawget(_G, "Vector3Aux")
-					if has_apos and type(V3A) == "table" and type(V3A.box) == "function" and type(st.interactable_actor_position) == "table" then
-						local ok_ap, apos = pcall(A.position, best_act)
-						if ok_ap and apos then pcall(V3A.box, st.interactable_actor_position, apos) end
+				local seen_hb = nil
+				if has_em_slaves then
+					local ok_he, hbs = pcall(em.get_slave_entities, em, "hellbomb")
+					if ok_he and type(hbs) == "table" then
+						for hb, hb_ctx in pairs(hbs) do
+							local hsc = (type(G.scaled_stratagems) == "table" and type(G.scaled_stratagems[hb]) == "number") and G.scaled_stratagems[hb] or nil
+							check_hellbomb(hb, hsc, hb_ctx)
+							if has_sstrat then
+								seen_hb = seen_hb or {}
+								seen_hb[hb] = true
+							end
+						end
 					end
-					-- 照原版 InteractorComponent.overlap_callback:111-117 同步写入交互参数
-					if type(best_ss) == "table" and not best_ss.on_interact then
-						st.interact_event = best_ss.interact_event or nil
-						st.interact_time = best_ss.interact_time or 0
-						st.interact_speed = best_ss.interact_speed or 1
-						st.interact_collision_enabled = best_ss.interact_collision_enabled ~= false
-						st.interact_target_state = best_ss.interact_target_state or nil
+				end
+				if has_sstrat then
+					for su, sc in pairs(G.scaled_stratagems) do
+						if type(sc) == "number" and not (seen_hb and seen_hb[su]) then
+							check_hellbomb(su, sc, nil)
+						end
+					end
+				end
+				if best_u and best_act and best_comp then
+					st.interactable_unit = best_u
+					st.interactable_actor = best_act
+					st.interactable_component = best_comp
+					local V3A = rawget(_G, "Vector3Aux")
+					if type(V3A) == "table" and type(V3A.box) == "function" and type(st.interactable_actor_position) == "table" then
+						local ok_ap, apos = false, nil
+						if has_apos then
+							ok_ap, apos = pcall(A.position, best_act)
+						end
+						if ok_ap and apos then
+							pcall(V3A.box, st.interactable_actor_position, apos)
+						else
+							local ok_up, upos = pcall(U.world_position, best_u, 0)
+							if ok_up and upos then pcall(V3A.box, st.interactable_actor_position, upos) end
+						end
+					end
+					-- 照原版 InteractorComponent.overlap_callback:204-233 同步写入交互参数（仅当无 on_interact 时）
+					if type(best_ist) == "table" and not best_ist.on_interact then
+						st.interact_event = best_ist.interact_event or nil
+						st.interact_time = best_ist.interact_time or 0
+						st.interact_speed = best_ist.interact_speed or 1
+						st.interact_collision_enabled = best_ist.interact_collision_enabled ~= false
+						st.interact_target_state = best_ist.interact_target_state or nil
 					end
 				end
 			end
@@ -12725,8 +12857,8 @@ do
 					ok_all = false
 				end
 
-				-- 5) 缩放载具与巨人宽容交互（挂钩 InteractorComponent.overlap_callback：在物理回调返回前补齐载具空座位，
-				--    绝不被异步物理回调清成 nil，同时完整恢复 HUD [E] 按键提示与按 E 上车！）
+				-- 5) 缩放载具、地狱火与巨人宽容交互（挂钩 InteractorComponent.overlap_callback：在物理回调返回前补齐载具空座位与地狱火，
+				--    绝不被异步物理回调清成 nil，同时完整恢复 HUD [E] 按键提示与按 E 上车/启动地狱火！）
 				local ic = rawget(_G, "InteractorComponent")
 				if type(ic) == "table" and type(ic.overlap_callback) == "function" then
 					if not rawget(ic, "_hb_cmod_vsc_int") then
@@ -12739,6 +12871,7 @@ do
 								local st = type(ctx) == "table" and ctx.state or nil
 								if type(st) == "table" and st.enabled and not st.interactable_unit and u and unit_alive(u)
 									and ((type(G.scaled_vehicles) == "table" and next(G.scaled_vehicles) ~= nil)
+										or (type(G.scaled_stratagems) == "table" and next(G.scaled_stratagems) ~= nil)
 										or (type(G.scaled_units) == "table" and G.scaled_units[u] ~= nil)) then
 									G._try_scaled_vehicle_interact(u, st)
 								end

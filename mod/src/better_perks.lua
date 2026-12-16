@@ -157,13 +157,13 @@ do
 	end
 
 	-- ----------------------------------------------------------------------
-	-- 1. 武器实例级参数修正（激光瞄准模块：仅直射武器，射程+50%，暴击增伤+10%/+30%改为护甲结算后乘算；装填大师：落地满备弹）
+	-- 1. 武器实例级参数修正（激光瞄准模块：仅直射武器，射程+50%，暴击增伤+10%/+30%改为护甲结算后乘算；装填大师：落地满备弹；拾荒者：换弹速度随样本缩放）
 	-- ----------------------------------------------------------------------
-	local patched_weapons = setmetatable({}, { __mode = "k" }) -- unit -> { base_settings, base_wi, perk_key, rm_full_done }
+	local patched_weapons = setmetatable({}, { __mode = "k" }) -- unit -> { base_settings, base_wi, base_state_rd, perk_key, rm_full_done }
 	BP.support_weapon_units = BP.support_weapon_units or setmetatable({}, { __mode = "k" }) -- wunit -> bool
 
 	local function get_weapon_comp(state, wunit)
-		for _, cname in ipairs({ "firearm", "beamweapon", "flameweapon", "arcweapon" }) do
+		for _, cname in ipairs({ "firearm", "launcher", "beamweapon", "flameweapon", "arcweapon" }) do
 			local ctx = master_ctx(state, cname, wunit)
 
 			if ctx then
@@ -232,7 +232,7 @@ do
 		end
 	end
 
-	local function apply_weapon_perk_mods(state, wunit, perk_name, do_rm_full, is_support)
+	local function apply_weapon_perk_mods(state, wunit, perk_name, do_rm_full, is_support, owner_unit)
 		if not wunit or not Unit.alive(wunit) then
 			return
 		end
@@ -280,6 +280,7 @@ do
 				base_range = base_range,
 				base_min_range = base_min_range,
 				base_max_range = base_max_range,
+				base_state_rd = tonumber(ctx.state.reload_duration),
 				perk_key = nil,
 				rm_full_done = false,
 			}
@@ -288,8 +289,19 @@ do
 
 		BP.support_weapon_units[wunit] = (is_support == true)
 
+		local scav_rel = nil
+
+		if perk_name == "perk_scavenger" and type(BP.get_scavenger_reload_mult) == "function" then
+			local m = BP.get_scavenger_reload_mult(owner_unit, state)
+
+			if type(m) == "number" and m > 0.1 then
+				scav_rel = m
+			end
+		end
+
 		local want_rm = do_rm_full == true and not rec.rm_full_done
 		local perk_key = tostring(perk_name or "") .. "|" .. (is_support and "sup" or "std")
+			.. (scav_rel and ("|sr=" .. string.format("%.4f", scav_rel)) or "")
 
 		if rec.perk_key == perk_key and not want_rm then
 			return
@@ -315,6 +327,21 @@ do
 			end
 		end
 
+		-- 拾荒者换弹速度（与伤害/血量/防御/冷却同比例：初始 85% + 3%/样本，无样本图 110%；速度倍率 = 换弹耗时 / 倍率）
+		if scav_rel then
+			if type(wi.reload_duration) == "number" and wi.reload_duration > 0 then
+				wi.reload_duration = math.max(0.1, wi.reload_duration / scav_rel)
+			end
+
+			if type(wi.reload_duration_fast) == "number" and wi.reload_duration_fast > 0 then
+				wi.reload_duration_fast = math.max(0.1, wi.reload_duration_fast / scav_rel)
+			end
+
+			if type(wi.reload_duration_assisted) == "number" and wi.reload_duration_assisted > 0 then
+				wi.reload_duration_assisted = math.max(0.1, wi.reload_duration_assisted / scav_rel)
+			end
+		end
+
 		if type(rec.base_settings) == "table" then
 			local ns = shallow_copy(rec.base_settings)
 
@@ -323,6 +350,23 @@ do
 		end
 
 		ctx.state.weapon_info = wi
+
+		-- BeamweaponComponent 换弹直接读 ctx.state.reload_duration；仅在未处于换弹中时同步，避免干扰进度条
+		local in_reload = (ctx.state.is_reloading == true) or ((tonumber(ctx.state.reload_time) or -1) > 0)
+
+		if not in_reload then
+			if scav_rel then
+				local base_rd = (type(rec.base_state_rd) == "number" and rec.base_state_rd > 0 and rec.base_state_rd)
+					or (type(rec.base_wi.reload_duration) == "number" and rec.base_wi.reload_duration > 0 and rec.base_wi.reload_duration)
+					or nil
+
+				if base_rd then
+					ctx.state.reload_duration = math.max(0.1, base_rd / scav_rel)
+				end
+			elseif type(rec.base_state_rd) == "number" then
+				ctx.state.reload_duration = rec.base_state_rd
+			end
+		end
 
 		if sctx and type(sctx.state) == "table" then
 			local sst = sctx.state
@@ -1125,6 +1169,9 @@ do
 						elseif pk == "perk_scavenger" and type(BP.apply_scavenger_cd) == "function" then
 							BP.scav_active_units[unit] = true
 							BP.apply_scavenger_cd(unit, gs)
+							if type(BP.apply_scavenger_regen) == "function" then
+								BP.apply_scavenger_regen(unit, gs)
+							end
 						end
 					end)
 				end
@@ -1147,9 +1194,45 @@ do
 				local pre_dl_uses = nil
 				local is_fortress_throw = false
 				local is_driver_throw = false
+				local is_stratagems_sync = false
+				local sync_pk = nil
 				local inv = type(ctx) == "table" and ctx.state
 
-				if active() and command_name == "throw_stratagem" and not self.infinite_ammo
+				if active() and command_name == "stratagems" and type(data) == "table"
+						and type(inv) == "table" and unit and Unit.alive(unit) then
+					-- 复活继承 player.stratagems（或战备轮盘下发新战备）前清理旧槽位残留标记：
+					-- 若 src 自带 _hb_fc_patched/_hb_dl_patched（死亡前保留的真实剩余次数与CD），原版 pairs(src) 会完整拷回不重复加倍；
+					-- 若 src 是干净原版战备（无标记），清掉复用旧表残留标记让下方 apply_* 正确补倍。
+					if type(inv.stratagems) == "table" then
+						for i, src in ipairs(data) do
+							local dst = inv.stratagems[i]
+
+							if type(dst) == "table" and type(src) == "table" then
+								if not src._hb_fc_patched then
+									dst._hb_fc_patched = nil
+									dst._hb_fc_orig_li = nil
+									dst._hb_fc_orig_max = nil
+									dst._hb_fc_bonus = nil
+								end
+
+								if not src._hb_dl_patched then
+									dst._hb_dl_patched = nil
+									dst._hb_dl_orig_li = nil
+									dst._hb_dl_orig_max = nil
+									dst._hb_dl_bonus = nil
+								end
+							end
+						end
+					end
+
+					local gs_s = game_state()
+					local pk_s = get_perk(unit, gs_s)
+
+					if pk_s == "perk_fortress_core" or pk_s == "perk_driver_license" then
+						is_stratagems_sync = true
+						sync_pk = pk_s
+					end
+				elseif active() and command_name == "throw_stratagem" and not self.infinite_ammo
 						and type(inv) == "table" and type(inv.stratagems) == "table"
 						and unit and Unit.alive(unit) then
 					local gs = game_state()
@@ -1193,7 +1276,15 @@ do
 
 				local res = { orig_cm(self, unit, ctx, command_name, data, ...) }
 
-				if is_fortress_throw and type(BP.apply_fortress_unlimited_turrets) == "function" then
+				if is_stratagems_sync then
+					-- 原版 command_master("stratagems") 会把 loadout_info 重置回原版（清掉 2x num_uses 与驾驶证防连拍冷却），
+					-- 立即按当前天赋重建 loadout_info 并把真实剩余次数与冷却同步到 slave/HUD，且绝不重复叠加 uses_left。
+					if sync_pk == "perk_fortress_core" and type(BP.apply_fortress_unlimited_turrets) == "function" then
+						pcall(BP.apply_fortress_unlimited_turrets, unit, game_state(), self)
+					elseif sync_pk == "perk_driver_license" and type(BP.apply_driver_vehicle_2x) == "function" then
+						pcall(BP.apply_driver_vehicle_2x, unit, game_state(), self)
+					end
+				elseif is_fortress_throw and type(BP.apply_fortress_unlimited_turrets) == "function" then
 					pcall(BP.apply_fortress_unlimited_turrets, unit, game_state(), self)
 				elseif is_driver_throw then
 					if type(BP.apply_driver_vehicle_2x) == "function" then
@@ -2117,7 +2208,7 @@ do
 								-- 出生主/副武器满备弹；自己呼叫的支援武器已在 WeaponPickupComponent 落地时自动满备弹
 								local is_rm_spawn = (perk == "perk_reload_master") and (slot ~= "support_weapon")
 
-								apply_weapon_perk_mods(state, wu, perk, is_rm_spawn, slot == "support_weapon")
+								apply_weapon_perk_mods(state, wu, perk, is_rm_spawn, slot == "support_weapon", unit)
 							end
 						end
 					end
@@ -2313,20 +2404,24 @@ do
 			if type(BP.apply_scavenger_cd) == "function" then
 				BP.apply_scavenger_cd(unit, state)
 			end
+
+			if type(BP.apply_scavenger_regen) == "function" then
+				BP.apply_scavenger_regen(unit, state)
+			end
 		end
 
-		-- 装填大师：出生主/副武器直接满备弹；激光瞄准：立刻套用武器加成
+		-- 装填大师：出生主/副武器直接满备弹；激光瞄准/拾荒者：立刻套用武器加成
 		local inv = EntityAux.has_component(unit, "inventory") and EntityAux.state_master(unit, "inventory")
 
 		if type(inv) == "table" then
 			local rm = (perk_name == "perk_reload_master")
 
 			if inv.primary_weapon then
-				apply_weapon_perk_mods(state, inv.primary_weapon, perk_name, rm, false)
+				apply_weapon_perk_mods(state, inv.primary_weapon, perk_name, rm, false, unit)
 			end
 
 			if inv.sidearm_weapon then
-				apply_weapon_perk_mods(state, inv.sidearm_weapon, perk_name, rm, false)
+				apply_weapon_perk_mods(state, inv.sidearm_weapon, perk_name, rm, false, unit)
 			end
 		end
 	end
@@ -3418,6 +3513,55 @@ do
 				end
 				BP._myst_hc_depth = d - 1
 			end
+			BP._scav_hc_pre = function(self, unit, ctx, command_name, data)
+				if not unit or not Unit.alive(unit) then
+					return nil
+				end
+
+				local gs = game_state()
+
+				if command_name == "do_heal" then
+					if type(data) == "number" and data > 0 and get_perk(unit, gs) == "perk_scavenger"
+							and type(BP.get_scavenger_regen_mult) == "function" then
+						return "data", data * BP.get_scavenger_regen_mult(unit, gs)
+					end
+
+					return nil
+				end
+
+				if command_name == "set_health_decay" then
+					local hst = type(ctx) == "table" and type(ctx.state) == "table" and ctx.state or nil
+					local raw_decay = (type(data) == "number" and data)
+						or (hst and type(hst.health_info) == "table" and tonumber(hst.health_info.health_decay))
+						or (type(ctx) == "table" and type(ctx.settings) == "table" and type(ctx.settings.health_info) == "table" and tonumber(ctx.settings.health_info.health_decay))
+						or 0
+
+					if raw_decay < 0 and get_perk(unit, gs) == "perk_scavenger"
+							and type(BP.get_scavenger_regen_mult) == "function" then
+						local scaled = raw_decay * BP.get_scavenger_regen_mult(unit, gs)
+
+						if hst then
+							hst._hb_bp_scav_decay_orig = raw_decay
+							hst._hb_bp_scav_decay_applied = scaled
+						end
+
+						if type(BP.scav_regen_units) == "table" then
+							BP.scav_regen_units[unit] = true
+						end
+
+						return "data", scaled
+					elseif hst then
+						-- 倒地掉血（>=0）或非拾荒者：清理缓存，绝不放大失血
+						hst._hb_bp_scav_decay_orig = nil
+						hst._hb_bp_scav_decay_applied = nil
+					end
+				end
+
+				return nil
+			end
+			BP._scav_hc_active = function()
+				return active() and type(BP.scav_active_units) == "table" and next(BP.scav_active_units) ~= nil
+			end
 			local bus = rawget(_G, "HellBoxBus")
 			if type(bus) == "table" and type(bus.on_health_cmd) == "function" then
 				bus.on_health_cmd("better_perks_myst", {
@@ -3428,10 +3572,24 @@ do
 					post = BP._myst_hc_post,
 					need_finally = true,
 				}, hc)
+				bus.on_health_cmd("better_perks_scav_heal", {
+					order = 415,
+					cmds = { do_heal = true, set_health_decay = true },
+					active = BP._scav_hc_active,
+					pre = BP._scav_hc_pre,
+				}, hc)
 			else
 				local orig_cm = hc.command_master
 				hc.command_master = function(self, unit, ctx, command_name, data, a6)
-					if not active() or (command_name ~= "do_damage" and command_name ~= "request_do_damage") then
+					if not active() then
+						return orig_cm(self, unit, ctx, command_name, data, a6)
+					end
+					if command_name == "do_heal" or command_name == "set_health_decay" then
+						local act, nd = BP._scav_hc_pre(self, unit, ctx, command_name, data)
+						if act == "data" then data = nd end
+						return orig_cm(self, unit, ctx, command_name, data, a6)
+					end
+					if command_name ~= "do_damage" and command_name ~= "request_do_damage" then
 						return orig_cm(self, unit, ctx, command_name, data, a6)
 					end
 					local act, nd, tok = BP._myst_hc_pre(self, unit, ctx, command_name, data)
@@ -3981,7 +4139,11 @@ do
 		BP.fortress_inf_units = BP.fortress_inf_units or {} -- player_unit -> true（已为该潜兵套用阵地核心有限绿战备次数×2）
 		BP.driver_2x_units = BP.driver_2x_units or {} -- player_unit -> true（已为该潜兵套用机动车驾驶证载具次数×2）
 		BP.scav_cd_units = BP.scav_cd_units or {} -- player_unit -> true（已为该潜兵套用拾荒者战备冷却倍率）
+		BP.scav_regen_units = BP.scav_regen_units or {} -- player_unit -> true（已为该潜兵套用拾荒者回血速度倍率）
 		BP.scav_active_units = BP.scav_active_units or {} -- player_unit -> true（当前装备拾荒者的存活潜兵，供 HellBoxBus 血量总线 O(1) 判定）
+		BP.rm_holster_timers = BP.rm_holster_timers or {} -- weapon_unit -> elapsed_sec（装填大师脱手 5s 自动换弹计时）
+		BP._rm_holster_seen = BP._rm_holster_seen or {}
+		BP.RM_HOLSTER_RELOAD_SEC = 5.0
 		BP.turret_range_saved = BP.turret_range_saved or {} -- turret_unit -> { kind, base_check_r, base_wep_r, base_tesla_r, last_mult, inst_ti, inst_wi }
 		BP.turret_proj_owner_turret = BP.turret_proj_owner_turret or {} -- proj_unit -> turret_unit
 		BP.turret_child_to_parent = BP.turret_child_to_parent or {} -- child_weapon_unit -> turret_unit
@@ -4095,10 +4257,17 @@ do
 							set_slot_uses(inv_comp, entry, false, master_slots[idx].uses_left)
 							changed = true
 						end
-					elseif not is_master and type(master_slots) == "table" and type(master_slots[idx]) == "table"
-							and type(master_slots[idx].uses_left) == "number" and entry.uses_left ~= master_slots[idx].uses_left then
-						set_slot_uses(inv_comp, entry, false, master_slots[idx].uses_left)
-						changed = true
+					elseif not is_master and type(master_slots) == "table" and type(master_slots[idx]) == "table" then
+						if type(master_slots[idx].uses_left) == "number" and entry.uses_left ~= master_slots[idx].uses_left then
+							set_slot_uses(inv_comp, entry, false, master_slots[idx].uses_left)
+							changed = true
+						end
+
+						if type(master_slots[idx].cooldown_timer) == "number"
+								and math.abs((tonumber(entry.cooldown_timer) or 0) - master_slots[idx].cooldown_timer) > 0.5 then
+							entry.cooldown_timer = master_slots[idx].cooldown_timer
+							changed = true
+						end
 					end
 
 					local orig_ref = entry._hb_fc_orig_li or live_def
@@ -4208,6 +4377,18 @@ do
 				return false
 			end
 
+			-- 2026-12-16 闪退/吞次数修复：原版 StateGame 死亡时会令 player.stratagems 直接共享引用阵亡尸体的 inv.stratagems，
+			-- 尸体在地上未腐烂前仍满足 Unit.alive(unit)==true；绝不可对已阵亡潜兵扣减 bonus，否则复活继承时剩余次数被吞！
+			if EntityAux.has_component(unit, "health") then
+				local hst = EntityAux.state(unit, "health")
+
+				if type(hst) == "table" and hst.is_dead then
+					BP.fortress_inf_units[unit] = nil
+
+					return false
+				end
+			end
+
 			local st = state or game_state()
 
 			if not inv_comp and type(st) == "table" and type(st.entity_manager) == "table" and type(st.entity_manager.components) == "table" then
@@ -4299,10 +4480,17 @@ do
 							set_slot_uses(inv_comp, entry, false, master_slots[idx].uses_left)
 							changed = true
 						end
-					elseif not is_master and type(master_slots) == "table" and type(master_slots[idx]) == "table"
-							and type(master_slots[idx].uses_left) == "number" and entry.uses_left ~= master_slots[idx].uses_left then
-						set_slot_uses(inv_comp, entry, false, master_slots[idx].uses_left)
-						changed = true
+					elseif not is_master and type(master_slots) == "table" and type(master_slots[idx]) == "table" then
+						if type(master_slots[idx].uses_left) == "number" and entry.uses_left ~= master_slots[idx].uses_left then
+							set_slot_uses(inv_comp, entry, false, master_slots[idx].uses_left)
+							changed = true
+						end
+
+						if type(master_slots[idx].cooldown_timer) == "number"
+								and math.abs((tonumber(entry.cooldown_timer) or 0) - master_slots[idx].cooldown_timer) > 0.5 then
+							entry.cooldown_timer = master_slots[idx].cooldown_timer
+							changed = true
+						end
 					end
 
 					local orig_ref = entry._hb_dl_orig_li or live_def
@@ -4419,6 +4607,17 @@ do
 				BP.driver_2x_units[unit] = nil
 
 				return false
+			end
+
+			-- 2026-12-16 吞次数修复：同阵地核心，绝不可对已阵亡尸体扣减 bonus（其 inv.stratagems 被原版 player.stratagems 共享引用）
+			if EntityAux.has_component(unit, "health") then
+				local hst = EntityAux.state(unit, "health")
+
+				if type(hst) == "table" and hst.is_dead then
+					BP.driver_2x_units[unit] = nil
+
+					return false
+				end
 			end
 
 			local st = state or game_state()
@@ -5173,6 +5372,293 @@ do
 			return BP.get_scavenger_mult(owner_unit, state)
 		end
 
+		function BP.get_scavenger_regen_mult(owner_unit, state)
+			return BP.get_scavenger_mult(owner_unit, state)
+		end
+
+		function BP.get_scavenger_reload_mult(owner_unit, state)
+			return BP.get_scavenger_mult(owner_unit, state)
+		end
+
+		function BP.apply_scavenger_regen(unit, state)
+			if not active() or not unit or not Unit.alive(unit) or not EntityAux.has_component(unit, "health") then
+				return false
+			end
+
+			local has_master = (EntityAux.has_component_master and EntityAux.has_component_master(unit, "health"))
+				or (EntityAux.owned and EntityAux.owned(unit))
+
+			if not has_master then
+				return false
+			end
+
+			local hst = EntityAux.state_master(unit, "health")
+
+			if type(hst) ~= "table" then
+				return false
+			end
+
+			local cur = tonumber(hst.hitpoints_decay)
+
+			-- 若外部引擎改写了 hitpoints_decay（如倒地掉血变为正数，或起身恢复默认 -2），同步重采样基值
+			if cur ~= nil and hst._hb_bp_scav_decay_applied ~= nil
+					and math.abs(cur - hst._hb_bp_scav_decay_applied) > 1e-4 then
+				if cur < 0 then
+					hst._hb_bp_scav_decay_orig = cur
+				else
+					hst._hb_bp_scav_decay_orig = nil
+					hst._hb_bp_scav_decay_applied = nil
+
+					return false
+				end
+			end
+
+			if hst._hb_bp_scav_decay_orig == nil then
+				if cur ~= nil and cur < 0 then
+					hst._hb_bp_scav_decay_orig = cur
+				else
+					return false
+				end
+			end
+
+			if hst._hb_bp_scav_decay_orig >= 0 then
+				return false
+			end
+
+			local want = hst._hb_bp_scav_decay_orig * BP.get_scavenger_regen_mult(unit, state)
+
+			if cur == nil or math.abs(cur - want) > 1e-4 then
+				hst.hitpoints_decay = want
+				hst.dirty = true
+			end
+
+			hst._hb_bp_scav_decay_applied = want
+			BP.scav_regen_units[unit] = true
+
+			return true
+		end
+
+		function BP.restore_scavenger_regen(unit, state)
+			if not unit or not Unit.alive(unit) or not EntityAux.has_component(unit, "health") then
+				BP.scav_regen_units[unit] = nil
+
+				return false
+			end
+
+			local has_master = (EntityAux.has_component_master and EntityAux.has_component_master(unit, "health"))
+				or (EntityAux.owned and EntityAux.owned(unit))
+
+			if has_master then
+				local hst = EntityAux.state_master(unit, "health")
+
+				if type(hst) == "table" and hst._hb_bp_scav_decay_orig ~= nil then
+					local cur = tonumber(hst.hitpoints_decay)
+
+					if cur == nil or hst._hb_bp_scav_decay_applied == nil
+							or math.abs(cur - hst._hb_bp_scav_decay_applied) <= 1e-4 then
+						hst.hitpoints_decay = hst._hb_bp_scav_decay_orig
+						hst.dirty = true
+					end
+
+					hst._hb_bp_scav_decay_orig = nil
+					hst._hb_bp_scav_decay_applied = nil
+				end
+			end
+
+			BP.scav_regen_units[unit] = nil
+
+			return true
+		end
+
+		-- 装填大师被动：个人武器（主/副/支援）脱手满 5 秒后自动消耗备弹换满弹（类似 Apex 金弹匣）
+		-- 多发武器仅在当前弹匣 < 50% 时触发；单发武器弹空（0 < 0.5）触发；激光武器仅在过热时换散热片；
+		-- 期间切回手里立即重置计时；仅作用于潜兵个人武器，绝不影响载具/机甲武器。
+		function BP.update_rm_holster_autoreload(state, dt)
+			local timers = BP.rm_holster_timers
+			local seen = BP._rm_holster_seen
+
+			for k in pairs(seen) do
+				seen[k] = nil
+			end
+
+			if type(state) ~= "table" or type(state.players) ~= "table" then
+				for wu in pairs(timers) do
+					timers[wu] = nil
+				end
+
+				return
+			end
+
+			local threshold = tonumber(BP.RM_HOLSTER_RELOAD_SEC) or 5.0
+
+			for _, p in pairs(state.players) do
+				local unit = BP._owned_avatar(type(p) == "table" and p.player_go or nil)
+
+				if unit and Unit.alive(unit) and get_perk(unit, state) == "perk_reload_master"
+						and EntityAux.has_component(unit, "inventory") then
+					local hst = EntityAux.has_component(unit, "health") and EntityAux.state(unit, "health")
+
+					if not (type(hst) == "table" and hst.is_dead) then
+						local inv = (EntityAux.has_component_master and EntityAux.has_component_master(unit, "inventory") and EntityAux.state_master(unit, "inventory"))
+							or EntityAux.state_master(unit, "inventory")
+						local cst = EntityAux.has_component(unit, "character") and EntityAux.state_master(unit, "character")
+						local cur_wep = (type(inv) == "table" and inv.current_weapon)
+							or (type(cst) == "table" and cst.current_weapon)
+							or nil
+
+						if type(inv) == "table" and cur_wep ~= nil then
+							for i = 1, 3 do
+								local slot = WEAPON_PERK_SLOTS[i]
+								local wu = inv[slot]
+
+								if wu and wu ~= cur_wep and Unit.alive(wu) and EntityAux.owned(wu) then
+									local cname, ctx = get_weapon_comp(state, wu)
+									local st = ctx and ctx.state
+
+									if cname and cname ~= "arcweapon" and type(st) == "table" then
+										local is_reloading = (st.is_reloading == true) or ((tonumber(st.reload_time) or -1) > 0)
+
+										if not is_reloading then
+											local wi = st.weapon_info or (ctx.settings and ctx.settings.weapon_info)
+											local attrs = (type(st.attributes) == "table" and st.attributes)
+												or (type(wi) == "table" and type(wi.attributes) == "table" and wi.attributes)
+												or nil
+
+											if cname == "beamweapon" then
+												local need_ice = (st.overheated == true) or (st.reloadable == true) or ((tonumber(st.heat) or 0) >= 1.0)
+												local cur_mags = tonumber(st.num_mags) or 0
+												local inf = (st.infinite_mags == true)
+
+												if need_ice and (inf or cur_mags >= 1) then
+													local elapsed = (timers[wu] or 0) + dt
+
+													if elapsed >= threshold then
+														local next_mags = inf and cur_mags or math.max(0, cur_mags - 1)
+
+														pcall(EntityAux.queue_command_master, wu, "beamweapon", "set_ammo", {
+															num_mags = next_mags,
+															num_rounds = 0,
+														})
+														st.overheated = false
+														st.reloadable = false
+														st.dirty = true
+
+														if EntityAux.queue_command_slave then
+															pcall(EntityAux.queue_command_slave, wu, "beamweapon", "reload_done")
+														end
+
+														timers[wu] = nil
+													else
+														timers[wu] = elapsed
+														seen[wu] = true
+													end
+												end
+											elseif st.reloadable ~= false then
+												local cap = tonumber(st.magazine_capacity)
+													or (type(wi) == "table" and tonumber(wi.magazine_capacity))
+													or 0
+												local rounds = tonumber(st.rounds)
+
+												if cap > 0 and rounds ~= nil and rounds < cap * 0.5 then
+													local assisted = (st.assisted_reload == true)
+														or (type(attrs) == "table" and attrs.assisted_reload == true)
+													local single_round = (type(attrs) == "table" and attrs.add_single_rounds == true)
+													local inf = (st.infinite_mags == true)
+													local cur_mags = tonumber(st.num_mags) or 0
+													local can_reload = false
+													local bp_unit = nil
+
+													if assisted then
+														local inv_bp = inv.backpack or inv.backpack_unit
+														local cand = st.backpack_for_reload
+
+														if not (cand and Unit.alive(cand) and cand == inv_bp) then
+															cand = inv_bp
+														end
+
+														if cand and Unit.alive(cand) and EntityAux.has_component(cand, "ammo_backpack") then
+															local req = type(attrs) == "table" and attrs.self_reload_required_item
+															local cpath = unit_path_of(cand)
+															local matches = (cand == st.backpack_for_reload)
+																or (type(req) == "string" and ((Unit.is_a and Unit.is_a(cand, req)) or cpath == req))
+																or (cpath:find("rpg_backpack") ~= nil)
+																or (cpath:find("missile_launcher_backpack") ~= nil)
+
+															if matches then
+																local bp_st = (EntityAux.has_component_master and EntityAux.has_component_master(cand, "ammo_backpack") and EntityAux.state_master(cand, "ammo_backpack"))
+																	or EntityAux.state_master(cand, "ammo_backpack")
+																	or EntityAux.state(cand, "ammo_backpack")
+
+																if type(bp_st) == "table" and (tonumber(bp_st.num_uses) or 0) >= 1 then
+																	can_reload = true
+																	bp_unit = cand
+																end
+															end
+														end
+													elseif inf or cur_mags >= 1 then
+														can_reload = true
+													end
+
+													if can_reload then
+														local elapsed = (timers[wu] or 0) + dt
+
+														if elapsed >= threshold then
+															if assisted and bp_unit then
+																pcall(EntityAux.queue_command_master, bp_unit, "ammo_backpack", "backpack_used", 1)
+																pcall(EntityAux.queue_command_master, wu, cname, "set_ammo", {
+																	num_rounds = cap,
+																	infinite_mags = st.infinite_mags,
+																})
+															elseif single_round then
+																local need = math.max(0, cap - rounds)
+																local take = inf and need or math.min(need, cur_mags)
+																local next_mags = inf and cur_mags or math.max(0, cur_mags - take)
+
+																pcall(EntityAux.queue_command_master, wu, cname, "set_ammo", {
+																	num_mags = next_mags,
+																	num_rounds = math.min(cap, rounds + take),
+																	infinite_mags = st.infinite_mags,
+																})
+															else
+																local next_mags = inf and cur_mags or math.max(0, cur_mags - 1)
+
+																pcall(EntityAux.queue_command_master, wu, cname, "set_ammo", {
+																	num_mags = next_mags,
+																	num_rounds = cap,
+																	infinite_mags = st.infinite_mags,
+																})
+															end
+
+															st.dirty = true
+
+															if EntityAux.queue_command_slave then
+																pcall(EntityAux.queue_command_slave, wu, cname, "reload_done")
+															end
+
+															timers[wu] = nil
+														else
+															timers[wu] = elapsed
+															seen[wu] = true
+														end
+													end
+												end
+											end
+										end
+									end
+								end
+							end
+						end
+					end
+				end
+			end
+
+			for wu in pairs(timers) do
+				if not seen[wu] then
+					timers[wu] = nil
+				end
+			end
+		end
+
 		function BP.get_scavenger_defense_mult(owner_unit, state)
 			local m = BP.get_scavenger_mult(owner_unit, state)
 
@@ -5315,8 +5801,27 @@ do
 							end
 						end
 
-						-- 拾取样本后立即同步最新战备冷却倍率（无需等下一次 0.1s 周期）
+						-- 拾取样本后立即同步最新战备冷却、回血速度、最大血量与换弹速度（无需等下一次周期）
 						pcall(BP.apply_scavenger_cd, unit, st)
+						pcall(BP.apply_scavenger_regen, unit, st)
+
+						local bus = rawget(_G, "HellBoxBus")
+
+						if type(bus) == "table" then
+							bus._hp_scan_acc = 1.0
+
+							if type(bus.apply_unit_hp) == "function" and type(bus.hp_mult) == "function" then
+								pcall(bus.apply_unit_hp, st, unit, bus.hp_mult(st, unit))
+							end
+						end
+
+						for _, wslot in ipairs({ "primary_weapon", "sidearm_weapon", "support_weapon" }) do
+							local wu = inv[wslot]
+
+							if wu and Unit.alive(wu) then
+								pcall(apply_weapon_perk_mods, st, wu, "perk_scavenger", false, wslot == "support_weapon", unit)
+							end
+						end
 					end
 				end
 			end
@@ -6252,8 +6757,18 @@ do
 				end
 			end
 
+			if next(BP.scav_regen_units) then
+				for u in pairs(BP.scav_regen_units) do
+					pcall(BP.restore_scavenger_regen, u, state)
+				end
+			end
+
 			for u in pairs(BP.scav_active_units) do
 				BP.scav_active_units[u] = nil
+			end
+
+			for wu in pairs(BP.rm_holster_timers) do
+				BP.rm_holster_timers[wu] = nil
 			end
 
 			for u in pairs(BP.fortress_player) do
@@ -6553,6 +7068,7 @@ do
 
 					if player_owned[unit] then
 						pcall(BP.apply_scavenger_cd, unit, state)
+						pcall(BP.apply_scavenger_regen, unit, state)
 
 						if EntityAux.has_component(unit, "mover") then
 							local mst = EntityAux.state_master(unit, "mover")
@@ -6603,6 +7119,12 @@ do
 				end
 			end
 
+			for u in pairs(BP.scav_regen_units) do
+				if not seen_scav[u] then
+					pcall(BP.restore_scavenger_regen, u, state)
+				end
+			end
+
 			for u in pairs(BP.scav_active_units) do
 				if not seen_scav[u] then
 					BP.scav_active_units[u] = nil
@@ -6640,7 +7162,10 @@ do
 		clear_table(BP.fortress_inf_units)
 		clear_table(BP.driver_2x_units)
 		clear_table(BP.scav_cd_units)
+		clear_table(BP.scav_regen_units)
 		clear_table(BP.scav_active_units)
+		clear_table(BP.rm_holster_timers)
+		clear_table(BP._rm_holster_seen)
 		clear_table(BP.turret_range_saved)
 		clear_table(BP.turret_proj_owner_turret)
 		clear_table(BP.turret_child_to_parent)
@@ -6718,6 +7243,12 @@ do
 
 					if rec.base_wi ~= nil then
 						ctx.state.weapon_info = rec.base_wi
+					end
+
+					local in_reload = (ctx.state.is_reloading == true) or ((tonumber(ctx.state.reload_time) or -1) > 0)
+
+					if not in_reload and type(rec.base_state_rd) == "number" then
+						ctx.state.reload_duration = rec.base_state_rd
 					end
 
 					local sctx = slave_ctx(state, cname, wunit)
@@ -6815,6 +7346,9 @@ do
 		BP._was_active = true
 		update_laser_priority_targets(st, d)
 		update_vehicles_and_reloads(st, d)
+		if type(BP.update_rm_holster_autoreload) == "function" then
+			BP.update_rm_holster_autoreload(st, d)
+		end
 		update_mysterious(st, d)
 		BP.sync_mysterious_targeting(st, true)
 		BP._fortress_acc = (BP._fortress_acc or 0.1) + d

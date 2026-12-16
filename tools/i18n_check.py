@@ -23,7 +23,9 @@ PUBLIC_FILES = [
     "hellbox/pages/cursor.py",
     "hellbox/pages/custom_modifiers.py",
     "hellbox/pages/data_blocks.py",
+    "hellbox/pages/data_page.py",
     "hellbox/pages/display.py",
+    "hellbox/pages/feature_cards_widget.py",
     "hellbox/pages/hard.py",
     "hellbox/pages/hop_rows.py",
     "hellbox/pages/map_picker.py",
@@ -50,10 +52,8 @@ PUBLIC_FILES = [
 
 DEV_FILES = [
     "hellbox/pages/bindings_editor.py",
-    "hellbox/pages/data_page.py",
     "hellbox/pages/edit_util.py",
     "hellbox/pages/enemy_editor.py",
-    "hellbox/pages/feature_cards_widget.py",
     "hellbox/pages/logs.py",
     "hellbox/pages/mechanics_editor.py",
     "hellbox/pages/player_editor.py",

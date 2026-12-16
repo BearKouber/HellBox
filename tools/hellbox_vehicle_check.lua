@@ -1031,6 +1031,50 @@ INTERACT_ORIG_KILL_COUNT = 0
 CharacterStateInteract.update(p3, { state = cs3, _comp = comp_stub }, 0.05, comp_stub)
 check(INTERACT_ORIG_KILL_COUNT == 0 and cs3.current_state == CharacterStateIdle and hs3.invincible == true, "T2: CharacterStateInteract enter-frame death also ejects safely")
 
+-- 真无敌（PlayerParamsMod.god == "true"）且未开 k14_eject_on：载具爆毁自动满血安全弹射且不残留 hs.invincible=true
+do
+	local saved_ppm = rawget(_G, "PlayerParamsMod")
+	local saved_eject_on = PARAMS.k14_eject_on
+	PARAMS.k14_eject_on = false
+	PlayerParamsMod = { god = "true" }
+
+	local pg1, csg1, hsg1 = mk_player("pg1", 10, 20, 150, 150, true)
+	csg1.current_state = CharacterStateSeated
+	csg1.current_seat_unit = v1
+	csg1.current_seat_index = 1
+	csg1.current_seat_unit_health_state = vhs1
+	clear_logs()
+	SEATED_ORIG_KILL_COUNT = 0
+	CharacterStateSeated.update(pg1, { state = csg1, _comp = comp_stub }, 0.05, comp_stub)
+	local god_hp_drop, god_inv_cmd = false, false
+	for _, c in ipairs(CMD_LOG) do
+		if c.u == pg1 and c.comp == "health" and c.cmd == "set_hitpoints" and type(c.data) == "number" and c.data < 150 then
+			god_hp_drop = true
+		end
+		if c.u == pg1 and c.comp == "health" and c.cmd == "set_invincible" then
+			god_inv_cmd = true
+		end
+	end
+	check(SEATED_ORIG_KILL_COUNT == 0, "T2(god): seated vehicle death skips vanilla set_hitpoints(-100)")
+	check(csg1.current_state == CharacterStateIdle and csg1.current_seat_unit == nil, "T2(god): seated player safely ejected to Idle")
+	check(not god_hp_drop, "T2(god): does not drop HP to 30% on god-mode eject")
+	check(hsg1.invincible ~= true and not god_inv_cmd and C._k14_eject_inv[pg1] == nil,
+		"T2(god): does not leave dangling hs.invincible=true when k14_eject_on=false")
+
+	local pg2, csg2, hsg2 = mk_player("pg2", 10, 20, 150, 150, true)
+	csg2.current_state = CharacterStateInteract
+	csg2.current_seat_unit = v1
+	csg2.current_seat_index = 2
+	clear_logs()
+	INTERACT_ORIG_KILL_COUNT = 0
+	CharacterStateInteract.update(pg2, { state = csg2, _comp = comp_stub }, 0.05, comp_stub)
+	check(INTERACT_ORIG_KILL_COUNT == 0 and csg2.current_state == CharacterStateIdle and hsg2.invincible ~= true,
+		"T2(god): interact-frame vehicle death safely ejects without dangling invincible")
+
+	PARAMS.k14_eject_on = saved_eject_on
+	PlayerParamsMod = saved_ppm
+end
+
 -- 远程非主端潜兵不误处理
 local p_rem, cs_rem = mk_player("p_rem", 10, 20, 100, 100, false)
 cs_rem.current_seat_unit = v1

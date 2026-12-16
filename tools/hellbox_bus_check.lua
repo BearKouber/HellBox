@@ -115,7 +115,30 @@ local function make_health_cls()
 			if data._nested_fn then data._nested_fn() end
 			local d, z, l = HealthComponent.calculate_damage(unit, data.power, data.armorignore, data.armorpiercing, data.angle_incidence or 0, data.angle_hit or 0, data.delta_time, data.ignore_armor)
 			data._last_calc = { d = d, z = z, l = l }
+			if type(ctx) == "table" and type(ctx.state) == "table" and type(ctx.state.hitpoints_real) == "number" then
+				data._seen_invincible = ctx.state.invincible
+				if not ctx.state.invincible then
+					ctx.state.hitpoints_real = ctx.state.hitpoints_real - d
+				end
+			end
 			return d, z, l
+		elseif cmd == "request_do_damage" then
+			-- 模拟原版 rpc_on_damage_request -> request_do_damage -> on_damage_taken_master
+			local d = type(data) == "table" and tonumber(data.damage_hitpoints) or 0
+			if type(ctx) == "table" and type(ctx.state) == "table" and type(ctx.state.hitpoints_real) == "number" then
+				if type(data) == "table" then data._seen_invincible = ctx.state.invincible end
+				if not ctx.state.invincible then
+					ctx.state.hitpoints_real = ctx.state.hitpoints_real - d
+				end
+			end
+			return d
+		elseif cmd == "set_hitpoints" then
+			-- 模拟原版 set_hitpoints（不检查 invincible，直接改 hitpoints_real）
+			local nhp = type(data) == "table" and data.new_hitpoints or data
+			if type(ctx) == "table" and type(ctx.state) == "table" and type(nhp) == "number" then
+				ctx.state.hitpoints_real = nhp
+			end
+			return nhp
 		end
 		return "other_cmd"
 	end
@@ -740,6 +763,73 @@ do
 
 	HellBoxControls = saved_ctl
 	cur_state = saved_state
+end
+
+-- ============================================================================
+-- 测试 10：PlayerParamsMod 无敌模式（远端友伤 request_do_damage + 载具爆毁 set_hitpoints(-100) 兜底）
+-- ============================================================================
+do
+	local qcm_log = {}
+	local saved_ea_qcm = EntityAux.queue_command_master
+	local saved_state_t10 = cur_state
+	cur_state = { players = {} }
+	EntityAux.queue_command_master = function(u, comp, cmd, val)
+		qcm_log[#qcm_log + 1] = { u = u, comp = comp, cmd = cmd, val = val }
+	end
+	assert(loadfile("mod/src/player_params.lua"))()
+	check(type(PlayerParamsMod) == "table" and type(PlayerParamsMod.apply) == "function", "player_params.lua loaded")
+
+	-- 真无敌：拦截本机 do_damage、远端友伤 request_do_damage 与致命 set_hitpoints(-100)
+	PlayerParamsMod.apply("god=true;common=")
+	local hs_own = { hitpoints = 100, hitpoints_real = 100, max_hitpoints = 100, constitution = -100, invincible = false }
+	local ent_own = { state = hs_own }
+	p1._states.health = hs_own
+
+	-- 1) 远端队友发来 1800 伤 request_do_damage（联机友伤通道）
+	local req_data = { owner_unit = e1, damage_hitpoints = 1800 }
+	HealthComponent:command_master(p1, ent_own, "request_do_damage", req_data)
+	check(req_data._seen_invincible == true, "god=true sets invincible=true during request_do_damage")
+	check(hs_own.invincible == false, "god=true restores invincible=false after request_do_damage")
+	check(hs_own.hitpoints_real == 100, "god=true blocks remote friendly-fire request_do_damage (hp stays 100, got " .. tostring(hs_own.hitpoints_real) .. ")")
+
+	-- 2) 普通 do_damage 同样不掉血且还原原有 invincible=true（不破坏撤离无敌）
+	hs_own.invincible = true
+	local dd_data = { power = 500, owner_unit = e1 }
+	HealthComponent:command_master(p1, ent_own, "do_damage", dd_data)
+	check(dd_data._seen_invincible == true and hs_own.invincible == true and hs_own.hitpoints_real == 100,
+		"god=true preserves pre-existing invincible=true on do_damage")
+	hs_own.invincible = false
+
+	-- 3) 载具爆毁/非伤害直杀 set_hitpoints(-100) 与表形式 { new_hitpoints = -101 } 均被拦截
+	HealthComponent:command_master(p1, ent_own, "set_hitpoints", -100)
+	check(hs_own.hitpoints_real == 100, "god=true aborts lethal set_hitpoints(-100)")
+	HealthComponent:command_master(p1, ent_own, "set_hitpoints", { new_hitpoints = -101 })
+	check(hs_own.hitpoints_real == 100, "god=true aborts lethal table set_hitpoints(-101)")
+
+	-- 4) 正数 set_hitpoints（改上限/补血）正常放行
+	HealthComponent:command_master(p1, ent_own, "set_hitpoints", 150)
+	check(hs_own.hitpoints_real == 150, "god=true allows positive set_hitpoints(150)")
+	hs_own.hitpoints_real = 100
+
+	-- 5) 远端非本机潜兵不受影响
+	local p_rem = { _comps = { character = true }, _owned = false, _states = {}, _mstates = {} }
+	local hs_rem = { hitpoints = 100, hitpoints_real = 100, max_hitpoints = 100, constitution = -100, invincible = false }
+	p_rem._states.health = hs_rem
+	HealthComponent:command_master(p_rem, { state = hs_rem }, "request_do_damage", { owner_unit = p1, damage_hitpoints = 40 })
+	check(hs_rem.hitpoints_real == 60, "god=true does not protect remote non-owned player")
+
+	-- 6) 加血无敌：远端非致命 request_do_damage 后立即排 set_hitpoints(max_hitpoints)
+	PlayerParamsMod.apply("god=heal;common=")
+	qcm_log = {}
+	hs_own.hitpoints_real = 100
+	HealthComponent:command_master(p1, ent_own, "request_do_damage", { owner_unit = e1, damage_hitpoints = 40 })
+	check(hs_own.hitpoints_real == 60, "god=heal lets damage apply then heals via queue_command_master")
+	check(#qcm_log == 1 and qcm_log[1].cmd == "set_hitpoints" and qcm_log[1].val == 100,
+		"god=heal queues set_hitpoints(max_hitpoints) after request_do_damage")
+
+	PlayerParamsMod.apply("reset")
+	EntityAux.queue_command_master = saved_ea_qcm
+	cur_state = saved_state_t10
 end
 
 print(string.format("HELLBOX_BUS_CHECK: PASS=%d FAIL=%d", pass, fail))

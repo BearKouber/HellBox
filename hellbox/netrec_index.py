@@ -794,12 +794,15 @@ def prune_old_recordings(
     protect_recent_sec: float = PROTECT_RECENT_SEC,
     now: float | None = None,
 ) -> list[Path]:
-    """最多保留最近 keep 个 .nrec（按修改时间），删除最旧的；修改时间在 protect_recent_sec 秒内的不删。"""
+    """最多保留最近 keep 个 .nrec（按修改时间），删除最旧的；keep < 0 表示无上限不清理；修改时间在 protect_recent_sec 秒内的不删。"""
+    keep = int(keep)
+    if keep < 0:
+        return []
     folder = Path(netrec_dir) if netrec_dir is not None else default_netrec_dir()
     if not folder.is_dir():
         return []
 
-    keep = max(0, int(keep))
+    keep = max(0, keep)
     cur_now = time.time() if now is None else float(now)
     items: list[tuple[float, str, Path]] = []
     try:

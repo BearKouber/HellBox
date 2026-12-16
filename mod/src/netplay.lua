@@ -4837,7 +4837,8 @@ do
 		end
 		local orig = Unit.create_actor
 		R.orig_create_actor = orig
-		Unit.create_actor = function(unit, a1, a2, a3)
+		-- 2026-12-16：使用变参 ... 透传实参个数，禁止固定多形参向 Stingray C++ API 补出尾随 nil
+		Unit.create_actor = function(unit, ...)
 			if R.active and unit and Unit.alive(unit) then
 				local ok, off = pcall(Unit.get_data, unit, PHYS_OFF_KEY)
 				if ok and off then
@@ -4845,7 +4846,7 @@ do
 					return nil
 				end
 			end
-			return orig(unit, a1, a2, a3)
+			return orig(unit, ...)
 		end
 	end
 
@@ -8400,12 +8401,21 @@ do
 								pcall(Unit.flow_event, unit, "fire_stop")
 							end
 							if w and World and World.destroy_particles then
+								local has_playing = raw_type(World.are_particles_playing) == "function"
 								if st.shoot_particle then
-									pcall(World.destroy_particles, w, st.shoot_particle)
+									local ok_p, playing = true, true
+									if has_playing then ok_p, playing = pcall(World.are_particles_playing, w, st.shoot_particle) end
+									if not ok_p or playing then
+										pcall(World.destroy_particles, w, st.shoot_particle)
+									end
 									st.shoot_particle = nil
 								end
 								if st.flame_particle then
-									pcall(World.destroy_particles, w, st.flame_particle)
+									local ok_p, playing = true, true
+									if has_playing then ok_p, playing = pcall(World.are_particles_playing, w, st.flame_particle) end
+									if not ok_p or playing then
+										pcall(World.destroy_particles, w, st.flame_particle)
+									end
 									st.flame_particle = nil
 								end
 							end
@@ -8514,7 +8524,7 @@ do
 									if hit and actor and cur and cur.artillery_unit_path then
 										local ok_u, su = pcall(World.spawn_unit, gw, cur.artillery_unit_path, hit_pos)
 										if ok_u and su then
-											if cur.owner_unit and Unit and Unit.set_flow_variable then
+											if cur.owner_unit and Unit and Unit.alive and Unit.alive(cur.owner_unit) and Unit.set_flow_variable then
 												pcall(Unit.set_flow_variable, su, "owner_unit", cur.owner_unit)
 											end
 											local list = R.replay_artillery_units
@@ -8531,6 +8541,51 @@ do
 							end
 						end
 						return r1, r2
+					end
+				end)
+			end
+
+			-- 17. SpawnAreaEffectComponent.update_slaves：原版在 field_active true->false 调用 PhysicsWorld.destroy 后
+			--     未将 st.physics_actor 置 nil，留下悬空 C++ PxRigidActor*；回放期间立刻清 nil，杜绝后续 Seek 二次释放触发 PhysX 硬闪退
+			--     【反汇编】lua/components/spawn_area_effect_component Proto #5 PC 101-110
+			local sae_cls = rawget(_G, "SpawnAreaEffectComponent")
+			if raw_type(sae_cls) == "table" then
+				dyn_wrap(sae_cls, "update_slaves", function(orig)
+					return function(self, entities, dt)
+						local r1, r2 = orig(self, entities, dt)
+						if R.active and raw_type(entities) == "table" then
+							for _, ext in pairs(entities) do
+								local st = raw_type(ext) == "table" and ext.state
+								if raw_type(st) == "table" and st.physics_actor ~= nil and not st.field_was_active then
+									st.physics_actor = nil
+								end
+							end
+						end
+						return r1, r2
+					end
+				end)
+			end
+
+			-- 18. World.destroy_particles：回放期按需护盾（平时零开销，退出成对还原）：
+			--     a) 拦截 pid == nil（原版 perk_settings 死亡/上车/停瞄直接 destroy_particles 不判 nil）
+			--     b) 若引擎提供 World.are_particles_playing，跳过已失效/已销毁的粒子 ID，防止二次销毁闪退
+			local w_tbl = rawget(_G, "World")
+			if raw_type(w_tbl) == "table" then
+				dyn_wrap(w_tbl, "destroy_particles", function(orig)
+					return function(world, pid)
+						if R.active then
+							if pid == nil or world == nil then
+								return
+							end
+							local playing_fn = rawget(w_tbl, "are_particles_playing")
+							if raw_type(playing_fn) == "function" then
+								local ok_p, playing = pcall(playing_fn, world, pid)
+								if ok_p and not playing then
+									return
+								end
+							end
+						end
+						return orig(world, pid)
 					end
 				end)
 			end
@@ -9127,7 +9182,7 @@ do
 										if o and o.fields.hitpoints == CFG.SEEK_ALIVE_HP_SENTINEL then
 											R.vsession:replay_update(k.go_id, { { "hitpoints", k.hp } })
 											local u = es and es:unit(k.go_id)
-											if u and #R.dead_watch.units < 4 then
+											if u and Unit.alive(u) and #R.dead_watch.units < 4 then
 												R.dead_watch.units[#R.dead_watch.units + 1] = { unit = u, gid = k.go_id, z0 = Unit.world_position(u, 0).z }
 											end
 										end
@@ -9497,6 +9552,12 @@ do
 		if raw_type(R.seek_clean) ~= "table" then
 			local function safe_destroy_particle(world, pid)
 				if pid and world and World and World.destroy_particles then
+					if raw_type(World.are_particles_playing) == "function" then
+						local ok_p, playing = pcall(World.are_particles_playing, world, pid)
+						if ok_p and not playing then
+							return
+						end
+					end
 					pcall(World.destroy_particles, world, pid)
 				end
 			end
@@ -9592,19 +9653,24 @@ do
 						end
 					end
 
-					-- 4) 静电力场/火焰/毒雾区域（无 remove_slave：清理 physics_actor 物理球 + 停场音效）
+					-- 4) 静电力场/火焰/毒雾/岩浆区域（无 remove_slave：清理 physics_actor 物理球 + 停场音效）
+					--    2026-12-16 闪退修复：原版 SpawnAreaEffectComponent.update_slaves 在区域结束时调
+					--    PhysicsWorld.destroy 后未清 st.physics_actor，留下悬空 C++ PxRigidActor*；
+					--    仅当 st.field_was_active 为真时才允许销毁，否则仅清 nil，杜绝 PhysX Double-Free 硬闪退！
 					local sae = get_slaves(em, "spawn_area_effect")
 					if sae then
 						for u, ext in pairs(sae) do
 							local st = raw_type(ext) == "table" and ext.state
 							if raw_type(st) == "table" then
-								if st.physics_actor and st.physics_world and PhysicsWorld and PhysicsWorld.destroy then
-									pcall(PhysicsWorld.destroy, st.physics_world, st.physics_actor)
-									st.physics_actor = nil
-								end
 								if st.field_was_active then
+									if st.physics_actor and st.physics_world and PhysicsWorld and PhysicsWorld.destroy then
+										pcall(PhysicsWorld.destroy, st.physics_world, st.physics_actor)
+									end
+									st.physics_actor = nil
 									safe_flow(u, "on_field_stop")
 									st.field_was_active = false
+								elseif st.physics_actor ~= nil then
+									st.physics_actor = nil
 								end
 							end
 						end
@@ -9882,7 +9948,9 @@ do
 									pc.laser_hit_point.z = nil
 								end
 								if pc.laser_sight_particle then
-									safe_destroy_particle(world, pc.laser_sight_particle)
+									if pc.is_enabled then
+										safe_destroy_particle(world, pc.laser_sight_particle)
+									end
 									pc.laser_sight_particle = nil
 								end
 								-- wielder_is_dead / wielder_is_seated 留到 finish 按角色目标态同步，防 perk_settings.lua:84,92 传 nil 给 World.destroy_particles 崩溃
@@ -9903,7 +9971,9 @@ do
 									lc.laser_hit_point.z = nil
 								end
 								if lc.laser_sight_particle then
-									safe_destroy_particle(world, lc.laser_sight_particle)
+									if lc.is_enabled then
+										safe_destroy_particle(world, lc.laser_sight_particle)
+									end
 									lc.laser_sight_particle = nil
 								end
 								lc.was_aiming = false

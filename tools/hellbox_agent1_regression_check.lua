@@ -529,6 +529,140 @@ do
 	check(#drawn_boss_texts == 1 and #drawn_boss_bars == 1, "T4.2c boss HUD drew 1 name & 1 bar")
 	check(approx(drawn_boss_texts[1].x, 580.0, 0.1) and approx(drawn_boss_bars[1].x, 640.0, 0.1),
 		"T4.2d boss name centered at 640 - (180*0.5)/1.5 = 580 (NOT 530), got x=" .. tostring(drawn_boss_texts[1] and drawn_boss_texts[1].x))
+
+	-- 3) Tab 右上角任务列表下方 Boss 入侵计数行（对齐原版杀怪 180 样式、满计数刷 Boss 后立刻刷新归零、多行任务自动顺延、客机同步与开关隐藏）
+	env._G = env
+	env.Boot = {
+		language = "chs",
+		state_machine = {
+			current_state_name = "game",
+			state = fake_boss_st,
+		},
+	}
+	env.Tweener = { smootherstep_x3 = function(x) return x end }
+	env.Vector2Aux = { unbox = function(v) return v end }
+	env.Vector3Aux.unbox = function(v) return v end
+	env.FontSettings = { fonts = { body = { font_size = 20 } } }
+	env.LocalizationManager = {
+		string = function(_, k)
+			if k == "obj_long" then return "LONGLONGLONGLONGLONGLONG" end
+			return "SHORT"
+		end,
+	}
+	env.HudSettings = {
+		settings = {
+			objective_list = {
+				margin = { x = -92, y = -70, z = 0 },
+				spacing = 32,
+				checkbox_icon = { position = { x = -270, y = -2, z = 1 }, size = { x = 16, y = 16 } },
+				objective_icon = { position = { x = -310, y = -10, z = 1 }, size = { x = 32, y = 32 } },
+				objective_name_text = { position = { x = -250, y = 0, z = 1 } },
+				objectives_completed_text = { position = { x = 0, y = 0, z = 1 } },
+			},
+		},
+	}
+	local mm_calls = 0
+	local fake_mm_cls = {
+		draw_objective_list = function(self, gui, dt)
+			mm_calls = mm_calls + 1
+		end,
+	}
+	HP.wrap_boss_objective_list(fake_mm_cls)
+
+	-- 模拟房主：2 条任务（第 1 条单行，第 2 条换行高度 40 => extra_h = 20 => 总 y_off = -(32 + 52) = -84）
+	local fake_mm = {
+		display_objectives = true,
+		display_objectives_timer = 2.0,
+		objectives_list_hidden_amount = 0,
+		objectives_done_info = {},
+		extraction_done = false,
+		mission_seed = 77,
+		objectives = {
+			{ name = "obj_short", params = { 1, 3 } },
+			{ name = "obj_long", params = { 0, 1 } },
+		},
+	}
+	local obj_texts, obj_imgs = {}, {}
+	local obj_gui = {
+		design_resolution = { width = 1280, height = 720 },
+		ui_scale_user = 1.0,
+		move = function() end,
+		set_ignore_position_scale = function() end,
+		set_ignore_size_scale = function() end,
+		set_current_font = function() end,
+		get_text_extents = function(_, s)
+			if s == "LONGLONGLONGLONGLONGLONG" then return 300, 20 end
+			return #tostring(s) * 8, 20
+		end,
+		get_text_box_height = function(_, s, w)
+			return (s == "LONGLONGLONGLONGLONGLONG") and 40 or 20
+		end,
+		text = function(_, txt, pos, col)
+			obj_texts[#obj_texts + 1] = { txt = txt, x = pos.x, y = pos.y, col = col }
+		end,
+		image = function(_, mat, pos, sz, col)
+			obj_imgs[#obj_imgs + 1] = { mat = mat, x = pos.x, y = pos.y, sz = sz, col = col }
+		end,
+	}
+
+	-- 房主激活态：kills = 137 / 200
+	HP.boss.active_host = true
+	HP.boss.kills = 137
+	HP.boss.next_kill = 200
+	HP.boss.kill_step = 200
+	HP.boss.pending = 0
+	HP.boss.spawned = 0
+	HP.boss.on_demand_only = false
+	check(HP.boss_hud_encode() == "k:137:200:0", "T4.3a boss_hud_encode returns k:137:200:0, got " .. tostring(HP.boss_hud_encode()))
+	fake_mm_cls.draw_objective_list(fake_mm, obj_gui, 0.016)
+	check(mm_calls == 1 and #obj_texts == 2 and #obj_imgs == 2, "T4.3b draw_objective_list draws title, right count, checkbox & boss icon")
+	check(obj_texts[1].txt == "Boss入侵" and approx(obj_texts[1].x, -250) and approx(obj_texts[1].y, -84),
+		"T4.3c title aligned below 2 objectives (incl. wrapped row) at (-250, -84), got (" .. tostring(obj_texts[1] and obj_texts[1].x) .. "," .. tostring(obj_texts[1] and obj_texts[1].y) .. ")")
+	local expect_w = #"137/200" * 8
+	check(obj_texts[2].txt == "137/200" and approx(obj_texts[2].x, -expect_w) and approx(obj_texts[2].y, -84),
+		"T4.3d right-aligned count 137/200 at (-w, -84), got " .. tostring(obj_texts[2] and obj_texts[2].txt) .. " x=" .. tostring(obj_texts[2] and obj_texts[2].x))
+	check(obj_imgs[1].mat == "checkbox_01" and approx(obj_imgs[1].y, -86)
+		and obj_imgs[2].mat == "icon_map_objective_boss_01" and approx(obj_imgs[2].y, -94),
+		"T4.3e checkbox_01 and icon_map_objective_boss_01 aligned at vanilla offsets")
+
+	-- 击杀满 200：触发 pending 且 next_kill 跳到 400 -> 计数立刻刷新归零为 0/200，再杀 15 只显示 15/200
+	for k = 138, 200 do
+		HP.boss_record_kill(HP.boss, { id = k })
+	end
+	check(HP.boss.pending == 1 and HP.boss.next_kill == 400 and HP.boss_hud_encode() == "k:0:200:0",
+		"T4.3f hitting 200 kills queues Boss and immediately resets HUD counter to 0/200, got " .. tostring(HP.boss_hud_encode()))
+	for k = 201, 215 do
+		HP.boss_record_kill(HP.boss, { id = k })
+	end
+	check(HP.boss_hud_encode() == "k:15:200:0", "T4.3g subsequent kills advance fresh cycle to 15/200, got " .. tostring(HP.boss_hud_encode()))
+
+	-- 定时模式 & Boss 连战模式 & 英文客户端
+	HP.boss.trigger = "timer"
+	HP.boss.interval = 180
+	HP.boss.timer_acc = 45.8
+	HP.boss.pending = 0
+	env.Boot.language = "en"
+	obj_texts, obj_imgs = {}, {}
+	fake_mm_cls.draw_objective_list(fake_mm, obj_gui, 0.016)
+	check(obj_texts[1].txt == "Boss Invasion" and obj_texts[2].txt == "45/180s",
+		"T4.3h timer mode & English client renders 'Boss Invasion' + '45/180s', got " .. tostring(obj_texts[1] and obj_texts[1].txt) .. " / " .. tostring(obj_texts[2] and obj_texts[2].txt))
+
+	-- 客机模式：active_host=false 读取 host_boss_hud
+	HP.boss.active_host = false
+	HP.host_boss_hud = "k:88:200:1"
+	env.Boot.language = "chs"
+	obj_texts, obj_imgs = {}, {}
+	fake_mm_cls.draw_objective_list(fake_mm, obj_gui, 0.016)
+	check(#obj_texts == 2 and obj_texts[1].txt == "Boss入侵" and obj_texts[2].txt == "88/200",
+		"T4.3i guest mirrors host Boss Invasion counter 88/200")
+
+	-- on_demand_only（仅 ECA 规则加载）或关闭 Tab 时不绘制
+	HP.boss.active_host = true
+	HP.boss.on_demand_only = true
+	HP.host_boss_hud = nil
+	obj_texts, obj_imgs = {}, {}
+	fake_mm_cls.draw_objective_list(fake_mm, obj_gui, 0.016)
+	check(#obj_texts == 0 and #obj_imgs == 0, "T4.3j on_demand_only does NOT draw Boss Invasion counter row")
 end
 
 print(string.format("AGENT1_REGRESSION_CHECK: PASS=%d FAIL=%d", PASS, FAIL))

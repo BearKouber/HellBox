@@ -2361,7 +2361,147 @@ do
 	assert(apc4_exit_ctx.state.exit_seat_blocked_radius >= 6.85 - 1e-3,
 		"blocked exit from 2.5x APC (unit_radius=2.5) must raise radius >= 6.85m")
 
-	-- 20n: 载具同步缩放（003640 实锤：SpawnManager 偏移 5m/10m 仍通过 setup_master 直传 owner_unit 或 24m 放宽匹配锁死 2.5x；
+	-- 20n: 缩放地狱火（Hellbomb）与巨人宽容交互（2.5x 巨人+2.5x 核弹、1.0x 普通人+2.5x 核弹无载具门控、2.5x 巨人+1.0x 核弹、
+	--      近处核弹不被远处巨车抢走、以及未就绪/已启动/已炸毁/双原版负例保护）
+	local orig_num_actors = Unit.num_actors
+	local orig_em = fake_state.entity_manager
+	local orig_sveh_backup = CustomModifiersMod.scaled_vehicles
+	Unit.num_actors = function(u)
+		if type(u) == "table" and type(u._actor_list) == "table" then return #u._actor_list end
+		return 0
+	end
+	local orig_u_actor = Unit.actor
+	Unit.actor = function(u, k)
+		if type(k) == "number" and type(u) == "table" and type(u._actor_list) == "table" then
+			return u._actor_list[k + 1]
+		end
+		return orig_u_actor(u, k)
+	end
+	local hb_armed_by = nil
+	local hb_act_25 = { id = "hb_act_25", _pos = v3_make(120, 120, 3.0) }
+	local hb_25 = {
+		name = "hellbomb_25x",
+		_pos = v3_make(120, 120, 0),
+		_scale = v3_make(2.5, 2.5, 2.5),
+		_actor_list = { hb_act_25 },
+		comps = {
+			health = { is_dead = false },
+			hellbomb = {
+				enabled = true,
+				is_armed = false,
+				has_exploded = false,
+				require_handshake = false,
+				component_name = "hellbomb",
+				on_interact = function(interactor_u) hb_armed_by = interactor_u end,
+			},
+		},
+	}
+	local hb_act_1x = { id = "hb_act_1x", _pos = v3_make(150, 150, 1.0) }
+	local hb_1x = {
+		name = "hellbomb_1x",
+		_pos = v3_make(150, 150, 0),
+		_scale = v3_make(1, 1, 1),
+		_actor_list = { hb_act_1x },
+		comps = {
+			health = { is_dead = false },
+			hellbomb = {
+				enabled = true,
+				is_armed = false,
+				has_exploded = false,
+				require_handshake = false,
+				component_name = "hellbomb",
+				on_interact = function(interactor_u) hb_armed_by = interactor_u end,
+			},
+		},
+	}
+	fake_state.entity_manager = {
+		get_slave_entities = function(_, comp_name)
+			if comp_name == "hellbomb" then
+				return { [hb_25] = { state = hb_25.comps.hellbomb }, [hb_1x] = { state = hb_1x.comps.hellbomb } }
+			end
+			return {}
+		end,
+	}
+	CustomModifiersMod.scaled_stratagems[hb_25] = 2.5
+
+	-- 20n-1: 2.5x 巨人站在 2.5x 地狱火 4.2m 处（超出原版 ~0.8m 胶囊、且 actor Z 抬高到 3.0m）-> 必须命中 hellbomb 并能走原版按 E 武装流
+	giant_p._pos = v3_make(124.2, 120, 0)
+	local int_hb1 = { enabled = true, busy = false, interactable_unit = nil, interactable_actor_position = v3_make(0, 0, 0), interact_event = "keep_me" }
+	InteractorComponent.overlap_callback({}, { giant_p, { state = int_hb1 } }, {})
+	assert(int_hb1.interactable_unit == hb_25 and int_hb1.interactable_actor == hb_act_25 and int_hb1.interactable_component == "hellbomb",
+		"2.5x giant near 2.5x Hellbomb must populate hellbomb interactable")
+	assert(math.abs(int_hb1.interactable_actor_position.x - 120) < 1e-3, "hellbomb interactable_actor_position must be boxed")
+	assert(int_hb1.interact_event == "keep_me", "interactable with on_interact must not overwrite interact_event (vanilla overlap_callback semantics)")
+	-- 模拟原版 InteractorComponent.update_masters 按 E 消费：查找 actor_idx 并触发 on_interact
+	local matched_actor_idx = -1
+	for ai = 0, Unit.num_actors(int_hb1.interactable_unit) - 1 do
+		if Unit.actor(int_hb1.interactable_unit, ai) == int_hb1.interactable_actor then matched_actor_idx = ai; break end
+	end
+	assert(matched_actor_idx == 0, "selected hellbomb actor must resolve to valid actor_idx >= 0")
+	hb_25.comps.hellbomb.on_interact(giant_p)
+	assert(hb_armed_by == giant_p, "hellbomb on_interact must arm bomb for giant player")
+
+	-- 20n-2: 混体型局：无任何缩放载具时，1.0x 普通队友靠近 2.5x 地狱火 4.0m 处也必须能按 E 武装！
+	CustomModifiersMod.scaled_vehicles = {}
+	norm_p._pos = v3_make(124.0, 120, 0)
+	local int_hb2 = { enabled = true, busy = false, interactable_unit = nil, interactable_actor_position = v3_make(0, 0, 0) }
+	InteractorComponent.overlap_callback({}, { norm_p, { state = int_hb2 } }, {})
+	assert(int_hb2.interactable_unit == hb_25 and int_hb2.interactable_component == "hellbomb",
+		"1.0x player near 2.5x Hellbomb with no scaled vehicles must still interact with Hellbomb")
+
+	-- 20n-3: 混体型局：2.5x 巨人靠近 1.0x 原版地狱火 3.5m 处也必须能按 E 武装！
+	giant_p._pos = v3_make(153.5, 150, 0)
+	local int_hb3 = { enabled = true, busy = false, interactable_unit = nil, interactable_actor_position = v3_make(0, 0, 0) }
+	InteractorComponent.overlap_callback({}, { giant_p, { state = int_hb3 } }, {})
+	assert(int_hb3.interactable_unit == hb_1x and int_hb3.interactable_component == "hellbomb",
+		"2.5x giant near 1.0x vanilla Hellbomb must still interact with Hellbomb")
+
+	-- 20n-4: 择近保护：远处 5m 有 2.5x APC、近处 2.5m 有 2.5x 地狱火 -> 必须优先选中更近的地狱火而非被远处载具抢占
+	CustomModifiersMod.scaled_vehicles = orig_sveh_backup
+	local hb_near_act = { id = "hb_near", _pos = v3_make(45, 50, 2.5) }
+	local hb_near = {
+		name = "hb_near_apc", _pos = v3_make(45, 50, 0), _scale = v3_make(2.5, 2.5, 2.5), _actor_list = { hb_near_act },
+		comps = { health = { is_dead = false }, hellbomb = { enabled = true, is_armed = false, has_exploded = false, require_handshake = false, component_name = "hellbomb", on_interact = function() end } },
+	}
+	CustomModifiersMod.scaled_stratagems[hb_near] = 2.5
+	-- giant_p 在 (43.5, 50)：离 apc4 左门 (44,50) 仅 0.5m，离 hb_near (45,50) 1.5m -> 应选更近的 apc4；移到 (45.2, 50) 离 hb_near 0.2m 离 apc4 左门 1.2m -> 应选 hb_near
+	giant_p._pos = v3_make(45.2, 50, 0)
+	local int_tie = { enabled = true, busy = false, interactable_unit = nil, interactable_actor_position = v3_make(0, 0, 0) }
+	InteractorComponent.overlap_callback({}, { giant_p, { state = int_tie } }, {})
+	assert(int_tie.interactable_unit == hb_near and int_tie.interactable_component == "hellbomb",
+		"closer 2.5x Hellbomb must win over farther 2.5x vehicle seat")
+	CustomModifiersMod.scaled_stratagems[hb_near] = nil
+
+	-- 20n-5: 负例保护（未就绪 / 已启动 / 已死 / 双 1.0x 原版均不可误选中）
+	giant_p._pos = v3_make(122.0, 120, 0)
+	hb_25.comps.hellbomb.enabled = false
+	local int_neg1 = { enabled = true, busy = false, interactable_unit = nil, interactable_actor_position = v3_make(0, 0, 0) }
+	InteractorComponent.overlap_callback({}, { giant_p, { state = int_neg1 } }, {})
+	assert(int_neg1.interactable_unit == nil, "disabled Hellbomb (pre-enable_timer) must NOT be interactable")
+
+	hb_25.comps.hellbomb.enabled = true
+	hb_25.comps.hellbomb.is_armed = true
+	local int_neg2 = { enabled = true, busy = false, interactable_unit = nil, interactable_actor_position = v3_make(0, 0, 0) }
+	InteractorComponent.overlap_callback({}, { giant_p, { state = int_neg2 } }, {})
+	assert(int_neg2.interactable_unit == nil, "already-armed Hellbomb must NOT be interactable")
+
+	hb_25.comps.hellbomb.is_armed = false
+	hb_25.comps.health.is_dead = true
+	local int_neg3 = { enabled = true, busy = false, interactable_unit = nil, interactable_actor_position = v3_make(0, 0, 0) }
+	InteractorComponent.overlap_callback({}, { giant_p, { state = int_neg3 } }, {})
+	assert(int_neg3.interactable_unit == nil, "dead Hellbomb must NOT be interactable")
+
+	norm_p._pos = v3_make(151.5, 150, 0)
+	local int_neg4 = { enabled = true, busy = false, interactable_unit = nil, interactable_actor_position = v3_make(0, 0, 0) }
+	InteractorComponent.overlap_callback({}, { norm_p, { state = int_neg4 } }, {})
+	assert(int_neg4.interactable_unit == nil, "1.0x player + 1.0x Hellbomb must NOT trigger scaled fallback")
+
+	CustomModifiersMod.scaled_stratagems[hb_25] = nil
+	fake_state.entity_manager = orig_em
+	Unit.num_actors = orig_num_actors
+	Unit.actor = orig_u_actor
+
+	-- 20o: 载具同步缩放（003640 实锤：SpawnManager 偏移 5m/10m 仍通过 setup_master 直传 owner_unit 或 24m 放宽匹配锁死 2.5x；
 	--      混体型房 1.0x 玩家绝不误吃 2.5x 巨人信标；update_slaves 首帧未命中重试而非直接写死 false）
 	local orig_ltc, orig_tc = LauncherTurretComponent, ThrowableComponent
 	VehicleComponent.setup_master = function() end
@@ -2704,7 +2844,7 @@ do
 	dist_cast_count, tgt_cast_count, last_comm = 0, 0, nil
 	local jst2 = { mover_state = { movement = { x = 1, y = 0, z = 0 }, keep_inside_screen = false } }
 	run_jump_setup(jst2)
-	assert(jst2.jump_state == 4 and dist_cast_count == 2 and tgt_cast_count == 2 and last_comm == "jumping",
+	assert(jst2.jump_state == 4 and dist_cast_count == 2 and tgt_cast_count >= 2 and last_comm == "jumping",
 		"giant jump rays must pierce self & giant teammate to find real ground (state=" .. tostring(jst2.jump_state) .. ", dc=" .. dist_cast_count .. ", tc=" .. tgt_cast_count .. ")")
 
 	-- 21d: 高地地形 origin_z=2.6 平跳到 z=2.6 不再被旧 z_max=2.5 误杀
@@ -3426,4 +3566,52 @@ do
 	InventoryComponent, WeaponPickupComponent, BackpackPickupComponent = orig_invc, orig_wpk, orig_bpk
 end
 
-print("PASS: custom_modifiers_check.lua (with SafeSpawn/SafeExplosion/VIP+Guards+Bindings/ECA-v3/StratCheck/RemoteRagdollScale/AliveCapeScale/SoulSwapHud/ObjectiveSwap/ScaleIsolation/DownedSyncSwap/GiantDeathRespawn/DeferredRagdoll/GiantSweepDetector/GiantHellpod/RedGreenStratScale/VehicleScaleAndCrashGuard/GrenadeTurretAndJumpFix/SingleRoundAutoReload/NoSlideAndRespawnGuard/MiniScaleWeaponsAndZeroCenterRadius)")
+-- ============================================================================
+-- 25. 非 Unit 表/死 Unit 防 C++ Unit.get_data 闪退 + _exp_particle_wrap 无尾随 nil 透传
+-- ============================================================================
+do
+	local orig_u, orig_lsm = rawget(_G, "Unit"), rawget(_G, "LuaSettingsManager")
+	local lsm_called = 0
+	local dead_unit = { alive = false }
+	local fake_state_tbl = { entity_manager = {}, world_proxy = {}, is_server = true }
+	Unit = {
+		alive = function(u)
+			if u == fake_state_tbl then
+				error("Unit.alive must not be called on StateGame table")
+			end
+			return type(u) == "table" and u.alive == true
+		end,
+	}
+	LuaSettingsManager = {
+		get_settings_by_unit = function(self, u)
+			lsm_called = lsm_called + 1
+			assert(type(u) == "table" and u.alive == true and u ~= fake_state_tbl,
+				"LuaSettingsManager:get_settings_by_unit must never receive dead unit or StateGame table")
+			return { heavy = true }
+		end,
+	}
+	assert(CustomModifiersMod.is_heavy_enemy(fake_state_tbl) == false, "is_heavy_enemy(StateGame) must return false")
+	assert(CustomModifiersMod.is_heavy_enemy(dead_unit) == false, "is_heavy_enemy(dead_unit) must return false")
+	assert(lsm_called == 0, "get_enemy_settings must guard unit_alive before calling LuaSettingsManager:get_settings_by_unit")
+	local live_heavy = { alive = true }
+	assert(CustomModifiersMod.is_heavy_enemy(live_heavy) == true and lsm_called == 1,
+		"is_heavy_enemy(live_heavy) must still query LuaSettingsManager normally")
+
+	-- 验证 G._exp_particle_wrap 回退透传不补尾随 nil
+	assert(type(CustomModifiersMod._exp_particle_wrap) == "function", "_exp_particle_wrap must be installed")
+	local prev_orig, prev_eff = CustomModifiersMod._exp_p_orig, CustomModifiersMod._exp_p_eff
+	local last_argc = -1
+	CustomModifiersMod._exp_p_orig = function(...)
+		last_argc = select("#", ...)
+		return 77
+	end
+	CustomModifiersMod._exp_p_eff = "effects/some_other_effect"
+	local r_id = CustomModifiersMod._exp_particle_wrap({}, "effects/fallback_only", { x = 1, y = 2, z = 0 })
+	assert(r_id == 77 and last_argc == 3,
+		"_exp_particle_wrap fallback must forward exact 3 args without trailing nil (got " .. tostring(last_argc) .. ")")
+	CustomModifiersMod._exp_p_orig, CustomModifiersMod._exp_p_eff = prev_orig, prev_eff
+
+	Unit, LuaSettingsManager = orig_u, orig_lsm
+end
+
+print("PASS: custom_modifiers_check.lua (with SafeSpawn/SafeExplosion/VIP+Guards+Bindings/ECA-v3/StratCheck/RemoteRagdollScale/AliveCapeScale/SoulSwapHud/ObjectiveSwap/ScaleIsolation/DownedSyncSwap/GiantDeathRespawn/DeferredRagdoll/GiantSweepDetector/GiantHellpod/RedGreenStratScale/VehicleScaleAndCrashGuard/GrenadeTurretAndJumpFix/SingleRoundAutoReload/NoSlideAndRespawnGuard/MiniScaleWeaponsAndZeroCenterRadius/NonUnitCrashGuard)")

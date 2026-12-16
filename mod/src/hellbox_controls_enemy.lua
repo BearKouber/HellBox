@@ -234,8 +234,9 @@ do
 		return ""
 	end
 
-	C.is_heavy_enemy = function(u)
-		if not u then return false end
+	C.is_heavy_enemy = function(a1, a2)
+		local u = (a2 ~= nil) and a2 or a1
+		if not u or not C.unit_alive(u) then return false end
 		local cm = rawget(_G, "CustomModifiersMod")
 		if type(cm) == "table" and type(cm.is_heavy_enemy) == "function" then
 			local ok, yes = pcall(cm.is_heavy_enemy, u)

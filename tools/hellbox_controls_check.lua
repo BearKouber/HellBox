@@ -2346,8 +2346,48 @@ do
 	SIM_TIME = 505.0
 	WorldManager:update(0.016)
 	check(c_count(ce_small_local, "status", "add_status") == loc_s0 + 2, "E020 does not trigger outside sprint")
+	-- 回归：模拟 hellbox_controls_enemy.lua 覆盖 C.is_heavy_enemy 后，k04_ram_on 冲刺绝不能把 StateGame 传进 LuaSettingsManager（防 C++ Unit.get_data 闪退）
+	do
+		local saved_lsm_get = LuaSettingsManager.get_settings_by_unit
+		local bad_lsm_arg = nil
+		LuaSettingsManager.get_settings_by_unit = function(self, u)
+			if u == c_state or (type(u) == "table" and u.entity_manager ~= nil) or not Unit.alive(u) then
+				bad_lsm_arg = u
+				error("C++ CTD simulation: non-unit or dead unit passed to Unit.get_data")
+			end
+			return saved_lsm_get(self, u)
+		end
+		local saved_heavy = C.is_heavy_enemy
+		local orig_cm_heavy = CustomModifiersMod.is_heavy_enemy
+		CustomModifiersMod.is_heavy_enemy = function(u)
+			if not u or not C.unit_alive(u) then return false end
+			local s = LuaSettingsManager:get_settings_by_unit(u)
+			if type(s) == "table" and s.heavy == true then return true end
+			return false
+		end
+		-- 复现 hellbox_controls_enemy.lua 覆盖后的新签名行为（兼容单参/双参且前置 unit_alive）
+		C.is_heavy_enemy = function(a1, a2)
+			local u = (a2 ~= nil) and a2 or a1
+			if not u or not C.unit_alive(u) then return false end
+			local ok, yes = pcall(CustomModifiersMod.is_heavy_enemy, u)
+			return ok and yes == true
+		end
+		c_cs1.current_state = CharacterStateSprint; c_cs1.current_substate = CharacterSubstateSprint
+		C._ram_cd = {}
+		SIM_TIME = 508.0
+		local loc_before = c_count(ce_small_local, "status", "add_status")
+		WorldManager:update(0.016)
+		check(bad_lsm_arg == nil and c_count(ce_small_local, "status", "add_status") == loc_before + 1
+			and c_count(ce_heavy_flag, "status", "add_status") == 0
+			and C.is_heavy_enemy(c_state, ce_heavy_flag) == true
+			and C.is_heavy_enemy(c_state) == false,
+			"E020 regression: k04_ram never passes StateGame to LuaSettingsManager even when C.is_heavy_enemy is overwritten by controls_enemy")
+		C.is_heavy_enemy = saved_heavy
+		CustomModifiersMod.is_heavy_enemy = orig_cm_heavy
+		LuaSettingsManager.get_settings_by_unit = saved_lsm_get
+	end
+	c_cs1.current_state = CharacterStateIdle; c_cs1.current_substate = CharacterSubstateIdle
 	CustomModifiersMod.apply_mods("reset")
-
 	-- ------------------------------------------------------------------------
 	-- 测试 22：K04 E021 匍匐速度 / 匍匐转身（区分普通匍匐与倒地爬行 / 不改共享表）
 	-- ------------------------------------------------------------------------
@@ -3015,36 +3055,43 @@ do
 	local st_r = { wielder = dp1, melee_info = rifle_minfo, extra_melee_power = 0, melee_hit = false }
 	clear_d_logs()
 	mc_inst:overlap_callback({ w_rifle, { state = st_r, settings = w_rifle._settings } }, { { unit = de_local_a } })
+	check(#D_EXP_LOG == 0 and #(C._k06_shock_queue or {}) == 1,
+		"E029 queues shockwave in PhysX overlap_callback without synchronous re-entrant do_explosion")
+	WorldManager:update(0.016)
 	check(#D_EXP_LOG == 1 and D_EXP_LOG[1].ign == dp1 and D_EXP_LOG[1].att == dp1 and D_EXP_LOG[1].own == dp1
 		and D_EXP_LOG[1].info.ignore_self == true and approx(D_EXP_LOG[1].info.blast_radius, 2.5)
 		and D_EXP_LOG[1].info.center_power == 80 and D_EXP_LOG[1].info.blast_power == 52
 		and approx(D_EXP_LOG[1].box.x, 11.0) and approx(D_EXP_LOG[1].box.y, 20.0)
 		and D_EXP_LOG[1].info.effect == "effects/generated/wep_canister_blast"
 		and D_EXP_LOG[1].info.audio == "wep_handgrenade" and rifle_minfo.explosive_info == nil,
-		"E029 hit fires shockwave at wielder+fwd*center_distance, excludes wielder, micro_blast FX, no explosive_info mutation")
+		"E029 hit fires shockwave on main-frame tick at wielder+fwd*center_distance, excludes wielder, micro_blast FX, no explosive_info mutation")
 
 	-- 冷却内（+0.2s < 0.5s）不重炸
 	D_TIME = D_TIME + 0.2
 	st_r.melee_hit = false; clear_d_logs()
 	mc_inst:overlap_callback({ w_rifle, { state = st_r, settings = w_rifle._settings } }, { { unit = de_local_a } })
+	WorldManager:update(0.016)
 	check(#D_EXP_LOG == 0, "E029 respects k06_shock_cd=0.5s cooldown")
 
 	-- 冷却过后挥空不炸（即使 st_r.melee_hit 残余为 true 也不因挥空触发）
 	D_TIME = D_TIME + 0.5
 	st_r.melee_hit = true; clear_d_logs()
 	mc_inst:overlap_callback({ w_rifle, { state = st_r, settings = w_rifle._settings } }, {})
+	WorldManager:update(0.016)
 	check(#D_EXP_LOG == 0, "E029 NEVER fires shockwave on whiff")
 
 	-- 特效风格：plasma_wave / jump_dust / micro_blast 资源缺失逐级降级
 	CustomModifiersMod.apply_mods("k06_shock_on=1;k06_shock_fx=plasma_wave;k06_shock_cd=0.20")
 	D_TIME = D_TIME + 1.0; st_r.melee_hit = false; clear_d_logs()
 	mc_inst:overlap_callback({ w_rifle, { state = st_r, settings = w_rifle._settings } }, { { unit = de_local_a } })
+	WorldManager:update(0.016)
 	check(#D_EXP_LOG == 1 and D_EXP_LOG[1].info.effect == "effects/generated/wep_plasma_explosion_01",
 		"E029 plasma_wave selects wep_plasma_explosion_01")
 
 	CustomModifiersMod.apply_mods("k06_shock_on=1;k06_shock_fx=jump_dust;k06_shock_cd=0.20")
 	D_TIME = D_TIME + 1.0; st_r.melee_hit = false; clear_d_logs()
 	mc_inst:overlap_callback({ w_rifle, { state = st_r, settings = w_rifle._settings } }, { { unit = de_local_a } })
+	WorldManager:update(0.016)
 	check(#D_EXP_LOG == 1 and D_EXP_LOG[1].info.effect == "effects/surface_effects/jumppack_land",
 		"E029 jump_dust selects jumppack_land")
 
@@ -3052,6 +3099,7 @@ do
 	D_CAN_GET = { ["effects/wep_impactgrenade_explosion"] = true, ["effects/surface_effects/airstrike_default"] = true }
 	D_TIME = D_TIME + 1.0; st_r.melee_hit = false; clear_d_logs()
 	mc_inst:overlap_callback({ w_rifle, { state = st_r, settings = w_rifle._settings } }, { { unit = de_local_a } })
+	WorldManager:update(0.016)
 	check(#D_EXP_LOG == 1 and D_EXP_LOG[1].info.effect == "effects/wep_impactgrenade_explosion"
 		and approx(D_EXP_LOG[1].info.blast_radius, 1.0) and approx(D_EXP_LOG[1].info.center_radius, 0.5)
 		and D_EXP_LOG[1].info.center_power == 30 and D_EXP_LOG[1].info.blast_power == 20,
@@ -3060,6 +3108,7 @@ do
 	D_CAN_GET = { ["effects/surface_effects/airstrike_default"] = true }
 	D_TIME = D_TIME + 1.0; st_r.melee_hit = false; clear_d_logs()
 	mc_inst:overlap_callback({ w_rifle, { state = st_r, settings = w_rifle._settings } }, { { unit = de_local_a } })
+	WorldManager:update(0.016)
 	check(#D_EXP_LOG == 1 and D_EXP_LOG[1].info.effect == "effects/surface_effects/airstrike_default",
 		"E029 micro_blast falls back to global EffectSettings.airstrike_default when weapon particles unloaded")
 	D_CAN_GET = nil
@@ -3068,6 +3117,7 @@ do
 	D_TIME = D_TIME + 1.0; st_r.melee_hit = false; clear_d_logs()
 	CustomModifiersMod.frame_explosions = 4
 	mc_inst:overlap_callback({ w_rifle, { state = st_r, settings = w_rifle._settings } }, { { unit = de_local_a } })
+	WorldManager:update(0.016)
 	check(#D_EXP_LOG == 0 and (C._k06_shock_cd[dp1] or 0) <= D_TIME,
 		"E029 respects CustomModifiersMod.frame_explosions budget without falsely arming cooldown")
 	CustomModifiersMod.frame_explosions = 0
@@ -3076,12 +3126,14 @@ do
 	local st_rem = { wielder = dp_remote, melee_info = rifle_minfo, extra_melee_power = 0, melee_hit = false }
 	D_TIME = D_TIME + 1.0; clear_d_logs()
 	mc_inst:overlap_callback({ w_rifle, { state = st_rem, settings = w_rifle._settings } }, { { unit = de_local_a } })
+	WorldManager:update(0.016)
 	check(#D_EXP_LOG == 0, "E029 does NOT fire shockwave on remote slave peer")
 
 	-- 怪物近战命中潜兵 -> 绝不触发冲击波
 	local st_enm = { wielder = nil, melee_info = { power = 30, radius = 1.5, center_distance = 1.0 }, extra_melee_power = 0, melee_hit = false }
 	D_TIME = D_TIME + 1.0; clear_d_logs()
 	mc_inst:overlap_callback({ w_enemy_claw, { state = st_enm } }, { { unit = dp1 } })
+	WorldManager:update(0.016)
 	check(#D_EXP_LOG == 0, "E029 NEVER triggers for enemy melee")
 	CustomModifiersMod.apply_mods("reset")
 
@@ -3238,6 +3290,7 @@ do
 		{ w_saber, { state = st_s, settings = w_saber._settings } },
 		{ { unit = de_local_a }, { unit = de_local_a }, { unit = dp2_local }, { unit = de_remote } }
 	)
+	WorldManager:update(0.016)
 	check(#D_DMG_LOG == 2 and #D_STATUS_CMD == 1 and D_STATUS_CMD[1].u == de_local_a
 		and #D_RPC_LOG == 1 and D_RPC_LOG[1].target == de_remote
 		and #D_EXP_LOG == 1 and approx(D_EXP_LOG[1].box.x, 11.2) and D_EXP_LOG[1].info.center_power == 120,
@@ -3273,9 +3326,10 @@ do
 
 	C._k06_shock_cd[dp1] = D_TIME + 99
 	C._k06_shock_depth = 2
+	C._k06_shock_queue = { { wielder = dp1, x = 1, y = 2, z = 0, dmg = 80, rad = 2.5, fx = "micro_blast" } }
 	StateGame:on_exit()
-	check(next(C._k06_shock_cd) == nil and C._k06_shock_depth == 0,
-		"StateGame.on_exit clears K06 _k06_shock_cd and resets _k06_shock_depth")
+	check(next(C._k06_shock_cd) == nil and C._k06_shock_depth == 0 and #(C._k06_shock_queue or {}) == 0,
+		"StateGame.on_exit clears K06 _k06_shock_cd, _k06_shock_queue and resets _k06_shock_depth")
 	CustomModifiersMod.apply_mods("reset")
 end
 

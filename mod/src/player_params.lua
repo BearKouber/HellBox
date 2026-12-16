@@ -13,7 +13,8 @@
 --          只靠打完再补救不了一下打死（2026-10-13 陪玩那边实测：雷鸣炸自己 1800），所以叫「加血」，和真无敌分开。
 --     true 真无敌：挨打那一下不扣血（游戏自带的 health 状态 invincible，撤离时原版就这么用；只在这一下里打开，打完还原，
 --          不碰撤离自己设的）。掉出地图下面还是会死（那是直接改血，不走挨打）。
---   挨打的挂点：HealthComponent.command_master 的 do_damage（只看本机控制的潜兵：EntityAux.owned）。
+--   挨打的挂点：HealthComponent.command_master 的 do_damage / request_do_damage（含联机远端友伤）与 set_hitpoints（载具爆毁直杀兜底，
+--     只看本机控制的潜兵：EntityAux.owned）。真无敌坐载具时载具爆毁会同时协同 hellbox_controls_vehicle 安全弹射离座。
 --
 -- 命令（data_live.lua 每秒读 data-live.txt 的 player= 那一行，变了才调）：
 --   reset
@@ -265,8 +266,15 @@ do
 		cls._player_params_hooked = true
 	end
 
-	-- 挂点 2：挨打（do_damage）— 走 HellBoxBus 单层 HealthComponent.command_master 总线
+	-- 挂点 2：挨打（do_damage / request_do_damage / 致命 set_hitpoints）— 走 HellBoxBus 单层 HealthComponent.command_master 总线
 	local function own_character(unit)
+		if not unit then
+			return false
+		end
+		local U = rawget(_G, "Unit")
+		if type(U) == "table" and type(U.alive) == "function" and not U.alive(unit) then
+			return false
+		end
 		return EntityAux.has_component(unit, "character") and EntityAux.owned(unit)
 	end
 
@@ -289,10 +297,21 @@ do
 			return nil
 		end
 		if G.god == "true" then
+			-- 载具爆毁（CharacterStateSeated/Interact 发 set_hitpoints(-100)）与其他非伤害致死直写兜底
+			if cmd == "set_hitpoints" then
+				local target_hp = type(arg) == "table" and arg.new_hitpoints or arg
+				if type(target_hp) == "number" and target_hp <= 0 then
+					return "abort"
+				end
+				return nil
+			end
 			local s = ent.state
 			local prev = s.invincible
 			s.invincible = true
 			return nil, nil, (prev == true and 1 or (prev == false and 2 or 3))
+		end
+		if cmd == "set_hitpoints" then
+			return nil
 		end
 		return nil, nil, 0
 	end
@@ -314,7 +333,7 @@ do
 	if type(bus) == "table" and type(bus.on_health_cmd) == "function" then
 		bus.on_health_cmd("player_params", {
 			order = 100,
-			cmds = { do_damage = true },
+			cmds = { do_damage = true, request_do_damage = true, set_hitpoints = true },
 			active = pp_hc_active,
 			pre = pp_hc_pre,
 			post = pp_hc_post,
@@ -324,10 +343,13 @@ do
 	elseif type(hc) == "table" and type(hc.command_master) == "function" and hc.command_master ~= G.wrapped_health then
 		local orig = hc.command_master
 		G.wrapped_health = function(self, unit, ent, cmd, arg, a6)
-			if cmd ~= "do_damage" or G.god == "off" then
+			if (cmd ~= "do_damage" and cmd ~= "request_do_damage" and cmd ~= "set_hitpoints") or G.god == "off" then
 				return orig(self, unit, ent, cmd, arg, a6)
 			end
-			local _, _, tok = pp_hc_pre(self, unit, ent, cmd, arg)
+			local act, _, tok = pp_hc_pre(self, unit, ent, cmd, arg)
+			if act == "abort" then
+				return
+			end
 			if tok == nil then
 				return orig(self, unit, ent, cmd, arg, a6)
 			end

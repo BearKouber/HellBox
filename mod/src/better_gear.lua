@@ -498,6 +498,21 @@ do
 			save_and_set(t, "weapon_info.reload_duration_fast", 1.3)
 		end)
 
+		-- 2C) SG-225 破裂者：移除满级飞镖弹（Flechette）的不可阻挡（unstoppable）穿透属性
+		for_unit_tables("equipment/wep_shotgun_01", function(t)
+			local orig_u = get_orig(t, "weapon_info.attributes.unstoppable")
+
+			if orig_u ~= nil then
+				save_and_set(t, "weapon_info.attributes.unstoppable", nil)
+			end
+
+			local orig_u2 = get_orig(t, "upgrade_info.2.weapon_info.attributes.unstoppable")
+
+			if orig_u2 ~= nil then
+				save_and_set(t, "upgrade_info.2.weapon_info.attributes.unstoppable", nil)
+			end
+		end)
+
 		-- 3) SMG-45 防卫者：射程 13->15m，伤害 60/70 -> 80/90，射速 500->550，高机动快换弹（1.2s / 0.7s，换弹移速 1.5x）
 		for_unit_tables("equipment/wep_submachinegun_01", function(t)
 			save_and_set(t, "weapon_info.power", 80)
@@ -685,6 +700,23 @@ do
 		for_unit_tables("equipment/wep_missile_launcher_backpack_01", function(t)
 			save_and_set(t, "backpack_info.num_uses", 8)
 			save_and_set(t, "backpack_info.num_uses_max", 8)
+		end)
+
+		-- 17B) M-25 “雷鸣”迫击炮：升级后单弹匣从 4 轮（12 枚）削弱为 3 轮（9 枚），未升级（2 轮 / 6 枚）不变
+		for_unit_tables("equipment/wep_mortar_01", function(t)
+			local orig_cap = get_orig(t, "weapon_info.magazine_capacity")
+
+			if type(orig_cap) == "number" and orig_cap > 9 then
+				save_and_set(t, "weapon_info.magazine_capacity", 9)
+			end
+
+			if type(t.upgrade_info) == "table" and type(t.upgrade_info[1]) == "table" then
+				local u1_cap = get_orig(t, "upgrade_info.1.weapon_info.magazine_capacity")
+
+				if type(u1_cap) == "number" and u1_cap > 9 then
+					save_and_set(t, "upgrade_info.1.weapon_info.magazine_capacity", 9)
+				end
+			end
 		end)
 
 		-- 18) AD-334 “护卫犬”：伤害 50 -> 150，同时提升巡航跟随速度与开火转向响应（配合夹角门控 Hook 修复对空气空射/跟丢不开火）

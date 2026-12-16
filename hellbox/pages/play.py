@@ -580,15 +580,25 @@ class PlayPage(Page):
         self.app.say(T("已导入并开启自定义修正参数「{0}」。", item["name"]), "ok")
 
     def _cm_share_one(self, item_id):
-        if self._is_mixed():
-            self.sync()
-            return
         from pages.modifier_dialogs import ExportModifierDialog
         it = next((x for x in self.cm_items if x["id"] == item_id), None)
         if not it:
             return
         init_meta = {"name": it["name"], "desc": it["desc"], "color_idx": it.get("color_idx", 0)}
-        ExportModifierDialog(self.app, it["payload"], on_add_to_play=None, init_meta=init_meta).exec()
+
+        def _send_to_workshop(meta, payload):
+            data_page = next((p for p in getattr(self.app, "pages", ()) if getattr(p, "key", None) == "data"), None)
+            if data_page is None:
+                return
+            if hasattr(data_page, "load_card_into_workshop"):
+                data_page.load_card_into_workshop(meta, payload)
+            self.app.show_page("data")
+
+        ExportModifierDialog(
+            self.app, it["payload"],
+            on_add_to_play=None, init_meta=init_meta,
+            on_open_workshop=_send_to_workshop,
+        ).exec()
 
     def _cm_delete_one(self, item_id):
         if self._is_mixed():

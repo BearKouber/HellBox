@@ -34,7 +34,7 @@ import music_engine  # noqa: E402
 import netrec_index  # noqa: E402
 import ui  # noqa: E402
 
-VERSION = "V1.20.13"  # 2026-12-15 V1.20.13：体型缩放全武器/战备/特效与丢弃装备体型同步、迷你地雷防埋地、单发换弹自动装填适配建构与重击者、防换弹前滑/分屏大体型跳包/多人卡复活修复、回放观战闪退与红箭头占位模型修复。
+VERSION = "V1.20.14"  # 2026-12-17 V1.20.14：破裂者去不可阻挡/雷鸣满级调3轮/拾荒者加换弹与回血缩放/装填大师脱手5s自动换弹、Tab任务列表Boss入侵计数、CD期间死亡保留战备次数、大体型地狱火交互、跳包越界与回放Seek闪退修复、工坊工作台/战绩保留上限与新版提示刷新。
 VERSION_NOTE = ""
 POLL_MS = 2000
 GC_INTERVAL_MS = 30000
@@ -168,7 +168,7 @@ class App(QWidget):
                 is_game_running=lambda: bool(self.state.get("running")),
             )
             self._telemetry.start()
-            if hub_telemetry.should_prompt():
+            if hub_telemetry.should_prompt(current_version=VERSION):
                 self.after(900, self._startup_notice)
             self.after(0, self._migrate_backup)
             self.after(2200, self._startup_update_check)
@@ -193,11 +193,11 @@ class App(QWidget):
         self.run(work, working="正在把原版备份从 C 盘搬到游戏文件夹…")
 
     def _startup_notice(self):
-        """2026-12-05 用户定：合并启动提示为单窗；默认开启自动上传（只上传修正参数做平台玩法排行榜）与自动录像，可在「关于」页关闭；可勾「不再提醒」，否则每天只提醒一次。"""
+        """2026-12-17 用户定：合并启动提示为单窗；每次发新版自动刷新提醒，需在新版重新勾「不再提醒」才会不再提示（未勾时每天最多提醒一次）。"""
         try:
-            if not hub_telemetry.should_prompt():
+            if not hub_telemetry.should_prompt(current_version=VERSION):
                 return
-            hub_telemetry.mark_prompted()
+            hub_telemetry.mark_prompted(current_version=VERSION)
         except Exception as e:
             logbook.warn("HellBox", f"startup notice check failed: {e!r}")
             return
@@ -209,7 +209,7 @@ class App(QWidget):
         d.exec()
         if d.check_var.get():
             try:
-                hub_telemetry.set_no_remind(True)
+                hub_telemetry.set_no_remind(True, current_version=VERSION)
             except Exception as e:
                 logbook.warn("HellBox", f"startup notice no_remind save failed: {e!r}")
 

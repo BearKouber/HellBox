@@ -13,6 +13,7 @@ do
 	C._k06_shock_cd = C._k06_shock_cd or {}
 	C._k06_shock_prune_acc = C._k06_shock_prune_acc or 0
 	C._k06_shock_depth = C._k06_shock_depth or 0
+	C._k06_shock_queue = C._k06_shock_queue or {}
 	C._k06_melee_active_fn = C._k06_melee_active_fn or nil
 	C.SABER_UNIT_PATH = "equipment/wep_saber_01"
 
@@ -77,15 +78,17 @@ do
 
 	-- ============================================================ 公共辅助（K04/K05）
 	C.get_unit_settings = function(u)
-		if not u then return nil end
+		if not u or not C.unit_alive(u) then return nil end
 		local lsm = rawget(_G, "LuaSettingsManager")
 		if type(lsm) ~= "table" or type(lsm.get_settings_by_unit) ~= "function" then return nil end
 		local ok, s = pcall(lsm.get_settings_by_unit, lsm, u)
 		return (ok and type(s) == "table") and s or nil
 	end
 
-	C.is_heavy_enemy = function(state, u)
-		if not u then return false end
+	C.is_heavy_enemy = function(a1, a2)
+		local state = (a2 ~= nil) and a1 or C.current_game_state()
+		local u = (a2 ~= nil) and a2 or a1
+		if not u or not C.unit_alive(u) then return false end
 		local s = C.get_unit_settings(u)
 		if type(s) == "table" then
 			if s.heavy == true then return true end
@@ -548,7 +551,7 @@ do
 						for eu, ectx in pairs(enemies) do
 							if eu ~= u and C.unit_alive(eu) and C.is_enemy(eu) and not C.is_player(eu)
 								and (C._ram_cd[eu] or 0) <= now
-								and not C.is_unit_dead(state, eu) and not C.is_heavy_enemy(state, eu) then
+								and not C.is_unit_dead(state, eu) and not C.is_heavy_enemy(eu) then
 								local ok_ep, ep = pcall(U.world_position, eu, 0)
 								if ok_ep and ep then
 									local dx = (ep.x or 0) - (up.x or 0)
@@ -1172,7 +1175,7 @@ do
 	-- - lua__settings__status_settings.lua L77-100 (bullet_stun 0.3s / flashbang_stun 3s / flashbang_slow 3s)
 	-- - unknown_4d817700197e8ee5.lua L92-94 (潜兵原生 statuses.stun.immune=true，故对队友 heavy 走原版闪光手雷配对的 flashbang_slow)
 	C.is_saber_unit = function(m_unit, m_ctx)
-		if not m_unit then return false end
+		if not m_unit or not C.unit_alive(m_unit) then return false end
 		local U = rawget(_G, "Unit")
 		if type(U) == "table" and type(U.is_a) == "function" then
 			local ok_isa, matched = pcall(U.is_a, m_unit, C.SABER_UNIT_PATH)
@@ -1260,7 +1263,7 @@ do
 		local Q = rawget(_G, "Quaternion")
 		local V3 = rawget(_G, "Vector3")
 		local center_dist = (type(active_info) == "table" and tonumber(active_info.center_distance)) or 1.0
-		if type(U) == "table" and type(U.world_position) == "function" and wielder then
+		if type(U) == "table" and type(U.world_position) == "function" and wielder and C.unit_alive(wielder) then
 			local ok_p, wp = pcall(U.world_position, wielder, 0)
 			if ok_p and wp then
 				local dir = nil
@@ -1298,12 +1301,85 @@ do
 		end
 		if type(actual_hits) == "table" and type(actual_hits[1]) == "table" then
 			if actual_hits[1].pos then return actual_hits[1].pos end
-			if actual_hits[1].unit and type(U) == "table" and type(U.world_position) == "function" then
+			if actual_hits[1].unit and C.unit_alive(actual_hits[1].unit) and type(U) == "table" and type(U.world_position) == "function" then
 				local ok_hp, hp = pcall(U.world_position, actual_hits[1].unit, 0)
 				if ok_hp and hp then return hp end
 			end
 		end
 		return nil
+	end
+
+	C._k06_can_queue_shock = function(state, melee_comp)
+		local exm = (type(state) == "table" and type(state.explosion_manager) == "table" and state.explosion_manager)
+			or (type(melee_comp) == "table" and type(melee_comp.explosion_manager) == "table" and melee_comp.explosion_manager)
+			or nil
+		if type(exm) ~= "table" or type(exm.do_explosion) ~= "function" then
+			return false
+		end
+		if (C._k06_shock_depth or 0) >= 3 then return false end
+		local q = C._k06_shock_queue
+		local qlen = type(q) == "table" and #q or 0
+		if qlen >= 4 then return false end
+		local cm = rawget(_G, "CustomModifiersMod")
+		if type(cm) == "table" then
+			if type(cm.exp_depth) == "number" and cm.exp_depth >= 3 then return false end
+			if type(cm.frame_explosions) == "number" and (cm.frame_explosions + qlen) >= 4 then return false end
+		end
+		return true
+	end
+
+	-- 严禁在 PhysX overlap_callback 内同步调 ExplosionManager.do_explosion（会重入 PhysicsWorld.overlap 诱发 C++ 崩溃），
+	-- 仅提取纯数字坐标入队，交由主帧 tick_action 统一结算。
+	C._k06_enqueue_shockwave = function(state, melee_comp, wielder, pos, dmg, rad, fx_style)
+		if not pos or not wielder or not C.unit_alive(wielder) then return false end
+		if not C._k06_can_queue_shock(state, melee_comp) then return false end
+		local v3a = rawget(_G, "Vector3Aux")
+		local bx = nil
+		if type(v3a) == "table" and type(v3a.box) == "function" then
+			local ok_b, b = pcall(v3a.box, { x = 0, y = 0, z = 0 }, pos)
+			if ok_b and type(b) == "table" then bx = b end
+		end
+		local px = tonumber(bx and bx.x or pos.x) or 0
+		local py = tonumber(bx and bx.y or pos.y) or 0
+		local pz = tonumber(bx and bx.z or pos.z) or 0
+		local q = C._k06_shock_queue
+		if type(q) ~= "table" then
+			q = {}
+			C._k06_shock_queue = q
+		end
+		q[#q + 1] = {
+			melee_comp = melee_comp,
+			wielder = wielder,
+			x = px,
+			y = py,
+			z = pz,
+			dmg = dmg,
+			rad = rad,
+			fx = fx_style,
+		}
+		return true
+	end
+
+	C.flush_k06_shocks = function(state)
+		local q = C._k06_shock_queue
+		if type(q) ~= "table" or #q == 0 then return end
+		C._k06_shock_queue = {}
+		local V3 = rawget(_G, "Vector3")
+		for i = 1, #q do
+			local it = q[i]
+			if type(it) == "table" and it.wielder and C.unit_alive(it.wielder) then
+				local pos = nil
+				if type(V3) == "table" or type(V3) == "function" then
+					local ok_v, v = pcall(V3, it.x or 0, it.y or 0, it.z or 0)
+					if ok_v and v then pos = v end
+				end
+				pos = pos or { x = it.x or 0, y = it.y or 0, z = it.z or 0 }
+				local ok_ex, err_ex = pcall(C._k06_fire_shockwave, state, it.melee_comp, it.wielder, pos, it.dmg, it.rad, it.fx)
+				if not ok_ex then
+					C.log_limited("k06_shock", err_ex)
+				end
+			end
+		end
 	end
 
 	C._k06_fire_shockwave = function(state, melee_comp, wielder, pos, dmg, rad, fx_style)
@@ -1501,11 +1577,11 @@ do
 						local cd = C.num("k06_shock_cd", 0.3, 0.2, 2.0)
 						local pos = C._k06_compute_shock_pos(wielder, st, active_info, actual_hits)
 						if pos then
-							local ok_ex, fired = pcall(C._k06_fire_shockwave, state, self, wielder, pos, dmg, rad, fx)
-							if ok_ex and fired then
+							local ok_ex, queued = pcall(C._k06_enqueue_shockwave, state, self, wielder, pos, dmg, rad, fx)
+							if ok_ex and queued then
 								C._k06_shock_cd[wielder] = now + cd
 							elseif not ok_ex then
-								C.log_limited("k06_shock", fired)
+								C.log_limited("k06_shock", queued)
 							end
 						end
 					end
@@ -1553,11 +1629,15 @@ do
 		C._k06_shock_cd = {}
 		C._k06_shock_prune_acc = 0
 		C._k06_shock_depth = 0
+		C._k06_shock_queue = {}
 	end
 
 	C.tick_action = function(state, dt)
 		if not C._hooks_due or C._hooks_due("action", dt) then
 			C.install_action_hooks()
+		end
+		if type(C._k06_shock_queue) == "table" and #C._k06_shock_queue > 0 then
+			pcall(C.flush_k06_shocks, state)
 		end
 		if C._idle_skip and C._idle_skip("action") then return end
 		pcall(C.step_k04_inertia, state)

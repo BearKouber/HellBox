@@ -451,6 +451,96 @@ do
 	end
 	assert(anim_ev ~= "can_not_jump" and st.jump_state >= 4,
 		"hellbox_jump_fix must ignore 2.5x self-hit and allow split-screen jump instead of failing with can_not_jump")
+
+	-- 4b: 报复打击外墙（z=2.40m）/ 悬崖深坑（z=-1.2m）/ 墙顶站敌人不穿墙 / 2.5x 巨人遇 4m 高墙均必须按原版 (-0.5, 0.5) & CHECK_Z=4 拦下！
+	local wall_u = { _alive = true, _surface = true }
+	local wall_actor = { _unit = wall_u }
+	local enemy_u = { _alive = true, _enemy = true }
+	local enemy_actor = { _unit = enemy_u }
+	local orig_has_comp = EntityAux.has_component
+	EntityAux.has_component = function(u, c)
+		if u == p2 and c == "customization" then return true end
+		if u == enemy_u and c == "enemy" then return true end
+		return orig_has_comp(u, c)
+	end
+	local last_comm = nil
+	local last_state = nil
+	CharacterStateMachine.change_state = function(_, _, ns) last_state = ns end
+	local fake_sm_block = {
+		handle_health_status_change = function() return false end,
+		world_proxy = { get_physics_world = function() return {} end, get_world = function() return {} end },
+		entity_manager = { get_slave_entities = function() return {} end },
+		queue_command_master = function(_, _, comp, cmd, ev)
+			if comp == "customization" and cmd == "communication_event" then last_comm = ev end
+		end,
+	}
+
+	local function run_jump_scenario(mode)
+		last_comm = nil
+		last_state = nil
+		local call_i = 0
+		PhysicsWorld.make_raycast = function(_, cb)
+			return {
+				cast = function(_, from, dir, len)
+					call_i = call_i + 1
+					if dir.z == 0 then
+						-- 水平墙体射线：验证始终保持原版 CHECK_Z=4、不抬高到 7m 也不前移跳过近墙
+						assert(math.abs(from.z - 4.0) < 1e-3, "horizontal wall raycast must stay at vanilla CHECK_Z=4 (got " .. tostring(from.z) .. ")")
+						if mode == "tall_wall" then
+							cb(true, Vector3(from.x + 2.0, from.y, from.z), 2.0, Vector3(-1, 0, 0), wall_actor)
+						else
+							cb(false)
+						end
+					else
+						-- 向下落点射线
+						if mode == "arena_wall" then
+							cb(true, Vector3(from.x, from.y, 2.40), 47.6, Vector3(0, 0, 1), wall_actor)
+						elseif mode == "deep_pit" then
+							cb(true, Vector3(from.x, from.y, -1.20), 51.2, Vector3(0, 0, 1), wall_actor)
+						elseif mode == "enemy_on_wall" then
+							if from.z > 3.1 then
+								cb(true, Vector3(from.x, from.y, 3.10), from.z - 3.10, Vector3(0, 0, 1), enemy_actor)
+							elseif from.z > 2.40 then
+								cb(true, Vector3(from.x, from.y, 2.40), from.z - 2.40, Vector3(0, 0, 1), wall_actor)
+							else
+								-- 若 next_z 错误瞬移到 0.45 以下，就会穿墙打中底层地面 0.0！
+								cb(true, Vector3(from.x, from.y, 0.0), from.z, Vector3(0, 0, 1), ground_actor)
+							end
+						end
+					end
+				end,
+			}
+		end
+		local s2 = {
+			input = { movement = Vector3(1, 0, 0) },
+			mover_state = { keep_inside_screen = true, movement = Vector3(1, 0, 0) },
+			inventory_state = { backpack = nil },
+		}
+		local c2 = { state = s2 }
+		CharacterStateJump.on_enter(p2, c2, nil, 0.016, fake_sm_block)
+		for _ = 1, 20 do
+			if last_state == CharacterStateIdle then break end
+			CharacterStateJump.update(p2, c2, 0.016, fake_sm_block)
+		end
+		return s2, last_comm, last_state
+	end
+
+	local s_aw, comm_aw, st_aw = run_jump_scenario("arena_wall")
+	assert(st_aw == CharacterStateIdle and comm_aw == "can_not_jump" and s_aw.jump_state ~= 4,
+		"jump onto +2.40m Genocide outer wall MUST be rejected with can_not_jump")
+
+	local s_pit, comm_pit, st_pit = run_jump_scenario("deep_pit")
+	assert(st_pit == CharacterStateIdle and comm_pit == "can_not_jump" and s_pit.jump_state ~= 4,
+		"jump into -1.20m deep pit MUST be rejected with can_not_jump")
+
+	local s_ew, comm_ew, st_ew = run_jump_scenario("enemy_on_wall")
+	assert(st_ew == CharacterStateIdle and comm_ew == "can_not_jump" and s_ew.jump_state ~= 4,
+		"enemy standing on +2.40m wall MUST NOT tunnel raycast below wall to z=0 ground")
+
+	local s_tw, comm_tw, st_tw = run_jump_scenario("tall_wall")
+	assert(st_tw == CharacterStateIdle and comm_tw == "can_not_jump" and s_tw.jump_state ~= 4,
+		"2.5x giant facing 4m tall wall at dist=2 MUST be blocked at CHECK_Z=4")
+	EntityAux.has_component = orig_has_comp
 end
 
 -- ============================================================

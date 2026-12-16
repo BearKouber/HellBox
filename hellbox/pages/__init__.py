@@ -23,5 +23,5 @@ NAV = [
     ("我的", ["names", "character", "results", "data", "logs"]),
 ]
 NAV_BOTTOM = ["about"]
-# 发行版隐藏开发者工坊与日志；难度项已并入玩法修正参数体系
-DEV_ONLY = {"data", "logs"}
+# 发行版隐藏日志页，开放「工坊」作为纯参数配置工作台（不直接生效，且隐藏开发者版底层「新建一块」）
+DEV_ONLY = {"logs"}

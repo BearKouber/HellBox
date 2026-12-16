@@ -24,6 +24,25 @@ VC = Qt.AlignmentFlag.AlignVCenter
 WHERE_ZH = {"game": "对局中", "menu": "在飞船 / 菜单", "boot": "游戏刚开", "loading": "加载中"}
 RACE_ZH = {"bugs": "虫族", "cyborgs": "生化人", "illuminates": "光能者"}
 VEH_ORIG_UNIT, VEH_ORIG_COUNT = "characters/cyborg_initiate/cyborg_initiate_elite", 3
+DEV_ONLY_CATS = {"bindings", "rules"}
+PRESERVED_LABELS = {
+    "player": "潜兵细改",
+    "enemy": "怪物细改",
+    "spawn": "出怪细改",
+    "weapon": "武器细改",
+    "strat_blue": "蓝战备细改",
+    "strat_red": "红战备细改",
+    "strat_green": "绿战备细改",
+    "strat_vehicle": "载具细改",
+    "strat_yellow": "黄战备细改",
+    "bindings": "自由合体",
+    "rules": "ECA 规则",
+    "custom_perks": "自定义天赋",
+    "weapon_mods": "武器改造",
+    "n12_packs": "N12～N15 配怪",
+    "world": "世界细改",
+    "mechanics": "机制细改",
+}
 
 
 def _small(text, command, kind="plain"):
@@ -38,18 +57,27 @@ class KindList(ui.Clickable):
         super().__init__()
         from pages import mod_registry as mr
         self.page = page
-        self.cats = mr.CATEGORIES
+        self._all_cats = mr.CATEGORIES
+        self.cats = list(mr.CATEGORIES)
         self.hover_i = None
         self.setMouseTracking(True)
         self.setFixedHeight(self.H * len(self.cats) + 4)
         self.setMinimumWidth(158)
 
+    def set_dev(self, dev):
+        self.cats = list(self._all_cats) if dev else [c for c in self._all_cats if c[0] not in DEV_ONLY_CATS]
+        self.hover_i = None
+        self.setFixedHeight(self.H * len(self.cats) + 4)
+        self.update()
+
     def _status_text(self, k):
         from pages import mod_registry as mr
         parts = []
-        mods_st = mr.mods_summary_by_cat(self.page.data.get("mods"), cat=k)
+        mods_st = mr.mods_summary_by_cat(self.page._active_mods(), cat=k)
         if mods_st:
             parts.append(T("{0}项特性", len(mods_st)))
+        if not self.page.dev:
+            return " · ".join(parts) if parts else tr("原版"), bool(parts)
         if k == "bindings":
             n_b = len(mr.clean_bindings(self.page.data.get("bindings")))
             if n_b:
@@ -107,12 +135,14 @@ class KindList(ui.Clickable):
 
 class DataPage(Page):
     key = "data"
-    tab = "数据"
+    tab = "工坊"
     needs_core = True
 
     def build(self):
         self.data = db.load()
         self._migrate_ghost_blocks()
+        # 发行版纯工作台草稿：只在内存中编辑与导出分享码，绝不写入 data-live.txt 或直接对游戏生效
+        self.draft = {"mods": {}, "drop_strats": [], "preserved": {}, "meta": {}}
         self.editors = {}
         self.editing = None
         self.waiting_since = None
@@ -129,6 +159,22 @@ class DataPage(Page):
         self.head_lay.addWidget(self.btn_import_code, 0, VC)
         self.head_lay.addSpacing(6)
         self.head_lay.addWidget(self.btn_export_code, 0, VC)
+
+        self.workbench_banner = ui.banner(
+            "参数工作台（不直接生效）：此处仅用于查看、配置与微调参数；改完请点右上角「导出分享码 → 加入玩法页」，再前往「玩法 → 修正参数」勾选启用。",
+            ui.SKY,
+        )
+        self.workbench_row = self.view.row(self.workbench_banner)
+        self.workbench_row.setVisible(False)
+
+        self.preserved_box = ui.Box(None, fill=ui.YELLOW, border=2, shadow=3, pad=(12, 6, 12, 6), vertical=False)
+        self.preserved_box.lay.setSpacing(8)
+        self.preserved_lab = ui.text(None, "", bold=True, size=9)
+        self.btn_clear_preserved = _small("移除附加段", self._clear_preserved)
+        self.preserved_box.lay.addWidget(self.preserved_lab, 1, VC)
+        self.preserved_box.lay.addWidget(self.btn_clear_preserved, 0, VC)
+        self.preserved_row = self.view.row(self.preserved_box)
+        self.preserved_row.setVisible(False)
 
         self.inherit_banner = ui.banner(tr(pm.INHERIT_TEXT), ui.SKY)
         self.inherit_row = self.view.row(self.inherit_banner)
@@ -157,10 +203,11 @@ class DataPage(Page):
         edit.hide()
         self.view.pin_lay.addWidget(edit)
 
-        # ---------------- 开发者模式：12 大分类 + ECA 工坊，右侧带全局搜索 / 特性卡片 / 细改块
+        # ---------------- 开发者模式：12 大分类 + ECA 工坊，右侧带全局搜索 / 特性卡片 / 细改块；发行版：10 大参数工作台（不直接生效、隐藏细改块）
         from pages.feature_cards_widget import FeatureCardList
         from pages.bindings_editor import BindingsEditor
         left = ui.Card(self.view, "WORKSHOP", "12 大玩法工坊", fill=ui.INK)
+        self.left_card = left
         self.kinds = KindList(self)
         left.add(self.kinds, top=4)
         self.list_card = ui.Card(self.view, "", "", fill=ui.CARD)
@@ -238,13 +285,62 @@ class DataPage(Page):
         return pm.room_mixed(running=bool(self.app.state.get("running")))
 
     def _apply_mixed_lock(self, mixed=None):
-        if mixed is None:
+        # 发行版工坊仅为本地配置草稿、不直接写入游戏，不受房间混房锁定
+        if not self.dev:
+            mixed = False
+        elif mixed is None:
             mixed = self._is_mixed()
         for btn in (self.btn_random_play, self.btn_import_code, self.btn_export_code):
             ui.lock_clickables(btn, mixed)
         ui.lock_clickables(self.edit_bar, mixed, skip=(self.btn_cancel,))
-        skip = tuple(w for w in (self.inherit_row, self.mixed_row, self.kinds, self.cb_only_mod, self.strat_seg) if w is not None)
+        skip = tuple(w for w in (self.workbench_row, self.preserved_row, self.inherit_row, self.mixed_row, self.kinds, self.cb_only_mod, self.strat_seg) if w is not None)
         ui.lock_clickables(self.view.canvas, mixed, skip=skip)
+
+    def _active_mods(self):
+        return self.data.get("mods") if self.dev else self.draft.get("mods")
+
+    def _current_payload(self):
+        from pages import custom_modifiers as cm
+        from pages import mod_registry as mr
+        if self.dev:
+            return cm.snapshot_from_data(self.data)
+        payload = copy.deepcopy(self.draft.get("preserved") or {})
+        m = mr.mods_diff(self.draft.get("mods"))
+        if m:
+            payload["mods"] = m
+        else:
+            payload.pop("mods", None)
+        ds = cm.clean_drop_strats(self.draft.get("drop_strats"))
+        if ds:
+            payload["drop_strats"] = ds
+        else:
+            payload.pop("drop_strats", None)
+        return cm.normalize_payload(payload)
+
+    def _sync_preserved_banner(self):
+        if self.dev:
+            self.preserved_row.setVisible(False)
+            return
+        pres = self.draft.get("preserved") or {}
+        if not pres:
+            self.preserved_row.setVisible(False)
+            return
+        names = [tr(PRESERVED_LABELS.get(k, k)) for k in pres.keys()]
+        self.preserved_lab.config(text=T(
+            "已原样保留高阶附加段（{0}）：发行版工作台不展开底层块，导出分享码或保存到玩法页时会自动保留。",
+            tr("、").join(names),
+        ))
+        self.preserved_row.setVisible(True)
+
+    def _clear_preserved(self):
+        if self.dev or not self.draft.get("preserved"):
+            return
+        if not self.app.ask("移除当前草稿中保留的高阶附加段吗？（仅保留上方已勾改的参数卡片）"):
+            return
+        self.draft["preserved"] = {}
+        self._sync_preserved_banner()
+        self._update_budget()
+        self.app.say("已移除高阶附加段。", "info")
 
     def reset_simple(self):
         if self._is_mixed():
@@ -271,18 +367,27 @@ class DataPage(Page):
 
     def _mods_state(self):
         from pages import mod_registry as mr
-        if not isinstance(self.data.get("mods"), dict):
-            self.data["mods"] = {}
+        target = self.data if self.dev else self.draft
+        if not isinstance(target.get("mods"), dict):
+            target["mods"] = {}
         # 确保返回包含默认值的完整字典并回写
-        st = mr.clean_mods(self.data["mods"])
-        self.data["mods"] = st
+        st = mr.clean_mods(target["mods"])
+        target["mods"] = st
         return st
 
     def _on_mod_changed(self, what, rebuild=False):
+        from pages import mod_registry as mr
+        if not self.dev:
+            self.draft["mods"] = mr.mods_diff(self.draft.get("mods"))
+            if rebuild:
+                self.refill()
+            else:
+                self._update_budget()
+                self.kinds.update()
+            return
         if self._is_mixed():
             self.sync()
             return
-        from pages import mod_registry as mr
         self.data["mods"] = mr.mods_diff(self.data.get("mods"))
         self._write(what)
         if rebuild:
@@ -320,12 +425,13 @@ class DataPage(Page):
 
     def _drop_strats_state(self):
         from pages import custom_modifiers as cm
-        cur = cm.clean_drop_strats(self.data.get("drop_strats"))
-        self.data["drop_strats"] = cur
+        target = self.data if self.dev else self.draft
+        cur = cm.clean_drop_strats(target.get("drop_strats"))
+        target["drop_strats"] = cur
         return cur
 
     def _pick_drop_strats(self, cid=None):
-        if self._is_mixed():
+        if self.dev and self._is_mixed():
             self.sync()
             return False
         from pages import custom_modifiers as cm
@@ -334,16 +440,38 @@ class DataPage(Page):
         dlg = DropStratPickerDialog(self.app, self._drop_strats_state(), restrict_unlocked=False)
         if not dlg.exec() or dlg.result_strats is None:
             return False
-        self.data["drop_strats"] = list(dlg.result_strats)
-        st = mr.clean_mods(self.data.get("mods"))
+        target = self.data if self.dev else self.draft
+        target["drop_strats"] = list(dlg.result_strats)
+        st = mr.clean_mods(target.get("mods"))
         st["drop_on"] = True
         st["drop_pool"] = "custom"
-        self.data["mods"] = mr.mods_diff(st)
-        self._write(T("已更新超级地球支援自选战备（{0}）", cm.drop_strats_summary(self.data["drop_strats"])))
+        target["mods"] = mr.mods_diff(st)
+        if self.dev:
+            self._write(T("已更新超级地球支援自选战备（{0}）", cm.drop_strats_summary(target["drop_strats"])))
+        else:
+            self.app.say(T("工作台已更新超级地球支援自选战备（{0}）", cm.drop_strats_summary(target["drop_strats"])), "ok")
         self.refill()
         return True
 
     def _reset_all_workshop(self):
+        if not self.dev:
+            from pages import custom_modifiers as cm
+            from pages import mod_registry as mr
+            has_any = (
+                bool(mr.mods_diff(self.draft.get("mods")))
+                or bool(cm.clean_drop_strats(self.draft.get("drop_strats")))
+                or bool(self.draft.get("preserved"))
+            )
+            if not has_any:
+                self.app.say("工作台当前已经全是原版了。", "info")
+                return
+            if not self.app.ask("清空工作台里当前编辑的所有参数与附加段吗？（不会影响玩法页已保存的卡片）"):
+                return
+            self.draft = {"mods": {}, "drop_strats": [], "preserved": {}, "meta": {}}
+            self._sync_preserved_banner()
+            self.refresh()
+            self.app.say("工作台草稿已全部清零。", "ok")
+            return
         if self._is_mixed():
             self.sync()
             return
@@ -397,7 +525,7 @@ class DataPage(Page):
     def _update_budget(self):
         from pages import custom_modifiers as cm
         from pages import mod_registry as mr
-        payload = cm.snapshot_from_data(self.data)
+        payload = self._current_payload()
         if cm.payload_empty(payload):
             self.budget_lab.config(text="当前：全原版", fg=ui.MUTED)
         else:
@@ -446,8 +574,12 @@ class DataPage(Page):
             ui.clear_layout(self.feat_lay)
 
         if q or only_mod:
-            if self._is_mixed():
+            if self.dev and self._is_mixed():
                 self._apply_mixed_lock(True)
+            return
+
+        # 发行版工坊仅提供参数化卡片配置，隐藏开发者版各分类底部的「新建一块」细改块区
+        if not self.dev:
             return
 
         # 2. 下半区：该分类对应的细改数据块（5 色战备收进内部页签！）
@@ -543,12 +675,19 @@ class DataPage(Page):
         dev = bool(self.dev)
         if self.editing and not dev:
             self.close_editor(ask=False)
-        self.btn_random_play.setVisible(dev)
-        self.btn_export_code.setVisible(dev)
-        self.btn_import_code.setVisible(dev)
-        self.dev_row.setVisible(dev)
-        if dev:
+        if not dev and self.kind in DEV_ONLY_CATS:
+            self.kind = "action"
+        self.kinds.set_dev(dev)
+        self.left_card.title_lab.config(text=tr("12 大玩法工坊") if dev else tr("10 大参数工坊"))
+        self.workbench_row.setVisible(not dev)
+        self._sync_preserved_banner()
+        self.btn_random_play.setVisible(True)
+        self.btn_export_code.setVisible(True)
+        self.btn_import_code.setVisible(True)
+        self.dev_row.setVisible(not self.editing)
+        if not self.editing:
             self.refill()
+        self._show_status()
 
     def set_dev(self, on):
         on = bool(on)
@@ -581,7 +720,7 @@ class DataPage(Page):
 
     def refresh(self):
         self.kinds.update()
-        if self.dev and not self.editing:
+        if not self.editing:
             self.refill()
         self._show_status()
 
@@ -624,7 +763,7 @@ class DataPage(Page):
         self._load_payload_into_workshop({"name": mode["name"]}, mode["payload"])
 
     def open_random_gameplay(self):
-        if self._is_mixed():
+        if self.dev and self._is_mixed():
             self.sync()
             return
         from pages.modifier_dialogs import RandomGameplayDialog
@@ -634,11 +773,57 @@ class DataPage(Page):
         meta, payload = dlg.result_data
         self._load_payload_into_workshop(meta, payload)
 
+    def load_card_into_workshop(self, meta, payload):
+        """从「玩法 → 修正参数」等处把一张卡片载入工坊查看细节与微调。"""
+        if self.editing and not self.close_editor(ask=True):
+            return
+        if self.dev and self._is_mixed():
+            self.sync()
+            return
+        self._load_payload_into_workshop(meta or {}, payload or {})
+
     def _load_payload_into_workshop(self, meta, payload):
         from pages import custom_modifiers as cm
         from pages import mod_registry as mr
         payload = cm.migrate_legacy_to_mods(payload)
         base_name = (meta.get("name") or "").strip() or cm.auto_name(payload)
+        if not self.dev:
+            norm = cm.normalize_payload(payload)
+            mods_d = mr.mods_diff(norm.get("mods")) if "mods" in norm else {}
+            drop_s = cm.clean_drop_strats(norm.get("drop_strats")) if "drop_strats" in norm else []
+            preserved = {
+                k: copy.deepcopy(v)
+                for k, v in norm.items()
+                if k not in ("mods", "drop_strats")
+            }
+            self.draft = {
+                "mods": mods_d,
+                "drop_strats": drop_s,
+                "preserved": preserved,
+                "meta": {
+                    "name": base_name,
+                    "desc": (meta.get("desc") or "").strip(),
+                    "color_idx": int(meta.get("color_idx") or 0),
+                },
+            }
+            self._sync_preserved_banner()
+            loaded = []
+            if mods_d:
+                loaded.append(T("参数({0}项)", len(mods_d)))
+            if drop_s:
+                loaded.append(T("支援自选战备({0}个)", len(drop_s)))
+            if preserved:
+                loaded.append(T("保留高阶段({0}类)", len(preserved)))
+            if mods_d:
+                self.v_only_mod.set(True)
+            else:
+                self.v_only_mod.set(False)
+            self.refresh()
+            if loaded:
+                self.app.say(T("已载入工作台「{0}」：{1}（未直接生效，改完请导出或保存到玩法页）", base_name, tr("、").join(loaded)), "ok")
+            else:
+                self.app.say("这份分享码里没有可载入的改动。", "warn")
+            return
         loaded = []
         # 载入整套新玩法前清空所有旧激活块，防止旧模式块残留叠加
         for k in self.data["live"]:
@@ -694,15 +879,18 @@ class DataPage(Page):
 
     # ---------------- 导出 / 反导 自定义修正参数码（V1.20.0）
     def export_modifier_code(self):
-        if self._is_mixed():
+        if self.dev and self._is_mixed():
             self.sync()
             return
         from pages import custom_modifiers as cm
         from pages import mod_registry as mr
         from pages.modifier_dialogs import ExportModifierDialog
-        payload = cm.snapshot_from_data(self.data)
+        payload = self._current_payload()
         if cm.payload_empty(payload):
-            self.app.say("当前没有改动：请先在左侧任一分类开启特性卡片或启用细改块，再点导出。", "warn")
+            hint = ("当前没有改动：请先在左侧任一分类开启特性卡片或启用细改块，再点导出。"
+                    if self.dev else
+                    "工作台当前没有改动：请先在左侧分类调整参数或导入一份分享码，再点导出。")
+            self.app.say(hint, "warn")
             return
 
         def on_add_play(item):
@@ -710,6 +898,16 @@ class DataPage(Page):
             existed = any(x["id"] == item["id"] for x in lib)
             if not existed and len(lib) >= cm.MAX_ITEMS:
                 return (T("最多保存 {0} 条自定义修正参数，请先去玩法页删掉不用的卡片。", cm.MAX_ITEMS), False)
+            if not self.dev:
+                # 发行版工作台不作为生效区，保存后保持关闭，让玩家到「玩法 → 修正参数」中勾选启用
+                item["enabled"] = False
+                lib = [x for x in lib if x["id"] != item["id"]]
+                lib.append(item)
+                cm.save_library(lib)
+                play_page = next((p for p in self.app.pages if p.key == "play"), None)
+                if play_page is not None and hasattr(play_page, "reload_custom_modifiers"):
+                    play_page.reload_custom_modifiers()
+                return (T("已加入「玩法 → 修正参数」：{0}（请到「玩法」页勾选启用）", item["name"]), True)
             has_workshop = (
                 bool(mr.mods_diff(self.data.get("mods")))
                 or bool(mr.clean_bindings(self.data.get("bindings")))
@@ -743,11 +941,12 @@ class DataPage(Page):
                 return (T("已加入并开启「{0}」，工坊已恢复原版避免重复叠加。", item["name"]), True)
             return (T("已加入「玩法 → 修正参数」（默认关闭，避免与当前工坊重复叠加）：{0}", item["name"]), True)
 
-        dlg = ExportModifierDialog(self.app, payload, on_add_to_play=on_add_play)
+        init_meta = None if self.dev else (self.draft.get("meta") or None)
+        dlg = ExportModifierDialog(self.app, payload, on_add_to_play=on_add_play, init_meta=init_meta)
         dlg.exec()
 
     def import_modifier_code(self):
-        if self._is_mixed():
+        if self.dev and self._is_mixed():
             self.sync()
             return
         from pages.modifier_dialogs import ImportModifierDialog
@@ -801,7 +1000,7 @@ class DataPage(Page):
         self.edit_bar.hide()
         for e in self.editors.values():
             e.set_visible(False)
-        self.dev_row.setVisible(bool(self.dev))
+        self.dev_row.setVisible(True)
         self.refresh()
         self.view.yview_moveto(0)
         return True
@@ -880,6 +1079,9 @@ class DataPage(Page):
         self.sync()
 
     def _show_status(self):
+        if not self.dev:
+            self.set_when(tr("工作台模式：仅配置与导出分享码，不直接生效"), ui.SKY)
+            return
         if not self.app.state.get("running"):
             self.set_when(tr("游戏运行时也能修改，松开即生效") + "　" + tr("游戏未运行：下次启动游戏 / 进入地图后生效"), ui.DISABLED)
             return
@@ -912,6 +1114,15 @@ class DataPage(Page):
 
     def sync(self):
         self.sync_core()
+        if not self.dev:
+            self.inherit_row.setVisible(False)
+            self.mixed_row.setVisible(False)
+            self.workbench_row.setVisible(True)
+            self._sync_preserved_banner()
+            self.kinds.update()
+            self._show_status()
+            self._apply_mixed_lock(False)
+            return
         running = bool(self.app.state.get("running"))
         guest = pm.guest_info(running=running)["guest"]
         inherit = (not guest) and pm.room_inherit(running=running)
