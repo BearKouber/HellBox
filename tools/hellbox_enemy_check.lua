@@ -1184,6 +1184,7 @@ do
 	StatusTemplateSettings = {
 		small_burn = { status_name = "burn", element = "fire", power = 12, duration = 2 },
 		poison_damage = { status_name = "damage", element = "poison", power = 4, duration = 4 },
+		poison_medium_damage = { status_name = "damage", element = "poison", power = 15, duration = 3 },
 		poison_slow = { status_name = "slow", element = "poison", amount = 0.6, duration = 4 },
 		lightning_slow = { status_name = "slow", element = "lightning", amount = 0.75, duration = 0.25 },
 		lightning_slow_static = { status_name = "slow", element = "lightning", amount = 0.9, duration = 1 },
@@ -1791,11 +1792,12 @@ do
 	local u_p_seat, psm_hs = spawn_player_full({ owned = true, hp = 100, seated = true })
 
 	-- 逐个测试 4 个固定模板（burn / poison / poison_slow / shock_slow）
+	-- 注：poison 组合原版标准毒伤+毒减速（poison_medium_damage + poison_slow）
 	local expected_tpls = {
-		{ mode = "burn", tpl = "small_burn" },
-		{ mode = "poison", tpl = "poison_damage" },
-		{ mode = "poison_slow", tpl = "poison_slow" },
-		{ mode = "shock_slow", tpl = "lightning_slow_static" },
+		{ mode = "burn", tpls = { "small_burn" } },
+		{ mode = "poison", tpls = { "poison_medium_damage", "poison_slow" } },
+		{ mode = "poison_slow", tpls = { "poison_slow" } },
+		{ mode = "shock_slow", tpls = { "lightning_slow_static" } },
 	}
 	for _, tc in ipairs(expected_tpls) do
 		QCM_LOG = {}
@@ -1808,13 +1810,22 @@ do
 			attacker_unit = u_atk_bug,
 			owner_unit = u_atk_bug,
 		})
-		check(#QCM_LOG == 1 and QCM_LOG[1].u == u_p1 and QCM_LOG[1].comp == "status"
-			and QCM_LOG[1].cmd == "add_status" and QCM_LOG[1].arg.status_effect == tc.tpl,
-			"E105 mode=" .. tc.mode .. ": queues master status add_status " .. tc.tpl)
+		local ok_tpl = (#QCM_LOG == #tc.tpls)
+		if ok_tpl then
+			for idx, want in ipairs(tc.tpls) do
+				local entry = QCM_LOG[idx]
+				if not (entry and entry.u == u_p1 and entry.comp == "status"
+					and entry.cmd == "add_status" and entry.arg.status_effect == want) then
+					ok_tpl = false
+					break
+				end
+			end
+		end
+		check(ok_tpl, "E105 mode=" .. tc.mode .. ": queues master status add_status " .. table.concat(tc.tpls, "+"))
 		check(#QCS_LOG == 0, "E105 mode=" .. tc.mode .. ": NEVER calls slave add_status")
 	end
 
-	-- mix 毒火随机（可控 RNG 验证两分支）
+	-- mix 毒火随机（可控 RNG 验证两分支：火=small_burn，毒=poison_medium_damage+poison_slow）
 	set_mods({ k16_enchant = "mix", k16_enchant_pct = 100 })
 	QCM_LOG = {}
 	SIM_TIME = SIM_TIME + 1.0
@@ -1824,8 +1835,11 @@ do
 	C._k16_rand_override = function() return 0.8 end
 	HealthComponent:command_master(u_p1, MASTER_HEALTH[u_p1], "do_damage", { power = 15, owner_unit = u_atk_bug })
 	C._k16_rand_override = nil
-	check(#QCM_LOG == 2 and QCM_LOG[1].arg.status_effect == "small_burn" and QCM_LOG[2].arg.status_effect == "poison_damage",
-		"E105 mix: picks small_burn (<0.5) and poison_damage (>=0.5)")
+	check(#QCM_LOG == 3
+		and QCM_LOG[1].arg.status_effect == "small_burn"
+		and QCM_LOG[2].arg.status_effect == "poison_medium_damage"
+		and QCM_LOG[3].arg.status_effect == "poison_slow",
+		"E105 mix: picks small_burn (<0.5) and poison_medium_damage+poison_slow (>=0.5)")
 
 	-- 0.5s 同潜兵冷却（防机枪连射刷状态），另一名潜兵独立冷却
 	set_mods({ k16_enchant = "burn", k16_enchant_pct = 100 })
@@ -1842,7 +1856,7 @@ do
 	HealthComponent:command_master(u_p1, MASTER_HEALTH[u_p1], "do_damage", { power = 10, attacker_unit = u_atk_bug })
 	check(#QCM_LOG == 3 and QCM_LOG[3].u == u_p1, "E105 cooldown: p1 triggers again after 0.5s")
 
-	-- 概率控制：50% 掷骰未中不触发、也不消耗冷却；掷中触发
+	-- 概率控制：50% 掷骰未中不触发、也不消耗冷却；掷中触发（poison 同时挂毒伤+毒减速）；5% 低概率档也能正常生效
 	set_mods({ k16_enchant = "poison", k16_enchant_pct = 50 })
 	QCM_LOG = {}
 	SIM_TIME = SIM_TIME + 1.0
@@ -1852,7 +1866,39 @@ do
 	C._k16_rand_override = function() return 0.3 end -- 30 < 50 -> hit immediately (no cooldown burned by miss)
 	HealthComponent:command_master(u_p1, MASTER_HEALTH[u_p1], "do_damage", { power = 10, attacker_unit = u_atk_bug })
 	C._k16_rand_override = nil
-	check(#QCM_LOG == 1, "E105 chance: roll hit applies status and miss did not waste cooldown")
+	check(#QCM_LOG == 2
+		and QCM_LOG[1].arg.status_effect == "poison_medium_damage"
+		and QCM_LOG[2].arg.status_effect == "poison_slow",
+		"E105 chance: roll hit applies poison_medium_damage+poison_slow and miss did not waste cooldown")
+
+	set_mods({ k16_enchant = "poison", k16_enchant_pct = 5 })
+	QCM_LOG = {}
+	SIM_TIME = SIM_TIME + 1.0
+	C._k16_rand_override = function() return 0.08 end -- 8 >= 5 -> miss（确认不会被夹回 20%）
+	HealthComponent:command_master(u_p1, MASTER_HEALTH[u_p1], "do_damage", { power = 10, attacker_unit = u_atk_bug })
+	check(#QCM_LOG == 0, "E105 low chance 5%: roll 0.08 misses (not clamped up to 20%)")
+	C._k16_rand_override = function() return 0.02 end -- 2 < 5 -> hit
+	HealthComponent:command_master(u_p1, MASTER_HEALTH[u_p1], "do_damage", { power = 10, attacker_unit = u_atk_bug })
+	C._k16_rand_override = nil
+	check(#QCM_LOG == 2, "E105 low chance 5%: roll 0.02 hits and queues both poison statuses")
+
+	-- 敌方手雷/投射物兜底：无 enemy 组件但 settings_path 为敌方投射物、且原发射者已销毁时仍触发附魔且不传死句柄
+	local u_enemy_grenade = { _alive = true, _data = { settings_path = "characters/cyborg_soldier/cyborg_soldier_grenade" } }
+	local u_dead_owner = { _alive = false, _comps = { enemy = true } }
+	set_mods({ k16_enchant = "poison", k16_enchant_pct = 100 })
+	QCM_LOG = {}
+	SIM_TIME = SIM_TIME + 1.0
+	HealthComponent:command_master(u_p1, MASTER_HEALTH[u_p1], "do_damage", {
+		power = 15,
+		attacker_unit = u_enemy_grenade,
+		owner_unit = u_dead_owner,
+	})
+	check(#QCM_LOG == 2
+		and QCM_LOG[1].arg.status_effect == "poison_medium_damage"
+		and QCM_LOG[2].arg.status_effect == "poison_slow"
+		and QCM_LOG[1].arg.attacker_unit == u_enemy_grenade
+		and QCM_LOG[1].arg.owner_unit == nil,
+		"E105 enemy projectile fallback: triggers poison even when owner died and omits dead owner_unit")
 
 	-- 安全守卫：power=0（护盾/位移挡下）、DOT 跳伤（armorignore+ignore_authoritative）、友伤、远端潜兵、坐车、PLAY_BLOCKED 均不挂
 	set_mods({ k16_enchant = "burn", k16_enchant_pct = 100 })

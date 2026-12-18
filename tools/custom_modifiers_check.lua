@@ -3614,4 +3614,201 @@ do
 	Unit, LuaSettingsManager = orig_u, orig_lsm
 end
 
-print("PASS: custom_modifiers_check.lua (with SafeSpawn/SafeExplosion/VIP+Guards+Bindings/ECA-v3/StratCheck/RemoteRagdollScale/AliveCapeScale/SoulSwapHud/ObjectiveSwap/ScaleIsolation/DownedSyncSwap/GiantDeathRespawn/DeferredRagdoll/GiantSweepDetector/GiantHellpod/RedGreenStratScale/VehicleScaleAndCrashGuard/GrenadeTurretAndJumpFix/SingleRoundAutoReload/NoSlideAndRespawnGuard/MiniScaleWeaponsAndZeroCenterRadius/NonUnitCrashGuard)")
+-- ============================================================================
+-- 26. 2026-12-18 线上 Bug 专项回归：
+--     26A) 0.4× EXO-48/51 机甲原生负 rso.z(-1.5) 不被强改 +0.2 向下打地 & 2.5× 车顶炮塔还原原版 base.z 防上飘
+--     26B) 缩放载具炸毁时存活弹射乘员绝不当尸体锁进虚空 45s，已阵亡乘员正常走飞尸
+--     26C) _is_in_spawn_cutscene 排除跳包/上车插值，彻底根治 2.5×「随地大小变」且保留出舱防穿模与回放 Seek 清理
+-- ============================================================================
+do
+	local orig_u = rawget(_G, "Unit")
+	local orig_ea = rawget(_G, "EntityAux")
+	local orig_v3 = rawget(_G, "Vector3")
+	local orig_v3a = rawget(_G, "Vector3Aux")
+	local orig_w = rawget(_G, "World")
+	local orig_fc = rawget(_G, "FirearmComponent")
+	local orig_wu = rawget(_G, "WeaponUtility")
+	local orig_q = rawget(_G, "Quaternion")
+
+	local function mkv3(x, y, z)
+		return { x = x or 0, y = y or 0, z = z or 0 }
+	end
+	Vector3 = mkv3
+	Vector3Aux = {
+		unbox = function(b) return mkv3(b.x, b.y, b.z) end,
+		box = function(dst, v)
+			dst = dst or {}
+			dst.x, dst.y, dst.z = v.x, v.y, v.z
+			return dst
+		end,
+	}
+	Quaternion = {
+		from_yaw_pitch_roll = function(y, p, r) return { y = y, p = p, r = r } end,
+		forward = function() return mkv3(1, 0, 0) end,
+	}
+
+	-- ---- 26A: EXO-48 0.4x / HAV 2.5x / 未缩放 EXO-48 1.0x ----
+	local exo_mini = { name = "exo48_mini", alive = true, pos = mkv3(0, 0, 0), scale = mkv3(0.4, 0.4, 0.4) }
+	local exo_arm = { name = "exo48_arm_l", alive = true, pos = mkv3(0, 0, 0.8), scale = mkv3(1, 1, 1) }
+	local hav_giant = { name = "hav_giant", alive = true, pos = mkv3(20, 0, 0), scale = mkv3(2.5, 2.5, 2.5) }
+	local hav_turret = { name = "hav_turret", alive = true, pos = mkv3(20, 0, 3.75), scale = mkv3(1, 1, 1) }
+	local exo_vanilla = { name = "exo48_1x", alive = true, pos = mkv3(40, 0, 0), scale = mkv3(1, 1, 1) }
+	local exo_vanilla_arm = { name = "exo48_1x_arm", alive = true, pos = mkv3(40, 0, 2.0), scale = mkv3(1, 1, 1) }
+
+	local unlinked = {}
+	World = {
+		unlink_unit = function(w, u) unlinked[u] = (unlinked[u] or 0) + 1 end,
+		update_unit = function() end,
+	}
+	Unit = {
+		alive = function(u) return type(u) == "table" and u.alive == true end,
+		world_position = function(u, n) return (u and u.pos) or mkv3(0, 0, 0) end,
+		world_rotation = function() return {} end,
+		local_scale = function(u, n) return (u and u.scale) or mkv3(1, 1, 1) end,
+		world_scale = function(u, n) return (u and u.scale) or mkv3(1, 1, 1) end,
+		teleport_local_scale = function(u, n, v) u.scale = mkv3(v.x, v.y, v.z) end,
+		set_local_scale = function(u, n, v) u.scale = mkv3(v.x, v.y, v.z) end,
+		set_local_position = function(u, n, v) u.pos = mkv3(v.x, v.y, v.z) end,
+		set_local_rotation = function() end,
+		num_actors = function() return 0 end,
+		actor = function() return nil end,
+		has_animation_state_machine = function() return false end,
+		animation_event = function() end,
+	}
+
+	local sw_attach = {
+		[exo_arm] = { attached_to_unit = exo_mini },
+		[hav_turret] = { attached_to_unit = hav_giant },
+		[exo_vanilla_arm] = { attached_to_unit = exo_vanilla },
+	}
+	local comp_states = {}
+	local comp_masters = {}
+	EntityAux = {
+		has_component = function(u, c)
+			if c == "stationary_weapon" then return sw_attach[u] ~= nil end
+			return comp_states[u] ~= nil and comp_states[u][c] ~= nil
+		end,
+		state = function(u, c)
+			if c == "stationary_weapon" then return sw_attach[u] end
+			return comp_states[u] and comp_states[u][c] or nil
+		end,
+		state_master = function(u, c)
+			return comp_masters[u] and comp_masters[u][c] or nil
+		end,
+	}
+
+	local seen_grs_z = {}
+	WeaponUtility = {
+		get_random_spread = function(rso, dir, spread, range, up, fixed)
+			seen_grs_z[#seen_grs_z + 1] = rso.z
+			return dir
+		end,
+		shoot_beam_callback = function(w, ctx) return function() end end,
+		shoot_arc_callback = function(w, ctx) return function() end end,
+	}
+	FirearmComponent = {
+		update_masters = function(self, contexts, dt, a1)
+			for u, ctx in pairs(contexts) do
+				local rso = Vector3Aux.unbox(ctx.state.ray_source_offset)
+				WeaponUtility.get_random_spread(rso, mkv3(1, 0, 0), 0, 20, nil, false)
+			end
+		end,
+		update_slaves = function() end,
+	}
+
+	CustomModifiersMod.reset_session()
+	CustomModifiersMod._all_hooks_done = false
+	CustomModifiersMod.apply_mods("p_scale_on=1;p_scale=0.4")
+	CustomModifiersMod.tick(0.016)
+	CustomModifiersMod.scaled_vehicles[exo_mini] = 0.4
+	CustomModifiersMod.scaled_vehicles[hav_giant] = 2.5
+
+	-- 0.4x EXO-48 arm: vanilla rso=(0, 2, -1.5), rel_z=0.8 -> dz=-1.2 -> oz=-0.3 (ray_from.z = 0.8-0.3 = +0.5m above ground!),
+	-- and get_random_spread MUST receive vanilla -1.5 (NOT +0.2!)
+	local st_exo_mini = { ray_source_offset = { x = 0, y = 2, z = -1.5 } }
+	seen_grs_z = {}
+	FirearmComponent:update_masters({ [exo_arm] = { state = st_exo_mini } }, 0.016, nil)
+	assert(math.abs(st_exo_mini.ray_source_offset.z - (-0.3)) < 1e-3,
+		"26A: 0.4x EXO-48 ray_source_offset.z expected -0.3 (keeping ray_from above ground), got " .. tostring(st_exo_mini.ray_source_offset.z))
+	assert(#seen_grs_z == 1 and math.abs(seen_grs_z[1] - (-1.5)) < 1e-3,
+		"26A: 0.4x EXO-48 get_random_spread must receive vanilla rso.z=-1.5 (not +0.2!), got " .. tostring(seen_grs_z[1]))
+
+	-- 2.5x HAV roof turret: vanilla rso=(0, 1, +0.5), rel_z=3.75 -> dz=+2.25 -> oz=-1.75 (ray_from.z = 3.75-1.75 = 2.0m),
+	-- and get_random_spread MUST receive vanilla +0.5 (not -1.75 shooting skyward!)
+	local st_hav_giant = { ray_source_offset = { x = 0, y = 1, z = 0.5 } }
+	seen_grs_z = {}
+	FirearmComponent:update_masters({ [hav_turret] = { state = st_hav_giant } }, 0.016, nil)
+	assert(math.abs(st_hav_giant.ray_source_offset.z - (-1.75)) < 1e-3,
+		"26A: 2.5x HAV turret ray_source_offset.z expected -1.75, got " .. tostring(st_hav_giant.ray_source_offset.z))
+	assert(#seen_grs_z == 1 and math.abs(seen_grs_z[1] - 0.5) < 1e-3,
+		"26A: 2.5x HAV turret get_random_spread must restore vanilla rso.z=+0.5, got " .. tostring(seen_grs_z[1]))
+
+	-- 1.0x unscaled EXO-48 firing while scaled vehicles exist: untouched vanilla -1.5
+	local st_exo_1x = { ray_source_offset = { x = 0, y = 2, z = -1.5 } }
+	seen_grs_z = {}
+	FirearmComponent:update_masters({ [exo_vanilla_arm] = { state = st_exo_1x } }, 0.016, nil)
+	assert(math.abs(st_exo_1x.ray_source_offset.z - (-1.5)) < 1e-3 and #seen_grs_z == 1 and math.abs(seen_grs_z[1] - (-1.5)) < 1e-3,
+		"26A: 1.0x unscaled EXO-48 must keep vanilla -1.5 even with scaled vehicles on map")
+
+	-- ---- 26B: Scaled vehicle death with alive vs dead occupants ----
+	local p_alive = { name = "occupant_alive", alive = true, pos = mkv3(5, 5, 0.5), scale = mkv3(0.4, 0.4, 0.4) }
+	local p_dead = { name = "occupant_dead", alive = true, pos = mkv3(5, 6, 0.5), scale = mkv3(0.4, 0.4, 0.4) }
+	local veh_boom = { name = "hav_boom", alive = true, pos = mkv3(5, 5, 0), scale = mkv3(0.4, 0.4, 0.4) }
+	comp_states[p_alive] = { character = { is_seated = true }, health = { is_dead = false, hitpoints = 100, constitution = -25 } }
+	comp_states[p_dead] = { character = { is_seated = true }, health = { is_dead = true, hitpoints = -30, constitution = -25 } }
+	comp_states[veh_boom] = { seat = { seated_units = { p_alive, p_dead } } }
+	CustomModifiersMod.scaled_vehicles[veh_boom] = 0.4
+	CustomModifiersMod.scaled_units[p_alive] = 0.4
+	CustomModifiersMod.scaled_units[p_dead] = 0.4
+	CustomModifiersMod._ever_scaled_ragdoll_guard[p_alive] = true
+	CustomModifiersMod._ever_scaled_ragdoll_guard[p_dead] = true
+
+	unlinked = {}
+	local wp_fake = { get_world = function() return {} end }
+	CustomModifiersMod._reset_vehicle_scale_for_death(veh_boom, wp_fake, true)
+	assert(CustomModifiersMod._flying_corpses[p_alive] == nil and CustomModifiersMod.ragdoll_units[p_alive] ~= true,
+		"26B: alive vehicle occupant must NOT be launched into _flying_corpses or marked ragdoll_units")
+	assert((unlinked[p_alive] or 0) >= 1, "26B: alive vehicle occupant must be cleanly unlinked from dying vehicle")
+	assert(CustomModifiersMod._flying_corpses[p_dead] ~= nil and CustomModifiersMod.ragdoll_units[p_dead] == true,
+		"26B: genuinely dead vehicle occupant must still use safe flying corpse")
+
+	-- 纵深防误锁：活人在 _flying_corpses 中超过 0.2s 必须被 _step_flying_corpses 立即释放
+	CustomModifiersMod._flying_corpses[p_alive] = { x = 500, y = 500, z = 0, vx = 0, vy = 0, vz = 0, age = 0.5, landed = true }
+	CustomModifiersMod._flying_corpse_n = (CustomModifiersMod._flying_corpse_n or 0) + 1
+	CustomModifiersMod.ragdoll_units[p_alive] = true
+	CustomModifiersMod._step_flying_corpses(0.016)
+	assert(CustomModifiersMod._flying_corpses[p_alive] == nil and CustomModifiersMod.ragdoll_units[p_alive] == nil,
+		"26B: _step_flying_corpses must auto-release any living unit instead of locking for 45s")
+
+	-- ---- 26C: _is_in_spawn_cutscene excludes Jump Pack & vehicle entry interpolation ----
+	local p_local = { name = "local_jumper", alive = true }
+	comp_states[p_local] = { character = { has_spawned = true, collision_enabled = false, is_seated = false }, health = { is_dead = false, is_downed = false, is_dodging = false } }
+	comp_masters[p_local] = { character = { current_state = { name = "CharacterStateCutscene" } } }
+	assert(CustomModifiersMod._is_in_spawn_cutscene(p_local) == true, "26C: local CharacterStateCutscene -> true")
+	comp_masters[p_local].character.current_state.name = "CharacterStateJump"
+	assert(CustomModifiersMod._is_in_spawn_cutscene(p_local) == false, "26C: local CharacterStateJump (collision_enabled=false) -> false")
+
+	local p_remote = { name = "remote_jumper", alive = true }
+	comp_states[p_remote] = { character = { has_spawned = false, collision_enabled = false, is_seated = false }, health = { is_dead = false, is_downed = false, is_dodging = false } }
+	assert(CustomModifiersMod._is_in_spawn_cutscene(p_remote) == true, "26C: remote has_spawned=false -> true")
+	comp_states[p_remote].character.has_spawned = true
+	assert(CustomModifiersMod._is_in_spawn_cutscene(p_remote) == true, "26C: remote pod exit (first collision_enabled=false) -> true")
+	comp_states[p_remote].character.collision_enabled = true
+	assert(CustomModifiersMod._is_in_spawn_cutscene(p_remote) == false, "26C: remote on ground (collision_enabled=true) -> false & latches done")
+	comp_states[p_remote].character.collision_enabled = false
+	assert(CustomModifiersMod._is_in_spawn_cutscene(p_remote) == false, "26C: remote Jump Pack after spawn -> false (no shrink to 1.0x!)")
+
+	local p_enter = { name = "remote_enter_veh", alive = true }
+	comp_states[p_enter] = { character = { has_spawned = true, collision_enabled = false, is_seated = false, enter_vehicle_interpolation = { t = 0.2 } }, health = { is_dead = false } }
+	assert(CustomModifiersMod._is_in_spawn_cutscene(p_enter) == false, "26C: enter_vehicle_interpolation -> false (no shrink to 1.0x!)")
+
+	CustomModifiersMod.clear_replay_unit_caches()
+	assert(next(CustomModifiersMod._spawn_cutscene_done) == nil, "26C: clear_replay_unit_caches clears _spawn_cutscene_done for Seek")
+
+	CustomModifiersMod.apply_mods("reset")
+	CustomModifiersMod.reset_session()
+	Unit, EntityAux, Vector3, Vector3Aux, World = orig_u, orig_ea, orig_v3, orig_v3a, orig_w
+	FirearmComponent, WeaponUtility, Quaternion = orig_fc, orig_wu, orig_q
+end
+
+print("PASS: custom_modifiers_check.lua (with SafeSpawn/SafeExplosion/VIP+Guards+Bindings/ECA-v3/StratCheck/RemoteRagdollScale/AliveCapeScale/SoulSwapHud/ObjectiveSwap/ScaleIsolation/DownedSyncSwap/GiantDeathRespawn/DeferredRagdoll/GiantSweepDetector/GiantHellpod/RedGreenStratScale/VehicleScaleAndCrashGuard/GrenadeTurretAndJumpFix/SingleRoundAutoReload/NoSlideAndRespawnGuard/MiniScaleWeaponsAndZeroCenterRadius/NonUnitCrashGuard/Exo48RsoAndAliveVehEjectAndJumpScaleFix)")

@@ -448,8 +448,8 @@ def test_legacy_fields_and_cards():
 
     # 156 新默认 1.0，不依赖 dive_bowling_on 独立生效
     m156 = mr.PARAM_BY_ID[156]
-    check(approx(m156["default"], 1.0) and m156["values"] == [1.0, 1.5, 2.0, 2.5, 3.0],
-          "pid 156 dive_dist_mult default=1.0 and values=[1.0..3.0]")
+    check(approx(m156["default"], 1.0) and m156.get("range") == (1.0, 3.0, 0.05),
+          "pid 156 dive_dist_mult default=1.0 and range=(1.0, 3.0, 0.05)")
     diff_indep = mr.mods_diff({"dive_bowling_on": False, "dive_dist_mult": 2.0})
     check(approx(diff_indep.get("dive_dist_mult", 0), 2.0), "pid 156 dive_dist_mult works without dive_bowling_on")
     check("dive_dist_mult" not in mr.mods_diff({"dive_bowling_on": True, "dive_dist_mult": 1.0}),
@@ -486,7 +486,7 @@ def test_legacy_fields_and_cards():
     cm._put_varint(b13_oob, 4)
     cm._put_varint(b13_oob, 150); b13_oob.append(1)
     cm._put_varint(b13_oob, 151); cm._put_varint(b13_oob, 9999)   # -> 1800
-    cm._put_varint(b13_oob, 152); cm._put_f100(b13_oob, 6.0)      # -> 5.0 (default -> dropped from diff)
+    cm._put_varint(b13_oob, 152); cm._put_f100(b13_oob, 5.1)      # -> 5.0 (default -> dropped from diff)
     cm._put_varint(b13_oob, 156); cm._put_f100(b13_oob, 5.0)      # -> 3.0
     _, dec_oob = cm.decode_code(_wrap_raw_body_as_h1(b13_oob))
     dmo = dec_oob.get("mods") or {}
@@ -529,12 +529,12 @@ def test_legacy_fields_and_cards():
     cm._put_varint(b13_woob, 1 << 13)
     cm._put_varint(b13_woob, 7)
     cm._put_varint(b13_woob, 206); cm._put_f100(b13_woob, 99.0)      # -> 10.0
-    cm._put_varint(b13_woob, 207); cm._put_f100(b13_woob, 2.2)       # -> 2.0
+    cm._put_varint(b13_woob, 207); cm._put_f100(b13_woob, 2.02)      # -> 2.0
     cm._put_varint(b13_woob, 212); b13_woob.append(1)
     cm._put_varint(b13_woob, 214); cm._put_f100(b13_woob, 9.0)       # -> 2.0
     cm._put_varint(b13_woob, 215); b13_woob.append(1)
     cm._put_varint(b13_woob, 216); cm._put_f100(b13_woob, 9.0)       # -> 5.0
-    cm._put_varint(b13_woob, 217); cm._put_f100(b13_woob, 0.8)       # -> 1.0
+    cm._put_varint(b13_woob, 217); cm._put_f100(b13_woob, 1.5)       # -> 1.0
     _, dec_woob = cm.decode_code(_wrap_raw_body_as_h1(b13_woob))
     dmwo = dec_woob.get("mods") or {}
     check(
@@ -689,7 +689,7 @@ def test_legacy_fields_and_cards():
     m1604 = mr.PARAM_BY_ID.get(1604)
     check(
         m1604 is not None and m1604["key"] == "k16_spawn_mult" and m1604.get("control_id") == "K16"
-        and m1604.get("scope") == "team" and approx(m1604["default"], 1.0) and m1604.get("range") == (0.5, 3.0, 0.25),
+        and m1604.get("scope") == "team" and approx(m1604["default"], 1.0) and m1604.get("range") == (0.5, 3.0, 0.05),
         f"pid 1604 k16_spawn_mult registered in K16 with team scope: {m1604}",
     )
     pr_paper = next((p for p in mc.CONTROL_BY_ID["K16"]["presets"] if p["id"] == "paper_enemies"), None)
@@ -751,7 +751,7 @@ def test_legacy_fields_and_cards():
     cm._put_varint(b13_b5_oob, 1 << 13)
     cm._put_varint(b13_b5_oob, 3)
     cm._put_varint(b13_b5_oob, 400); cm._put_f100(b13_b5_oob, 9.0)      # -> 2.5
-    cm._put_varint(b13_b5_oob, 403); cm._put_varint(b13_b5_oob, 25)     # -> 20
+    cm._put_varint(b13_b5_oob, 403); cm._put_varint(b13_b5_oob, 22)     # -> 20
     cm._put_varint(b13_b5_oob, 405); cm._put_varint(b13_b5_oob, 99)     # -> 6
     _, dec_b5_oob = cm.decode_code(_wrap_raw_body_as_h1(b13_b5_oob))
     dmb5o = dec_b5_oob.get("mods") or {}
@@ -815,7 +815,7 @@ def test_legacy_fields_and_cards():
     check(opts502 == ["mixed", "heavy", "rush", "boss", "elite"], f"pid 502 opts appended elite at end: {opts502}")
     check(mr.PARAM_BY_ID[501]["values"][:3] == [1, 2, 4], f"pid 501 values start with [1, 2, 4]: {mr.PARAM_BY_ID[501]['values']}")
     check(mr.PARAM_BY_ID[513]["values"] == list(range(15, 241, 15)), "pid 513 extract_time values 15..240 step 15")
-    check(mr.PARAM_BY_ID[514]["values"] == [round(0.25 * i, 2) for i in range(1, 13)], "pid 514 obj_hold_speed 0.25..3.0 step 0.25")
+    check(mr.PARAM_BY_ID[514]["range"] == (0.25, 3.0, 0.05), "pid 514 obj_hold_speed 0.25..3.0 step 0.05")
 
     # 纯第 13 节老格式码含全部 11 个老字段 500..503, 513..519 -> 解码后值不变
     b13_b6 = bytearray()
@@ -1104,18 +1104,18 @@ def test_fold_all_players_bindings():
     check(approx(m_eh4.get("k16_hp_mult", 0), 0.2) and b_eh4 == [] and any("下限" in s for s in n_eh4),
           f"all_enemies hp_mult=0.1 clamps to 0.2 with note: {m_eh4}, {n_eh4}")
 
-    # scale 2.2 -> enemy_scale 吸到最近档 2.5；blink 25 -> 吸到 20；已有 35 + 25 -> 保留 max=35；60 -> 钳 50 有 note
+    # scale 2.23 -> enemy_scale 吸到最近档 2.25（细化后 0.05 步进，2.2 精确保留）；blink 25 -> 精确保留 25（5% 步进）；已有 35 + 25 -> 保留 max=35；60 -> 钳 50 有 note
     m_es1, b_es1, n_es1 = mr.fold_all_players_bindings(
-        {}, [{"target": "all_enemies", "effect": "scale", "val": 2.2}]
+        {}, [{"target": "all_enemies", "effect": "scale", "val": 2.23}]
     )
-    check(approx(m_es1.get("enemy_scale", 0), 2.5) and b_es1 == [] and len(n_es1) == 1,
-          f"all_enemies scale=2.2 snaps to 2.5: {m_es1}, {n_es1}")
+    check(approx(m_es1.get("enemy_scale", 0), 2.25) and b_es1 == [] and len(n_es1) == 1,
+          f"all_enemies scale=2.23 snaps to 2.25: {m_es1}, {n_es1}")
 
     m_eb1, b_eb1, n_eb1 = mr.fold_all_players_bindings(
         {}, [{"target": "all_enemies", "effect": "blink_pct", "val": 25}]
     )
-    check(m_eb1.get("enemy_blink_pct") == 20 and b_eb1 == [] and len(n_eb1) == 1,
-          f"all_enemies blink_pct=25 snaps to 20: {m_eb1}, {n_eb1}")
+    check(m_eb1.get("enemy_blink_pct") == 25 and b_eb1 == [] and len(n_eb1) == 1,
+          f"all_enemies blink_pct=25 stays 25 on 5% grid: {m_eb1}, {n_eb1}")
 
     m_eb2, b_eb2, _ = mr.fold_all_players_bindings(
         {"enemy_blink_pct": 35}, [{"target": "all_enemies", "effect": "blink_pct", "val": 25}]
@@ -1157,8 +1157,8 @@ def test_fold_all_players_bindings():
     dme = dec_en.get("mods") or {}
     check(
         approx(dme.get("k16_hp_mult", 0), 2.0)
-        and approx(dme.get("enemy_scale", 0), 2.5)
-        and dme.get("enemy_blink_pct") == 20
+        and approx(dme.get("enemy_scale", 0), 2.2)
+        and dme.get("enemy_blink_pct") == 25
         and dec_en.get("bindings") == [
             {"target": "heavy_enemies", "effect": "scale", "val": 2.2},
             {"target": "all_enemies", "effect": "dmg_taken", "val": 1.5},

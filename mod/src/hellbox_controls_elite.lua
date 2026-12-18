@@ -342,7 +342,7 @@ do
 		if not C._k17_revenge_is_active_unit(unit, C.now_sec()) then
 			return 1.0
 		end
-		local boost = math.floor(C.num("k17_revenge_boost", 50, 20, 100) + 0.5)
+		local boost = math.floor(C.num("k17_revenge_boost", 50, 5, 100) + 0.5)
 		return math.min(2.0, 1.0 + boost / 100.0)
 	end, function()
 		local mode = tostring(C.p("k17_revenge", "off"))
@@ -371,7 +371,7 @@ do
 		if not enraged then
 			return 1.0
 		end
-		local boost = math.floor(C.num("k17_revenge_boost", 50, 20, 100) + 0.5)
+		local boost = math.floor(C.num("k17_revenge_boost", 50, 5, 100) + 0.5)
 		return math.min(2.0, 1.0 + boost / 100.0)
 	end, function()
 		local mode = tostring(C.p("k17_revenge", "off"))
@@ -454,7 +454,7 @@ do
 		if not C._k17_aura_covered[victim] or not C.is_enemy(victim) then
 			return 1.0
 		end
-		local pwr = math.floor(C.num("k17_aura_power", 50, 20, 75) + 0.5)
+		local pwr = math.floor(C.num("k17_aura_power", 50, 5, 75) + 0.5)
 		return C.clamp(1.0 - pwr / 100.0, 0.25, 1.0)
 	end, function()
 		return tostring(C.p("k17_aura", "off")) == "guard" and next(C._k17_aura_covered) ~= nil
@@ -464,7 +464,7 @@ do
 		if tostring(C.p("k17_aura", "off")) ~= "speed" or not C._k17_aura_covered[unit] then
 			return 1.0
 		end
-		local pwr = math.floor(C.num("k17_aura_power", 50, 20, 75) + 0.5)
+		local pwr = math.floor(C.num("k17_aura_power", 50, 5, 75) + 0.5)
 		return 1.0 + pwr / 100.0
 	end, function()
 		return tostring(C.p("k17_aura", "off")) == "speed" and next(C._k17_aura_covered) ~= nil
@@ -652,7 +652,7 @@ do
 		if (now - (C._k17_thorns_cd[shooter] or -100)) < 0.3 then
 			return
 		end
-		local pct = math.floor(C.num("k17_affix_thorns_pct", 20, 10, 50) + 0.5)
+		local pct = math.floor(C.num("k17_affix_thorns_pct", 20, 5, 50) + 0.5)
 		local reflect = math.min(25.0, dmg * (pct / 100.0))
 		if not C.is_finite(reflect) or reflect <= 0 then
 			return
@@ -1053,7 +1053,7 @@ do
 		if type(masters) ~= "table" then return end
 		local em = type(state) == "table" and state.entity_manager or nil
 		local hcomp = type(em) == "table" and type(em.components) == "table" and em.components.health or nil
-		local aura_pct = aura_regen and (math.floor(C.num("k17_aura_power", 50, 20, 75) + 0.5) / 10.0) or 0
+		local aura_pct = aura_regen and (math.floor(C.num("k17_aura_power", 50, 5, 75) + 0.5) / 10.0) or 0
 
 		for u in pairs(masters) do
 			if u and C.unit_alive(u) and C.enemy_is_owned(state, u) then

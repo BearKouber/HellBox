@@ -137,13 +137,17 @@ do
 		{ key = "k16_imm_shock",  statuses = {},              elements = { "lightning" } },
 	}
 
-	-- E105：敌军攻击附魔温和档模板（全部核实自 lua__settings__status_settings.lua:28-33, 53-58, 164-169, 182-187）
-	-- 注：电减速选用 lightning_slow_static（1.0s 90% 减速，element="lightning"，status_name="slow"，零伤纯减速，比 0.25s 的 lightning_slow 手感更清晰）
+	-- E105：敌军攻击附魔模板（全部核实自 lua__settings__status_settings.lua:28-33, 53-70, 164-169, 182-187）
+	-- 注：
+	-- - 剧毒（poison）组合原版毒怪标准双状态：poison_medium_damage（3.0s 15/s 持续掉血）+ poison_slow（4.0s 60% 减速）
+	--   （原版 poison_damage 仅 4/s 且首跳延迟 1.0s，无减速且几乎无感；原版潜行者/触手/毒雷均同时挂毒伤+毒减速）
+	-- - 毒减速（poison_slow）仅挂 4.0s 60% 减速，不附加持续掉血
+	-- - 电减速（shock_slow）选用 lightning_slow_static（1.0s 90% 减速，element="lightning"，status_name="slow"，零伤纯减速，比 0.25s 的 lightning_slow 手感更清晰）
 	C.E105_ENCHANT_TEMPLATES = {
-		burn = "small_burn",
-		poison = "poison_damage",
-		poison_slow = "poison_slow",
-		shock_slow = "lightning_slow_static",
+		burn = { "small_burn" },
+		poison = { "poison_medium_damage", "poison_slow" },
+		poison_slow = { "poison_slow" },
+		shock_slow = { "lightning_slow_static" },
 	}
 
 	-- E107：鬼城手电筒照怪扇形常量（距离 14 米、半角 25°）
@@ -1712,6 +1716,27 @@ do
 	--   严禁调从端 "add_status"（L331 引用未定义全局 status_effect 必崩溃）。
 	-- - lua__components__shield_component.lua:279 & teleport_shield_component.lua:177, 191（挡伤前置 data.power = 0）。
 	-- - lua__settings__status_settings.lua:438-466, 514-541（燃烧/剧毒 DOT 跳伤均同时带 armorignore=true & ignore_authoritative=true，必须排除防自触发死循环）。
+	-- E105 兜底识别敌军投射物/手雷/纳米打击单位（发射怪已死亡或弹丸本身不带 enemy 组件时仍可正确判定来源，严禁对已销毁单位调用 Unit.get_data）
+	C._k16_is_enemy_projectile_unit = function(u)
+		if u == nil or not C.unit_alive(u) then return false end
+		if C.is_player(u) then return false end
+		local U = rawget(_G, "Unit")
+		if type(U) ~= "table" or type(U.get_data) ~= "function" then
+			return false
+		end
+		local ok_sp, sp = pcall(U.get_data, u, "settings_path")
+		if not ok_sp or type(sp) ~= "string" or sp == "" then
+			return false
+		end
+		if sp:find("^characters/bug_") or sp:find("^characters/cyborg_") or sp:find("^characters/illuminate_") then
+			return true
+		end
+		if sp:find("enemy_nanobot_strike", 1, true) then
+			return true
+		end
+		return false
+	end
+
 	C._handle_k16_enchant = function(state, unit, data, pre_power, hs)
 		local mode = tostring(C.p("k16_enchant", "none"))
 		if mode == "none" or (mode ~= "mix" and C.E105_ENCHANT_TEMPLATES[mode] == nil) then
@@ -1749,8 +1774,12 @@ do
 
 		local atk = data.attacker_unit
 		local own = data.owner_unit
-		local from_enemy = (atk ~= nil and C.unit_alive(atk) and C.is_enemy(atk))
-			or (own ~= nil and C.unit_alive(own) and C.is_enemy(own))
+		local atk_alive = (atk ~= nil and C.unit_alive(atk))
+		local own_alive = (own ~= nil and C.unit_alive(own))
+		local from_enemy = (atk_alive and C.is_enemy(atk))
+			or (own_alive and C.is_enemy(own))
+			or (atk_alive and C._k16_is_enemy_projectile_unit(atk))
+			or (own_alive and C._k16_is_enemy_projectile_unit(own))
 		if not from_enemy then
 			return false
 		end
@@ -1760,32 +1789,41 @@ do
 			return false
 		end
 
-		local pct = math.floor(C.num("k16_enchant_pct", 100, 20, 100) + 0.5)
+		local pct = math.floor(C.num("k16_enchant_pct", 100, 5, 100) + 0.5)
 		if pct < 100 and (C._k16_rand() * 100.0) >= pct then
 			return false
 		end
 
-		local tpl
+		local tpls
 		if mode == "mix" then
-			tpl = (C._k16_rand() < 0.5) and "small_burn" or "poison_damage"
+			tpls = (C._k16_rand() < 0.5) and C.E105_ENCHANT_TEMPLATES.burn or C.E105_ENCHANT_TEMPLATES.poison
 		else
-			tpl = C.E105_ENCHANT_TEMPLATES[mode]
+			tpls = C.E105_ENCHANT_TEMPLATES[mode]
 		end
-		if type(tpl) ~= "string" or tpl == "" then
+		if type(tpls) ~= "table" or #tpls == 0 then
 			return false
 		end
 
 		local sts = rawget(_G, "StatusTemplateSettings")
-		if type(sts) == "table" and type(sts[tpl]) ~= "table" then
+		local safe_atk = atk_alive and atk or nil
+		local safe_own = own_alive and own or nil
+		local queued = 0
+		for i = 1, #tpls do
+			local tpl = tpls[i]
+			if type(tpl) == "string" and tpl ~= "" and (type(sts) ~= "table" or type(sts[tpl]) == "table") then
+				pcall(ea.queue_command_master, unit, "status", "add_status", {
+					status_effect = tpl,
+					attacker_unit = safe_atk,
+					owner_unit = safe_own,
+				})
+				queued = queued + 1
+			end
+		end
+		if queued <= 0 then
 			return false
 		end
 
 		C._k16_enchant_cd[unit] = now
-		pcall(ea.queue_command_master, unit, "status", "add_status", {
-			status_effect = tpl,
-			attacker_unit = atk,
-			owner_unit = own,
-		})
 		return true
 	end
 

@@ -1077,13 +1077,13 @@ do
 			elseif cm_pct ~= nil then
 				local p = tonumber(cm_pct) or k[3]
 
-				out[i] = math.max(10, math.min(100, math.floor(p)))
+				out[i] = math.max(5, math.min(100, math.floor(p)))
 			elseif c[k[1]] == "0" then
 				out[i] = 0
 			else
 				local p = tonumber(c[k[2]]) or k[3]
 
-				out[i] = math.max(10, math.min(100, math.floor(p)))
+				out[i] = math.max(5, math.min(100, math.floor(p)))
 			end
 		end
 

@@ -871,7 +871,7 @@ do
 
 	-- 4G) 副武器带军刀时，无刺刀主武器与战备支援武器均默认近战瞬切军刀，有刺刀武器保持刺刀不瞬切
 	_cmod_params.better_gear_balance = true
-	WorldManager:update(1 / 60)
+	for _ = 1, 3 do WorldManager:update(0.4) end
 	local entered_melee_wep = nil
 	CharacterStateMelee = {
 		name = "CharacterStateMelee",
@@ -2320,7 +2320,7 @@ do
 		"8A: disabling better_gear_balance cleanly restores Breaker unstoppable and Rumbler capacity 12")
 
 	_cmod_params.better_gear_balance = true
-	WorldManager:update(1 / 60)
+	for _ = 1, 3 do WorldManager:update(0.4) end
 	LuaSettingsManager.get_modified_settings = orig_get_mod
 
 	-- 8B) 拾荒者：回血速度（hitpoints_decay 负值缩放 + do_heal 缩放 + 绝不放大正值倒地失血）与换弹速度（firearm / launcher / beamweapon）
@@ -2593,6 +2593,136 @@ do
 	HealthComponent = saved_hc
 	_cmod_params.better_gear_balance = false
 	WorldManager:update(1 / 60)
+end
+
+-- ============================================================================
+-- 9. 轨道激光炮 HomingComponent 死单位异步 PhysX 回调防崩 + 独立零向量防崩（2026-12-18）
+-- ============================================================================
+do
+	local saved_hc = rawget(_G, "HomingComponent")
+	local saved_v3a = rawget(_G, "Vector3Aux")
+	local saved_qa = rawget(_G, "QuaternionAux")
+	local saved_q = rawget(_G, "Quaternion")
+	local saved_v3 = rawget(_G, "Vector3")
+
+	Vector3 = function(x, y, z) return { x = x or 0, y = y or 0, z = z or 0 } end
+	Vector3Aux = {
+		unbox = function(b) return { x = b.x or 0, y = b.y or 0, z = b.z or 0 } end,
+		box = function(dst, v)
+			dst = dst or {}
+			dst.x, dst.y, dst.z = v.x, v.y, v.z
+			return dst
+		end,
+	}
+	Quaternion = {
+		look = function(v)
+			local l2 = (v.x or 0) * (v.x or 0) + (v.y or 0) * (v.y or 0) + (v.z or 0) * (v.z or 0)
+			if l2 < 1e-8 then error("C++ assertion failed: Quaternion.look(0,0,0)") end
+			return { x = v.x, y = v.y, z = v.z, w = 1 }
+		end,
+		normalize = function(q) return q end,
+	}
+	QuaternionAux = {
+		box = function(dst, q) return q end,
+	}
+
+	local orig_cb_calls = 0
+	local um_checked_nonzero = false
+	HomingComponent = {
+		setup_master = function(self, unit, ctx, data)
+			ctx.state.nearby_targets_callback = function(actors)
+				orig_cb_calls = orig_cb_calls + 1
+				-- 模拟原版回调：对已销毁单位无条件调 Unit.world_rotation 会 C++ 崩
+				if not Unit.alive(unit) then
+					error("C++ crash: Unit.world_rotation on dead orbital_strike unit")
+				end
+				ctx.state.nearby_targets = actors or {}
+			end
+		end,
+		update_masters = function(self, entities, dt, a1)
+			for u, ctx in pairs(entities) do
+				local st = ctx.state
+				if st and st.homing_info and not st.homing_info.rotate_with_velocity then
+					local v = st.velocity
+					Quaternion.look(Vector3(v.x, v.y, 0))
+					if st.target_unit and Unit.alive(st.target_unit) then
+						local tp = Unit.world_position(st.target_unit, 0)
+						local dx, dy = tp.x - st.position.x, tp.y - st.position.y
+						Quaternion.look(Vector3(dx, dy, 0))
+					end
+					um_checked_nonzero = true
+				end
+			end
+		end,
+	}
+
+	_cmod_params.better_gear_balance = true
+	for _ = 1, 3 do WorldManager:update(0.4) end
+
+	-- 9A) 轨道激光炮死单位异步回调（模拟到期销毁后下一帧 PhysX overlap 回调触发）：绝不能调 orig_cb
+	local orb_u = make_unit("orb1", 10, 10, {}, "gameobjects/orbital_strike")
+	local obj_u = make_unit("aa_gun", 15, 10, { health = { is_dead = false } }, "objectives/cyborg_aa_gun")
+	_cur_game_state.entity_manager.component_name_to_contexts.objective_destroy_object = {
+		master = { [obj_u] = { state = { mission_state = "pending" } } },
+		slave = {},
+	}
+	local orb_st = {
+		alive_timer = 10.0,
+		has_exploded = false,
+		position = { x = 10, y = 10, z = 0 },
+		velocity = { x = 0, y = 0, z = 0 },
+		homing_info = { check_for_targets_radius = 30, rotate_with_velocity = false, max_velocity = 6 },
+	}
+	local orb_ctx = { state = orb_st }
+	HomingComponent:setup_master(orb_u, orb_ctx, {})
+
+	-- 存活且 alive_timer > 0：正常调用原版回调并锁定射程内防空炮目标
+	orb_st.nearby_targets_callback({})
+	check(orig_cb_calls == 1 and orb_st.target_unit == obj_u and orb_st.has_target == true,
+		"9A: alive orbital_strike callback invokes orig_cb and locks pending objective")
+
+	-- alive_timer <= 0（到期同帧排队销毁）：直接早退，不再调原版回调
+	orb_st.alive_timer = 0
+	orb_st.nearby_targets_callback({})
+	check(orig_cb_calls == 1, "9A: expiring orbital_strike (alive_timer<=0) skips orig_cb")
+
+	-- has_exploded == true：直接早退
+	orb_st.alive_timer = 5.0
+	orb_st.has_exploded = true
+	orb_st.nearby_targets_callback({})
+	check(orig_cb_calls == 1, "9A: exploded orbital_strike skips orig_cb")
+
+	-- Unit 刚销毁（Unit.alive == false）：直接早退不崩
+	orb_st.has_exploded = false
+	orb_u._alive = false
+	local ok_dead_cb = pcall(orb_st.nearby_targets_callback, {})
+	check(ok_dead_cb and orig_cb_calls == 1, "9A: destroyed orbital_strike unit callback returns safely without calling orig_cb")
+
+	-- 9B) 即使关闭 better_gear 平衡，普通追踪弹（如突击队火箭）销毁后回调同样受死单位护栏保护
+	_cmod_params.better_gear_balance = false
+	local mis_u = make_unit("mls_missile", 0, 0, {}, "equipment/wep_missile_01")
+	local mis_ctx = { state = { alive_timer = 4.0, has_exploded = false, homing_info = { rotate_with_velocity = true } } }
+	HomingComponent:setup_master(mis_u, mis_ctx, {})
+	mis_u._alive = false
+	local ok_mis_cb = pcall(mis_ctx.state.nearby_targets_callback, {})
+	check(ok_mis_cb and orig_cb_calls == 1, "9B: non-orbital homing unit also guarded against dead-unit PhysX callback when BG off")
+
+	-- 9C) 独立零向量护栏：未加载 custom_modifiers 时，velocity=(0,0,0) 且与目标重合，update_masters 也不会崩 Quaternion.look(0,0,0)
+	local orb2 = make_unit("orb2", 15, 10, {}, "gameobjects/orbital_strike")
+	local orb2_st = {
+		alive_timer = 8.0,
+		has_exploded = false,
+		target_unit = obj_u,
+		target_unit_health_state = obj_u._comps.health,
+		position = { x = 15, y = 10, z = 0 },
+		velocity = { x = 0, y = 0, z = 0 },
+		homing_info = { check_for_targets_radius = 30, rotate_with_velocity = false, max_velocity = 6 },
+	}
+	local ok_um, err_um = pcall(HomingComponent.update_masters, HomingComponent, { [orb2] = { state = orb2_st } }, 0.016, nil)
+	check(ok_um and um_checked_nonzero, "9C: standalone HomingComponent.update_masters guards Quaternion.look(0,0,0): " .. tostring(err_um))
+
+	_cur_game_state.entity_manager.component_name_to_contexts.objective_destroy_object = nil
+	HomingComponent, Vector3Aux, QuaternionAux, Quaternion, Vector3 = saved_hc, saved_v3a, saved_qa, saved_q, saved_v3
 end
 
 print(string.format("BETTER_GEAR_SPLIT_CHECK: PASS=%d FAIL=%d", pass, fail))

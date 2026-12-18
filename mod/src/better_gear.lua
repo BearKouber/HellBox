@@ -2309,24 +2309,42 @@ do
 			hc.setup_master = function(self, unit, ctx, data, ...)
 				local res = { orig_sm(self, unit, ctx, data, ...) }
 
-				if (active() or ctl_on("k13_orbital_hunt_on")) and unit and Unit.alive(unit) and unit_path_of(unit):find("orbital_strike")
-						and type(ctx) == "table" and type(ctx.state) == "table"
+				if unit and Unit.alive(unit) and type(ctx) == "table" and type(ctx.state) == "table"
 						and type(ctx.state.nearby_targets_callback) == "function" then
 					local st = ctx.state
 					local orig_cb = st.nearby_targets_callback
+					local is_orb = unit_path_of(unit):find("orbital_strike") ~= nil
+					-- 2026-12-18 防闪退：
+					-- 1) 用弱值表持有 ctx.state（匹配原版 weak_reference(st)，避免 PhysX 异步回调闭包强引用泄漏已销毁状态）；
+					-- 2) 必须在调用 orig_cb(actors) 之前先校验 Unit.alive(unit) 与 has_exploded / alive_timer，
+					--    彻底杜绝激光/制导单位到期销毁下一帧 PhysX 异步回调触发原版 Unit.world_rotation(死单位) C++ 硬闪退。
+					local st_ref = setmetatable({ st }, { __mode = "v" })
 
 					st.nearby_targets_callback = function(actors)
-						orig_cb(actors)
+						if not unit or not Unit.alive(unit) then
+							return
+						end
 
-						if not (active() or ctl_on("k13_orbital_hunt_on")) or not Unit.alive(unit) then
+						local cur_st = st_ref[1]
+						if type(cur_st) ~= "table" or cur_st.has_exploded then
+							return
+						end
+						if type(cur_st.alive_timer) == "number" and cur_st.alive_timer <= 0 then
+							return
+						end
+
+						pcall(orig_cb, actors)
+
+						if not is_orb or not (active() or ctl_on("k13_orbital_hunt_on"))
+								or not Unit.alive(unit) or cur_st.has_exploded then
 							return
 						end
 
 						pcall(function()
-							local hi = st.homing_info
+							local hi = cur_st.homing_info
 							local radius = (type(hi) == "table" and tonumber(hi.check_for_targets_radius)) or 15
 							local r2 = radius * radius
-							local lpos = st.position and Vector3Aux.unbox(st.position) or Unit.world_position(unit, 0)
+							local lpos = cur_st.position and Vector3Aux.unbox(cur_st.position) or Unit.world_position(unit, 0)
 							local best_u = nil
 							local best_d2 = math.huge
 
@@ -2358,8 +2376,8 @@ do
 							end
 
 							-- 1) 原版已筛出的有效敌军（保留隐身/闪避/untargetable_units 过滤）
-							if type(st.nearby_targets) == "table" then
-								for _, eu in ipairs(st.nearby_targets) do
+							if type(cur_st.nearby_targets) == "table" then
+								for _, eu in ipairs(cur_st.nearby_targets) do
 									consider(eu)
 								end
 							end
@@ -2386,10 +2404,10 @@ do
 							end
 
 							if best_u then
-								st.target_unit = best_u
-								st.target_unit_health_state = EntityAux.state(best_u, "health")
-								st.has_target = true
-								st.dirty = true
+								cur_st.target_unit = best_u
+								cur_st.target_unit_health_state = EntityAux.state(best_u, "health")
+								cur_st.has_target = true
+								cur_st.dirty = true
 							end
 						end)
 					end
@@ -2411,30 +2429,57 @@ do
 			hc.update_masters = function(self, entities, dt, a1)
 				local pre = nil
 
-				if (active() or ctl_on("k13_orbital_hunt_on")) and type(entities) == "table" and type(dt) == "number" and dt > 0 then
+				if type(entities) == "table" and next(entities) ~= nil then
+					local do_orb_steer = (active() or ctl_on("k13_orbital_hunt_on")) and type(dt) == "number" and dt > 0
 					local orb_kind = BG._orb_kind
 					for u, ctx in pairs(entities) do
 						local st = type(ctx) == "table" and ctx.state or nil
-						local is_orb = false
 
 						if u and type(st) == "table" and Unit.alive(u) then
-							is_orb = orb_kind[st]
-
-							if is_orb == nil then
-								is_orb = unit_path_of(u):find("orbital_strike") ~= nil
-								orb_kind[st] = is_orb
+							-- 2026-12-18 防闪退：独立于 custom_modifiers.lua 的纵深零向量护栏，
+							-- 防止 rotate_with_velocity=false 的制导实体（含轨道激光）与高速目标重合时触发 Quaternion.look(0,0,0) C++ 崩溃
+							local hi = st.homing_info
+							if not st.has_exploded and type(hi) == "table" and not hi.rotate_with_velocity then
+								local v = st.velocity
+								if type(v) == "table" then
+									local vx, vy = v.x or 0, v.y or 0
+									if vx ~= vx or vy ~= vy or (vx * vx + vy * vy) < 1e-4 then
+										v.x = 0.02
+										v.y = 0
+									end
+								end
+								local tu = st.target_unit
+								local pos = st.position
+								if tu ~= nil and type(pos) == "table" and Unit.alive(tu) then
+									local ok_tp, tpos = pcall(Unit.world_position, tu, 0)
+									if ok_tp and tpos then
+										local dx = (tpos.x or 0) - (pos.x or 0)
+										local dy = (tpos.y or 0) - (pos.y or 0)
+										if (dx * dx + dy * dy) < 4e-4 then
+											pos.x = (pos.x or 0) - 0.03
+										end
+									end
+								end
 							end
-						end
 
-						if is_orb then
-							if not st.has_exploded and st.target_unit and type(st.position) == "table" and type(st.velocity) == "table" then
-								pre = pre or {}
-								pre[u] = {
-									x = tonumber(st.position.x) or 0,
-									y = tonumber(st.position.y) or 0,
-									vx = tonumber(st.velocity.x) or 0,
-									vy = tonumber(st.velocity.y) or 0,
-								}
+							if do_orb_steer then
+								local is_orb = orb_kind[st]
+
+								if is_orb == nil then
+									is_orb = unit_path_of(u):find("orbital_strike") ~= nil
+									orb_kind[st] = is_orb
+								end
+
+								if is_orb and not st.has_exploded and st.target_unit
+										and type(st.position) == "table" and type(st.velocity) == "table" then
+									pre = pre or {}
+									pre[u] = {
+										x = tonumber(st.position.x) or 0,
+										y = tonumber(st.position.y) or 0,
+										vx = tonumber(st.velocity.x) or 0,
+										vy = tonumber(st.velocity.y) or 0,
+									}
+								end
 							end
 						end
 					end
@@ -2447,7 +2492,9 @@ do
 						local ctx = entities[u]
 						local st = type(ctx) == "table" and ctx.state or nil
 
-						if st and Unit.alive(u) and not st.has_exploded and st.target_unit then
+						if st and Unit.alive(u) and not st.has_exploded
+								and not (type(st.alive_timer) == "number" and st.alive_timer <= 0)
+								and st.target_unit then
 							local tu = st.target_unit
 							local hst = st.target_unit_health_state
 							local obj_done = false

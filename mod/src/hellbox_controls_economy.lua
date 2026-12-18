@@ -125,7 +125,7 @@ do
 		-- ============================================================ K27 E187：开局备弹（接入统一武器表层，主从同步+自动还原）
 		if type(C.add_weapon_layer_contrib) == "function" then
 			C.add_weapon_layer_contrib("k27_start_ammo", function(layer)
-				local pct = math.floor(C.num("k27_start_ammo", 100, 25, 200) + 0.5)
+				local pct = math.floor(C.num("k27_start_ammo", 100, 5, 200) + 0.5)
 				if pct == 100 then return "" end
 				local ratio = pct / 100.0
 				local sig = string.format("k27sa:%d", pct)
@@ -150,7 +150,7 @@ do
 		end
 
 		C.apply_k27_start_ammo = function(unit, inv_state)
-			local pct = math.floor(C.num("k27_start_ammo", 100, 25, 200) + 0.5)
+			local pct = math.floor(C.num("k27_start_ammo", 100, 5, 200) + 0.5)
 			if pct == 100 or not unit or C._k27_start_scaled[unit] then return false end
 			if type(inv_state) ~= "table" then return false end
 			C._k27_start_scaled[unit] = true
@@ -332,7 +332,7 @@ do
 			if type(inv.ammo_pickup) == "function" then
 				local orig_ap = inv.ammo_pickup
 				inv.ammo_pickup = function(self, unit, ctx, pickup_unit, ...)
-					local refill_pct = math.floor(C.num("k27_box_refill", 50, 25, 100) + 0.5)
+					local refill_pct = math.floor(C.num("k27_box_refill", 50, 5, 100) + 0.5)
 					local c4_on = C.on("k27_box_c4_on", false)
 					local st = type(ctx) == "table" and ctx.state or nil
 					local pre = nil

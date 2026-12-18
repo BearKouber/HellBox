@@ -968,7 +968,7 @@ do
 		local sh20 = C.get_sh20_info(state, u)
 		local base_cap, base_regen, base_delay = 0, 0, math.huge
 		if e008_on then
-			local in_cap = C.clamp(math.floor(C.num("k02_shield_cap", 1.0, 0.20, 2.00) * max_hp + 0.5), 1, 32000)
+			local in_cap = C.clamp(math.floor(C.num("k02_shield_cap", 1.0, 0.05, 2.00) * max_hp + 0.5), 1, 32000)
 			local in_delay = C.num("k02_shield_delay", 4.0, 1.0, 15.0)
 			local in_rate = C.num("k02_shield_rate", 60, 10, 200)
 			if sh20 then
@@ -1000,7 +1000,7 @@ do
 		if overflow <= 1e-6 then return end
 
 		local ratio = C.num("k02_overheal_ratio", 0.50, 0.25, 1.00)
-		local overheal_cap = C.clamp(math.floor(C.num("k02_overheal_cap", 0.50, 0.20, 1.50) * max_hp + 0.5), 1, 32000)
+		local overheal_cap = C.clamp(math.floor(C.num("k02_overheal_cap", 0.50, 0.05, 1.50) * max_hp + 0.5), 1, 32000)
 		local add_amt = overflow * ratio
 		if add_amt <= 1e-6 then return end
 
@@ -1081,7 +1081,7 @@ do
 					local dead = C.is_unit_dead(state, u)
 					local seated = C.is_unit_seated(state, u)
 					local base_cap, base_regen, base_delay, sh20 = C._compute_base_shield(state, u, max_hp, e008_on)
-					local overheal_cap = C.clamp(math.floor(C.num("k02_overheal_cap", 0.50, 0.20, 1.50) * max_hp + 0.5), 1, 32000)
+					local overheal_cap = C.clamp(math.floor(C.num("k02_overheal_cap", 0.50, 0.05, 1.50) * max_hp + 0.5), 1, 32000)
 
 					-- 过量临时盾手动衰减（math.max(0, ...)，绝不使用负 shield_regen）
 					local bonus = tonumber(m_ss._hb_ctl_overheal_amt) or 0
@@ -1611,7 +1611,7 @@ do
 		local now = C.now_sec()
 		if (C._blink_cd[unit] or 0) > now then return end
 
-		local chance = C.num("k03_blink_chance", 1.0, 0.10, 1.00)
+		local chance = C.num("k03_blink_chance", 1.0, 0.05, 1.00)
 		if chance < 1.0 and math.random() > chance then return end
 
 		local dist_base = C.num("k03_blink_dist", 6.0, 2.0, 10.0)

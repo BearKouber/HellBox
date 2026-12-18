@@ -469,7 +469,7 @@ do
 					if type(new_hp) ~= "number" or new_hp <= 0 then return end
 					local state = C.current_game_state()
 					if not C._squad_is_downed(state, unit) then return end
-					local ally_hp = math.floor(C.num("k23_ally_revive_hp", 75, 20, 100) + 0.5)
+					local ally_hp = math.floor(C.num("k23_ally_revive_hp", 75, 5, 100) + 0.5)
 					if math.abs(new_hp - 75) < 1e-3 then
 						if ally_hp ~= 75 then
 							adj_hp = math.max(1, C._squad_max_hp(state, unit) * (ally_hp / 100.0))
@@ -544,7 +544,7 @@ do
 						if now < cd_until then return end
 						local upos = C._squad_unit_pos(unit)
 						if not upos then return end
-						local hp_pct = math.floor(C.num("k23_shout_hp", 50, 20, 100) + 0.5)
+						local hp_pct = math.floor(C.num("k23_shout_hp", 50, 5, 100) + 0.5)
 						local revived_any = false
 						local avs = C.all_alive_avatars(state)
 						for i = 1, #avs do
@@ -815,7 +815,7 @@ do
 			if start_r <= 0 then return 1.0 end
 			local d = C._k24_nearest_ally_dist(state, attacker)
 			if d == nil or d <= start_r then return 1.0 end
-			local max_pct = math.floor(C.num("k24_lone_dmg", 50, 20, 150) + 0.5)
+			local max_pct = math.floor(C.num("k24_lone_dmg", 50, 5, 150) + 0.5)
 			local span = math.max(1.0, 22.0 - start_r)
 			local frac = math.min(1.0, (d - start_r) / span)
 			return 1.0 + frac * (max_pct / 100.0)

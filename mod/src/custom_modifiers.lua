@@ -100,6 +100,7 @@ do
 	-- Unit 键缓存（Unit 为 lightuserdata，必须由 reset_session 与 StateGame.on_exit 显式重建清空）
 	G.split_children = G.split_children or {}
 	G.scaled_units = G.scaled_units or {}
+	G._spawn_cutscene_done = G._spawn_cutscene_done or {}
 	G.scaled_hellpods = G.scaled_hellpods or {}
 	G.scaled_hellpod_passengers = G.scaled_hellpod_passengers or {}
 	G._hellpod_match_tries = G._hellpod_match_tries or {}
@@ -652,10 +653,20 @@ do
 	-- 判断潜兵是否正处于空投仓出舱演出 / 尚未落地完成态：
 	-- 复活空投仓落地期间若提前把潜兵放大到 1.8x~2.5x，随后出舱启用 c_damage_zone 时会与空投仓静态刚体严重穿模，
 	-- 引发 PhysX 穿透求解尖峰（卡成 1 帧）；等出舱完毕（collision_enabled == true 且退出 Cutscene）后再施加体型缩放。
+	-- 2026-12-18 修复「随地大小变」：跳包（CharacterStateJump）与上车插值（enter_vehicle_interpolation）也会临时将
+	-- collision_enabled 置为 false，必须明确排除；同时按单位锁存 _spawn_cutscene_done（一旦正常落地出舱完毕，后续跳包/上车/登机永不再误判为出生过场）。
 	function G._is_in_spawn_cutscene(u)
 		if not unit_alive(u) then return false end
 		local ea = rawget(_G, "EntityAux")
 		if type(ea) ~= "table" then return false end
+		local cs = nil
+		if type(ea.state) == "function" then
+			local ok_c, c = pcall(ea.state, u, "character")
+			if ok_c and type(c) == "table" then cs = c end
+		end
+		if type(cs) == "table" and cs.has_spawned == false then
+			return true
+		end
 		if type(ea.state_master) == "function" then
 			local ok_m, cm = pcall(ea.state_master, u, "character")
 			if ok_m and type(cm) == "table" then
@@ -663,23 +674,36 @@ do
 				if sname == "CharacterStateCutscene" then
 					return true
 				end
+				if sname ~= nil then
+					if type(G._spawn_cutscene_done) == "table" then
+						G._spawn_cutscene_done[u] = true
+					end
+					return false
+				end
 			end
 		end
-		if type(ea.state) == "function" then
-			local ok_c, cs = pcall(ea.state, u, "character")
-			if ok_c and type(cs) == "table" then
-				if cs.has_spawned == false then
-					return true
+		if type(cs) == "table" then
+			if cs.is_seated == true or cs.enter_vehicle_interpolation ~= nil
+				or cs.current_seat_unit ~= nil or cs.has_extracted == true then
+				return false
+			end
+			if cs.collision_enabled == true then
+				if type(G._spawn_cutscene_done) == "table" then
+					G._spawn_cutscene_done[u] = true
 				end
-				if cs.collision_enabled == false and not cs.is_seated then
-					local hs = cs.health_state
-					if type(hs) ~= "table" then
-						local ok_h, h = pcall(ea.state, u, "health")
-						if ok_h and type(h) == "table" then hs = h end
-					end
-					if type(hs) ~= "table" or (not hs.is_downed and not hs.is_dead and not hs.is_dodging) then
-						return true
-					end
+				return false
+			end
+			if type(G._spawn_cutscene_done) == "table" and G._spawn_cutscene_done[u] == true then
+				return false
+			end
+			if cs.collision_enabled == false then
+				local hs = cs.health_state
+				if type(hs) ~= "table" and type(ea.state) == "function" then
+					local ok_h, h = pcall(ea.state, u, "health")
+					if ok_h and type(h) == "table" then hs = h end
+				end
+				if type(hs) ~= "table" or (not hs.is_downed and not hs.is_dead and not hs.is_dodging) then
+					return true
 				end
 			end
 		end
@@ -2040,6 +2064,7 @@ do
 				if unit_alive(u) then safe_scale(u, 1.0) end
 			end
 			G.scaled_units = {}
+			G._spawn_cutscene_done = {}
 			for u, sc in pairs(G.scaled_vehicles or {}) do
 				if type(sc) == "number" and unit_alive(u) and not has_dynamic_physx_actor(u) then
 					local U = rawget(_G, "Unit")
@@ -2054,6 +2079,7 @@ do
 				end
 			end
 			G.scaled_vehicles = {}
+			G._turret_rso_n = 0
 			G._veh_scale_applied = {}
 			for u, sc in pairs(G.scaled_stratagems or {}) do
 				if type(sc) == "number" and unit_alive(u) and not has_dynamic_physx_actor(u) then
@@ -2244,6 +2270,7 @@ do
 		-- 硬约束：无条件重建所有以 Unit(lightuserdata) 为键的表，不调用 Unit.alive
 		G.split_children = {}
 		G.scaled_units = {}
+		G._spawn_cutscene_done = {}
 		G.scaled_hellpods = {}
 		G.scaled_hellpod_passengers = {}
 		G._hellpod_match_tries = {}
@@ -2252,6 +2279,7 @@ do
 		G._strat_inited = setmetatable({}, { __mode = "k" })
 		G._strat_orig = setmetatable({}, { __mode = "k" })
 		G.scaled_vehicles = {}
+		G._turret_rso_n = 0
 		G._veh_scale_applied = {}
 		G._veh_orig = setmetatable({}, { __mode = "k" })
 		G._pending_veh_beacons = {}
@@ -2316,6 +2344,7 @@ do
 	-- 供回放 Seek 销毁/重建实体前清空全部 Unit 键视觉缩放缓存，防止残留已销毁或刚被 DeadSync 改态的 lightuserdata
 	function G.clear_replay_unit_caches()
 		G.scaled_units = {}
+		G._spawn_cutscene_done = {}
 		G.scaled_hellpods = {}
 		G.scaled_hellpod_passengers = {}
 		G._hellpod_match_tries = {}
@@ -2324,6 +2353,7 @@ do
 		G._strat_inited = setmetatable({}, { __mode = "k" })
 		G._strat_orig = setmetatable({}, { __mode = "k" })
 		G.scaled_vehicles = {}
+		G._turret_rso_n = 0
 		G._veh_scale_applied = {}
 		G._veh_orig = setmetatable({}, { __mode = "k" })
 		G._pending_veh_beacons = {}
@@ -4955,6 +4985,11 @@ do
 				for hu in pairs(G.held_in_hand) do
 					if not unit_alive(hu) then G.held_in_hand[hu] = nil end
 				end
+				if type(G._spawn_cutscene_done) == "table" then
+					for su in pairs(G._spawn_cutscene_done) do
+						if not unit_alive(su) then G._spawn_cutscene_done[su] = nil end
+					end
+				end
 			end
 
 			-- 潜兵统一应用 Profile（体型缩放；载具内保持 1.0 防车座拉伸；已绑定放大空投仓的潜兵在出舱全程保持目标体型，未绑定缩放仓的出舱仍维持 1.0 防穿模；血量倍率已迁入 HellBoxBus）
@@ -5148,6 +5183,7 @@ do
 			if unit_alive(u) then safe_scale(u, 1.0) end
 		end
 		G.scaled_units = {}
+		G._spawn_cutscene_done = {}
 		for u, sc in pairs(G.scaled_vehicles or {}) do
 			if type(sc) == "number" and unit_alive(u) and not has_dynamic_physx_actor(u) then
 				local U = rawget(_G, "Unit")
@@ -5162,6 +5198,7 @@ do
 			end
 		end
 		G.scaled_vehicles = {}
+		G._turret_rso_n = 0
 		G._veh_scale_applied = {}
 		for u, sc in pairs(G.scaled_stratagems or {}) do
 			if type(sc) == "number" and unit_alive(u) and not has_dynamic_physx_actor(u) then
@@ -6756,9 +6793,21 @@ do
 				G._step_flying_corpses = function(dt)
 					if (G._flying_corpse_n or 0) <= 0 or type(G._flying_corpses) ~= "table" then return end
 					local step = clamp(tonumber(dt) or 0.016, 0.001, 0.05)
+					local ea_fc = rawget(_G, "EntityAux")
+					local has_ea_st = type(ea_fc) == "table" and type(ea_fc.state) == "function"
 					local dead_list = nil
 					for u, rec in pairs(G._flying_corpses) do
-						if not unit_alive(u) or (rec.age or 0) > 45.0 then
+						local drop_it = (not unit_alive(u)) or ((rec.age or 0) > 45.0)
+						-- 纵深防误锁活人：若单位在飞尸表里存活且血量健康（如异常路径或复活后未清表），立即释放不锁死 45s
+						if not drop_it and has_ea_st and (rec.age or 0) > 0.2 then
+							local ok_fh, fhs = pcall(ea_fc.state, u, "health")
+							if ok_fh and type(fhs) == "table" and fhs.is_dead == false
+								and type(fhs.hitpoints) == "number" and fhs.hitpoints > 0 then
+								drop_it = true
+								if type(G.ragdoll_units) == "table" then G.ragdoll_units[u] = nil end
+							end
+						end
+						if drop_it then
 							dead_list = dead_list or {}
 							dead_list[#dead_list + 1] = u
 						else
@@ -7288,13 +7337,36 @@ do
 									for i = 1, 4 do
 										local pu = ss.seated_units[i]
 										if pu and unit_alive(pu) then
-											if type(G._should_skip_player_ragdoll) == "function" and G._should_skip_player_ragdoll(pu) then
-												G._apply_safe_flying_corpse_death(pu, world_proxy, nil)
+											-- 2026-12-18 修复：载具炸毁时乘员可能存活弹射（堡垒/HAV/APC/机甲弹射、K14紧急弹射、无敌等），
+											-- 严禁把活着的乘员当尸体调用 _apply_safe_flying_corpse_death 甩出地图并锁死 45s；
+											-- 仅对已死亡乘员走飞尸/布娃娃安全复位，存活乘员仅安全解除父子挂接与清零披风速度。
+											local pu_dead = false
+											local ok_ph, phs = pcall(ea.state, pu, "health")
+											if ok_ph and type(phs) == "table" and (phs.is_dead == true
+												or (type(phs.hitpoints) == "number" and type(phs.constitution) == "number" and phs.hitpoints <= phs.constitution)) then
+												pu_dead = true
+											end
+											if not pu_dead and type(ea.state_master) == "function" then
+												local ok_pm, phm = pcall(ea.state_master, pu, "health")
+												if ok_pm and type(phm) == "table" and (phm.is_dead == true
+													or (type(phm.hitpoints) == "number" and type(phm.constitution) == "number" and phm.hitpoints <= phm.constitution)) then
+													pu_dead = true
+												end
+											end
+											if pu_dead then
+												if type(G._should_skip_player_ragdoll) == "function" and G._should_skip_player_ragdoll(pu) then
+													G._apply_safe_flying_corpse_death(pu, world_proxy, nil)
+												else
+													if world and type(W) == "table" and type(W.unlink_unit) == "function" then
+														pcall(W.unlink_unit, world, pu)
+													end
+													pcall(reset_scale_for_ragdoll, pu, world_proxy, true)
+												end
 											else
 												if world and type(W) == "table" and type(W.unlink_unit) == "function" then
 													pcall(W.unlink_unit, world, pu)
 												end
-												pcall(reset_scale_for_ragdoll, pu, world_proxy, true)
+												G._zero_dynamic_actor_vels(pu)
 											end
 										end
 									end
@@ -7558,6 +7630,11 @@ do
 							for u, ctx in pairs(entities) do
 								if G.scaled_units[u] ~= nil then
 									local cst = type(ctx) == "table" and ctx.state or nil
+									if type(cst) == "table" and cst.collision_enabled == true and cst.has_spawned ~= false
+										and not cst.is_seated and cst.enter_vehicle_interpolation == nil
+										and type(G._spawn_cutscene_done) == "table" then
+										G._spawn_cutscene_done[u] = true
+									end
 									local hst = type(cst) == "table" and cst.health_state or nil
 									if type(hst) == "table" and (hst.is_dead == true
 										or (type(hst.constitution) == "number" and type(hst.hitpoints) == "number" and hst.hitpoints <= hst.constitution)) then
@@ -9900,14 +9977,25 @@ do
 							local rel_z = tpos.z - vpos.z
 							if rel_z > 0.1 then
 								local dz = rel_z * (1.0 - 1.0 / s)
-								if dz < -0.6 then dz = -0.6 end
+								if o.z < 0 then
+									-- 原版自带负高度偏移的机甲武装（如 EXO-48/EXO-51 o.z=-1.5）：缩小时允许补偿到接近 0，
+									-- 避免 0.4× 迷你机甲射线起点跌破地面；同时 get_random_spread 仍还原原版 o.z 保持原版弹道俯仰。
+									local min_dz = (o.z < -1.5) and -1.5 or o.z
+									if dz < min_dz then dz = min_dz end
+								else
+									if dz < -0.6 then dz = -0.6 end
+								end
 								oz = o.z - dz
 							end
 						end
 					end
 				end
-				local ok_b, b = pcall(V3A.box, { x = 0, y = 0, z = 0 }, Vector3(o.x * s, o.y * s, oz))
-				return ok_b and b or nil
+				local sx, sy = o.x * s, o.y * s
+				local ok_b, b = pcall(V3A.box, { x = 0, y = 0, z = 0 }, Vector3(sx, sy, oz))
+				if ok_b and b then
+					return b, sx, sy, oz, o.z
+				end
+				return nil
 			elseif f == "weapon_info" then
 				if type(base) ~= "table" then return nil end
 				base = unwrap_weapon_info(base)
@@ -9958,7 +10046,22 @@ do
 						rec[f] = r
 					end
 					if s then
-						if r.s ~= s then r.scaled = scale_value(f, r.base, s, u, parent_veh, is_linked_turret); r.s = s end
+						if r.s ~= s then
+							local scv, sx, sy, sz, bz = scale_value(f, r.base, s, u, parent_veh, is_linked_turret)
+							r.scaled = scv
+							r.s = s
+							if f == "ray_source_offset" and scv ~= nil
+								and type(sz) == "number" and type(bz) == "number"
+								and math.abs(sz - bz) > 1e-4 then
+								r.rso_fix = true
+								r.sx = sx
+								r.sy = sy
+								r.sz = sz
+								r.bz = bz
+							else
+								r.rso_fix = false
+							end
+						end
 						if r.scaled ~= nil then st[f] = r.scaled end
 					else
 						st[f] = r.base
@@ -10024,6 +10127,7 @@ do
 				local orig = c[fn]
 				if type(orig) == "function" then
 					local is_beam_s = (name == "BeamweaponComponent" and fn == "update_slaves")
+					local check_rso = (name == "FirearmComponent" or name == "BeamweaponComponent")
 					c[fn] = function(self, contexts, dt, a1)
 						local has_beam_pitch = false
 						if type(contexts) == "table" and next(contexts) ~= nil
@@ -10044,6 +10148,26 @@ do
 										has_beam_pitch = true
 									end
 								end
+							end
+							if check_rso and next(G.scaled_vehicles) ~= nil and next(G.wsc) ~= nil then
+								local rlist = G._turret_rso_list
+								if type(rlist) ~= "table" then rlist = {}; G._turret_rso_list = rlist end
+								local rn = 0
+								for _, ctx in pairs(contexts) do
+									local st = type(ctx) == "table" and ctx.state or nil
+									local rec = st and G.wsc[st] or nil
+									local rr = rec and rec.ray_source_offset or nil
+									if rr and rr.rso_fix then
+										rn = rn + 1
+										local slot = rlist[rn]
+										if not slot then slot = {}; rlist[rn] = slot end
+										slot.sx = rr.sx
+										slot.sy = rr.sy
+										slot.sz = rr.sz
+										slot.bz = rr.bz
+									end
+								end
+								G._turret_rso_n = rn
 							end
 						end
 						if not has_beam_pitch then
@@ -10088,12 +10212,22 @@ do
 							local br = G._beam_pitch_map[range]
 							if type(br) == "number" and br > range then range = br end
 						end
-						-- 当放大载具的车顶炮塔将 ray_source_offset.z 下补至负数以回到原版高度时，
-						-- 原版 get_random_spread 的 -rso.z / range 会变成向上仰角，此处钳制为正高度 0.2 防子弹上飘
-						if rso ~= nil and next(G.scaled_vehicles) ~= nil and type(rso.z) == "number" and rso.z < 0 then
-							local V3 = rawget(_G, "Vector3")
-							if V3 then
-								rso = V3(rso.x, rso.y, 0.2)
+						-- 2026-12-18 修复：仅对被 scale_value 改过 Z 高度补偿的缩放载具炮塔还原原版 base.z 给 get_random_spread 计算俯仰角：
+						-- 既防 2.5× 车顶炮塔因负 dz 补偿导致子弹上飘，又绝不误伤 EXO-48/EXO-51 原生负偏移 rso.z = -1.5 导致向下打地！
+						if rso ~= nil and next(G.scaled_vehicles) ~= nil and (G._turret_rso_n or 0) > 0 then
+							local rlist = G._turret_rso_list
+							local rx, ry, rz = rso.x, rso.y, rso.z
+							if type(rx) == "number" and type(ry) == "number" and type(rz) == "number" then
+								for ri = 1, G._turret_rso_n do
+									local re = rlist[ri]
+									if math.abs(rx - re.sx) < 1e-3 and math.abs(ry - re.sy) < 1e-3 and math.abs(rz - re.sz) < 1e-3 then
+										local V3 = rawget(_G, "Vector3")
+										if V3 then
+											rso = V3(rx, ry, re.bz)
+										end
+										break
+									end
+								end
 							end
 						end
 						return orig_grs(rso, dir, spread, range, up, fixed)

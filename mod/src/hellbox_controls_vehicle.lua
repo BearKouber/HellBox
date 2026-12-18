@@ -739,7 +739,7 @@ do
 				pcall(ea.queue_command_master, unit, "health", "set_hitpoints", max_hp)
 			end
 		else
-			local keep_ratio = C.num("k14_eject_hp", 0.3, 0.1, 1.0)
+			local keep_ratio = C.num("k14_eject_hp", 0.3, 0.05, 1.0)
 			local target_hp = math.max(1, math.min(max_hp, math.floor(max_hp * keep_ratio + 0.5)))
 			pcall(ea.queue_command_master, unit, "health", "set_hitpoints", target_hp)
 		end

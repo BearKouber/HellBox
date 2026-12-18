@@ -687,7 +687,7 @@ def fold_all_players_bindings(mods, bindings, prefer_last=False, mech=None):
             for v in vals:
                 raw_val *= float(v)
             snapped = mc.snap(meta, raw_val)
-            lo, hi = meta["values"][0], meta["values"][-1]
+            lo, hi = (meta["range"][0], meta["range"][1]) if meta.get("range") else (meta["values"][0], meta["values"][-1])
             if raw_val > hi + 1e-6:
                 notes.append(T("全体敌军「{0}」并入 K17 并钳到上限 {1}", tr(BIND_EFFECT_BY_KEY[eff][2]), format_param_value(meta, snapped)))
             elif raw_val < lo - 1e-6:
@@ -698,7 +698,7 @@ def fold_all_players_bindings(mods, bindings, prefer_last=False, mech=None):
         elif eff == "blink_pct":
             raw_val = max([float(m[ekey])] + [float(v) for v in vals])
             snapped = mc.snap(meta, raw_val)
-            lo, hi = meta["values"][0], meta["values"][-1]
+            lo, hi = (meta["range"][0], meta["range"][1]) if meta.get("range") else (meta["values"][0], meta["values"][-1])
             if raw_val > hi + 1e-6:
                 notes.append(T("全体敌军「{0}」并入 K17 并钳到上限 {1}", tr(BIND_EFFECT_BY_KEY[eff][2]), format_param_value(meta, snapped)))
             elif raw_val < lo - 1e-6:
