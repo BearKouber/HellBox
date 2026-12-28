@@ -7,6 +7,7 @@
 --   carry_vehicle.lua 看全局 HellBoxCarryOn）。
 do
     local cfg = "@HELLBOX_OPTIONS@"
+    local DEV_BUILD = "@HELLBOX_DEV_BUILD@" == "1"
     HellBoxOptions = cfg
     if HellBoxCarryOn == nil then HellBoxCarryOn = true end
 
@@ -24,7 +25,8 @@ do
                        cursor_on = true,  -- 2026-11-30 热切换：软光标指针改色（cursor_color.lua）
                        cursor_outline = true,
                        block_join = true,  -- 2026-12-03 Steam 屏蔽：拒接加入（hellbox_block.lua）
-                       block_hide_rooms = true}  -- 2026-12-03 Steam 屏蔽：选房隐藏（hellbox_block.lua）
+                       block_hide_rooms = true,  -- 2026-12-03 Steam 屏蔽：选房隐藏（hellbox_block.lua）
+                       allow_plain_join = true}  -- 2026-12-28 全数据版隐藏开关：关闭无 MOD 玩家进房检测（公开版编译态锁死 false）
     -- 2026-11-19 补给热键 / 样本描边（Lhgrzr）、输入法防闪退（HalfSugar）
     local ACTION_OK = {reload = true, switch_weapon = true, [""] = true}
     local DROP_KEY_OK = {x = true, z = true, c = true, b = true, h = true, t = true}
@@ -37,6 +39,10 @@ do
     -- 2026-11-30：raw 存真实配置，HellBoxAlive.off() 时把对外暴露的 HellBoxOptions / HellBoxCarryOn 全置关（退回原版）
     local raw = {}
     for k, v in pairs(cfg) do raw[k] = v end
+    if not DEV_BUILD then
+        cfg.allow_plain_join = false
+        raw.allow_plain_join = false
+    end
     raw.commend_friends = false
     raw.eight_players = false
     raw.cursor_on = false
@@ -72,7 +78,11 @@ do
                 for line in text:gmatch("[^\r\n]+") do
                     local k, v = line:match("^([%w_]+)=(.*)$")
                     if k and BOOL_KEYS[k] then
-                        raw[k] = v == "true"
+                        if k == "allow_plain_join" and not DEV_BUILD then
+                            raw[k] = false
+                        else
+                            raw[k] = v == "true"
+                        end
                     elseif k == "carry" then
                         raw_carry = v ~= "false"
                     elseif k == "action" and ACTION_OK[v] then

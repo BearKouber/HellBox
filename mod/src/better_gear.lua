@@ -3452,29 +3452,22 @@ do
 		ec._hb_bg_ninja = true
 	end
 
-	-- 14) 「更好的怪物平衡」全三族 N12～N15 威胁分预算制整队替换巡逻（随机人数 + 必带随机警报员 + 概率头目/重型 + 战力预算池）+ 同刷协同 + 防卡重甲：
-	--     - 整队编组（人数区间随机 + 最低/最高威胁分预算窗口，既防全抽低级炮灰没压力，又防叠出过分超标肉盾队）：
-	--         N12: 3~5 只 | 预算  7~12 分（中型头目 25% / 重型  0%）
-	--         N13: 4~6 只 | 预算  9~15 分（中型头目 35% / 重型  0%）
-	--         N14: 4~6 只 | 预算 10~18 分（中型头目 45% / 重型 15%）
-	--         N15: 5~7 只 | 预算 13~21 分（中型头目 50% / 重型 25%）
-	--         • 单位威胁分：炮灰/轻侦 1 分 · 常规战力 2 分 · 精锐中坚 3 分 · 刺钉/屠夫 4 分 · 中型头目 5 分 · 重型核 7 分；
-	--         • 同屏安全帽（含排队缓存与在场存活单位）：巡逻中型头目与巡逻重型各自单人最多 1 只、多人(≥2人)最多 2 只，杜绝 10 秒内连刷多队扎堆；
-	--         • 虫族：警报员(1~2只)=侦查虫/先驱虫/黑暗影者；头目=虫族指挥官(5)；重型=巨兽(7)；实战随从池=追踪虫(1)/武斗虫(2)/精英部队(3)/刺钉虫(4)
-	--         • 生化人：警报员(1~2只)=榴弹班长(2)/带盾军团(3)；头目=巨型者(5)；重型=首领(7)；实战随从池=初始者(1)/畸形人(2)/生化兵(2)/复合人(2)/猎犬(2)/狂暴者(2)/屠夫(4)
-	--                   - 步兵战车专属巡逻（cyborg_ifv_scoutgroup）严格保持原版 max_spawned=1，坦克(7)配随机护卫（N12~13 0~2 只 / N14~15 1~2 只中坚步兵）；
-	--         • 光能者：警报员(1~2只)=看守者(2)/黑曜石(2)；头目=幻光大师(5)；重型=光能决策者(7)；实战随从池=学徒(2)/三脚电械(2)/光猎者(2)/精英步行者(3)/护盾光猎(3)/光弃者(3)
-	--     - 编组同刷协同 & 相互掩护（解决单怪/快侦察与新增精锐脱节、巨型者原地罚站等问题）：
-	--         1) 反转 SpawnManager.get_spawn_points 射线队列并收紧采样半径至 1.0~1.15m，让整支巡逻队优先从中心与内环同点刷出；
-	--         2) 增强巡逻由房主本地持有 AI（不迁移到未装 Mod 客机），保证联机全员看到一致的紧密巡逻与掩护阵型；
-	--         3) 修复原版 CyborgHulkStateWander.update 忽略 target_patrol 导致巨型者不随巡逻队移动的缺陷；
-	--         4) 巡逻阶段全队同步起步行进、统一编队移速与共享路点，并带弹性队列牵引（领跑减速等候 / 掉队加速归队）；
-	--         5) 任意成员真实发现可见目标或拉起警报时（兼容忍者真消音与烟雾隐身），立即解限并同步全队仇恨，实现紧密相互掩护。
-	--     - 防卡重甲双保险：
-	--         1) 复用 HellBoxControls.add_spawn_layer_contrib -> SpawnRulesMod 同步抬高全局与警报上限（N12=30 / N13=33 / N14=38 / N15=42），
-	--            使警报与重甲恒定享有 15～18 个净空位（高于原版 7～10），且不覆盖 K19/数据页更高上限；
-	--         2) 在 PatrolManager.spawn_patrol 内临时替换 EnemyGroupSettings[info]（零污染警报波次），
-	--            且当 EncounterManager 存在活跃/排队警报波次且场上敌军已逼近上限（>= cap - 10）时主动让路跳过巡逻刷新。
+	-- 14) 「更好的怪物平衡」全三族 N12～N15 原版上限协同巡逻（普通怪主体 + 3%～5% 小概率重甲/高危精英）+ 同刷协同 + 警报让路：
+	--     - 严格沿用原版同屏上限（全局 MAX_NUM_ALLOWED_ENEMIES=16、巡逻 虫9/生化8/光能6、警报 12），不再额外堆高怪量；
+	--     - 单队人数贴合原版巡逻体量与上限（保证地图上可稳定活跃 2~3 支巡逻队，不卡刷）：
+	--         N12: 虫/生化 2~3 只、光能 2~3 只 | 稀有精英 3% / 重甲 0%（总计 3%，97% 纯普通怪）
+	--         N13: 虫/生化 2~4 只、光能 2~3 只 | 稀有精英 3% / 重甲 0%（总计 3%，97% 纯普通怪）
+	--         N14: 虫/生化 3~4 只、光能 2~3 只 | 稀有精英 2.5% / 重甲 1.5%（总计 4%，96% 纯普通怪）
+	--         N15: 虫/生化 3~4 只、光能 2~3 只 | 稀有精英 3% / 重甲 2%（总计 5%，95% 纯普通怪）
+	--         • 单次互斥抽取（单队至多 1 只稀有精英或重甲，绝不同时叠出）+ 全局合并同屏安全帽（单人至多 1 只、多人至多 2 只）；
+	--         • 虫族：警报员(1~2只)=侦查虫/先驱虫/黑暗影者；普通怪池=追踪虫/武斗虫/精英战士（触手怪已移出普通池）；
+	--                 稀有精英=虫族指挥官或触手怪(刺钉虫)；稀有重甲=巨兽
+	--         • 生化人：警报员(1~2只)=榴弹班长/带盾军团；普通怪池=初始者/畸形人/生化兵/复合人/猎犬/狂暴者/屠夫；
+	--                 稀有精英=盾哥(巨型者)；稀有重甲=首领；步兵战车巡逻(cyborg_ifv_scoutgroup)保持 max_spawned=1 配 0~1 普通护卫
+	--         • 光能者：警报员(1只)=看守者/黑曜石；普通怪池=学徒/三脚架/精英三脚架/光猎者/精英光猎者/光弃者；
+	--                 稀有精英=幻光大师(小轮椅)；稀有重甲=光能决策者(大轮椅)
+	--     - 编组同刷协同 & 相互掩护（保留内环紧刷、房主本地 AI、巨型者巡逻修复、同步起步弹性队列与遇敌全队联动仇恨）；
+	--     - 防卡重甲保护：警报活跃/排队且场上敌军 >= max(6, cap - 10) 时巡逻主动让路（原版 16 上限下恒留 >=10 净空位给警报波次）。
 	local PATROL_UNIT_SCORE = {
 		-- 虫族
 		["characters/bug_scout/bug_scout"] = 1,
@@ -3525,12 +3518,15 @@ do
 				"characters/bug_hls/bug_hls",
 			},
 			leader = "characters/bug_warrior/bug_warrior_commander",
+			leaders = {
+				"characters/bug_warrior/bug_warrior_commander",
+				"characters/bug_impaler/bug_impaler",
+			},
 			heavy = "characters/bug_tank/bug_tank_heavy",
 			pool = {
 				"characters/bug_stalker/bug_stalker",
 				"characters/bug_warrior/bug_warrior",
 				"characters/bug_warrior/bug_warrior_elite",
-				"characters/bug_impaler/bug_impaler",
 			},
 		},
 		cyborgs = {
@@ -3541,6 +3537,9 @@ do
 				"characters/cyborg_soldier_shield/cyborg_soldier_shield",
 			},
 			leader = "characters/cyborg_hulk/cyborg_hulk",
+			leaders = {
+				"characters/cyborg_hulk/cyborg_hulk",
+			},
 			heavy = "characters/cyborg_hulk_assassinate/cyborg_hulk_assassinate",
 			pool = {
 				"characters/cyborg_initiate/cyborg_initiate",
@@ -3554,12 +3553,15 @@ do
 		},
 		illuminates = {
 			alarmer_min = 1,
-			alarmer_max = 2,
+			alarmer_max = 1,
 			alarmers = {
 				"characters/illuminate_observer/illuminate_observer_elite",
 				"characters/illuminate_observer/illuminate_observer_obsidian",
 			},
 			leader = "characters/illuminate_illusionist/illuminate_illusionist",
+			leaders = {
+				"characters/illuminate_illusionist/illuminate_illusionist",
+			},
 			heavy = "characters/illuminate_illusionist_assassinate/illuminate_illusionist_assassinate",
 			pool = {
 				"characters/illuminate_apprentice/illuminate_apprentice",
@@ -3583,23 +3585,25 @@ do
 	local _coh_ei = {}
 	local _coh_ok = {}
 
-	local function enemy_patrol_tier(diff)
+	local function enemy_patrol_tier(diff, race)
 		local d = math.floor(tonumber(diff) or 0)
 
 		if d < 12 then
 			return nil
 		end
 
-		-- 返回: min_size, max_size, patrol_bonus, want_cap, leader_prob, heavy_prob, min_score, max_score
+		-- 返回: min_size, max_size, patrol_bonus(0=原版上限), want_cap(0=原版16), leader_prob, heavy_prob
+		-- 单次互斥概率（总计 3%～5%）：绝不同队叠出头目+重甲；其余 95%～97% 纯普通怪随机编组。
+		local is_ill = (race == "illuminates")
 		if d == 12 then
-			return 3, 5, 4, 30, 0.25, 0, 7, 12
+			return 2, 3, 0, 0, 0.03, 0
 		elseif d == 13 then
-			return 4, 6, 6, 33, 0.35, 0, 9, 15
+			return 2, is_ill and 3 or 4, 0, 0, 0.03, 0
 		elseif d == 14 then
-			return 4, 6, 7, 36, 0.45, 0.15, 10, 18
+			return is_ill and 2 or 3, is_ill and 3 or 4, 0, 0, 0.025, 0.015
 		end
 
-		return 5, 7, 9, 40, 0.50, 0.25, 13, 21
+		return is_ill and 2 or 3, is_ill and 3 or 4, 0, 0, 0.03, 0.02
 	end
 
 	BG.patrol_tier = enemy_patrol_tier
@@ -3697,7 +3701,7 @@ do
 			end
 
 			if alive then
-				if rec.kind == kind then
+				if kind == nil or rec.kind == kind then
 					count = count + 1
 				end
 			else
@@ -3926,7 +3930,7 @@ do
 		local cur_cap = (type(gs) == "table" and tonumber(gs.MAX_NUM_ALLOWED_ENEMIES)) or 16
 		local cur_enemies = count_field_enemies_for_yield(state)
 
-		return cur_enemies >= math.max(8, cur_cap - 10)
+		return cur_enemies >= math.max(6, cur_cap - 10)
 	end
 
 	local function spawn_rules_overrides_patrol(info)
@@ -3976,8 +3980,8 @@ do
 					want = pm._hb_eb_orig_patrol_cap + ct.patrol_bonus
 				end
 			elseif enemy_active() and PATROL_ELITE_SPEC[race] then
-				local _, _, patrol_bonus = enemy_patrol_tier(diff)
-				if patrol_bonus then
+				local _, _, patrol_bonus = enemy_patrol_tier(diff, race)
+				if patrol_bonus and patrol_bonus > 0 then
 					want = pm._hb_eb_orig_patrol_cap + patrol_bonus
 				end
 			end
@@ -4017,11 +4021,13 @@ do
 			end
 
 			if not want_cap and enemy_active() then
-				local _, _, _, eb_cap = enemy_patrol_tier(diff)
-				want_cap = eb_cap
+				local _, _, _, eb_cap = enemy_patrol_tier(diff, race)
+				if eb_cap and eb_cap > 0 then
+					want_cap = eb_cap
+				end
 			end
 
-			if want_cap and want_cap > (tonumber(layer.cap) or 0) then
+			if want_cap and want_cap > 0 and want_cap > (tonumber(layer.cap) or 0) then
 				layer.cap = want_cap
 			end
 		end)
@@ -4625,14 +4631,14 @@ do
 					if enemy_active() and PATROL_ELITE_SPEC[enemy_race] and (tonumber(difficulty) or 0) >= 12 then
 						sync_enemy_spawn_layer_now(st)
 
-						local sz_min, sz_max, _, want_cap, leader_p, heavy_p, sc_min, sc_max = enemy_patrol_tier(difficulty)
+						local sz_min, sz_max, _, want_cap, leader_p, heavy_p = enemy_patrol_tier(difficulty, enemy_race)
 
 						log("enemy_balance_patrols: armed N" .. tostring(difficulty) .. " " .. tostring(enemy_race)
-							.. " patrols (" .. tostring(sz_min) .. "~" .. tostring(sz_max) .. " units, score="
-							.. tostring(sc_min) .. "~" .. tostring(sc_max) .. ", leader="
-							.. tostring(math.floor((leader_p or 0) * 100 + 0.5)) .. "%, heavy="
-							.. tostring(math.floor((heavy_p or 0) * 100 + 0.5)) .. "%, patrol_cap="
-							.. tostring(self.max_num_patrol_units) .. ", global_cap>=" .. tostring(want_cap) .. ")")
+							.. " patrols (" .. tostring(sz_min) .. "~" .. tostring(sz_max) .. " units, rare_leader="
+							.. string.format("%.1f%%", (leader_p or 0) * 100) .. ", rare_heavy="
+							.. string.format("%.1f%%", (heavy_p or 0) * 100) .. ", patrol_cap="
+							.. tostring(self.max_num_patrol_units) .. ", global_cap="
+							.. ((want_cap and want_cap > 0) and (">=" .. tostring(want_cap)) or "vanilla") .. ")")
 					end
 				end)
 
@@ -4804,86 +4810,68 @@ do
 						end
 					end
 				elseif enemy_active() then
-					local sz_min, sz_max, _, _, leader_prob, heavy_prob, min_score, max_score = enemy_patrol_tier(diff)
+					local sz_min, sz_max, _, _, leader_prob, heavy_prob = enemy_patrol_tier(diff, race)
 					local spec = sz_min ~= nil and PATROL_ELITE_SPEC[race] or nil
 
 					if not spec then
 						return orig_sp(self, patrol, ...)
 					end
 
-					-- 整队替换：清空原巡逻列表，按「随机人数 + 威胁分预算窗口 [min_score, max_score]」构建编组
+					-- 整队替换：清空原巡逻列表，按原版巡逻体量与上限构建「1~2 警报员 + 95%~97% 普通怪随机池 + 3%~5% 互斥稀有精英/重甲」
 					new_units = {}
 					existing_paths = {}
 
-					local squad_size = math.random(sz_min, sz_max)
-					local cur_score = 0
+					local cap_limit = (type(self.max_num_patrol_units) == "number" and self.max_num_patrol_units >= 1)
+						and self.max_num_patrol_units or sz_max
+					local eff_max = math.min(sz_max, cap_limit)
+					local eff_min = math.min(sz_min, eff_max)
+					local squad_size = (eff_max > eff_min) and math.random(eff_min, eff_max) or eff_min
 					local rand_n = 0
-					local budget_min = min_score
-					local budget_max = max_score
 
-					-- 预先筛选可用非重型池及最小/最大分值，供预算约束使用
+					-- 预先筛选可用普通随从池
 					local pool_cands = {}
-					local pool_min_s, pool_max_s = 999, 0
 
 					if type(spec.pool) == "table" then
 						for i = 1, #spec.pool do
 							local p = spec.pool[i]
 
 							if can_get_unit_path(p) then
-								local sc = PATROL_UNIT_SCORE[p] or 2
 								pool_cands[#pool_cands + 1] = p
-								if sc < pool_min_s then pool_min_s = sc end
-								if sc > pool_max_s then pool_max_s = sc end
 							end
 						end
 					end
 
-					if #pool_cands == 0 then
-						pool_min_s, pool_max_s = 2, 2
-					end
-
 					if race == "cyborgs" and info == "cyborg_ifv_scoutgroup" then
-						-- 生化步兵战车专属巡逻：坦克(7分)本身即警报员+重甲，严格保持原版 max_spawned=1，
-						-- N12~13 配 0~2 名 1~3 分步兵护卫，N14~15 配 1~2 名 2~3 分中坚步兵护卫（不配 75 血炮灰也不叠屠夫）
+						-- 生化步兵战车专属巡逻：坦克本身即警报员+重甲，严格保持原版 max_spawned=1，
+						-- 配 0~1 名普通轻中甲步兵护卫（总计 1~2 只，契合原版巡逻上限 8）
 						local ifv_path = "characters/cyborg_ifv/cyborg_ifv"
 
 						if can_get_unit_path(ifv_path) then
 							new_units[1] = { unit_path = ifv_path, amount = 1 }
 							existing_paths[ifv_path] = true
-							cur_score = PATROL_UNIT_SCORE[ifv_path] or 7
 							added = true
 							has_heavy = true
 						end
 
 						leader_prob = 0
 						heavy_prob = 0
-						rand_n = (diff >= 14) and math.random(1, 2) or math.random(0, 2)
-						local min_esc_s = (diff >= 14) and 2 or 1
+						rand_n = (cap_limit >= 2) and math.random(0, 1) or 0
 						local esc_cands = {}
-
-						pool_min_s, pool_max_s = 999, 0
 
 						for i = 1, #pool_cands do
 							local p = pool_cands[i]
 							local sc = PATROL_UNIT_SCORE[p] or 2
 
-							if sc >= min_esc_s and sc <= 3 then
+							if sc >= 1 and sc <= 3 then
 								esc_cands[#esc_cands + 1] = p
-								if sc < pool_min_s then pool_min_s = sc end
-								if sc > pool_max_s then pool_max_s = sc end
 							end
 						end
 
 						if #esc_cands > 0 then
 							pool_cands = esc_cands
-						else
-							pool_min_s, pool_max_s = min_esc_s, 3
 						end
-
-						budget_min = cur_score + rand_n * min_esc_s
-						budget_max = cur_score + rand_n * 3
 					else
-						-- 1) 必带随机警报员：从该阵营真正具备拉警报能力的侦察兵池中随机抽取 1~2 只（3人小队最多1只警报员，保证至少2名实战兵）
+						-- 1) 必带随机警报员：2~3 人队带 1 只，4 人队带 1~2 只，确保每支巡逻队都具备正常拉警报能力
 						local alarmer_cands = {}
 
 						if type(spec.alarmers) == "table" then
@@ -4898,6 +4886,9 @@ do
 
 						local a_min = spec.alarmer_min or 1
 						local a_max = math.min(spec.alarmer_max or a_min, math.max(1, squad_size - 2))
+						if a_min > a_max then
+							a_min = a_max
+						end
 						local want_alarmers = (a_max > a_min) and math.random(a_min, a_max) or a_min
 						local got_alarmers = 0
 
@@ -4923,7 +4914,6 @@ do
 								new_units[#new_units + 1] = { unit_path = p, amount = cnt }
 								existing_paths[p] = true
 								got_alarmers = got_alarmers + cnt
-								cur_score = cur_score + (PATROL_UNIT_SCORE[p] or 2) * cnt
 								added = true
 							end
 						end
@@ -4931,87 +4921,59 @@ do
 						rand_n = math.max(0, squad_size - got_alarmers)
 					end
 
+					-- 2) 单次互斥稀有重甲/精英抽取（总计 3%～5%，单队至多 1 只，全屏合计单人限 1 / 多人限 2）
 					local special_cap = eb_patrol_special_cap(st)
-					local heavy_sc = PATROL_UNIT_SCORE[spec.heavy] or 7
-					local leader_sc = PATROL_UNIT_SCORE[spec.leader] or 5
+					local total_rare_p = (heavy_prob or 0) + (leader_prob or 0)
 
-					if (heavy_prob or 0) > 0 and rand_n > 0 and not existing_paths[spec.heavy]
-							and can_get_unit_path(spec.heavy)
-							and (cur_score + heavy_sc + (rand_n - 1) * pool_min_s) <= budget_max
-							and eb_count_active_special("heavy") < special_cap
-							and math.random() < heavy_prob then
-						new_units[#new_units + 1] = { unit_path = spec.heavy, amount = 1 }
-						rand_n = rand_n - 1
-						cur_score = cur_score + heavy_sc
-						added = true
-						has_heavy = true
-						picked_heavy_path = spec.heavy
+					if total_rare_p > 0 and rand_n > 0 and eb_count_active_special(nil) < special_cap then
+						local r = math.random()
+
+						if (heavy_prob or 0) > 0 and r < heavy_prob
+								and not existing_paths[spec.heavy]
+								and can_get_unit_path(spec.heavy) then
+							new_units[#new_units + 1] = { unit_path = spec.heavy, amount = 1 }
+							existing_paths[spec.heavy] = true
+							rand_n = rand_n - 1
+							added = true
+							has_heavy = true
+							picked_heavy_path = spec.heavy
+						elseif (leader_prob or 0) > 0 and r < total_rare_p then
+							local leader_cands = {}
+							local src_leaders = type(spec.leaders) == "table" and spec.leaders or (spec.leader and { spec.leader } or {})
+
+							for i = 1, #src_leaders do
+								local lp = src_leaders[i]
+
+								if not existing_paths[lp] and can_get_unit_path(lp) then
+									leader_cands[#leader_cands + 1] = lp
+								end
+							end
+
+							if #leader_cands > 0 then
+								local lp = leader_cands[math.random(1, #leader_cands)]
+
+								new_units[#new_units + 1] = { unit_path = lp, amount = 1 }
+								existing_paths[lp] = true
+								rand_n = rand_n - 1
+								added = true
+								picked_leader_path = lp
+							end
+						end
 					end
 
-					if (leader_prob or 0) > 0 and rand_n > 0 and not existing_paths[spec.leader]
-							and can_get_unit_path(spec.leader)
-							and (cur_score + leader_sc + (rand_n - 1) * pool_min_s) <= budget_max
-							and eb_count_active_special("leader") < special_cap
-							and math.random() < leader_prob then
-						new_units[#new_units + 1] = { unit_path = spec.leader, amount = 1 }
-						rand_n = rand_n - 1
-						cur_score = cur_score + leader_sc
-						added = true
-						picked_leader_path = spec.leader
-					end
-
+					-- 3) 其余位置从普通怪池等概率随机抽取
 					if rand_n > 0 and #pool_cands > 0 then
-						-- 按威胁分预算逐格抽取：每步动态收缩可行分值区间 [need_lo, need_hi]，
-						-- 100% 保证整队战力落在 [budget_min, budget_max]（低分不够自动排炮灰、高分已满自动控肉盾）
 						local picked_order = {}
 						local picked_counts = {}
-						local eff_min = math.min(budget_min, cur_score + rand_n * pool_max_s)
-						local eff_max = math.max(budget_max, cur_score + rand_n * pool_min_s)
 
-						for slot = 1, rand_n do
-							local left_after = rand_n - slot
-							local need_lo = eff_min - cur_score - left_after * pool_max_s
-							local need_hi = eff_max - cur_score - left_after * pool_min_s
-							local fit = {}
+						for _ = 1, rand_n do
+							local p = pool_cands[math.random(1, #pool_cands)]
 
-							for i = 1, #pool_cands do
-								local p = pool_cands[i]
-								local sc = PATROL_UNIT_SCORE[p] or 2
-
-								if sc >= need_lo and sc <= need_hi then
-									fit[#fit + 1] = p
-								end
-							end
-
-							local p = nil
-
-							if #fit > 0 then
-								p = fit[math.random(1, #fit)]
+							if not picked_counts[p] then
+								picked_counts[p] = 1
+								picked_order[#picked_order + 1] = p
 							else
-								-- 兜底取最接近目标分值的单位
-								local target_s = (need_lo + need_hi) * 0.5
-								local best_d = 999
-
-								for i = 1, #pool_cands do
-									local cand = pool_cands[i]
-									local d = math.abs((PATROL_UNIT_SCORE[cand] or 2) - target_s)
-
-									if d < best_d then
-										best_d = d
-										p = cand
-									end
-								end
-							end
-
-							if p then
-								cur_score = cur_score + (PATROL_UNIT_SCORE[p] or 2)
-
-								if not picked_counts[p] then
-									picked_counts[p] = 1
-									picked_order[#picked_order + 1] = p
-								else
-									picked_counts[p] = picked_counts[p] + 1
-								end
+								picked_counts[p] = picked_counts[p] + 1
 							end
 						end
 
@@ -5586,9 +5548,10 @@ do
 	end
 
 	-- 三族 N12～N15 警报/报复共用立体递进波次蓝图（每个难度 7 条，覆盖易/中/难三档 cost 桶）
+	-- 单波总人数严格对齐原版节奏（全部 <= 8 只），在原版 16 全局上限与 12 警报上限下流畅刷新不卡怪、不爆屏
 	local EB_WAVES = {
 		bugs = {
-			-- N12（与 N11 单巨兽拉开差距：常态 1~2 巨兽 + 刺钉 + 2 指挥官 + 影者混编）
+			-- N12（4~6 只，与 N11 单巨兽拉开差距：常态 1~2 巨兽 + 刺钉 + 2 指挥官 + 影者混编）
 			make_wave("eb_b12_elt", 12, 12, 4, { { U.b_elt, 3, U.b_war, 2 } }, 1),
 			make_wave("eb_b12_stk", 12, 12, 6, { { U.b_hls, 2, U.b_elt, 2 } }, 1),
 			make_wave("eb_b12_imp", 12, 12, 8, { { U.b_imp, 1, U.b_cmd, 1, U.b_elt, 3 } }, 1, 2),
@@ -5596,98 +5559,98 @@ do
 			make_wave("eb_b12_beh1", 12, 12, 13, { { U.b_beh, 1, U.b_cmd, 1, U.b_elt, 3 } }, 2, 1),
 			make_wave("eb_b12_beh_imp", 12, 12, 16, { { U.b_beh, 1, U.b_imp, 1 }, { U.b_elt, 3, delay = 0.5 } }, 2, 1),
 			make_wave("eb_b12_beh2", 12, 12, 19, { { U.b_beh, 1, U.b_elt, 2 }, { U.b_beh, 1, U.b_elt, 2, delay = 1.0 } }, 3, 1),
-			-- N13（2 巨兽 / 双刺钉 / 3 指挥官 + 暗影侧翼）
+			-- N13（5~7 只：2 巨兽 / 双刺钉 / 3 指挥官 + 暗影侧翼）
 			make_wave("eb_b13_elt", 13, 13, 4, { { U.b_elt, 4, U.b_hls, 1 } }, 1),
 			make_wave("eb_b13_flk", 13, 13, 6, { { U.b_hls, 2, U.b_jmp, 2, U.b_elt, 2 } }, 1),
 			make_wave("eb_b13_imp", 13, 13, 8, { { U.b_imp, 1, U.b_cmd, 2, U.b_elt, 3 } }, 1, 2),
 			make_wave("eb_b13_cmd", 13, 13, 10, { { U.b_cmd, 3, U.b_elt, 3, U.b_hls, 1 } }, 1, 2),
 			make_wave("eb_b13_beh2", 13, 13, 13, { { U.b_beh, 1, U.b_cmd, 1 }, { U.b_beh, 1, U.b_elt, 3, delay = 0.8 } }, 2, 1),
 			make_wave("eb_b13_imp2", 13, 13, 16, { { U.b_beh, 1, U.b_imp, 2 }, { U.b_elt, 4, delay = 0.8 } }, 2, 1),
-			make_wave("eb_b13_mix", 13, 13, 19, { { U.b_beh, 2, U.b_imp, 1 }, { U.b_cmd, 2, U.b_elt, 3, delay = 1.0 } }, 3, 1),
-			-- N14（2~3 巨兽 + 双刺钉 + 4 指挥官 + 双暗影）
-			make_wave("eb_b14_elt", 14, 14, 4, { { U.b_elt, 5, U.b_hls, 2 } }, 1),
-			make_wave("eb_b14_cmd3", 14, 14, 6, { { U.b_cmd, 3, U.b_elt, 4 } }, 1, 2),
+			make_wave("eb_b13_mix", 13, 13, 19, { { U.b_beh, 2, U.b_imp, 1 }, { U.b_cmd, 2, U.b_elt, 2, delay = 1.0 } }, 3, 1),
+			-- N14（6~8 只：2~3 巨兽 + 双刺钉 + 3~4 指挥官 + 双暗影）
+			make_wave("eb_b14_elt", 14, 14, 4, { { U.b_elt, 4, U.b_hls, 2 } }, 1),
+			make_wave("eb_b14_cmd3", 14, 14, 6, { { U.b_cmd, 3, U.b_elt, 3 } }, 1, 2),
 			make_wave("eb_b14_imp2", 14, 14, 8, { { U.b_imp, 2, U.b_cmd, 2, U.b_elt, 3 } }, 1, 2),
-			make_wave("eb_b14_cmd4", 14, 14, 11, { { U.b_cmd, 4, U.b_elt, 3, U.b_hls, 2 } }, 1, 2),
-			make_wave("eb_b14_beh2", 14, 14, 14, { { U.b_beh, 2, U.b_cmd, 2 }, { U.b_elt, 4, delay = 0.8 } }, 2, 1),
-			make_wave("eb_b14_beh_imp2", 14, 14, 17, { { U.b_beh, 2, U.b_imp, 2 }, { U.b_elt, 4, delay = 1.0 } }, 2, 1),
+			make_wave("eb_b14_cmd4", 14, 14, 11, { { U.b_cmd, 4, U.b_elt, 2, U.b_hls, 1 } }, 1, 2),
+			make_wave("eb_b14_beh2", 14, 14, 14, { { U.b_beh, 2, U.b_cmd, 2 }, { U.b_elt, 3, delay = 0.8 } }, 2, 1),
+			make_wave("eb_b14_beh_imp2", 14, 14, 17, { { U.b_beh, 2, U.b_imp, 2 }, { U.b_elt, 3, delay = 1.0 } }, 2, 1),
 			make_wave("eb_b14_beh3", 14, 14, 20, { { U.b_beh, 2, U.b_elt, 2 }, { U.b_beh, 1, U.b_imp, 1, U.b_elt, 2, delay = 1.2 } }, 3, 1),
-			-- N15（3 巨兽 / 2 巨兽 + 2 刺钉 + 4~5 指挥官 + 多暗影围剿，告别 10 指挥官 / 4 纯巨兽）
-			make_wave("eb_b15_elt", 15, 15, 5, { { U.b_elt, 5, U.b_hls, 3 } }, 1),
-			make_wave("eb_b15_cmd4", 15, 15, 7, { { U.b_cmd, 4, U.b_elt, 4, U.b_hls, 2 } }, 1, 2),
-			make_wave("eb_b15_imp2", 15, 15, 9, { { U.b_imp, 2, U.b_cmd, 3, U.b_elt, 4 } }, 1, 2),
-			make_wave("eb_b15_cmd5", 15, 15, 12, { { U.b_cmd, 5, U.b_elt, 4, U.b_hls, 2 } }, 1, 1),
-			make_wave("eb_b15_beh2_imp2", 15, 15, 15, { { U.b_beh, 2, U.b_imp, 2 }, { U.b_cmd, 2, U.b_elt, 3, delay = 1.0 } }, 2, 1),
-			make_wave("eb_b15_beh3", 15, 15, 18, { { U.b_beh, 2, U.b_cmd, 2 }, { U.b_beh, 1, U.b_elt, 4, delay = 1.2 } }, 2, 1),
-			make_wave("eb_b15_apex", 15, 15, 21, { { U.b_beh, 2, U.b_imp, 1 }, { U.b_beh, 1, U.b_imp, 1, U.b_elt, 3, delay = 1.4 } }, 3, 1),
+			-- N15（6~8 只：3 巨兽 / 2 巨兽 + 2 刺钉 + 3~4 指挥官 + 暗影围剿，告别 10 指挥官 / 4 纯巨兽）
+			make_wave("eb_b15_elt", 15, 15, 5, { { U.b_elt, 4, U.b_hls, 2 } }, 1),
+			make_wave("eb_b15_cmd4", 15, 15, 7, { { U.b_cmd, 3, U.b_elt, 3, U.b_hls, 1 } }, 1, 2),
+			make_wave("eb_b15_imp2", 15, 15, 9, { { U.b_imp, 2, U.b_cmd, 2, U.b_elt, 3 } }, 1, 2),
+			make_wave("eb_b15_cmd5", 15, 15, 12, { { U.b_cmd, 4, U.b_elt, 3, U.b_hls, 1 } }, 1, 1),
+			make_wave("eb_b15_beh2_imp2", 15, 15, 15, { { U.b_beh, 2, U.b_imp, 2 }, { U.b_cmd, 1, U.b_elt, 2, delay = 1.0 } }, 2, 1),
+			make_wave("eb_b15_beh3", 15, 15, 18, { { U.b_beh, 2, U.b_cmd, 2 }, { U.b_beh, 1, U.b_elt, 3, delay = 1.2 } }, 2, 1),
+			make_wave("eb_b15_apex", 15, 15, 21, { { U.b_beh, 2, U.b_imp, 1 }, { U.b_beh, 1, U.b_imp, 1, U.b_elt, 2, delay = 1.4 } }, 3, 1),
 		},
 		cyborgs = {
-			-- N12（带盾/榴弹/复合/猎犬全面入池 + 1~2 首领 / 步战车，明显强于 N11）
+			-- N12（5~6 只：带盾/榴弹/复合/猎犬全面入池 + 1~2 首领 / 步战车，明显强于 N11）
 			make_wave("eb_c12_fire", 12, 12, 4, { { U.c_shd, 2, U.c_grn, 2, U.c_can, 1 } }, 1),
-			make_wave("eb_c12_dog", 12, 12, 6, { { U.c_dog, 3, U.c_brk, 2, U.c_grn, 2 } }, 1),
-			make_wave("eb_c12_hlk", 12, 12, 8, { { U.c_hlk, 2, U.c_shd, 2, U.c_can, 2 } }, 1, 2),
-			make_wave("eb_c12_but", 12, 12, 10, { { U.c_but, 2, U.c_shd, 2, U.c_grn, 2, U.c_dog, 2 } }, 1, 2),
-			make_wave("eb_c12_wrl1", 12, 12, 13, { { U.c_wrl, 1, U.c_shd, 2, U.c_can, 2 }, { U.c_dog, 2, delay = 0.6 } }, 2, 1),
-			make_wave("eb_c12_ifv", 12, 12, 16, { { U.c_ifv, 1, U.c_hlk, 1 }, { U.c_shd, 2, U.c_grn, 2, delay = 0.8 } }, 2, 1),
+			make_wave("eb_c12_dog", 12, 12, 6, { { U.c_dog, 3, U.c_brk, 2, U.c_grn, 1 } }, 1),
+			make_wave("eb_c12_hlk", 12, 12, 8, { { U.c_hlk, 1, U.c_shd, 2, U.c_can, 2 } }, 1, 2),
+			make_wave("eb_c12_but", 12, 12, 10, { { U.c_but, 2, U.c_shd, 2, U.c_grn, 2 } }, 1, 2),
+			make_wave("eb_c12_wrl1", 12, 12, 13, { { U.c_wrl, 1, U.c_shd, 2, U.c_can, 1 }, { U.c_dog, 2, delay = 0.6 } }, 2, 1),
+			make_wave("eb_c12_ifv", 12, 12, 16, { { U.c_ifv, 1, U.c_hlk, 1 }, { U.c_shd, 2, U.c_grn, 1, delay = 0.8 } }, 2, 1),
 			make_wave("eb_c12_wrl2", 12, 12, 19, { { U.c_wrl, 1, U.c_brk, 2 }, { U.c_wrl, 1, U.c_can, 2, delay = 1.0 } }, 3, 1),
-			-- N13（2 首领 / 步战车+首领 + 全系远程/猎犬/屠夫）
-			make_wave("eb_c13_fire", 13, 13, 4, { { U.c_shd, 3, U.c_grn, 2, U.c_can, 2 } }, 1),
-			make_wave("eb_c13_dog", 13, 13, 6, { { U.c_dog, 4, U.c_but, 2, U.c_grn, 2 } }, 1),
-			make_wave("eb_c13_hlk", 13, 13, 8, { { U.c_hlk, 2, U.c_but, 2, U.c_can, 2, U.c_dog, 2 } }, 1, 2),
-			make_wave("eb_c13_wrl1", 13, 13, 11, { { U.c_wrl, 1, U.c_hlk, 1, U.c_shd, 2 }, { U.c_can, 2, U.c_dog, 2, delay = 0.6 } }, 1, 2),
-			make_wave("eb_c13_wrl2", 13, 13, 14, { { U.c_wrl, 1, U.c_but, 2 }, { U.c_wrl, 1, U.c_grn, 2, U.c_shd, 2, delay = 0.8 } }, 2, 1),
+			-- N13（6~7 只：2 首领 / 步战车+首领 + 全系远程/猎犬/屠夫）
+			make_wave("eb_c13_fire", 13, 13, 4, { { U.c_shd, 2, U.c_grn, 2, U.c_can, 2 } }, 1),
+			make_wave("eb_c13_dog", 13, 13, 6, { { U.c_dog, 3, U.c_but, 2, U.c_grn, 1 } }, 1),
+			make_wave("eb_c13_hlk", 13, 13, 8, { { U.c_hlk, 2, U.c_but, 2, U.c_can, 2 } }, 1, 2),
+			make_wave("eb_c13_wrl1", 13, 13, 11, { { U.c_wrl, 1, U.c_hlk, 1, U.c_shd, 2 }, { U.c_can, 1, U.c_dog, 2, delay = 0.6 } }, 1, 2),
+			make_wave("eb_c13_wrl2", 13, 13, 14, { { U.c_wrl, 1, U.c_but, 2 }, { U.c_wrl, 1, U.c_grn, 1, U.c_shd, 2, delay = 0.8 } }, 2, 1),
 			make_wave("eb_c13_ifv", 13, 13, 17, { { U.c_ifv, 1, U.c_wrl, 1 }, { U.c_shd, 2, U.c_can, 2, delay = 1.0 } }, 2, 1),
-			make_wave("eb_c13_mix", 13, 13, 20, { { U.c_wrl, 2, U.c_hlk, 2 }, { U.c_dog, 3, U.c_can, 2, delay = 1.0 } }, 3, 1),
-			-- N14（2~3 首领 + 步战车 + 高密度交叉火力与屠夫猎犬）
-			make_wave("eb_c14_fire", 14, 14, 4, { { U.c_shd, 3, U.c_grn, 3, U.c_can, 2 } }, 1),
-			make_wave("eb_c14_dog", 14, 14, 6, { { U.c_dog, 5, U.c_but, 3, U.c_can, 2 } }, 1),
-			make_wave("eb_c14_hlk", 14, 14, 9, { { U.c_hlk, 2, U.c_but, 3 }, { U.c_shd, 2, U.c_grn, 2, delay = 0.6 } }, 1, 2),
-			make_wave("eb_c14_wrl2", 14, 14, 12, { { U.c_wrl, 2, U.c_shd, 2 }, { U.c_can, 2, U.c_dog, 3, delay = 0.8 } }, 2, 1),
-			make_wave("eb_c14_wrl_hlk", 14, 14, 15, { { U.c_wrl, 2, U.c_hlk, 2 }, { U.c_but, 3, U.c_grn, 2, delay = 1.0 } }, 2, 1),
-			make_wave("eb_c14_ifv", 14, 14, 18, { { U.c_ifv, 1, U.c_wrl, 1 }, { U.c_wrl, 1, U.c_shd, 2, U.c_can, 2, delay = 1.0 } }, 2, 1),
-			make_wave("eb_c14_wrl3", 14, 14, 21, { { U.c_wrl, 2, U.c_hlk, 2 }, { U.c_wrl, 1, U.c_can, 2, U.c_dog, 2, delay = 1.2 } }, 3, 1),
-			-- N15（3 首领 / 步战车+2首领 + 全系远程/屠夫/猎犬立体火力，告别 4 纯首领 / 10 纯屠夫）
-			make_wave("eb_c15_fire", 15, 15, 5, { { U.c_shd, 4, U.c_grn, 3, U.c_can, 3 } }, 1),
-			make_wave("eb_c15_dog", 15, 15, 7, { { U.c_dog, 6, U.c_but, 4, U.c_can, 2 } }, 1),
-			make_wave("eb_c15_hlk", 15, 15, 10, { { U.c_hlk, 2, U.c_but, 4 }, { U.c_shd, 3, U.c_can, 2, delay = 0.8 } }, 1, 2),
-			make_wave("eb_c15_wrl2", 15, 15, 13, { { U.c_wrl, 2, U.c_hlk, 2 }, { U.c_but, 3, U.c_dog, 3, delay = 0.8 } }, 2, 1),
-			make_wave("eb_c15_ifv", 15, 15, 16, { { U.c_ifv, 1, U.c_wrl, 1, U.c_hlk, 1 }, { U.c_wrl, 1, U.c_hlk, 1, U.c_can, 2, U.c_shd, 2, delay = 1.2 } }, 2, 1),
-			make_wave("eb_c15_wrl3", 15, 15, 19, { { U.c_wrl, 2, U.c_hlk, 2 }, { U.c_wrl, 1, U.c_but, 3, U.c_grn, 2, delay = 1.2 } }, 2, 1),
-			make_wave("eb_c15_apex", 15, 15, 22, { { U.c_wrl, 2, U.c_shd, 2 }, { U.c_wrl, 1, U.c_dog, 4, U.c_can, 2, delay = 1.4 } }, 3, 1),
+			make_wave("eb_c13_mix", 13, 13, 20, { { U.c_wrl, 2, U.c_hlk, 1 }, { U.c_dog, 2, U.c_can, 2, delay = 1.0 } }, 3, 1),
+			-- N14（6~8 只：2~3 首领 + 步战车 + 高密度交叉火力与屠夫猎犬）
+			make_wave("eb_c14_fire", 14, 14, 4, { { U.c_shd, 3, U.c_grn, 2, U.c_can, 2 } }, 1),
+			make_wave("eb_c14_dog", 14, 14, 6, { { U.c_dog, 4, U.c_but, 2, U.c_can, 2 } }, 1),
+			make_wave("eb_c14_hlk", 14, 14, 9, { { U.c_hlk, 2, U.c_but, 2 }, { U.c_shd, 2, U.c_grn, 1, delay = 0.6 } }, 1, 2),
+			make_wave("eb_c14_wrl2", 14, 14, 12, { { U.c_wrl, 2, U.c_shd, 2 }, { U.c_can, 1, U.c_dog, 2, delay = 0.8 } }, 2, 1),
+			make_wave("eb_c14_wrl_hlk", 14, 14, 15, { { U.c_wrl, 2, U.c_hlk, 1 }, { U.c_but, 2, U.c_grn, 2, delay = 1.0 } }, 2, 1),
+			make_wave("eb_c14_ifv", 14, 14, 18, { { U.c_ifv, 1, U.c_wrl, 1 }, { U.c_wrl, 1, U.c_shd, 2, U.c_can, 1, delay = 1.0 } }, 2, 1),
+			make_wave("eb_c14_wrl3", 14, 14, 21, { { U.c_wrl, 2, U.c_hlk, 1 }, { U.c_wrl, 1, U.c_can, 2, U.c_dog, 2, delay = 1.2 } }, 3, 1),
+			-- N15（7~8 只：3 首领 / 步战车+2首领 + 全系远程/屠夫/猎犬立体火力，告别 4 纯首领 / 10 纯屠夫）
+			make_wave("eb_c15_fire", 15, 15, 5, { { U.c_shd, 3, U.c_grn, 2, U.c_can, 2 } }, 1),
+			make_wave("eb_c15_dog", 15, 15, 7, { { U.c_dog, 4, U.c_but, 2, U.c_can, 2 } }, 1),
+			make_wave("eb_c15_hlk", 15, 15, 10, { { U.c_hlk, 2, U.c_but, 3 }, { U.c_shd, 2, U.c_can, 1, delay = 0.8 } }, 1, 2),
+			make_wave("eb_c15_wrl2", 15, 15, 13, { { U.c_wrl, 2, U.c_hlk, 1 }, { U.c_but, 2, U.c_dog, 3, delay = 0.8 } }, 2, 1),
+			make_wave("eb_c15_ifv", 15, 15, 16, { { U.c_ifv, 1, U.c_wrl, 1, U.c_hlk, 1 }, { U.c_wrl, 1, U.c_can, 2, U.c_shd, 2, delay = 1.2 } }, 2, 1),
+			make_wave("eb_c15_wrl3", 15, 15, 19, { { U.c_wrl, 2, U.c_hlk, 1 }, { U.c_wrl, 1, U.c_but, 2, U.c_grn, 2, delay = 1.2 } }, 2, 1),
+			make_wave("eb_c15_apex", 15, 15, 22, { { U.c_wrl, 2, U.c_shd, 2 }, { U.c_wrl, 1, U.c_dog, 2, U.c_can, 1, delay = 1.4 } }, 3, 1),
 		},
 		illuminates = {
-			-- N12（彻底告别与 N11 100% 同池：引入 1~2 决策者 + 奥贝利斯 + 幻光 + 护盾光猎立体混编）
-			make_wave("eb_i12_tri", 12, 12, 4, { { U.i_tre, 3, U.i_app, 2 } }, 1),
+			-- N12（4~5 只，彻底告别与 N11 100% 同池：引入 1~2 决策者 + 奥贝利斯 + 幻光 + 护盾光猎立体混编）
+			make_wave("eb_i12_tri", 12, 12, 4, { { U.i_tre, 3, U.i_app, 1 } }, 1),
 			make_wave("eb_i12_trk", 12, 12, 6, { { U.i_trk, 2, U.i_tre, 2, U.i_hnt, 1 } }, 1),
-			make_wave("eb_i12_ill", 12, 12, 8, { { U.i_ill, 1, U.i_tre, 3, U.i_hne, 1 } }, 1, 2),
-			make_wave("eb_i12_obe", 12, 12, 10, { { U.i_obe, 1, U.i_ill, 1, U.i_tre, 3, U.i_trk, 2 } }, 1, 2),
-			make_wave("eb_i12_cnc1", 12, 12, 13, { { U.i_cnc, 1, U.i_tre, 3 }, { U.i_trk, 2, U.i_hne, 1, delay = 0.6 } }, 2, 1),
-			make_wave("eb_i12_cnc_obe", 12, 12, 16, { { U.i_cnc, 1, U.i_obe, 1 }, { U.i_tre, 2, U.i_trk, 2, delay = 0.8 } }, 2, 1),
-			make_wave("eb_i12_cnc2", 12, 12, 19, { { U.i_cnc, 1, U.i_tre, 2 }, { U.i_cnc, 1, U.i_tre, 1, U.i_app, 2, delay = 1.0 } }, 3, 1),
-			-- N13（2 决策者 / 双奥贝利斯 + 幻光 + 4 步行者 + 护盾光猎狙击）
-			make_wave("eb_i13_tri", 13, 13, 4, { { U.i_tre, 4, U.i_app, 2, U.i_hnt, 1 } }, 1),
-			make_wave("eb_i13_trk", 13, 13, 6, { { U.i_trk, 3, U.i_tre, 3, U.i_hne, 1 } }, 1),
-			make_wave("eb_i13_ill", 13, 13, 9, { { U.i_ill, 1, U.i_tre, 4 }, { U.i_trk, 2, U.i_hne, 1, delay = 0.6 } }, 1, 2),
-			make_wave("eb_i13_cnc_obe", 13, 13, 12, { { U.i_cnc, 1, U.i_obe, 1 }, { U.i_tre, 3, U.i_trk, 2, delay = 0.8 } }, 1, 2),
-			make_wave("eb_i13_cnc2", 13, 13, 15, { { U.i_cnc, 2, U.i_tre, 3 }, { U.i_trk, 2, U.i_hne, 1, delay = 0.8 } }, 2, 1),
-			make_wave("eb_i13_obe2", 13, 13, 18, { { U.i_cnc, 1, U.i_obe, 2 }, { U.i_tre, 3, U.i_trk, 2, delay = 1.0 } }, 2, 1),
-			make_wave("eb_i13_mix", 13, 13, 20, { { U.i_cnc, 2, U.i_ill, 1 }, { U.i_tre, 4, U.i_hne, 2, delay = 1.0 } }, 3, 1),
-			-- N14（2~3 决策者 + 双奥贝利斯 + 双幻光 + 5 步行者 + 4 光弃 + 2 护盾光猎）
-			make_wave("eb_i14_tri", 14, 14, 5, { { U.i_tre, 5, U.i_app, 2, U.i_hne, 2 } }, 1),
-			make_wave("eb_i14_trk", 14, 14, 7, { { U.i_trk, 4, U.i_tre, 4, U.i_hne, 1 } }, 1),
-			make_wave("eb_i14_ill2", 14, 14, 10, { { U.i_ill, 2, U.i_tre, 4 }, { U.i_trk, 3, U.i_hne, 1, delay = 0.6 } }, 1, 2),
-			make_wave("eb_i14_cnc2_obe", 14, 14, 13, { { U.i_cnc, 2, U.i_obe, 1 }, { U.i_tre, 4, U.i_trk, 2, delay = 0.8 } }, 2, 1),
-			make_wave("eb_i14_cnc2_obe2", 14, 14, 16, { { U.i_cnc, 2, U.i_obe, 2 }, { U.i_tre, 3, U.i_trk, 2, U.i_hne, 1, delay = 1.0 } }, 2, 1),
-			make_wave("eb_i14_cnc3", 14, 14, 19, { { U.i_cnc, 2, U.i_tre, 2 }, { U.i_cnc, 1, U.i_tre, 2, U.i_trk, 2, delay = 1.2 } }, 2, 1),
-			make_wave("eb_i14_mix", 14, 14, 21, { { U.i_cnc, 2, U.i_ill, 1, U.i_obe, 1 }, { U.i_tre, 4, U.i_hne, 2, delay = 1.2 } }, 3, 1),
-			-- N15（3 决策者 + 2 奥贝利斯 + 幻光 + 5~6 步行者 + 4~5 光弃 + 2~3 护盾光猎，告别 5 纯决策 / 3 墙死封）
-			make_wave("eb_i15_tri", 15, 15, 5, { { U.i_tre, 6, U.i_hne, 2, U.i_trk, 2 } }, 1),
-			make_wave("eb_i15_trk", 15, 15, 8, { { U.i_trk, 5, U.i_tre, 4, U.i_hne, 2 } }, 1),
-			make_wave("eb_i15_ill2", 15, 15, 11, { { U.i_ill, 2, U.i_tre, 5 }, { U.i_trk, 3, U.i_hne, 2, delay = 0.8 } }, 1, 2),
-			make_wave("eb_i15_cnc2_obe2", 15, 15, 14, { { U.i_cnc, 2, U.i_obe, 2 }, { U.i_tre, 4, U.i_trk, 3, delay = 0.8 } }, 2, 1),
-			make_wave("eb_i15_cnc3_obe1", 15, 15, 17, { { U.i_cnc, 2, U.i_obe, 1 }, { U.i_cnc, 1, U.i_tre, 4, U.i_hne, 2, delay = 1.2 } }, 2, 1),
-			make_wave("eb_i15_cnc3_obe2", 15, 15, 20, { { U.i_cnc, 2, U.i_obe, 1 }, { U.i_cnc, 1, U.i_obe, 1, U.i_tre, 3, U.i_trk, 3, delay = 1.2 } }, 2, 1),
-			make_wave("eb_i15_apex", 15, 15, 22, { { U.i_cnc, 2, U.i_ill, 1, U.i_tre, 2 }, { U.i_cnc, 1, U.i_tre, 2, U.i_trk, 3, U.i_hne, 2, delay = 1.4 } }, 3, 1),
+			make_wave("eb_i12_ill", 12, 12, 8, { { U.i_ill, 1, U.i_tre, 2, U.i_hne, 1 } }, 1, 2),
+			make_wave("eb_i12_obe", 12, 12, 10, { { U.i_obe, 1, U.i_ill, 1, U.i_tre, 2, U.i_trk, 1 } }, 1, 2),
+			make_wave("eb_i12_cnc1", 12, 12, 13, { { U.i_cnc, 1, U.i_tre, 2 }, { U.i_trk, 1, U.i_hne, 1, delay = 0.6 } }, 2, 1),
+			make_wave("eb_i12_cnc_obe", 12, 12, 16, { { U.i_cnc, 1, U.i_obe, 1 }, { U.i_tre, 2, U.i_trk, 1, delay = 0.8 } }, 2, 1),
+			make_wave("eb_i12_cnc2", 12, 12, 19, { { U.i_cnc, 1, U.i_tre, 1 }, { U.i_cnc, 1, U.i_tre, 1, U.i_app, 1, delay = 1.0 } }, 3, 1),
+			-- N13（5~6 只：2 决策者 / 双奥贝利斯 + 幻光 + 步行者 + 护盾光猎狙击）
+			make_wave("eb_i13_tri", 13, 13, 4, { { U.i_tre, 3, U.i_app, 1, U.i_hnt, 1 } }, 1),
+			make_wave("eb_i13_trk", 13, 13, 6, { { U.i_trk, 2, U.i_tre, 2, U.i_hne, 1 } }, 1),
+			make_wave("eb_i13_ill", 13, 13, 9, { { U.i_ill, 1, U.i_tre, 3 }, { U.i_trk, 1, U.i_hne, 1, delay = 0.6 } }, 1, 2),
+			make_wave("eb_i13_cnc_obe", 13, 13, 12, { { U.i_cnc, 1, U.i_obe, 1 }, { U.i_tre, 2, U.i_trk, 2, delay = 0.8 } }, 1, 2),
+			make_wave("eb_i13_cnc2", 13, 13, 15, { { U.i_cnc, 2, U.i_tre, 2 }, { U.i_trk, 1, U.i_hne, 1, delay = 0.8 } }, 2, 1),
+			make_wave("eb_i13_obe2", 13, 13, 18, { { U.i_cnc, 1, U.i_obe, 2 }, { U.i_tre, 2, U.i_trk, 1, delay = 1.0 } }, 2, 1),
+			make_wave("eb_i13_mix", 13, 13, 20, { { U.i_cnc, 2, U.i_ill, 1 }, { U.i_tre, 2, U.i_hne, 1, delay = 1.0 } }, 3, 1),
+			-- N14（6~7 只：2~3 决策者 + 双奥贝利斯 + 双幻光 + 步行者/光弃/护盾光猎）
+			make_wave("eb_i14_tri", 14, 14, 5, { { U.i_tre, 4, U.i_app, 1, U.i_hne, 1 } }, 1),
+			make_wave("eb_i14_trk", 14, 14, 7, { { U.i_trk, 3, U.i_tre, 2, U.i_hne, 1 } }, 1),
+			make_wave("eb_i14_ill2", 14, 14, 10, { { U.i_ill, 2, U.i_tre, 2 }, { U.i_trk, 2, U.i_hne, 1, delay = 0.6 } }, 1, 2),
+			make_wave("eb_i14_cnc2_obe", 14, 14, 13, { { U.i_cnc, 2, U.i_obe, 1 }, { U.i_tre, 2, U.i_trk, 2, delay = 0.8 } }, 2, 1),
+			make_wave("eb_i14_cnc2_obe2", 14, 14, 16, { { U.i_cnc, 2, U.i_obe, 2 }, { U.i_tre, 2, U.i_trk, 1, delay = 1.0 } }, 2, 1),
+			make_wave("eb_i14_cnc3", 14, 14, 19, { { U.i_cnc, 2, U.i_tre, 1 }, { U.i_cnc, 1, U.i_tre, 1, U.i_trk, 2, delay = 1.2 } }, 2, 1),
+			make_wave("eb_i14_mix", 14, 14, 21, { { U.i_cnc, 2, U.i_ill, 1, U.i_obe, 1 }, { U.i_tre, 2, U.i_hne, 1, delay = 1.2 } }, 3, 1),
+			-- N15（7~8 只：3 决策者 + 2 奥贝利斯 + 幻光 + 步行者/光弃/护盾光猎，全部 <= 8 杜绝超原版警报上限死锁）
+			make_wave("eb_i15_tri", 15, 15, 5, { { U.i_tre, 4, U.i_hne, 1, U.i_trk, 2 } }, 1),
+			make_wave("eb_i15_trk", 15, 15, 8, { { U.i_trk, 3, U.i_tre, 3, U.i_hne, 1 } }, 1),
+			make_wave("eb_i15_ill2", 15, 15, 11, { { U.i_ill, 2, U.i_tre, 3 }, { U.i_trk, 2, U.i_hne, 1, delay = 0.8 } }, 1, 2),
+			make_wave("eb_i15_cnc2_obe2", 15, 15, 14, { { U.i_cnc, 2, U.i_obe, 2 }, { U.i_tre, 2, U.i_trk, 2, delay = 0.8 } }, 2, 1),
+			make_wave("eb_i15_cnc3_obe1", 15, 15, 17, { { U.i_cnc, 2, U.i_obe, 1 }, { U.i_cnc, 1, U.i_tre, 2, U.i_hne, 1, delay = 1.2 } }, 2, 1),
+			make_wave("eb_i15_cnc3_obe2", 15, 15, 20, { { U.i_cnc, 2, U.i_obe, 1 }, { U.i_cnc, 1, U.i_obe, 1, U.i_tre, 2, U.i_trk, 1, delay = 1.2 } }, 2, 1),
+			make_wave("eb_i15_apex", 15, 15, 22, { { U.i_cnc, 2, U.i_ill, 1, U.i_tre, 1 }, { U.i_cnc, 1, U.i_tre, 1, U.i_trk, 1, U.i_hne, 1, delay = 1.4 } }, 3, 1),
 		},
 	}
 

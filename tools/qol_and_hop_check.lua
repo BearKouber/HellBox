@@ -669,5 +669,104 @@ do
 	assert(handled_count == 1 and disp.seat_info == nil, "pod_exit_fix must force handle_seated cleanup after timeout")
 end
 
+-- ============================================================================
+-- 8) 开发者全数据版隐藏开关（allow_plain_join）：
+--    公开版编译态锁死 false（照常拦人 + 触发 mixed）；
+--    全数据版开启后跳过进房拦人与 mixed 暂停玩法，关闭后立刻恢复拦人与检测（含已进房普通玩家）。
+-- ============================================================================
+do
+	local function run_gate_sandbox(dev_flag)
+		local env = {
+			pairs = pairs, ipairs = ipairs, type = type, tostring = tostring, tonumber = tonumber,
+			pcall = pcall, rawget = rawget, rawset = rawset, math = math, string = string, table = table,
+		}
+		env._G = env
+		local t_now = 100.0
+		env.Application = { time_since_launch = function() return t_now end }
+		env.HellBoxAlive = { on = function() return true end, off = function() return false end }
+		env.HellBoxOptions = { allow_plain_join = false }
+		env.HellBoxPlay = { hex_play = function() return true end }
+		env.Network = { peer_id = function() return "host_p" end }
+		local lobby_obj = {
+			lobby = "lob_1",
+			backend_type = "LAN",
+			is_valid = function() return true end,
+			is_host = function() return true end,
+			lobby_host = function() return "host_p" end,
+		}
+		env.NetworkGlobal = { lobby = lobby_obj }
+		local accepted, denied = {}, {}
+		local game_st = {
+			players = {
+				{ player_go = { exists = function() return true end, owned = function() return true end, owner = function() return "host_p" end } },
+			},
+		}
+		env.Boot = { state_machine = { get_current_state_name = function() return "game" end, get_current_state = function() return game_st end } }
+		env.StateMenu = { rpc_on_join_request = function(_self, peer) accepted[#accepted + 1] = peer end }
+		env.StateGame = { rpc_on_join_request = function(_self, peer) accepted[#accepted + 1] = peer end }
+		env.StateMissionStart = { rpc_on_join_request = function(_self, peer) accepted[#accepted + 1] = peer end }
+		env.StateMissionEnd = { rpc_on_join_request = function(_self, peer) accepted[#accepted + 1] = peer end }
+		env.WorldManager = { update = function() end }
+
+		local src = read_all("mod/src/hellbox_room_gate.lua")
+			:gsub('"@HELLBOX_DEV_BUILD@"', dev_flag and '"1"' or '""')
+		local chunk = assert(loadstring(src, "room_gate_dev_" .. tostring(dev_flag)))
+		setfenv(chunk, env)
+		chunk()
+
+		local router = {
+			transmit_to = function(_self, peer, rpc, reason)
+				if rpc == "rpc_on_join_denied" then denied[#denied + 1] = { peer = peer, reason = reason } end
+			end,
+		}
+		local inst = { network_router = router }
+		return env, inst, game_st, accepted, denied, function(dt) t_now = t_now + (dt or 2.0) end
+	end
+
+	-- 8a) 公开版：即便强改 HellBoxOptions.allow_plain_join=true，依然拒无 MOD 玩家进房 & mixed 暂停玩法
+	local penv, pinst, pgame, pacc, pden, ptick = run_gate_sandbox(false)
+	penv.HellBoxOptions.allow_plain_join = true
+	penv.StateGame.rpc_on_join_request(pinst, "plain_p", "gh", "vanilla_eh", "np", 1)
+	assert(#pacc == 0 and #pden == 1 and pden[1].peer == "plain_p", "public build must still deny plain joiner even if option forced true")
+	pgame.players[2] = { player_go = { exists = function() return true end, owned = function() return false end, owner = function() return "plain_p" end } }
+	ptick(2.0)
+	assert(penv.HellBoxRoomGate.mixed() == true and penv.HellBoxRoomGate.play_blocked() == true,
+		"public build must still trigger mixed/play_blocked when plain player present")
+
+	-- 8b) 全数据版：默认拦人 -> 开启后放行进房且不触发 mixed -> 关回后立刻恢复拦人与 mixed 暂停
+	local denv, dinst, dgame, dacc, dden, dtick = run_gate_sandbox(true)
+	denv.StateGame.rpc_on_join_request(dinst, "plain_a", "gh", "vanilla_eh", "np", 1)
+	assert(#dacc == 0 and #dden == 1, "dev build default (allow_plain_join=false) must deny plain joiner")
+
+	denv.HellBoxOptions.allow_plain_join = true
+	denv.StateGame.rpc_on_join_request(dinst, "plain_b", "gh", "vanilla_eh", "np", 1)
+	assert(#dacc == 1 and dacc[1] == "plain_b" and #dden == 1, "dev build allow_plain_join=true must allow plain joiner")
+	assert(denv.HellBoxRoomGate.join_hb["plain_b"] == false, "join_hb still records plain_b=false for later re-enable")
+	dgame.players[2] = { player_go = { exists = function() return true end, owned = function() return false end, owner = function() return "plain_b" end } }
+	dtick(2.0)
+	assert(denv.HellBoxRoomGate.mixed() == false and denv.HellBoxRoomGate.play_blocked() == false,
+		"dev build allow_plain_join=true keeps host gameplay/data active (mixed=false)")
+
+	-- 关闭开关：立刻恢复拦新来的无 MOD 玩家，并立刻检测到已在房内的无 MOD 玩家
+	denv.HellBoxOptions.allow_plain_join = false
+	dtick(2.0)
+	assert(denv.HellBoxRoomGate.mixed() == true and denv.HellBoxRoomGate.play_blocked() == true,
+		"dev build toggling allow_plain_join back to false immediately re-enables mixed detection")
+	-- 即使先有房内普通玩家导致 mixed=true，再切回 allow_plain_join=true 也能立刻恢复玩法
+	denv.HellBoxOptions.allow_plain_join = true
+	dtick(2.0)
+	assert(denv.HellBoxRoomGate.mixed() == false and denv.HellBoxRoomGate.play_blocked() == false,
+		"dev build re-enabling allow_plain_join mid-round immediately unblocks gameplay")
+	-- 再次关回并测试无普通玩家进房拦人（清空 players[2] + 清 round 模拟回飞船重新拦人）
+	denv.HellBoxOptions.allow_plain_join = false
+	dgame.players[2] = nil
+	denv.HellBoxRoomGate.round = nil
+	dtick(2.0)
+	assert(denv.HellBoxRoomGate.mixed() == false, "clean room after plain player leaves")
+	denv.StateGame.rpc_on_join_request(dinst, "plain_c", "gh", "vanilla_eh", "np", 1)
+	assert(#dacc == 1 and #dden == 2 and dden[2].peer == "plain_c",
+		"dev build toggling allow_plain_join back to false immediately denies new plain joiners")
+end
+
 os.getenv = orig_getenv
-print("PASS: qol_and_hop_check.lua (noslide+SingleRoundReload / strat_nostep / RespawnGuard / JumpFix / SeatExitFix / PodExitFix)")
+print("PASS: qol_and_hop_check.lua (noslide+SingleRoundReload / strat_nostep / RespawnGuard / JumpFix / SeatExitFix / PodExitFix / DevAllowPlainJoin)")

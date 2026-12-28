@@ -640,6 +640,7 @@ def compile_lua(res, sources, eight_capable=False):
         text = text.replace(f'"@P{n}_NAME@"', lua_quote(""))
     text = text.replace('"@HELLBOX_8P@"', lua_quote("1" if eight_capable else ""))
     text = text.replace('"@HELLBOX_8P_ONLY@"', lua_quote("1" if eight_capable else ""))
+    text = text.replace('"@HELLBOX_DEV_BUILD@"', lua_quote("1" if private_overlay.dev_build() else ""))
     text = text.replace('"@COMMEND_FRIENDS@"', lua_quote(""))
     text = text.replace('"@FRONT_UNLOCK@"', lua_quote(""))
     text = text.replace('"@FRONT_EVENT@"', lua_quote(""))

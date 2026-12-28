@@ -2,6 +2,7 @@
 关于页：版本、设置、出问题了、鸣谢。
 """
 import os
+import sys
 import time
 
 from PySide6.QtCore import Qt
@@ -94,6 +95,15 @@ class AboutPage(Page):
         self.dev_row = s.row("开发者模式", ui.Toggle(None, self.dev_var, command=self._dev_flip),
                              help="开发者版专属：开启完整「数据（修正参数工坊）」与「日志」，可细改潜兵/怪物/出怪/武器/战备/战场机制/触发规则，并导出分享码给发行版玩家。")
         self.dev_row.setVisible(bool(getattr(a, "dev_build", False)))
+        allow_plain = bool(getattr(a, "dev_build", False)) and self._load_allow_plain_join()
+        self.plain_gate_unlocked = allow_plain
+        self.plain_gate_var = ui.Var(allow_plain)
+        self.plain_gate_row = s.row(
+            "关闭无 MOD 玩家检测",
+            ui.Toggle(None, self.plain_gate_var, command=self._plain_gate_flip),
+            help="开发者全数据版隐藏开关：开启后你当房主时不再拦截无 MOD 玩家进房，也不会因房内有普通玩家而暂停玩法/数据/修正参数（多人拓展在房内 ≤ 4 人且无额外出发舱座位时同步放行）。点关闭即可恢复检测，热生效。",
+        )
+        self.plain_gate_row.setVisible(bool(getattr(a, "dev_build", False)) and self.plain_gate_unlocked)
         self.auto_upd_var = ui.Var(updater.auto_check_enabled())
         s.row("启动自动检查更新", ui.Toggle(None, self.auto_upd_var, command=self._auto_upd_flip),
               help="默认开启：打开 HellBox 时自动在后台检查新版（优先官网镜像），发现新版弹出提醒，一键自动下载替换并重启。")
@@ -159,24 +169,60 @@ class AboutPage(Page):
         last.add(ui.Label("—— " + AUTHOR, font=ui.f_zh(10, True), fg=ui.MUTED), top=4, align=Qt.AlignmentFlag.AlignRight)
         self.view.row(last)
 
-    # ---------------------------------------------------------------- 开发者模式
+    # ---------------------------------------------------------------- 开发者模式与全数据版无 MOD 检测隐藏开关
+    def _load_allow_plain_join(self):
+        if not getattr(self.app, "dev_build", False):
+            return False
+        try:
+            import hellbox_options
+            return bool(hellbox_options.load().get("allow_plain_join", False))
+        except Exception:
+            return False
+
     def tap(self):
         if not getattr(self.app, "dev_build", False):
             return
         now = time.monotonic()
         self.taps = self.taps + 1 if now - self.last_tap <= TAP_GAP else 1
         self.last_tap = now
-        if self.app.dev:
+        if self.plain_gate_var.get():
             if self.taps >= 3:
-                self.app.say("开发者模式已开启（可在「设置」中关闭）。", "info")
+                self.app.say("已关闭无 MOD 玩家检测（可在「设置」中点开关恢复检测）。", "info")
             return
         left = TAPS - self.taps
         if left <= 0:
             self.taps = 0
-            self.dev_var.set(True)
-            self._dev_flip()
+            self.plain_gate_unlocked = True
+            self.plain_gate_row.setVisible(True)
+            self.plain_gate_var.set(True)
+            self._plain_gate_flip()
         elif left <= 5:
-            self.app.say(T("还需点击 {0} 次即可开启开发者模式。", left), "info")
+            self.app.say(T("还需点击 {0} 次即可关闭无 MOD 玩家检测。", left), "info")
+
+    def _plain_gate_flip(self):
+        if not getattr(self.app, "dev_build", False):
+            self.plain_gate_var.set(False)
+            self.plain_gate_row.setVisible(False)
+            return
+        on = bool(self.plain_gate_var.get())
+        self.plain_gate_unlocked = True
+        self.plain_gate_row.setVisible(True)
+        if "--check-ui" not in sys.argv:
+            try:
+                import build
+                import hellbox_options
+                hellbox_options.save({"allow_plain_join": on})
+                build.write_live_options()
+            except OSError as e:
+                self.app.say(T("保存失败：{0}", e), "err")
+                self.plain_gate_var.set(self._load_allow_plain_join())
+                return
+        self.app.say(
+            "已关闭无 MOD 玩家检测（热生效）：当房主时不再拦截无 MOD 玩家，玩法与数据照常生效；可在「设置」中点开关恢复检测。"
+            if on else
+            "已恢复无 MOD 玩家检测（热生效）：将重新拦截无 MOD 玩家并在有普通玩家时自动暂停玩法。",
+            "ok",
+        )
 
     def _dev_flip(self):
         if not getattr(self.app, "dev_build", False):

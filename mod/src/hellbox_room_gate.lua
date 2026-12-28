@@ -69,6 +69,8 @@ do
 	-- 2026-12-04（批次 0c）：房主写「这一局锁成原版」的房间数据键；这一局里算「还在这一局」的 state
 	local LOCK_KEY = "hb_lock"
 	local ROUND_KEEP = { game = true, mission_end = true, transition = true }
+	-- 2026-12-28 开发者全数据版编译标记：公开发行版为 false，彻底屏蔽「关闭无 MOD 玩家进房检测」
+	local DEV_BUILD = "@HELLBOX_DEV_BUILD@" == "1"
 
 	local function now()
 		local app = rawget(_G, "Application")
@@ -91,6 +93,19 @@ do
 
 		return type(np) == "table" and np.active == true
 	end
+
+	-- 全数据版隐藏开关：开启后房主不再拦截无 MOD 玩家进房，也不因房内有普通玩家而暂停玩法/数据/修正参数
+	local function allow_plain_join_on()
+		if not DEV_BUILD or alive_off() then
+			return false
+		end
+
+		local opts = rawget(_G, "HellBoxOptions")
+
+		return type(opts) == "table" and opts.allow_plain_join == true
+	end
+
+	G.allow_plain_join = allow_plain_join_on
 
 	local function lobby_now()
 		local ng = rawget(_G, "NetworkGlobal")
@@ -543,7 +558,7 @@ do
 	local function compute_mixed(t, r)
 		local lobby = lobby_now()
 
-		if not lobby or alive_off() or is_replaying() then
+		if not lobby or alive_off() or is_replaying() or allow_plain_join_on() then
 			return false, {}, false
 		end
 
@@ -822,7 +837,11 @@ do
 						pcall(HellBoxLog, "room_gate", "这一局按原版到底（整局锁定）：玩法 / 数据 / 修正参数暂停", "INFO")
 					end
 				else
-					pcall(HellBoxLog, "room_gate", "普通玩家都走了：玩法 / 数据 / 修正参数恢复", "INFO")
+					if allow_plain_join_on() then
+						pcall(HellBoxLog, "room_gate", "已关闭无 MOD 玩家检测：玩法 / 数据 / 修正参数恢复", "INFO")
+					else
+						pcall(HellBoxLog, "room_gate", "普通玩家都走了：玩法 / 数据 / 修正参数恢复", "INFO")
+					end
 				end
 			elseif G.mixed_last and prev_live and not G.mixed_live then
 				gate_log("普通玩家都走了，但这一局有过普通玩家：这一局剩下时间仍按原版，回飞船再看")
@@ -975,7 +994,7 @@ do
 	end
 
 	local function check_join_deny(engine_hash)
-		if not is_host_now() or alive_off() or is_replaying() then
+		if not is_host_now() or alive_off() or is_replaying() or allow_plain_join_on() then
 			return false, ""
 		end
 

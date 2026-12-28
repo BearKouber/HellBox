@@ -27,6 +27,7 @@ do
 		local SIG = "|hb8"
 		local SIG13 = "|hb13"
 		local HB_ONLY = "@HELLBOX_8P_ONLY@" == "1" -- 【用户 2026-11-29】「只让 HellBox 玩家进」开关，编译时由 build.py 替换
+		local DEV_BUILD = "@HELLBOX_DEV_BUILD@" == "1" -- 【用户 2026-12-28】全数据版隐藏开关编译门控（公开版恒为 false）
 		local OLD_MAX = 4 -- 原版游戏的位置数
 		local V8_MAX = 8 -- 老版 8 人 MOD 的位置数
 		local MAX = 13 -- 新版上限（底层 uint4 协议支持至 15）
@@ -117,6 +118,16 @@ do
 			end
 
 			return true
+		end
+
+		local function allow_plain_join_on()
+			if not DEV_BUILD or not app_alive() then
+				return false
+			end
+
+			local opts = rawget(_G, "HellBoxOptions")
+
+			return type(opts) == "table" and opts.allow_plain_join == true
 		end
 
 		local function legacy_host_mp()
@@ -340,7 +351,7 @@ do
 						end
 
 						if pcap <= OLD_MAX then
-							if HB_ONLY then
+							if HB_ONLY and not allow_plain_join_on() then
 								return "hb_only"
 							end
 

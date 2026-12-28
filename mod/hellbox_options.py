@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 
 import places
+import private_overlay
 import safe_write
 
 FILE = Path(__file__).with_name("hellbox_options.json")
@@ -50,7 +51,17 @@ DEFAULT = {
     "xp_freeze": False,  # 2026-11-25 经验冻结（需求来自 Oct0pu5）：打完一局不加经验，src/profile_tool.lua 的 install_xp_freeze
     "block_join": False,  # 2026-12-03 Steam 屏蔽：你当房主时拒绝被屏蔽的人加入（src/hellbox_block.lua）
     "block_hide_rooms": False,  # 2026-12-03 Steam 屏蔽：选房列表藏起被屏蔽的人所在的房间（src/hellbox_block.lua）
+    # 2026-12-28 开发者全数据版隐藏开关（关于页连点版本号 10 下开启，公开发行版强制关闭）：
+    # 关闭无 MOD 玩家进房检测（放行进房且不触发普通玩家暂停玩法；多人拓展 <=4 人且无额外出发舱座位时同步放行）
+    "allow_plain_join": False,
 }
+
+
+def _dev_build():
+    try:
+        return bool(private_overlay.dev_build())
+    except Exception:
+        return False
 
 
 ROOM_ORDERS = {"tag": "[HellBox] 名字", "name": "名字 [HellBox]"}
@@ -80,11 +91,15 @@ def load():
         raise ValueError("HellBox 设置应为 JSON 对象。")
     out = DEFAULT | {key: data[key] for key in DEFAULT if key in data}
     out["speed_factor"] = 5
+    if not _dev_build():
+        out["allow_plain_join"] = False
     return out
 
 
 def save(changes):
     data = load() | changes
+    if not _dev_build():
+        data["allow_plain_join"] = False
     safe_write.write_text(FILE, json.dumps(data, ensure_ascii=False, indent=2) + "\n", crlf=True)
 
 

@@ -3422,7 +3422,7 @@ OFFICIAL_SPECS = [
      {"mechanics": {"boss_on": True}}, ("event", "boss_invasion")),
     ("off_better_gear_balance", "更好的战备平衡", "重做武器/载具/炮台/战备与天赋，新增 6 项专属天赋", 1,
      {"mods": {"better_gear_balance": True}}, None),
-    ("off_better_enemy_balance", "更好的怪物平衡", "盾兵远雷、光能加血、N12+ 威胁分预算协同巡逻与警报报复重做", 3,
+    ("off_better_enemy_balance", "更好的怪物平衡", "盾兵远雷、光能加血、原版上限协同巡逻（3~5%稀有重甲）与警报报复重做", 3,
      {"mods": {"better_enemy_balance": True}}, None),
 ]
 DEFAULT_ENABLED_OFFICIAL_IDS = {"off_better_gear_balance", "off_better_enemy_balance"}

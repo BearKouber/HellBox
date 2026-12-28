@@ -536,7 +536,7 @@ local function make_cc_cls()
 end
 CharacterComponent = make_cc_cls()
 local logs_before_cc = #CTL_LOGS
-WorldManager:update(0.016)
+WorldManager:update(1.0)
 check(CharacterComponent._hb_ctl_cc == true, "CharacterComponent.update_masters hooked lazily on tick")
 check(#CTL_LOGS > logs_before_cc, "install log written on first CharacterComponent hook")
 local logs_after_cc = #CTL_LOGS
@@ -591,7 +591,7 @@ PLAY_BLOCKED = false
 -- 类表被替换后下一帧自动重装
 CharacterComponent = make_cc_cls()
 check(CharacterComponent._hb_ctl_cc == nil, "fresh CharacterComponent has no mark")
-WorldManager:update(0.016)
+WorldManager:update(1.0)
 check(CharacterComponent._hb_ctl_cc == true, "CharacterComponent hook reinstalled after class table replacement")
 CharacterComponent:update_masters(entities_cc, 0.016)
 check(approx(seen_turn[p1].rot, math.pow(0.0005, 0.35)), "reinstalled hook applies k01_turn=0.35")
@@ -919,10 +919,13 @@ do
 		return {
 			current_state = CharacterStateIdle,
 			current_substate = CharacterSubstateIdle,
+			collision_enabled = true,
+			has_spawned = true,
 			is_seated = false,
 			current_seat_unit = nil,
 			current_carry_unit = nil,
 			has_extracted = false,
+			enter_vehicle_interpolation = false,
 			interactor_state = { busy = false },
 			mover_state = ms,
 			inventory_state = inv,
@@ -1240,6 +1243,122 @@ do
 		"E008+E009 stops decaying at base 100 and restores base regen 60")
 	CustomModifiersMod.apply_mods("reset")
 	WorldManager:update(0.016)
+
+	-- ------------------------------------------------------------------------
+	-- 测试 10B：K02 复活空投舱出舱门禁（过场/碰撞未恢复/从端同步延迟不开盾、出舱一次开满、跳包不重锁、增援新单位重新等待）
+	-- ------------------------------------------------------------------------
+	do
+		CharacterStateCutscene = CharacterStateCutscene or { name = "CharacterStateCutscene" }
+		CharacterStateSeated = CharacterStateSeated or { name = "CharacterStateSeated" }
+		CharacterStateDead = CharacterStateDead or { name = "CharacterStateDead" }
+
+		local pod_u = { _alive = true, _owned = true, _comps = { character = true, health = true, shield = true, inventory = true } }
+		local pod_hs = make_full_hs(100, -2)
+		local pod_shs = make_full_hs(100, -2)
+		local pod_ss = make_full_ss(0, 0, math.huge, false)
+		local pod_ms = { velocity = { x = 0, y = 0, z = 0 }, move_speed = 0 }
+		local pod_inv = { perk = 0, backpack = nil }
+		local pod_cs_m = make_cs(pod_ms, pod_inv)
+		local pod_cs_s = make_cs(pod_ms, pod_inv)
+		-- 刚从空投舱生成：has_spawned 已为 true，但处于 CharacterStateCutscene 且碰撞未开启
+		pod_cs_m.current_state = CharacterStateCutscene
+		pod_cs_m.collision_enabled = false
+		pod_cs_s.collision_enabled = false
+
+		local comps = b_state.entity_manager.component_name_to_contexts
+		comps.health.master[pod_u] = { state = pod_hs }
+		comps.health.slave[pod_u] = { state = pod_shs }
+		comps.shield.master[pod_u] = { state = pod_ss }
+		comps.shield.slave[pod_u] = { state = pod_ss }
+		comps.character.master[pod_u] = { state = pod_cs_m }
+		comps.character.slave[pod_u] = { state = pod_cs_s }
+		comps.mover.master[pod_u] = { state = pod_ms }
+		comps.mover.slave[pod_u] = { state = pod_ms }
+		comps.inventory.master[pod_u] = { state = pod_inv }
+		comps.inventory.slave[pod_u] = { state = pod_inv }
+		b_state.players[#b_state.players + 1] = { player_go = { exists = function() return true end, get = function() return pod_u end } }
+
+		CustomModifiersMod.apply_mods("k02_shield_on=1;k02_shield_cap=1.5;k02_shield_delay=3;k02_shield_rate=40;k02_overheal_on=1;k02_overheal_ratio=0.5;k02_overheal_cap=0.5")
+		WorldManager:update(0.016)
+		check(pod_ss.shield_activated == false and pod_ss.shieldpoints == 0 and pod_ss._hb_ctl_spawn_ready == nil,
+			"K02 pod gate: E008 does not activate shield while in CharacterStateCutscene with collision off")
+
+		-- 出舱前过量治疗不转盾、也不延后补发
+		pod_hs.hitpoints_real = 90; pod_hs.hitpoints = 90
+		HealthComponent:command_master(pod_u, { state = pod_hs }, "do_heal", 30)
+		check(pod_ss.shield_activated == false and pod_ss.shieldpoints == 0 and pod_ss._hb_ctl_overheal_amt == nil,
+			"K02 pod gate: E009 suppresses overheal shield conversion before pod exit")
+
+		-- on_exit 先开碰撞但仍在 CharacterStateCutscene -> 继续等待
+		pod_cs_m.collision_enabled = true
+		pod_cs_s.collision_enabled = true
+		WorldManager:update(0.016)
+		check(pod_ss.shield_activated == false and pod_ss.shieldpoints == 0,
+			"K02 pod gate: waits while current_state is still CharacterStateCutscene even after collision_enabled=true")
+
+		-- 主端切入 Idle 但从端碰撞晚 1 帧同步 -> 继续等待
+		pod_cs_m.current_state = CharacterStateIdle
+		pod_cs_s.collision_enabled = false
+		WorldManager:update(0.016)
+		check(pod_ss.shield_activated == false and pod_ss.shieldpoints == 0,
+			"K02 pod gate: waits when slave collision_enabled lags by 1 frame")
+
+		-- 主从碰撞同时就绪且退出过场 -> 首次开盾并一次填满 150（无旧过量补发）
+		pod_cs_s.collision_enabled = true
+		WorldManager:update(0.016)
+		check(pod_ss.shield_activated == true and pod_ss.max_shieldpoints == 150 and pod_ss.shieldpoints == 150
+			and pod_ss._hb_ctl_spawn_ready == true,
+			"K02 pod gate: activates E008 shield once (150/150) right after cutscene exit & collision ready")
+
+		-- 出舱后受击掉盾 + 跳包临时关闭碰撞 -> 不重新锁出生门禁、也不白嫖回满
+		pod_ss.shieldpoints = 80
+		pod_cs_m.collision_enabled = false
+		pod_cs_s.collision_enabled = false
+		WorldManager:update(0.016)
+		check(pod_ss.shield_activated == true and pod_ss.shieldpoints == 80,
+			"K02 pod gate: post-spawn collision toggle (e.g. jump pack) keeps shield managed without free refill")
+
+		-- 死亡增援换新角色与新护盾组件 -> 重新等待出舱
+		local pod_u2 = { _alive = true, _owned = true, _comps = { character = true, health = true, shield = true, inventory = true } }
+		local pod_hs2 = make_full_hs(100, -2)
+		local pod_ss2 = make_full_ss(0, 0, math.huge, false)
+		local pod_cs2_m = make_cs(pod_ms, pod_inv)
+		local pod_cs2_s = make_cs(pod_ms, pod_inv)
+		pod_cs2_m.current_state = CharacterStateCutscene
+		pod_cs2_m.collision_enabled = false
+		pod_cs2_s.collision_enabled = false
+		comps.health.master[pod_u2] = { state = pod_hs2 }
+		comps.health.slave[pod_u2] = { state = pod_hs2 }
+		comps.shield.master[pod_u2] = { state = pod_ss2 }
+		comps.shield.slave[pod_u2] = { state = pod_ss2 }
+		comps.character.master[pod_u2] = { state = pod_cs2_m }
+		comps.character.slave[pod_u2] = { state = pod_cs2_s }
+		comps.mover.master[pod_u2] = { state = pod_ms }
+		comps.mover.slave[pod_u2] = { state = pod_ms }
+		comps.inventory.master[pod_u2] = { state = pod_inv }
+		comps.inventory.slave[pod_u2] = { state = pod_inv }
+		b_state.players[#b_state.players].player_go.get = function() return pod_u2 end
+		WorldManager:update(0.016)
+		check(pod_ss2.shield_activated == false and pod_ss2.shieldpoints == 0,
+			"K02 pod gate: reinforced avatar waits for pod exit independently")
+		pod_cs2_m.current_state = CharacterStateIdle
+		pod_cs2_m.collision_enabled = true
+		pod_cs2_s.collision_enabled = true
+		WorldManager:update(0.016)
+		check(pod_ss2.shield_activated == true and pod_ss2.shieldpoints == 150,
+			"K02 pod gate: reinforced avatar activates shield after landing")
+
+		-- 清理临时测试玩家槽位与状态
+		b_state.players[#b_state.players] = nil
+		for _, grp in pairs(comps) do
+			if type(grp) == "table" then
+				if grp.master then grp.master[pod_u] = nil; grp.master[pod_u2] = nil end
+				if grp.slave then grp.slave[pod_u] = nil; grp.slave[pod_u2] = nil end
+			end
+		end
+		CustomModifiersMod.apply_mods("reset")
+		WorldManager:update(0.016)
+	end
 
 	-- ------------------------------------------------------------------------
 	-- 测试 11：K02 E010 护盾不防溢出（主端 / 从端预测 / 总线倍率不重复乘 / 阵营筛选 / 逆序包装）
@@ -2977,10 +3096,10 @@ do
 	-- 测试 30：K06 延迟幂等补装 / 类表替换重装 / better_perks 顺序兼容 + K05 new_substate 防护
 	-- ------------------------------------------------------------------------
 	MeleeComponent = nil
-	WorldManager:update(0.016) -- 无 MeleeComponent 不报错
+	WorldManager:update(1.0) -- 无 MeleeComponent 不报错
 	MeleeComponent = make_vanilla_melee_class()
 	D_LOGS = {}
-	WorldManager:update(0.016)
+	WorldManager:update(1.0)
 	local logged_melee = false
 	for _, entry in ipairs(D_LOGS) do
 		if type(entry.msg) == "string" and entry.msg:find("MeleeComponent.overlap_callback", 1, true) then
@@ -2992,7 +3111,7 @@ do
 
 	-- 类表替换后自动重装
 	MeleeComponent = make_vanilla_melee_class()
-	WorldManager:update(0.016)
+	WorldManager:update(1.0)
 	check(MeleeComponent._hb_ctl_melee == true, "K06 re-installs hook when MeleeComponent class table is replaced")
 
 	-- 模拟 better_perks 在我之后安装 _hb_bp_melee2（仅打最多 2 目标且看 minfo.hit_all）：下一帧我方重包在外层且 10 帧稳定不互包
@@ -3019,7 +3138,7 @@ do
 		end
 		MeleeComponent._hb_bp_melee2 = true
 	end
-	WorldManager:update(0.016)
+	WorldManager:update(1.0)
 	local stable_mc_ov = MeleeComponent.overlap_callback
 	local mc_stable = true
 	for _ = 1, 10 do
@@ -3044,7 +3163,7 @@ do
 
 	-- 使用干净原版类表测 E029/E030/E031 细节（再另测一份带 better_perks 的）
 	MeleeComponent = make_vanilla_melee_class()
-	WorldManager:update(0.016)
+	WorldManager:update(1.0)
 	local mc_inst = setmetatable({ explosion_manager = d_explosion_mgr }, MeleeComponent)
 
 	-- ------------------------------------------------------------------------
@@ -3215,7 +3334,7 @@ do
 		end
 		mc_bp._hb_bp_melee2 = true
 		MeleeComponent = mc_bp
-		WorldManager:update(0.016)
+		WorldManager:update(1.0)
 		local inst_bp = setmetatable({ explosion_manager = d_explosion_mgr }, mc_bp)
 		CustomModifiersMod.apply_mods("k06_saber_sweep_on=1")
 		st_s.melee_hit = false; clear_d_logs()
@@ -3227,7 +3346,7 @@ do
 			"E030 outer wrapper lets saber sweep hit all 3 enemies even with better_perks Strong Arm active")
 	end
 	MeleeComponent = make_vanilla_melee_class()
-	WorldManager:update(0.016)
+	WorldManager:update(1.0)
 	mc_inst = setmetatable({ explosion_manager = d_explosion_mgr }, MeleeComponent)
 	CustomModifiersMod.apply_mods("reset")
 

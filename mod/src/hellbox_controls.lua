@@ -964,6 +964,42 @@ do
 	-- - lua__components__inventory_component.lua L782-785, L1290-1292 (SH-20 穿脱)。
 	-- - lua__character_states__character_state_seated.lua L48-56, L246-254 (上下车开关盾)。
 	-- - lua__components__health_component.lua L564-570 (command_master "do_heal")。
+	-- K02 出舱后开盾：角色在空投舱过场期（CharacterStateCutscene）身体碰撞未开启，
+	-- 若提前开盾会先创建 c_shield 碰撞体导致出舱前受击掉盾/扣血。只在身体碰撞明确恢复且退出过场后才首次开盾。
+	local function k02_body_ready(cs)
+		return cs.collision_enabled == true and cs.has_spawned ~= false
+			and not cs.has_extracted and not cs.enter_vehicle_interpolation
+			and not cs.is_seated and cs.current_seat_unit == nil
+	end
+
+	local function k02_blocked_state(st)
+		if st == nil then return false end
+		local name = C.state_name(st)
+		return st == rawget(_G, "CharacterStateCutscene") or name == "CharacterStateCutscene"
+			or st == rawget(_G, "CharacterStateDead") or name == "CharacterStateDead"
+			or st == rawget(_G, "CharacterStateSeated") or name == "CharacterStateSeated"
+	end
+
+	C._k02_spawn_ready = function(state, u, m_ss)
+		-- 每次增援都会新建角色和护盾组件，仅记录在该组件上，避免按玩家槽位继承。
+		-- 首次出舱后沿用原有维护逻辑，跳包、上下车等临时关闭碰撞不会重新触发出生等待。
+		if m_ss._hb_ctl_spawn_ready then return true end
+		local master = C.comp_master_state(state, "character", u)
+		local slave = C.comp_slave_state(state, "character", u)
+		if not master and not slave then return false end
+		if master and (not master.current_state or k02_blocked_state(master.current_state)
+			or k02_blocked_state(master.new_state) or not k02_body_ready(master)) then
+			return false
+		end
+		if slave and not k02_body_ready(slave) then return false end
+		if not ((master and master.has_spawned == true) or (slave and slave.has_spawned == true)) then
+			return false
+		end
+		if C.is_unit_dead(state, u) then return false end
+		m_ss._hb_ctl_spawn_ready = true
+		return true
+	end
+
 	C._compute_base_shield = function(state, u, max_hp, e008_on)
 		local sh20 = C.get_sh20_info(state, u)
 		local base_cap, base_regen, base_delay = 0, 0, math.huge
@@ -995,6 +1031,8 @@ do
 
 		local m_ss = C.comp_master_state(state, "shield", unit)
 		if type(m_ss) ~= "table" then return end
+		-- 治疗已结算；出舱前不将溢出量转盾，也不延后补发。
+		if not C._k02_spawn_ready(state, unit, m_ss) then return end
 
 		local overflow = (pre_hp + heal_amt) - max_hp
 		if overflow <= 1e-6 then return end
@@ -1075,7 +1113,8 @@ do
 		for _, u in ipairs(C.all_alive_avatars(state)) do
 			if C.is_player(u) then
 				local m_ss = C.comp_master_state(state, "shield", u)
-				if type(m_ss) == "table" and (e008_on or e009_on or m_ss._hb_ctl_managed) then
+				if type(m_ss) == "table" and (e008_on or e009_on or m_ss._hb_ctl_managed)
+					and C._k02_spawn_ready(state, u, m_ss) then
 					local m_hs = C.health_master_state(state, u)
 					local max_hp = math.max(1, (type(m_hs) == "table" and tonumber(m_hs.max_hitpoints)) or 100)
 					local dead = C.is_unit_dead(state, u)

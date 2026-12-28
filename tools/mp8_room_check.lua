@@ -465,5 +465,54 @@ do
 	check(r13["#MAX_PLAYERS"] == 13, "重新打开 HellBox 后房间列表恢复显示 13")
 end
 
+-- ========== 7. 开发者全数据版隐藏开关（allow_plain_join）：<=4 人同步放行原版，>4 人仍防闪退拦截，公开版编译态锁死
+do
+	local function run_hb_only_case(dev_flag)
+		local s = src:gsub('"@HELLBOX_8P_ONLY@"', '"1"'):gsub('"@HELLBOX_DEV_BUILD@"', dev_flag and '"1"' or '""')
+		local hl_d = new_lobby({ P[1], P[2] }, P[1], P[1])
+		local denied, accepted = {}, {}
+		local env = make_env(P[1], hl_d)
+		env.StateMenu = {
+			rpc_on_join_request = function(_self, peer) accepted[#accepted + 1] = peer end,
+		}
+		env.HellBoxOptions = { eight_players = true, allow_plain_join = false }
+		local chunk = assert(loadstring(s, "hellbox_8p_plain_" .. tostring(dev_flag)))
+		setfenv(chunk, env)
+		chunk()
+		local menu = setmetatable({ players = players_of({ P[1], P[2] }), network_router = router(denied) }, { __index = env.StateMenu })
+		return env, menu, denied, accepted
+	end
+
+	-- 7a) 公开发行版（DEV_BUILD=false）：即使硬写 allow_plain_join=true，依然被 hb_only 拦截
+	local penv, pmenu, pdenied, paccepted = run_hb_only_case(false)
+	penv.HellBoxOptions.allow_plain_join = true
+	penv.StateMenu.rpc_on_join_request(pmenu, VANILLA, "hash", "eh", "np", 1)
+	check(#paccepted == 0 and #pdenied == 1 and pdenied[1]:find("network_join_denied_wrong_version", 1, true) ~= nil,
+		"公开版编译态锁死 allow_plain_join，依然拦截原版无 MOD 玩家")
+
+	-- 7b) 全数据版（DEV_BUILD=true）：默认仍拦 -> 开启后 <=4 人放行 -> 超过 4 人仍拦防闪退 -> 关闭后立刻恢复拦截
+	local denv, dmenu, ddenied, daccepted = run_hb_only_case(true)
+	denv.StateMenu.rpc_on_join_request(dmenu, VANILLA, "hash", "eh", "np", 1)
+	check(#daccepted == 0 and #ddenied == 1, "全数据版默认关闭 allow_plain_join 时照常拦截原版玩家")
+
+	denv.HellBoxOptions.allow_plain_join = true
+	denv.StateMenu.rpc_on_join_request(dmenu, VANILLA, "hash", "eh", "np", 1)
+	check(#daccepted == 1 and daccepted[1] == VANILLA and #ddenied == 1,
+		"全数据版开启 allow_plain_join 后 <=4 人同步放行原版无 MOD 玩家")
+
+	-- 已满 4 人时原版玩家申请当第 5 人：仍拦截防对方 4 人数组闪退
+	dmenu.players = players_of({ P[1], P[2], P[3], P[4] })
+	denv.StateMenu.rpc_on_join_request(dmenu, VANILLA, "hash", "eh", "np", 1)
+	check(#daccepted == 1 and #ddenied == 2,
+		"全数据版开启 allow_plain_join 但房内已满 4 人时仍拦截原版玩家防闪退")
+
+	-- 切回关闭：<=4 人立刻恢复 hb_only 拦截
+	dmenu.players = players_of({ P[1], P[2] })
+	denv.HellBoxOptions.allow_plain_join = false
+	denv.StateMenu.rpc_on_join_request(dmenu, VANILLA, "hash", "eh", "np", 1)
+	check(#daccepted == 1 and #ddenied == 3,
+		"全数据版关闭 allow_plain_join 后立刻恢复无 MOD 玩家拦截")
+end
+
 print(string.format("PASS=%d FAIL=%d", pass, fail))
 os.exit(fail == 0 and 0 or 1)
